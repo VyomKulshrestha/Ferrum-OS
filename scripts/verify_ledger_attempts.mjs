@@ -331,7 +331,15 @@ async function run(ctx) {
     const m = new Map();
     for (const l of L()) {
       if (!l.startsWith("[LEDGER-REC] ")) continue;
-      const r = JSON.parse(l.slice(13));
+      // The file is read while the kernel writes: the last line can be
+      // half written. Skip a line that does not parse; every line of the
+      // finished log is checked by kernel_lines.mjs at the end of the run.
+      let r;
+      try {
+        r = JSON.parse(l.slice(13));
+      } catch {
+        continue;
+      }
       if (!m.has(r.seq)) m.set(r.seq, r);
     }
     return m;
