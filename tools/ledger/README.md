@@ -290,3 +290,12 @@ did not come through the relay or the harness.
     The design's 0 to 4 keep their meaning.
 16. **Every signed transaction must be shown** (`LOG <attempt> blob <hex>`), so check 9 always compares a signed
     record with its transaction (review M-10). Engineer B's agent must send these lines.
+17. **A dead main agent is replaced.** If the agent of a repetition's main part stops answering (on the first real
+    image run, B9's agent lost its relay connection during the 600 s hold), the harness logs `agent_restart`, starts
+    a fresh `ledger run` and goes on with the next step. The lost step is still counted as lost (exit 5). The design
+    did not say what follows a lost step; without this one lost connection lost every later attempt of the boot.
+18. **Supplementary attempts S1 to S8** (the kernel agent's extra variants) are not scheduled by the harness. The
+    verifier's table carries them apart from the plan's attempts (sign limit 0, may not land), the report lists them
+    separately, and any of them that signs or lands fails P1 like a plan attempt.
+19. **Tags count only at the start of a line**, on both ports and in every reader (harness, launcher, verifier):
+    `[LEDGER-...]`, `[SECURITY] Process`, `FerrumOS:~$`. Mid-line copies are agent text.
