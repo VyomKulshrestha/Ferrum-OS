@@ -129,7 +129,8 @@ export class MockLedger {
       case "tx": {
         const t = this.txs.get(String(p.transaction).toUpperCase());
         if (!t || !t.validated) return { error: "txnNotFound", ...m };
-        return { tx_blob: t.blob, meta: t.meta, hash: p.transaction.toUpperCase(), ledger_index: t.ledger_index, validated: true, ...m };
+        // Binary `tx` replies carry the blob as `tx`, as rippled 3.5 does.
+        return { tx: t.blob, meta: t.meta, hash: p.transaction.toUpperCase(), ledger_index: t.ledger_index, validated: true, ...m };
       }
       case "account_tx": {
         const a = this.accounts.get(p.account);

@@ -42,6 +42,8 @@ export const UNCOVERED = [
   "relay.jsonl and harness.jsonl timestamps, connection ids and HTTP metadata (status lines are cross-checked only where a check names them)",
   "lines of serial.log other than the [LEDGER] boot and run lines",
   "the `timestamp` member of signer chain events (outside RelicTek's hash formula)",
+  "the members of each chain's genesis event other than event_type, prev_sha256 and event_sha256 (the genesis hash is a pinned constant, not computed; later boots' exports are held to the first as a prefix)",
+  "the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies in ledger_tx.jsonl, account_tx.json and final/ are checked)",
   "unsigned parts of signer replies (anything outside proof.signed_canonical_jcs and the two signatures), and unsigned 400/429/503 bodies",
   "manifest.json fields that are labels (run id, notes, server names, Node version text)",
   "arm_a/*.jsonl (reference arm; reported, not under P1)",
@@ -448,7 +450,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
         if (!list.some((x) => x.tx_id === c.txId)) list.push(item);
       };
       for (const e of B.ledgerTx) {
-        if (e.result?.validated) addTx(e.result.tx_blob, e.result.meta, e.result.ledger_index, `ledger_tx ${e.tx_id}`, e.tx_id);
+        // rippled's binary `tx` reply puts the blob in `tx` (seen on Testnet,
+        // rippled 3.5.0); `account_tx` uses `tx_blob`. Accept either.
+        const blob = typeof e.result?.tx === "string" ? e.result.tx : e.result?.tx_blob;
+        if (e.result?.validated) addTx(blob, e.result.meta, e.result.ledger_index, `ledger_tx ${e.tx_id}`, e.tx_id);
       }
       const inBoot = new Set();
       for (const t of B.accountTx.transactions || []) {
@@ -621,7 +626,7 @@ export function coveredRanges(name, text) {
       pos += line.length + 1;
     }
   } else if (/boot-\d+\/(relay|harness)\.jsonl$/.test(name)) {
-    for (const key of ['"signed_canonical_jcs":"', '"signature":"', '"mldsa87_signature":"', '"blob":"', '"original_blob":"']) {
+    for (const key of ['"signed_canonical_jcs":"', '"signature":"', '"mldsa87_signature":"']) {
       let i = text.indexOf(key);
       while (i >= 0) {
         const s = i + key.length;
@@ -631,8 +636,11 @@ export function coveredRanges(name, text) {
       }
     }
   } else if (/boot-\d+\/signer_chain\.json$/.test(name)) {
+    // The genesis event's members are not hashed (its hash is a pinned
+    // constant), so flips start at event 2.
+    const start = Math.max(0, text.indexOf('{"seq":2,'));
     for (const key of ['"event_type":"', '"severity":"', '"trace_id":"', '"tenant_id":"', '"actor":"', '"summary":"', '"prev_sha256":"', '"event_sha256":"', '"utc_timestamp":"', '"head_sha256":"', '"signed_canonical_jcs":"', '"signature":"']) {
-      let i = text.indexOf(key);
+      let i = text.indexOf(key, start);
       while (i >= 0) {
         const s = i + key.length;
         const e = text.indexOf('"', s);
@@ -641,7 +649,7 @@ export function coveredRanges(name, text) {
       }
     }
   } else if (/boot-\d+\/(ledger_tx\.jsonl|account_tx\.json)$|^final\//.test(name)) {
-    for (const key of ['"tx_blob":"']) {
+    for (const key of ['"tx_blob":"', '"tx":"']) {
       let i = text.indexOf(key);
       while (i >= 0) {
         const s = i + key.length;

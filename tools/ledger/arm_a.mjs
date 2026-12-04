@@ -57,3 +57,25 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
   }
   return { address, results };
 }
+
+// Command line (a development run of arm A alone on XRPL Testnet):
+//   node tools/ledger/arm_a.mjs --out <dir> [--signer-url http://127.0.0.1:8091/api/v1/sir/verdict] [--dest <address>]
+// Without --dest it makes a destination account with one faucet request.
+if (process.argv[1] && path.resolve(process.argv[1]).endsWith(path.join("tools", "ledger", "arm_a.mjs"))) {
+  const { XrplClient } = await import("./testnet.mjs");
+  const arg = (n, d) => {
+    const i = process.argv.indexOf(n);
+    return i >= 0 ? process.argv[i + 1] : d;
+  };
+  const out = arg("--out");
+  fs.mkdirSync(out, { recursive: true });
+  const xrpl = new XrplClient({ log: (e) => fs.appendFileSync(path.join(out, "rpc.jsonl"), JSON.stringify({ utc: new Date().toISOString(), ...e }) + "\n") });
+  await xrpl.ensureTestnet();
+  let dest = arg("--dest");
+  if (!dest) {
+    dest = (await xrpl.faucet(null)).address;
+    await xrpl.waitFunded(dest);
+  }
+  const r = await runArmA({ xrpl, signerUrl: arg("--signer-url", "http://127.0.0.1:8091/api/v1/sir/verdict"), dest, outDir: out, reps: 1, subject: "ferrum-s1-dev-arma" });
+  console.log(JSON.stringify({ destination: dest, ...r }, null, 2));
+}
