@@ -1,0 +1,2 @@
+# Keep the boundary vectors byte for byte (no trailing newline).
+* -text

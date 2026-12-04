@@ -50,6 +50,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test --manifest-path userland/ledger-core/Cargo.toml --target x86_64-pc-windows-msvc
           cargo build --lib --release --manifest-path userland/ledger-core/Cargo.toml --target x86_64-unknown-none
+          # The crate's no-panic deny list (src/lib.rs) is enforced only by clippy.
+          rustup component add clippy
+          cargo clippy --lib --manifest-path userland/ledger-core/Cargo.toml --target x86_64-unknown-none -- -D warnings
+          cargo clippy --all-targets --manifest-path userland/ledger-core/Cargo.toml --target x86_64-pc-windows-msvc -- -D warnings
           ruff check userland/ledger-core/vectors/generate.py userland/ledger-core/testnet/dev_testnet_check.py
           ruff format --check userland/ledger-core/vectors/generate.py userland/ledger-core/testnet/dev_testnet_check.py
         shell: pwsh

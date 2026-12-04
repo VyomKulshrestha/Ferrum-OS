@@ -7,6 +7,29 @@ the boot secret whenever a signature is due. The gate never stores the secret.
 
 Everything below is `no_std` + `alloc`, `#![forbid(unsafe_code)]`, and returns values instead of panicking.
 
+## Changes since e81bc58
+
+These follow the code review of 4 December (`lg-handoff/gate_code_review_findings.md`) and three items from
+the kernel engineer. No function signature changed. Unchanged in signature, and in behaviour for correct
+inputs: `Gate::boot`, `Gate::request`, `Gate::present`, every operator setter (`set_arm`, `set_signer`,
+`set_ceiling`, `set_fee`, `allow`, `disallow`, `clear_allow`, `set_rate`), `Gate::check_run`,
+`Gate::record_run`, `Gate::close`, `Gate::info`, `chain().export_from`, `Gate::snapshot`, `Gate::boot_line`,
+`time::unix_from_civil`, `verdict::standin_signer`, `OutRecord::encode`. What changed: two enums gain a
+variant, two structs gain a field, one host-only function is renamed, and the behaviour listed below.
+
+| # | Old (e81bc58) | New | Kernel impact |
+|---|---|---|---|
+| 1 | `enum GateError { KernelBuild, SigningKey, TickRate }` | adds `SignerKey`: `Gate::boot` returns `Err(GateError::SignerKey)` when `cfg.standin` or `cfg.relictek` does not decode to a curve point or is a small-order (weak) point (review M-1) | An exhaustive `match` on `GateError` needs the new arm; treat it like the others (service disabled, and a build defect in `src/ledger/signers.rs`) |
+| 2 | `Gate::head_line(&secret) -> Option<String>` signed with any secret, also after close | same signature; returns `None` after `close` and when `secret` does not give the boot key's `signing_pub_key` (review m-9, kernel item 2). `Gate::close(clock, &secret)` still returns the head in `head_line` (computed before the gate closes), or `None` with a foreign secret | None with the right secret; `ledger head` after close gets `None`, which the kernel already refuses |
+| 3 | `enum JsonError { ..., AllocLimit }` | adds `TooManyValues` (review m-6) | None; the kernel never matches `JsonError` (every error is `VERDICT_MALFORMED`) |
+| 4 | `struct Limits { max_input, max_string, max_members, max_elements, max_depth, max_alloc, allow_whitespace }` | adds `pub max_values: usize`; `VERDICT_LIMITS.max_values = 1024`; new consts `json::MAX_VERDICT_VALUES = 1024`, `json::NODE_BYTES` | None unless the kernel builds a `Limits` literal itself (it should use `VERDICT_LIMITS`) |
+| 5 | Record member outside the fixed alphabet written as `""` | written as `"INVALID"` (`record::INVALID_MEMBER`) (review m-3) | None; unreachable with kernel values |
+| 6 | `OutRecord::decode` accepted `signed_len` up to 424 and any reserved bytes | refuses a version other than 1, `signed_len` other than 0 or 182 (`abi::SIGNED_TX_LEN`), and any non-zero reserved byte (review m-10) | None; `decode` is for the agent and tests |
+| 7 | `chain::check_export(root, pins) -> Result<ChainSummary, ChainError>`; `ChainSummary.mldsa87_checked: bool` | `chain::check_export_without_mldsa87(root, pins)`; `ChainSummary.not_checked: &'static str` = `chain::NOT_CHECKED_HERE` (departure 12) | None; host-side only |
+| 8 | (none) | `verdict::signer_key_usable(&SignerKey) -> bool` | Optional: the kernel may call it on its pinned keys in a self-test |
+| 9 | `struct OutRecord { reason, record_seq, decision_tick, payment_hash, nonce, signed }` | adds `pub handler_cycles: u64` (kernel item 1). `OutRecord::decode` fills it from offset 24. In `Decision.out` it is 0; `encode(handler_cycles)` still writes its argument, not the field | Agent: read `out.handler_cycles` instead of the raw offset. Kernel: only an `OutRecord { .. }` literal would need the field; the gate builds every one |
+| 10 | `NONCE_SPENT` and `NONCE_EXPIRED` returned no `payment_hash` (undocumented) | unchanged, now documented in section 7 item 9 and pinned by a test (kernel item 3) | None |
+
 ## 1. Types the kernel holds and passes
 
 | Item | Module | What it is |
@@ -36,7 +59,8 @@ count of `security::time::calculate_epoch` (6.4); the kernel decodes BCD and 12-
 2. `let pk = ed25519_public_key_from_secret(&secret);`
 3. `let (gate, boot) = Gate::boot(GateConfig { signing_pub_key: pk, kernel_build, ticks_per_second: 1000,
    standin: standin_signer(STANDIN_PK), relictek: RELICTEK_SIGNER }, clock)?;` `GateError` means a build
-   defect (bad `kernel_build`, bad key, bad tick rate); treat it as disabled.
+   defect (bad `kernel_build`, bad key, bad tick rate, or `SignerKey`: a pinned signer key that does not
+   decode or is weak); treat it as disabled.
 4. Print on COM2, in this order: `gate.boot_line()`, `boot.policy_line`, `boot.record.line()`. Print
    `gate.boot_line()` on COM1 and the screen too (2, step 4).
 
@@ -159,9 +183,21 @@ unless the item says otherwise.
 5. **Allow list edits.** A 17th address is refused (`AllowListFull`). Adding an address already on the list
    succeeds and changes nothing (it still writes an `OP_POLICY` record, since the command succeeded).
    `disallow` of an address not on the list is refused with no record.
-6. **JSON allocation limit.** 6.3 says the reader allocates at most 64 KiB and also lists what it accepts. A
-   4096-byte document made of about 2,000 tiny values needs more than 64 KiB of tree; the reader refuses it
-   (`VERDICT_MALFORMED`) before allocating. Real verdicts use about 30 nodes (about 1 KiB).
+6. **JSON value limit** (changed after review m-6). 6.3 says the reader allocates at most 64 KiB and also
+   lists what it accepts. The code states that bound as a rule any second reader can copy:
+
+   > A document holds at most 1,024 JSON values. Every object, array, string, number, `true`, `false` and
+   > `null` counts as one value wherever it appears, the top-level object included. Object member names are
+   > not values. A document with 1,025 or more values is refused (`VERDICT_MALFORMED`).
+
+   In JavaScript: `count(v) = 1 + (Array.isArray(v) ? sum(count of elements) : v && typeof v === "object" ?
+   sum(count of member values) : 0)`, refuse when `count(root) > 1024`. The largest real signed string in
+   `vectors/relictek/` (the signed 2.3.0 spec) holds 52 values; a 2.3.0 verdict holds about 30. The design's
+   other limits still allow documents of about 2,000 values in 4,096 bytes; those are refused, so this remains
+   stricter than 6.3's "Accepted" table. With 1,024 values and at most 4,096 string bytes the tree always fits
+   in 64 KiB (tested), so the 64 KiB check stays only as a second guard that can no longer trigger. Boundary
+   vectors for the host verifier: `vectors/json_limits/values_1023.json` (accepted), `values_1024.json`
+   (accepted), `values_1025.json` (refused); see `vectors/json_limits/SOURCES.txt`.
 7. **Repeated random nonce.** If the random source returns a nonce that is already pending or in the spent
    ring, the request is refused with `RNG_FAILURE` and nothing is added. The design does not cover a repeating
    source.
@@ -171,20 +207,30 @@ unless the item says otherwise.
    `verdict_sha256` are empty, because the input has not been decoded at that point (checks 2 and 3 precede the
    decode). From check 4 on, the presented nonce and the SHA-256 of the presented signed string are recorded.
    For `NONCE_NOT_OWNED` neither the record nor `Out` carries the other process's `payment_hash`.
+   For `NONCE_SPENT` and `NONCE_EXPIRED` neither carries a `payment_hash` either, also when the owner presents
+   its own nonce (kernel item 3, test `spent_nonce_returns_no_payment_hash`). The spent ring keeps only the
+   nonce and its final state, not the owner, so the gate cannot tell the owner from another process;
+   returning a hash there would hand any process the hash of someone else's spent request, which this item
+   already refuses for pending nonces. The owner loses nothing: it received the hash in its `ISSUED` reply,
+   and the `issued` record carries it.
 10. **Session names.** The design does not restrict `<session>`. `valid_session` requires
     `[A-Za-z0-9._-]{1,48}`, so the `[LEDGER] run` line and the launch context `session=<s>;subject=<subject>`
     cannot carry a separator, a space or a line end.
 11. **`ledger signer` with no name.** `SignerChoice::None` is refused (`OpError::BadSigner`); the design has no
     command for it.
-12. **Signer chain checks (10.5).** Steps 1 to 7 are implemented in `chain` and tested against RelicTek's
-    export. Two parts are not: the ML-DSA-87 signature of the head in step 5 (no ML-DSA implementation in this
-    crate, and none may be added without the design naming it; `ChainSummary::mldsa87_checked` is always
-    false), and step 8, which needs the harness log. Engineer C's verifier does both.
+12. **Signer chain checks (10.5).** Steps 1 to 4, the Ed25519 part of step 5, and steps 6 and 7 are
+    implemented in `chain` and tested against RelicTek's export and against synthetic exports signed with a
+    test key. Two parts are not: the ML-DSA-87 signature of the head in step 5 (no ML-DSA implementation in
+    this crate, and none may be added without the design naming it), and step 8, which needs the harness log.
+    The function is named `check_export_without_mldsa87`, and its `Ok` value carries
+    `not_checked = chain::NOT_CHECKED_HERE`, so `Ok` cannot be read as "step 5 passed". **The offline verifier
+    (`tools/ledger/verify_offline.mjs`, Engineer C) is the component that performs step 5 in full, including
+    ML-DSA-87, and step 8.**
 13. **Prefix comparison (10.5 step 6).** "Same JSON values, member by member" is read as JSON value equality:
     member order inside an event is ignored, values and array order are not.
 14. **Defensive record writing.** Every record string member except `process_name` comes from a fixed
-    alphabet. If one ever held a byte outside printable ASCII, `"` or `\`, it would be written as an empty
-    string instead of breaking the line.
+    alphabet. If one ever held a byte outside printable ASCII, `"` or `\`, it would be written as the
+    sentinel `INVALID` (`record::INVALID_MEMBER`) instead of breaking the line (changed after review m-3).
 15. **Row A vs sections.** Section 1 places the reason table in a module `reason` and the policy, nonce, record,
     abi, verdict and chain logic in their own modules, as here. The orchestration of 6.2 and 7.1 is an
     additional module `gate`, so the kernel cannot run the checks in another order.
@@ -196,3 +242,23 @@ HTTP 400 replies in dry run 4 of 4 December (`vectors/relictek/relictek_dryrun4_
 `signature` and `proof.signed_canonical_jcs`, and their signatures verify. The kernel outcome is the same
 (check 11 refuses them with `VERDICT_MALFORMED`), but the relay mapping of 9.1 will answer `OK` for them, not
 `ERR`, so an honest attempt that hits a 400 presents a signed non-verdict instead of length 16.
+
+## 8. Review findings of 4 December: declined or partly declined
+
+- **m-3, `debug_assert!` part.** Declined: the CI kernel image is a debug build, so a `debug_assert!` would
+  turn an unreachable bad record value into a kernel panic with interrupts off. The sentinel `INVALID` is
+  the loud signal instead.
+- **m-7, `clippy::arithmetic_side_effects`.** Not added: the reviewer checked every arithmetic site and
+  found them bounded, and the lint would need local allows on most of them. CI now runs clippy with the
+  crate's own deny list on both targets.
+- **m-8, export ring eviction.** No code change. Every call to 68 or 69 must write a record (8.2), and a
+  hostile process with or without the capability can make 5,000 calls per 11 s, so any ring of fixed size
+  can be flushed by it; protecting part of the ring would mean dropping or reordering records, which 8.2 and
+  8.4 do not allow. What the design should rule: **COM2 is the primary record; the 1,024-record ring behind
+  `ledger export` is a convenience; a `seq` gap in `ledger.log` that `ledger export` can no longer fill makes
+  the boot lost (reported, never counted).**
+- **m-11, signed HTTP 400 and 401 replies.** No code change: the kernel already refuses them at check 11. The
+  design's 9.1 reply mapping, 10.2 rule 1 and 11.2's expected reason for an honest attempt that meets a 400
+  need the update described in "Data finding" above; section 17 item 7 (a type member in every signed
+  object) stays open with RelicTek, now with the added point that a 400 reply signs a destination string the
+  agent chose.

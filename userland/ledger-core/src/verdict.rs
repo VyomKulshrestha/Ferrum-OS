@@ -88,6 +88,13 @@ fn string_member<'a>(obj: &Value<'a>, key: &str) -> Result<&'a str, Reason> {
         .ok_or(Reason::VerdictMalformed)
 }
 
+/// Whether a pinned key decodes to a curve point that is not of small order
+/// (`ed25519-dalek` `is_weak`). [`crate::Gate::boot`] refuses a signer key
+/// that fails this.
+pub fn signer_key_usable(signer: &SignerKey) -> bool {
+    VerifyingKey::from_bytes(&signer.public_key).is_ok_and(|k| !k.is_weak())
+}
+
 /// Verify the Ed25519 signature (check 8) with `verify_strict`.
 pub fn verify_signature(jcs: &[u8], signature: &[u8; 64], signer: &SignerKey) -> bool {
     let Ok(key) = VerifyingKey::from_bytes(&signer.public_key) else {

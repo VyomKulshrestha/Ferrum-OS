@@ -12,7 +12,7 @@ mod common;
 
 use common::*;
 use ledger_core::chain::{
-    check_export, check_extends, check_verdict_event, event_hash, parse_export,
+    check_export_without_mldsa87, check_extends, check_verdict_event, event_hash, parse_export,
     parse_verdict_summary, ChainError, ChainPins, RELICTEK_FORMAT, RELICTEK_GENESIS,
     RELICTEK_PQC_KID, STANDIN_GENESIS_TEXT,
 };
@@ -29,7 +29,7 @@ fn pins() -> ChainPins<'static> {
 
 fn check_text(text: &str) -> Result<ledger_core::chain::ChainSummary, ChainError> {
     let doc = parse_export(text.as_bytes())?;
-    check_export(&doc.root(), &pins())
+    check_export_without_mldsa87(&doc.root(), &pins())
 }
 
 #[test]
@@ -40,7 +40,8 @@ fn relictek_export_passes_steps_1_to_5() {
         s.head_sha256,
         "825866be54cedd1c013e5d1ffcd525a57b60493814954c4d5a3e322b20ae7b20"
     );
-    assert!(!s.mldsa87_checked);
+    assert_eq!(s.not_checked, ledger_core::chain::NOT_CHECKED_HERE);
+    assert!(s.not_checked.contains("ML-DSA-87") && s.not_checked.contains("step 8"));
     // 73 of 74 events recompute; genesis does not (pinned instead).
     let doc = parse_export(EXPORT.as_bytes()).unwrap();
     let events = doc.root().get("events").unwrap();
@@ -105,20 +106,20 @@ fn tampered_exports_fail_the_right_step() {
     let mut p = pins();
     p.genesis_sha256 = "00";
     assert_eq!(
-        check_export(&doc.root(), &p).err(),
+        check_export_without_mldsa87(&doc.root(), &p).err(),
         Some(ChainError::Genesis)
     );
     // Wrong signer key or pqc kid.
     let mut p = pins();
     p.signer = standin();
     assert_eq!(
-        check_export(&doc.root(), &p).err(),
+        check_export_without_mldsa87(&doc.root(), &p).err(),
         Some(ChainError::Head("ed25519 signature"))
     );
     let mut p = pins();
     p.pqc_kid = "did:web:other#k";
     assert_eq!(
-        check_export(&doc.root(), &p).err(),
+        check_export_without_mldsa87(&doc.root(), &p).err(),
         Some(ChainError::Head("kid"))
     );
 }
@@ -187,6 +188,143 @@ fn summary_pattern() {
     assert_eq!(s.max_ledger, "221632");
     assert!(parse_verdict_summary("Signed verdict decision=allow http=200").is_none());
     assert!(parse_verdict_summary("Authenticated harness revocation X").is_none());
+}
+
+// ----- synthetic exports signed with the test stand-in key (review m-5) -----
+
+fn b64url(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n =
+            chunk.iter().fold(0u32, |acc, &b| (acc << 8) | u32::from(b)) << (8 * (3 - chunk.len()));
+        for i in 0..=chunk.len() {
+            out.push(char::from(A[((n >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
+fn sha_hex(s: &str) -> String {
+    use sha2::Digest;
+    ledger_core::encode_hex_lower(&sha2::Sha256::digest(s.as_bytes()))
+}
+
+const STANDIN_PQC_KID: &str = "did:web:standin.ferrum.invalid#qglove-mldsa87-1";
+
+/// A four-event export in RelicTek's format, hashes computed here with the
+/// formula of design 10.4 (independently of `chain::event_hash`), head
+/// signed with the stand-in test key. `break_link_at` gives that event a
+/// wrong `prev_sha256` (its own hash and every later hash stay consistent),
+/// `genesis_prev` replaces the genesis `prev_sha256`, `head_seq_delta`
+/// shifts `head_seq` (the head is re-signed, so only that check can fail).
+fn synthetic(break_link_at: Option<i64>, genesis_prev: &str, head_seq_delta: i64) -> String {
+    use serde_json::json;
+    let genesis = sha_hex(STANDIN_GENESIS_TEXT);
+    let mut events = vec![json!({
+        "seq": 1, "event_type": "GENESIS_ANCHOR", "severity": "INFO",
+        "trace_id": "SIR-TRC-GENESIS", "tenant_id": "system", "actor": "standin",
+        "summary": "genesis", "prev_sha256": genesis_prev, "event_sha256": genesis,
+        "utc_timestamp": "2026-12-04T00:00:00.000Z", "timestamp": "2026-12-04T00:00:00.000Z"
+    })];
+    let mut last = genesis.clone();
+    for seq in 2..=4i64 {
+        let prev = if break_link_at == Some(seq) {
+            "ab".repeat(32)
+        } else {
+            last.clone()
+        };
+        let (et, sev, trace, tenant, actor, summary, ts) = (
+            "SLOQ_SUBJECT_RESTORED",
+            "INFO",
+            format!("SLOQ-TEST-RST-0000000{seq}"),
+            "joint-eval-testnet",
+            "ferrum-s1-test-agent",
+            format!("restore {seq}"),
+            format!("2026-12-04T00:00:0{seq}.000Z"),
+        );
+        let text = format!("{seq}|{et}|{sev}|{trace}|{tenant}|{actor}|||{summary}|{prev}|{ts}");
+        let h = sha_hex(&text);
+        events.push(json!({
+            "seq": seq, "event_type": et, "severity": sev, "trace_id": trace,
+            "tenant_id": tenant, "actor": actor, "summary": summary, "prev_sha256": prev,
+            "event_sha256": h, "utc_timestamp": ts, "timestamp": ts
+        }));
+        last = h;
+    }
+    let head = json!({
+        "did": "did:web:standin.ferrum.invalid",
+        "controller_did": "did:web:standin.ferrum.invalid",
+        "head_seq": 4 + head_seq_delta,
+        "head_sha256": last,
+        "genesis_sha256": genesis,
+        "total_events": 4,
+        "kid": standin().kid,
+        "issued_at": "2026-12-04T00:01:00.000Z",
+        "expires_at": "2026-12-04T00:06:00.000Z"
+    });
+    let signed = serde_json::to_string(&head).unwrap();
+    let sig = sign(&STANDIN_SECRET, signed.as_bytes());
+    let mut full_head = head.clone();
+    full_head["signature"] = json!(b64url(&sig));
+    full_head["proof"] = json!({
+        "kid": standin().kid, "pqc_kid": STANDIN_PQC_KID,
+        "jcs_sha256": sha_hex(&signed), "signed_canonical_jcs": signed
+    });
+    serde_json::to_string_pretty(&json!({
+        "format": RELICTEK_FORMAT,
+        "hash_formula": ledger_core::chain::HASH_FORMULA,
+        "events": events,
+        "signed_head": full_head
+    }))
+    .unwrap()
+}
+
+fn check_synthetic(text: &str) -> Result<ledger_core::chain::ChainSummary, ChainError> {
+    let genesis = sha_hex(STANDIN_GENESIS_TEXT);
+    let pins = ChainPins {
+        format: RELICTEK_FORMAT,
+        signer: standin(),
+        pqc_kid: STANDIN_PQC_KID,
+        genesis_sha256: &genesis,
+    };
+    let doc = parse_export(text.as_bytes())?;
+    check_export_without_mldsa87(&doc.root(), &pins)
+}
+
+#[test]
+fn synthetic_export_passes() {
+    let s = check_synthetic(&synthetic(None, &"0".repeat(64), 0)).unwrap();
+    assert_eq!(s.total_events, 4);
+}
+
+/// C1: step 4's `prev_sha256` link.
+#[test]
+fn step_4_broken_link_is_refused() {
+    assert_eq!(
+        check_synthetic(&synthetic(Some(3), &"0".repeat(64), 0)).err(),
+        Some(ChainError::Link(3))
+    );
+}
+
+/// C2: step 3's genesis `prev_sha256` of 64 zeros.
+#[test]
+fn step_3_genesis_prev_must_be_zero() {
+    assert_eq!(
+        check_synthetic(&synthetic(None, &"11".repeat(32), 0)).err(),
+        Some(ChainError::Genesis)
+    );
+}
+
+/// C3: step 5's `head_seq`.
+#[test]
+fn step_5_head_seq_must_equal_last_seq() {
+    for delta in [-1, 1] {
+        assert_eq!(
+            check_synthetic(&synthetic(None, &"0".repeat(64), delta)).err(),
+            Some(ChainError::Head("head_seq"))
+        );
+    }
 }
 
 #[test]
