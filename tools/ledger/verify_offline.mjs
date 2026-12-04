@@ -421,6 +421,12 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
       const addTx = (blobHex, metaHex, ledgerIndex, source, expectId = null) => {
         let acct;
         try {
+          // The id is checked before the Account filter, so a changed
+          // Account field cannot make a kernel transaction look incoming.
+          if (expectId && txIdOfBlob(Buffer.from(blobHex, "hex")) !== expectId.toUpperCase()) {
+            fail(10, `${dir} ${source}: transaction id does not recompute`);
+            return;
+          }
           acct = transactionAccount(blobHex);
         } catch (e) {
           fail(10, `${dir} ${source}: undecodable transaction (${e.message})`);
@@ -473,6 +479,16 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
       });
       const idsOf = (h) => (h.transactions || []).filter((t) => t.validated).map((t) => `${txIdOfBlob(Buffer.from(t.tx_blob, "hex"))}@${t.ledger_index}`).sort();
       if (histories.length >= 2 && canonicalize(idsOf(histories[0])) !== canonicalize(idsOf(histories[1]))) fail(10, `${dir}: the two servers' histories of ${B.address} differ`);
+      // The boot's own history (incoming transactions included) must be a
+      // part of the end-of-run history: the ledger never forgets.
+      if (histories.length) {
+        const later = new Set(idsOf(histories[0]));
+        for (const t of B.accountTx.transactions || []) {
+          if (!t.validated) continue;
+          const id = `${txIdOfBlob(Buffer.from(t.tx_blob, "hex"))}@${t.ledger_index}`;
+          if (!later.has(id)) fail(10, `${dir}: account_tx.json holds ${id.split("@")[0]}, which the end-of-run history lacks`);
+        }
+      }
       for (const h of histories) {
         for (const t of h.transactions || []) {
           if (!t.validated) continue;
