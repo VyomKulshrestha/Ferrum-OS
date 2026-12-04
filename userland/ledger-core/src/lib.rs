@@ -29,6 +29,23 @@ mod error;
 mod hex;
 mod payment;
 
+pub mod abi;
+pub mod b64;
+pub mod chain;
+pub mod gate;
+pub mod json;
+pub mod nonce;
+pub mod policy;
+pub mod reason;
+pub mod record;
+pub mod time;
+pub mod verdict;
+
+pub use gate::{Caller, Clock, Decision, Gate, GateConfig, GateError, OpError, OperatorOutcome};
+pub use policy::{Arm, SignerChoice};
+pub use reason::Reason;
+pub use verdict::{SignerKey, RELICTEK_SIGNER};
+
 pub use address::{
     account_id_from_ed25519_public_key, account_id_from_public_key, AccountId,
     ACCOUNT_ID_LEN, ADDRESS_MAX_LEN, ADDRESS_MIN_LEN, XRPL_ALPHABET,
