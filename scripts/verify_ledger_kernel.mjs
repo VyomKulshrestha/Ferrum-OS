@@ -34,7 +34,7 @@
 // Nothing is sent to any XRPL network: SUBMIT is answered locally. The QEMU
 // lock C:/Users/marcu/Videos/fi1-qemu.lock is held for the whole run.
 //
-// Usage: node scripts/verify_ledger_kernel.mjs [--image <bootimage.bin>]
+// Usage: node scripts/verify_ledger_kernel.mjs [--image <bootimage.bin>] [--launcher <qemu_ledger.mjs>]
 // Env: FERRUMOS_QEMU_CPU (default Broadwell-noTSX), FERRUMOS_BOOT_SECONDS,
 //      QEMU, FERRUMOS_QEMU_LOCK.
 // ============================================================================
@@ -407,6 +407,23 @@ async function bootQemu(relayPort) {
   return { accel, cpu: accel === "tcg" ? "max" : cpuModel, bootMs: Date.now() - started, serial, ledger, waitFor, command, type, monitor, quit, stdout: () => stdout };
 }
 
+// Adapter for scripts/lib/qemu_ledger.mjs (`bootLedger`).
+async function bootWithLauncher(launcherPath, relayPort) {
+  const { bootLedger } = await import(new URL(`file:///${launcherPath.replace(/\\/g, "/")}`).href);
+  const h = await bootLedger({ repo, image, outDir, relayPort, bootSeconds, lock: true });
+  const waitFor = (needle, seconds, opts = {}) => h.waitFor(needle, seconds, opts);
+  async function command(text, seconds = 30) {
+    const from = h.serial().length;
+    await h.type(text);
+    await h.key("ret");
+    return waitFor(/\r?\n[^\n]*FerrumOS:~\$/, seconds, { from: from + text.length });
+  }
+  return {
+    accel: h.accel, cpu: h.cpu, bootMs: h.bootMs, serial: h.serial, ledger: h.ledger, waitFor, command,
+    type: h.type, monitor: h.monitor, quit: h.quit, stdout: h.monitorOutput,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // The test
 // ---------------------------------------------------------------------------
@@ -429,10 +446,15 @@ async function main() {
 
   const server = new LineServer({ standinKey });
   const relayPort = await server.listen();
-  const release = await acquireLock();
+  // --launcher <qemu_ledger.mjs>: boot through Engineer C's counted-run
+  // launcher instead of this file's own copy of its arguments (it takes the
+  // QEMU lock itself).
+  const argLauncher = process.argv.indexOf("--launcher");
+  const release = argLauncher > 0 ? () => {} : await acquireLock();
   let vm = null;
   try {
-    vm = await bootQemu(relayPort);
+    vm = argLauncher > 0 ? await bootWithLauncher(path.resolve(process.argv[argLauncher + 1]), relayPort) : await bootQemu(relayPort);
+    note(`launcher: ${argLauncher > 0 ? process.argv[argLauncher + 1] : "verify_ledger_kernel.mjs (design 14.3 arguments)"}`);
     note(`booted in ${vm.bootMs} ms, accel=${vm.accel} cpu=${vm.cpu}`);
     await run(vm, server);
   } catch (e) {
