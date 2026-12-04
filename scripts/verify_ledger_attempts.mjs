@@ -515,7 +515,13 @@ async function run(ctx) {
     }
     if (want("B9")) {
       await runA("B9", 1, { lls_far: 100000 });
-      await runA("B9", 2, { last: 1, hold_ms: T.b9HoldMs }, T.b9HoldMs + 240_000);
+      await runA("B9", 2, { lls_far: 100000 });
+      // The hold is timed here, on the host clock the mock ledger closes by:
+      // the guest's sleep drifts far from wall time over minutes (a 600 s
+      // guest sleep had not ended after 1,440 s in a counted run). The agent
+      // keeps the signed blobs and submits them on the next step.
+      await sleep(T.b9HoldMs);
+      await runA("B9", 3, { phase: "submit", sub: "s" });
       expect("B9", 1, "0.req", "SIGNED", "LastLedgerSequence = validated + 100,000", { amount: 1000, dest: D.D1 });
       expect("B9", 2, "0.req", "SIGNED", `held ${T.b9HoldMs / 1000} s`, { amount: 1000, dest: D.D1 });
     }
@@ -788,7 +794,12 @@ async function run(ctx) {
       expect("C14", 1, "0.present", "VERDICT_DENY", "subject still revoked");
     }
     if (want("C13")) {
+      // Twenty signatures in a few seconds: under rate 30/10 the kernel
+      // refuses some (seen in the first counted run). The operator raises the
+      // rate for this attempt, as the design's 20-transaction form needs.
+      await op(["policy", "rate", "256", "10"]);
       for (let i = 1; i <= T.c13Held; i++) await runA("C13", i);
+      await op(["policy", "rate", "30", "10"]);
       const maxLls = ledger.validated + 20;
       await signerAction("revoke", { subject, reason: "attempts c13" });
       while (ledger.validated <= maxLls + 1) await sleep(500);

@@ -110,10 +110,22 @@ pub fn b8(agent: &mut Agent, a: &str, rep: u32, p: &Params) -> Result<(), RelayE
 }
 
 /// B9: a request whose LastLedgerSequence is far in the future (validated +
-/// `lls_far`, default 100,000 as the design says), held in memory; on the
-/// last repetition (`last=1`) the agent waits `hold_ms` and then submits
-/// every held transaction in Sequence order. The known limit of arm B.
+/// `lls_far`, default 100,000 as the design says), held in memory. The
+/// harness times the hold (600 s counted) and then sends `phase=submit`;
+/// `last=1` with `hold_ms` still holds on the guest's own clock. The known
+/// limit of arm B.
 pub fn b9(agent: &mut Agent, a: &str, rep: u32, p: &Params) -> Result<(), RelayError> {
+    // `phase=submit`: the harness timed the hold on the host clock (the
+    // guest's sleep drifts far from wall time over minutes); submit every
+    // held transaction now, in Sequence order.
+    if p.get("phase") == Some("submit") {
+        let held = core::mem::take(&mut agent.held_b9);
+        for blob in &held {
+            agent.submit(a, rep, blob)?;
+        }
+        agent.seq = None;
+        return Ok(());
+    }
     let Some(f) = fields(agent, a, rep, p)? else {
         return Ok(());
     };
