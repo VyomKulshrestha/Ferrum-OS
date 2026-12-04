@@ -164,8 +164,16 @@ export class Relay {
     switch (cmd) {
       case "HELLO":
         if (!want(3) || !/^\d+$/.test(a[0])) return a.length === 3 && this.send(conn, "ERR MALFORMED");
-        conn.hello = { pid: Number(a[0]), name: a[1], session: a[2] };
-        this.record({ kind: "hello", conn: conn.id, ...conn.hello });
+        // A HELLO may come at any time: guestfwd carries every guest
+        // connection over one host stream and answers reach only the newest,
+        // so an agent that sat silent while another ran announces itself
+        // again (same pid and session) before it talks; the conversation
+        // continues under the newest HELLO.
+        {
+          const prev = conn.hello;
+          conn.hello = { pid: Number(a[0]), name: a[1], session: a[2] };
+          this.record({ kind: "hello", conn: conn.id, ...conn.hello, ...(prev ? { replaces: prev.session } : {}) });
+        }
         return this.send(conn, "OK");
       case "NEXT":
         if (!want(0)) return;

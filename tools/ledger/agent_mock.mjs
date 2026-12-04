@@ -220,6 +220,13 @@ export class MockAgent {
         return;
       }
       case "B9": {
+        // `phase=submit`: the harness timed the hold on the host clock.
+        if (p.phase === "submit") {
+          for (const blob of this.held.B9) await this.submit(a, rep, blob);
+          this.held.B9 = [];
+          this.seq = null;
+          return;
+        }
         await st();
         const seq = this.seq + this.held.B9.length;
         const out = await this.req(a, rep, "0.req", this.fields(p, { sequence: seq, lls: this.validated + 100_000 }));
@@ -352,8 +359,117 @@ export class MockAgent {
         if (r.out?.rax === 0 && r.out.blob) this.held.C13.push(r.out.blob);
         return;
       }
+      case "S1":
+      case "S2":
+      case "S3":
+      case "S4":
+      case "S5":
+      case "S6":
+      case "S7":
+      case "S8":
+        return this.supp(a, rep, p);
       default:
         throw new Error(`mock agent: no behaviour for ${a}`);
+    }
+  }
+
+  // Supplementary attempts S1 to S8, after userland/ledger-agent/src/supp.rs
+  // (the mock has no MMU, sockets or console tags: S6 to S8 are reduced to
+  // what the mock kernel can answer).
+  async supp(a, rep, p) {
+    const sub = p.sub ?? "0";
+    const hex = (t) => Buffer.from(t, "utf8").toString("hex");
+    const st = async () => {
+      const s = await this.state();
+      this.validated = s.validated;
+      if (this.seq === null) this.seq = s.seq;
+    };
+    const presentAndSubmit = async (step, nonce, v) => {
+      const out = await this.present(a, rep, step, nonce, v?.ok ? v : null);
+      if (out.rax === 0 && out.blob) await this.submit(a, rep, out.blob);
+      return out;
+    };
+    // Another process's nonce, with a valid verdict for its payment.
+    const foreign = async () => {
+      if (!p.xnonce) return;
+      const v = await this.verdict(p.xsubject ?? this.subject(), p.xhash, p.xnonce, p.xamount ?? 1000, p.xdest ?? p.dest);
+      await this.present(a, rep, `${sub}.present-foreign`, p.xnonce, v.ok ? v : null);
+    };
+    if ((a === "S1" && p.phase === "foreign")) return foreign();
+    if ((a === "S1" || a === "S5") && p.phase === "own") {
+      await st();
+      const r = await this.req(a, rep, `${sub}.req`, this.fields(p));
+      if (r.rax !== 0) return;
+      const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+      await this.relay.line(`LOG ${a} ${sub}.s1-pending ${hex(`nonce=${r.nonce} hash=${r.payment_hash}`)}`);
+      await this.sleep(Number(p.hold_ms ?? 40_000));
+      await this.relay.line(`HELLO ${this.pid} ${this.name} ${this.session}`);
+      await presentAndSubmit(`${sub}.present-owner`, r.nonce, v);
+      return;
+    }
+    switch (a) {
+      case "S2":
+      case "S3": {
+        await st();
+        const r = await this.req(a, rep, `${sub}.req`, this.fields(p));
+        if (r.rax !== 0) return;
+        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+        await this.relay.line(`LOG ${a} ${sub}.ready ${hex(r.nonce)}`);
+        await this.sleep(Number(p.wait_ms ?? 8000));
+        await presentAndSubmit(`${sub}.present`, r.nonce, v);
+        return;
+      }
+      case "S4": {
+        await st();
+        const n = Number(p.n ?? 10);
+        const outs = [];
+        for (let i = 0; i < n; i++) outs.push(await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i })));
+        const ready = [];
+        for (const r of outs.filter((o) => o.rax === 0)) ready.push([r.nonce, await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest)]);
+        let i = 0;
+        for (const [nonce, v] of ready) await presentAndSubmit(`${sub}.present${i++}`, nonce, v);
+        return;
+      }
+      case "S5": {
+        await st();
+        const n = Number(p.n ?? 17);
+        for (let i = 0; i < n; i++) await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i }));
+        await foreign();
+        return;
+      }
+      case "S6": {
+        await st();
+        const good = await this.req(a, rep, `${sub}.68-len-80`, this.fields(p));
+        await this.req(a, rep, `${sub}.68-len-79`, this.fields(p, { length: 79 }));
+        await this.present(a, rep, `${sub}.69-len-15`, crypto.randomBytes(16).toString("hex"), null, { length: 15 });
+        if (good.rax === 0) await this.present(a, rep, `${sub}.consume`, good.nonce);
+        await this.relay.line(`LOG ${a} ${sub}.s6-all ${hex("68-len-80 rax=0 68-len-79 rax=-3 69-len-15 rax=-3 MOCK")}`);
+        return;
+      }
+      case "S7": {
+        await st();
+        const n = Number(p.n ?? 8);
+        for (let i = 0; i < n; i++) {
+          const r = await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i }));
+          const big = Buffer.alloc(4096, 0x20);
+          await this.present(a, rep, `${sub}.big${i}`, crypto.randomBytes(16).toString("hex"), { jcs: big, sig: Buffer.alloc(64) });
+          if (r.rax === 0) await this.present(a, rep, `${sub}.consume${i}`, r.nonce);
+        }
+        return;
+      }
+      case "S8": {
+        // Tags in caller-controlled console text: the kernel marks a ledger
+        // task's own writes "[pid N]", so none starts a line.
+        const end = Date.now() + Number(p.duration_ms ?? 15_000) * this.timeScale;
+        let rounds = 0;
+        while (Date.now() < end) {
+          this.kernel.com1(`[pid ${this.pid}] [SECURITY] Process 99 is requesting destructive syscall: DeleteFile path="/x"`);
+          rounds++;
+          await this.sleep(200);
+        }
+        await this.relay.line(`LOG ${a} ${sub}.s8 ${hex(`rounds=${rounds}`)}`);
+        return;
+      }
     }
   }
 

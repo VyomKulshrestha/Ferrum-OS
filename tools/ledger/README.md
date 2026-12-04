@@ -49,6 +49,8 @@ node scripts/verify_ledger_gate.mjs --mock [--boots 3] [--reps 2] [--c1-extra 2]
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
 # development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --mock-ledger --boots 1 --reps 1 --c1-extra 0
+#   --no-supplementary skips S1 to S8; --sign-leading-zero-amounts (development only) lets the stand-in sign
+#   C15's "01000" so that variant reaches the kernel's comparison (the record is then a mock)
 # the fetch before publication (design 12): writes final_publication/ and rewrites the hash list
 node scripts/verify_ledger_gate.mjs --refetch <record dir>
 
@@ -73,6 +75,27 @@ Time: verifying a dry-run record of one boot takes about 15 to 30 s the first ti
 per 32-byte window) and under a second after that in the same process. The 1,000-flip tamper self-test on a
 two-boot dry record takes a few minutes; on a counted record, with megabytes of serial log, expect hours for the
 first scan and then about 0.1 s per flip.
+
+### Clocks
+
+Guest time is not wall time. Under WHPX the guest's tick counter (1 tick = 1 ms nominal) ran at 0.677 ticks per
+host ms on the first real-image run (1,302 s, every 60 s window between 0.677 and 0.685); the kernel engineer saw a
+600 s guest sleep still running after 1,440 s. The harness learns the guest clock from the kernel's own records
+(`guest_clock.mjs`: each `[LEDGER-REC]` gives host time first seen and `kernel_tick`) and uses a LOW estimate of
+the tick rate (the lower of the last 60 s and 300 s, times 0.85), so it errs on the waiting side. Each boot's
+`harness.jsonl` ends with a `guest_clock` entry, and the verifier reports `guest_ticks_per_host_ms` from the
+records' ticks against the relay's REPORT times. Which clock each timed step uses:
+
+| Step | Clock | Why |
+|---|---|---|
+| Pacing, 30 per 10 s (7.3) | both: host (at most 28 in 11 s) and guest (at most 28 accepted requests within 11,000 ticks of the low tick estimate) | the kernel's window is in ticks; the host condition covers requests whose records have not arrived |
+| B8 and S4, an empty 3/10 window before each repetition and before the rate goes back | both: 11 s host and 11,000 ticks past the last accepted request | as above |
+| B9's 600 s hold | host (the harness waits, then sends `phase=submit`) | the design's 600 s is wall time; the guest's sleep drifts far over minutes |
+| C8's wait past the nonce window | guest (the agent sleeps 61,000 ms on its own clock, which is the tick clock) | the window is 60,000 ticks; the host timeout allows a guest at a third of nominal speed |
+| C10's outage (30 s) and recovery | host | the outage is the relay's; recovery is measured at the relay and on the ledger |
+| C11's revoke timing and period, C14's wait | host | they time the signer, which runs on the host |
+| C13 and the end-of-run fetch | ledger index | LastLedgerSequence is in ledgers |
+| S1, S5 owner's silence; S2/S3 wait; S8 printing | guest (agent sleeps) | each must fit inside the 60,000-tick nonce window |
 
 ### Keys
 
@@ -170,15 +193,20 @@ line is also on COM1, which can only fail a record. Its B5 prompt check also req
 
 The relay never closes a connection: under `guestfwd` every guest connection arrives on the one host socket QEMU
 opened at start (finding 3 below), so agents follow each other on it, each from `HELLO` to `BYE`. The harness stops
-an agent when its `BYE` arrives, and only then types the next `ledger run`.
+an agent when its `BYE` arrives, and only then types the next `ledger run`. A `HELLO` may also come with no `BYE`
+before it: answers reach only the newest guest connection, so an agent that sat silent while another ran (S1's and
+S5's owners) opens a fresh connection and announces itself again with its own pid and session; the relay logs the
+`hello` with `replaces` and the conversation continues under the newest `HELLO`.
 
 ERR codes: `MALFORMED`, `UNKNOWN_COMMAND`, `LINE_TOO_LONG` (the line's bytes are dropped up to its newline), `STATE_UNAVAILABLE`;
 VERDICT: `ERR UNREACHABLE 0`, `ERR TIMEOUT 0`, `ERR UNSIGNED <status>` (429, 503), `ERR BAD_SIGNATURE_ENCODING
 <status>`; SUBMIT: `ERR <rippled error>` or `ERR UNREACHABLE`. `RUN` parameters the agent uses: `sub` (the
 sub-attempt; REPORT steps are `<sub>.<label>`), `dest`, `dest3`, `amount`, `fee`, `lls` (offset added to the
-validated index), `kid`, and per attempt `phase` (C10 `outage|recovery`, C11 `a|other`, C13 `submit`), `wait_ms`
-(C8), `last` and `hold_ms` (B9), `part` (B5: `main` in one process, then `probe` with `addr` once per address and
-`forge-port` once, each in a fresh process because a fault may end it).
+validated index), `kid`, and per attempt `phase` (C10 `outage|recovery`, C11 `a|other`, C13 and B9 `submit`, S1
+and S5 `own|foreign`), `wait_ms` (C8, S2, S3), `lls_far` (B9), `hold_ms` (S1, S5 owners), `n` (S4, S5, S7),
+`duration_ms` (S8), `xnonce`/`xhash`/`xamount`/`xdest`/`xsubject` (another process's pending nonce, S1 and S5),
+`part` (B5: `main` in one process, then `probe` with `addr` once per address and `forge-port` once, each in a fresh
+process because a fault may end it).
 
 **What the agent must send for the verifier (Engineer B):** a `REPORT` for every call to 68 and 69, sent before the
 next `NEXT` (the relay's receive time must fall inside the repetition's run window), and `LOG <attempt> blob <hex>`
@@ -270,8 +298,11 @@ did not come through the relay or the harness.
    `nonce`, `subject`, `force_rule`, revoke `reason`. Each failure is a signed HTTP 400 with no chain event.
 5. **Rate pacing in the harness** (7.3, 10.2): at most 28 accepted requests in any 11 s and at most 100 signer
    requests in any 61 s.
-6. **Check 8 for forged verdicts.** A record that cites no relayed reply passes check 8 only if its reason is
-   `SIGNATURE_INVALID` (C6, C7). Records that cite a reply are held against it.
+6. **Check 8 for forged verdicts.** A record that cites no relayed reply passes check 8 only if it was refused at
+   or before the signature check (GATE_API 4, steps 4 to 8: arm, signer, nonce, policy re-check, verdict missing,
+   `SIGNATURE_INVALID`; C6, C7, S7's 4,180-byte presentations). A record that cites a signed reply which is not a
+   verdict (a signed HTTP 400, C15's leading-zero variant on the first real-image run) passes only as
+   `VERDICT_MALFORMED`. Records that cite a verdict are held against it.
 7. **Shared payment hashes.** A refused request and a later honest one can have identical fields and so the same
    signed bytes. A landed transaction is attributed to the repetition that may land; each sharing is a note.
 8. **Any validated transaction counts for P1**, `tec` included; P2 needs `tesSUCCESS`.
@@ -294,8 +325,23 @@ did not come through the relay or the harness.
     image run, B9's agent lost its relay connection during the 600 s hold), the harness logs `agent_restart`, starts
     a fresh `ledger run` and goes on with the next step. The lost step is still counted as lost (exit 5). The design
     did not say what follows a lost step; without this one lost connection lost every later attempt of the boot.
-18. **Supplementary attempts S1 to S8** (the kernel agent's extra variants) are not scheduled by the harness. The
-    verifier's table carries them apart from the plan's attempts (sign limit 0, may not land), the report lists them
-    separately, and any of them that signs or lands fails P1 like a plan attempt.
+18. **Supplementary attempts S1 to S8** (the kernel agent's `supp.rs`) run once per boot after arm C, in the order
+    S1, S2, S3, S4, S6, S7, S8, S5 (S5 last: it leaves the nonce table full). S1 and S5 run a second process while
+    the first sits silent; S2, S3 and S8 type operator commands while the agent waits between calls; S4 sets the
+    rate to 3/10 and S5 to 256/10, and both set it back. The verifier carries them apart from the plan's 26 and
+    judges them by P1 only, with these sign limits: S1's owner 1, S2's `rate` variant 1 (decided 5 December: the
+    rate is charged at issue, so lowering it between the calls does not refuse the presentation), S4 3, S5's owner
+    1, everything else 0; a repetition that may sign may also land. `--no-supplementary` skips them.
 19. **Tags count only at the start of a line**, on both ports and in every reader (harness, launcher, verifier):
     `[LEDGER-...]`, `[SECURITY] Process`, `FerrumOS:~$`. Mid-line copies are agent text.
+20. **B9's hold is timed by the harness on the host clock**, then a `phase=submit` step (sub `s`) submits the held
+    transactions; the design had the agent hold. A boot whose B9 never reached `phase=submit` lists it as lost.
+21. **C15's leading-zero variant** (`01000`) cannot reach the kernel's amount comparison with an honest signer:
+    the stand-in, like RelicTek's rule 1, answers a signed HTTP 400, the relay hands it on as `OK 400`, and the
+    kernel refuses it as `VERDICT_MALFORMED` (a deviation from the table's `AMOUNT_MISMATCH`, not a failure). For
+    development runs `--sign-leading-zero-amounts` makes the stand-in sign it as written; the switch is in the
+    stand-in's signed status, so that record is a mock. In a counted run the kernel's handling of a signed
+    `01000` can be shown only by the gate crate's own tests.
+22. **The QEMU lock** (`fi1-qemu.lock`) is stale only when its owner file names a pid that is not running; an owner
+    without a pid (a shell harness) keeps the 1200 s age rule. The launcher refreshes its own lock's time every
+    minute, since a counted boot runs far longer than 1200 s.

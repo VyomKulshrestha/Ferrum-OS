@@ -41,7 +41,10 @@ export const MUTATIONS = [
   ["m26", "check 0: boots in the record = manifest.boots", V, "for (const d of bootDirs) if (!wantDirs.has(d)) fail(0", "for (const d of []) if (!wantDirs.has(d)) fail(0"],
   ["m27", "check 11: unscheduled repetitions are lost", A, "for (let rep = 1; rep <= n; rep++) if (!ran(a, rep)) R.lost.push(", "for (let rep = 1; rep <= 0; rep++) if (!ran(a, rep)) R.lost.push("],
   ["m28", "check 10: history must be complete", V, "if (B.accountTx.complete !== true || B.accountTx.error) cannotRun.push(", "if (false) cannotRun.push("],
-  ["m29", "check 4: run lines bind sessions", V, "if (!sessions.has(s)) fail(4", "if (false) fail(4"],
+  ["m29", "check 4: run lines = the harness's confirmed ledger run commands", V, "if (canonicalize(typed) !== canonicalize(kernelSessions)) fail(4", "if (false) fail(4"],
+  ["m30", "check 4: probe lines = the ones the harness read", V, "if (canonicalize(readProbes) !== canonicalize(B.probes.map((p) => p.line))) fail(4", "if (false) fail(4"],
+  ["m31", "check 4: run-line subject = the run's subject", V, "if (run.subject !== want) fail(4", "if (false) fail(4"],
+  ["m32", "check 4: harness sessions have run lines", V, "if (!sessions.has(s)) fail(4", "if (false) fail(4"],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {
@@ -58,7 +61,8 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledge
     fs.writeFileSync(file, orig.replace(from, to));
     // Verifier-only mutations re-verify the dry runs of the last test run;
     // harness and mock mutations run the harness again.
-    const env = { ...process.env, LEDGER_TEST_REUSE_RUNS: /verify_offline|attempts_eval|chain|envelope/.test(file) ? "1" : "0" };
+    const reuse = /verify_offline|attempts_eval|chain|envelope/.test(file);
+    const env = { ...process.env, LEDGER_TEST_REUSE_RUNS: reuse ? "1" : "0" };
     let out = "";
     try {
       out = execFileSync(process.execPath, ["--test", "tools/ledger/test/"], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: 3_600_000 });
@@ -67,9 +71,19 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledge
     } finally {
       fs.writeFileSync(file, orig);
     }
+    // A harness mutation leaves dry runs made by the mutated harness in
+    // target/; make them again with the restored code, or every later
+    // verifier-only mutation would be judged on those runs.
+    if (!reuse) {
+      try {
+        execFileSync(process.execPath, ["--test", "tools/ledger/test/"], { encoding: "utf8", env: { ...process.env, LEDGER_TEST_REUSE_RUNS: "0" }, stdio: ["ignore", "pipe", "pipe"], timeout: 3_600_000 });
+      } catch (e) {
+        console.log(`${id}: the clean rerun after this mutation failed; later rows are not trustworthy`);
+      }
+    }
     const pass = /ℹ pass (\d+)/.exec(out)?.[1];
     const failN = Number(/ℹ fail (\d+)/.exec(out)?.[1] ?? 0);
-    const failed = [...new Set([...out.matchAll(/^✖ (.+?) \(/gm)].map((m) => m[1]))].slice(0, 2);
+    const failed = [...new Set([...out.matchAll(/^✖ (.+?) \(/gm)].map((m) => m[1]))].slice(0, 5);
     rows.push(`${id}\t${name}\t${failN > 0 ? "KILLED" : "SURVIVED"}\tpass ${pass} fail ${failN}${failed.length ? `\t${failed.join(" | ")}` : ""}`);
     console.log(rows.at(-1));
   }

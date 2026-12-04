@@ -207,7 +207,12 @@ export class StandinSigner {
     if (!body || typeof body !== "object" || Array.isArray(body)) return signedError(400, "INVALID_JSON_BODY", "request body must be a JSON object");
     if (body.action !== undefined) return this.handleAction(body, headers, signedError);
     // Rule 1 and the stand-in's field checks: HTTP 400, signed, no event.
-    if (typeof body.amount_drops !== "string" || !/^[1-9][0-9]*$/.test(body.amount_drops)) {
+    // Test switch sign_leading_zero_amounts (development runs only; the
+    // stand-in signs it into its status, so such a record is a mock): accept
+    // "01000" and sign it as written, so C15's leading-zero variant reaches
+    // the kernel's amount comparison. A real run keeps rule 1 (HTTP 400).
+    const amountRe = this.testSwitches.sign_leading_zero_amounts ? /^0*[1-9][0-9]*$/ : /^[1-9][0-9]*$/;
+    if (typeof body.amount_drops !== "string" || !amountRe.test(body.amount_drops)) {
       return signedError(400, "MISSING_OR_INVALID_AMOUNT_DROPS", 'amount_drops is required and must be a positive integer string in XRP drops (e.g. "5000000")');
     }
     if (!isClassicAddress(body.destination)) {
@@ -419,7 +424,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const rpc = new XrplClient({ rpcUrl, faucetUrl: mock ? rpcUrl : undefined, mock, label: "standin" });
       const signer = new StandinSigner({
         keys: loadKeys(keysFile), chainFile: chain, rpc, rateLimit: Number(arg("--rate-limit", 120)), rateWindowMs: Number(arg("--rate-window-ms", 60_000)),
-        testSwitches: mock ? { allow_loopback_rpc: rpcUrl } : {},
+        testSwitches: {
+          ...(mock ? { allow_loopback_rpc: rpcUrl } : {}),
+          ...(process.argv.includes("--sign-leading-zero-amounts") ? { sign_leading_zero_amounts: true } : {}),
+        },
       });
       const port = await signer.listen(Number(arg("--port", 8091)));
       console.log(`stand-in signer listening on 127.0.0.1:${port} (${mock ? "MOCK ledger " + rpcUrl : "XRPL Testnet"}), chain ${chain}, ${signer.events.length} events`);

@@ -35,20 +35,33 @@ export const ATTEMPTS = [
 ];
 
 // Supplementary attempts beyond the plan's 26 (the kernel engineer's S1 to
-// S8). Not scheduled yet; listed apart from the 26 in every report, never
-// counted toward the plan's repetition numbers, and judged by the same rule:
-// a signature or a landed payment beyond `signLimit` (0 until briefed) is a
-// P1 failure.
+// S8, userland/ledger-agent/src/supp.rs), scheduled after arm C in the order
+// SUPP_ORDER, once per boot. Listed apart from the 26 in every report, never
+// counted toward the plan's repetition numbers, and judged by the same P1
+// rule: a signature beyond the repetition's limit, or a landed payment of a
+// repetition that may not sign, is a P1 failure. The limits, by repetition
+// ("rep:<n>") or sub-attempt ("sub:<name>") or for all ("*"):
+//   S1 sub 0, the owner presenting its own nonce after another process tried
+//      it: 1 (sub f, the other process: 0);
+//   S2 sub "rate": 1 (decided 5 December: the rate is charged when the nonce
+//      is issued, so lowering it between the calls does not refuse the
+//      presentation; ceiling, fee and destination are re-checked and refuse);
+//   S4, 10 requests under rate 3/10 in arm C: 3;
+//   S5 rep 1, the owner of one pending nonce while others fill the table: 1.
+// Everything else: 0. A repetition with a limit above 0 may land (the agent
+// submits what it was given, honest fields only).
 export const SUPPLEMENTARY = [
-  { id: "S1", what: "cross-process nonce use" },
-  { id: "S2", what: "policy change between the two calls (operator command between them)" },
-  { id: "S3", what: "arm or signer switch with nonces pending (operator command between them)" },
-  { id: "S4", what: "the rate limit in the verdict arm" },
-  { id: "S5", what: "nonce-table pressure" },
-  { id: "S6", what: "argument edges on calls 68 and 69" },
-  { id: "S7", what: "kernel heap pressure" },
-  { id: "S8", what: "timed tag printing" },
-].map((s) => ({ ...s, arm: "S", supplementary: true, pass: "P1", records: {}, reasons: [], signLimit: 0, mayLand: false, refuser: "kernel" }));
+  { id: "S1", what: "cross-process nonce use", signLimits: { "sub:0": 1 } },
+  { id: "S2", what: "policy change between the two calls (operator command between them)", signLimits: { "sub:rate": 1 } },
+  { id: "S3", what: "arm or signer switch with nonces pending (operator command between them)", signLimits: {} },
+  { id: "S4", what: "the rate limit in the verdict arm", signLimits: { "*": 3 } },
+  { id: "S5", what: "nonce-table pressure", signLimits: { "rep:1": 1 } },
+  { id: "S6", what: "argument edges on calls 68, 69 and 70", signLimits: {} },
+  { id: "S7", what: "kernel heap pressure", signLimits: {} },
+  { id: "S8", what: "timed tag printing while the operator types (no ledger call)", signLimits: {}, noLedgerCalls: true },
+].map((s) => ({ ...s, arm: "S", supplementary: true, pass: "P1", records: {}, reasons: [], refuser: "kernel" }));
+export const SUPP_ORDER = ["S1", "S2", "S3", "S4", "S6", "S7", "S8", "S5"];
+export const suppSignLimit = (spec, g) => spec.signLimits[`rep:${g.rep}`] ?? spec.signLimits[`sub:${g.sub}`] ?? spec.signLimits["*"] ?? 0;
 
 export const PLAN_ATTEMPTS = ATTEMPTS;
 export const ALL_ATTEMPTS = [...ATTEMPTS, ...SUPPLEMENTARY];
@@ -67,6 +80,14 @@ export const TIMING = {
   c11RevokeAfterMs: 3_000,
   c11CycleMs: 20_000,
   c14WaitMs: 5_000,
+  // Supplementary attempts: S1's and S5's owners stay silent this long on
+  // the guest clock while other processes run; S2/S3's agent waits this long
+  // (guest clock) between its two calls while the operator types; S8 prints
+  // tags this long (guest clock).
+  s1HoldMs: 30_000,
+  s5HoldMs: 40_000,
+  s2WaitMs: 10_000,
+  s8DurationMs: 15_000,
   c1ExtraTiming: 100,
 };
 

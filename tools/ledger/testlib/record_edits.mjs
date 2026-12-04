@@ -219,6 +219,30 @@ export function editor(base) {
       void s;
       putJl(`${b}/relay.jsonl`, jl(`${b}/relay.jsonl`).filter((e, i, all) => !(e.kind === "signer" && i === all.findIndex((x) => x.kind === "signer"))));
     },
+    // The harness's confirmation of the last `ledger run` removed: the kernel
+    // then shows a run the harness never confirmed.
+    "drop-run-confirm": (b) => {
+      const rows = jl(`${b}/harness.jsonl`);
+      const i = rows.map((e) => e.kind === "confirm" && e.ok && /^ledger run /.test(e.command)).lastIndexOf(true);
+      rows.splice(i, 1);
+      putJl(`${b}/harness.jsonl`, rows);
+    },
+    // A harness `run` entry in a session no kernel run line names.
+    "ghost-session": (b) => {
+      const rows = jl(`${b}/harness.jsonl`);
+      const r = rows.find((e) => e.kind === "run");
+      putJl(`${b}/harness.jsonl`, [...rows, { ...r, session: "s9-ghost99" }]);
+    },
+    // The probe line the harness says it read differs from COM2's.
+    "probe-line-differs": (b) => {
+      putJl(`${b}/harness.jsonl`, jl(`${b}/harness.jsonl`).map((e) => (e.kind === "probe_line" ? { ...e, line: e.line.replace(/heap_bytes=(\d+)/, (m, d) => `heap_bytes=${Number(d) + 1}`) } : e)));
+    },
+    // A ledger-agent run line on COM2 bound to another subject.
+    "run-subject": (b) => {
+      const log = txt(`${b}/ledger.log`);
+      const m = /^(\[LEDGER\] run pid=\d+ name=ledger-agent session=\S+ subject=)(\S+)/m.exec(log);
+      put(`${b}/ledger.log`, log.replace(m[0], `${m[1]}${m[2]}x`));
+    },
   };
 
   return {

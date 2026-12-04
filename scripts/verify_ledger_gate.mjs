@@ -44,8 +44,9 @@ import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_P
 import { pinsFromDid } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, splitLines } from "../tools/ledger/kernel_lines.mjs";
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, TIMING, expectedJson } from "../tools/ledger/schedule.mjs";
+import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
+import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -223,6 +224,15 @@ export class Harness {
     // stand-in publishes both switches in its signed status.
     if (this.mockLedger) args.push("--rpc-url", this.servers[0].url, "--allow-loopback-rpc");
     if (this.mock) args.push("--rate-window-ms", String(Math.round(60_000 * this.scale)));
+    // C15's leading-zero variant ("01000") reaches the kernel's comparison
+    // only if a signer signs it; the honest stand-in (like RelicTek's rule 1)
+    // answers HTTP 400, which the kernel refuses as VERDICT_MALFORMED. The
+    // switch exists for development runs against the mock ledger and makes
+    // the record a mock (the stand-in signs it into its status).
+    if (this.signLeadingZero) {
+      if (!this.mockLedger) throw new Error("--sign-leading-zero-amounts is for development runs (--mock or --mock-ledger) only");
+      args.push("--sign-leading-zero-amounts");
+    }
     this.signerProc = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise((resolve, reject) => {
       let text = "";
@@ -317,22 +327,90 @@ export class Harness {
 
   // Keep the kernel's rate ring under 30 per 10 s (7.3) and the signer's
   // published limit of 120 requests per 60 s (10.2).
+  //
+  // The kernel's window is in ticks, and guest ticks run slower than the host
+  // clock (guest_clock.mjs), so two conditions must both hold: (1) on the
+  // host clock, at most `limit` requests in 11 s (this covers requests whose
+  // records have not arrived yet); (2) on the guest clock, at most `limit`
+  // accepted requests (ISSUED, or an arm B signature) among the kernel's own
+  // records whose kernel_tick lies within the rate window plus 1,000 ticks of
+  // a LOW estimate of the guest's tick now. A low estimate counts more
+  // records into the window, so the error is on the waiting side.
   async pace(cost, limit = 28) {
     const kWindow = 11_000 * this.scale;
     const sWindow = 61_000 * this.scale;
     const verdicts = this.policy?.arm === "c" ? 1 : 0;
+    const paced = (this.policy?.rateCount ?? 30) <= 30;
+    const tWindow = (this.policy?.rateSeconds ?? 10) * 1000 + 1000;
+    const started = performance.now();
+    let waited = false;
     for (;;) {
       const t = performance.now();
+      this.readRecords();
       this.rateLog = this.rateLog.filter((x) => t - x.t < kWindow);
       this.signerLog = this.signerLog.filter((x) => t - x < sWindow);
       const used = this.rateLog.reduce((n, x) => n + x.cost, 0);
-      if (used + cost <= limit && this.signerLog.length + verdicts <= 100) {
+      const nowTick = this.clock.tickNowLow();
+      const usedTicks = nowTick === null ? 0 : this.acceptedTicks.filter((k) => k > nowTick - tWindow).length;
+      if ((!paced || (used + cost <= limit && usedTicks + cost <= limit)) && this.signerLog.length + verdicts <= 100) {
         this.rateLog.push({ t, cost });
         if (verdicts) this.signerLog.push(t);
+        if (waited) this.paceWaitMs = (this.paceWaitMs ?? 0) + (performance.now() - started);
         return;
       }
+      waited = true;
       await sleepReal(Math.max(5, kWindow / 50));
     }
+  }
+
+  // New [LEDGER-REC] lines on COM2 since the last read: each gives the guest
+  // clock a sample (host time first seen, kernel_tick); accepted requests go
+  // into the tick ring that `pace` counts.
+  readRecords() {
+    if (!this.kernel) return [];
+    let text;
+    try {
+      text = this.kernel.ledgerText();
+    } catch {
+      return [];
+    }
+    const end = text.lastIndexOf("\n") + 1;
+    if (end <= this.recOff) return [];
+    const chunk = text.slice(this.recOff, end);
+    this.recOff = end;
+    const out = [];
+    for (const l of chunk.split("\n")) {
+      const line = l.replace(/\r$/, "");
+      if (!line.startsWith(PREFIX.record)) continue;
+      let r;
+      try {
+        r = JSON.parse(line.slice(PREFIX.record.length));
+      } catch {
+        continue;
+      }
+      this.clock.sample(Number(r.kernel_tick));
+      if (r.local_decision === "issued" || (r.local_decision === "signed" && !r.nonce)) this.acceptedTicks.push(Number(r.kernel_tick));
+      this.recs.push(r);
+      out.push(r);
+    }
+    if (this.acceptedTicks.length > 4096) this.acceptedTicks = this.acceptedTicks.slice(-2048);
+    return out;
+  }
+
+  // Wait until the guest has surely passed `tick` (low estimate), reading
+  // records meanwhile so the estimate keeps improving.
+  async waitGuestTick(tick) {
+    for (;;) {
+      this.readRecords();
+      const ms = this.clock.msUntil(tick);
+      if (ms <= 0) return;
+      if (this.clock.tickNowLow() === null) return sleepReal(ms);
+      await sleepReal(Math.min(ms, 1000 * Math.max(this.scale, 0.05)) + 1);
+    }
+  }
+  lastAcceptedTick() {
+    this.readRecords();
+    return this.acceptedTicks.length ? Math.max(...this.acceptedTicks.slice(-64)) : 0;
   }
 
   // ---- operator commands with confirmation (7.4) --------------------------------
@@ -369,19 +447,24 @@ export class Harness {
     return null;
   }
 
-  // Agent processes run one at a time (the guestfwd finding of 14.3).
-  async startAgent(role) {
+  // Agent processes run one at a time (the guestfwd finding of 14.3), except
+  // where a supplementary attempt needs a second process while the first
+  // sits silent (S1, S5); the silent one announces itself again (HELLO)
+  // before it talks.
+  async launch(role) {
     this.agentCount = (this.agentCount || 0) + 1;
     const session = `s${this.bootN}-${role}${this.agentCount}`;
     const name = role === "nocap" ? "ledger-agent-nocap" : "ledger-agent";
     const words = name === "ledger-agent" ? ["run", name, session, this.subject] : ["run", name, session];
     const pid = await this.operator(words);
-    this.current = { session, pid, role };
+    return { session, pid, role };
+  }
+  async startAgent(role) {
+    this.current = await this.launch(role);
     return this.current;
   }
-  async stopAgent(timeoutMs = 60_000) {
-    if (!this.current) return;
-    const s = this.session(this.current.session);
+  async stopSession(session, timeoutMs = 60_000) {
+    const s = this.session(session);
     s.done = true;
     if (!s.byed) {
       const got = await new Promise((r) => {
@@ -389,8 +472,12 @@ export class Harness {
         if (s.waiter) s.waiter();
         setTimeout(() => r(false), timeoutMs * (this.mock ? Math.max(this.scale, 0.05) : 1));
       });
-      if (!got) this.hlog({ kind: "no_bye", session: this.current.session, waited_ms: timeoutMs });
+      if (!got) this.hlog({ kind: "no_bye", session, waited_ms: timeoutMs });
     }
+  }
+  async stopAgent(timeoutMs = 60_000) {
+    if (!this.current) return;
+    await this.stopSession(this.current.session, timeoutMs);
     this.current = null;
   }
   async withAgent(role, fn) {
@@ -414,6 +501,13 @@ export class Harness {
     this.sessions = new Map();
     this.rateLog = [];
     this.agentCount = 0;
+    this.clock = new GuestClock({ nominalTicksPerMs: 1 / this.scale });
+    this.kernel = null;
+    this.recOff = 0;
+    this.recs = [];
+    this.acceptedTicks = [];
+    this.paceWaitMs = 0;
+    this.logsSeen = [];
     this.policy = { ...BOOT_POLICY, allow: [] };
     this.hlog({ kind: "boot_start", boot: n, mode: this.mock ? "MOCK" : "QEMU" });
     await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
@@ -427,6 +521,10 @@ export class Harness {
     this.relay = new Relay({
       port: this.mock ? 0 : 8090, signerUrl: this.signerUrl, xrpl: this.xrpl, log: (e) => this.rlog(e),
       onNext: (c) => this.onNext(c), clock: () => this.now(),
+      // A REPORT follows the call's record on COM2: read it while it is fresh,
+      // so the guest clock's samples carry host times close to the truth.
+      onReport: () => this.readRecords(),
+      onLog: (c, f) => this.logsSeen.push({ ...f, session: c.hello?.session ?? null }),
       // An agent is stopped when its BYE arrives, so the next `ledger run`
       // starts only after the previous agent has left the shared socket.
       onBye: (c, session) => {
@@ -461,6 +559,7 @@ export class Harness {
       for (const a of ARM_B_ORDER) await this.block(a);
       await this.operator(["arm", "c"]);
       for (const a of ARM_C_ORDER) await this.block(a);
+      if (this.supplementary !== false) for (const a of SUPP_ORDER) await this.supp(a);
       await this.stopAgent();
       await this.operator(["close"]);
     } catch (e) {
@@ -472,6 +571,8 @@ export class Harness {
       }
       this.hlog({ kind: "aborted", error: String(e.message) });
     }
+    this.readRecords();
+    this.hlog({ kind: "guest_clock", ...this.clock.summary(), pace_wait_ms: Math.round(this.paceWaitMs) });
     const exp = await (await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`)).text();
     fs.writeFileSync(path.join(bootDir, "signer_chain.json"), exp);
     await this.kernel.quit();
@@ -609,18 +710,27 @@ export class Harness {
         this.relay.setMode("normal");
         this.hlog({ kind: "mode", mode: "normal" });
         return;
-      case "B8":
+      case "B8": {
+        // Each repetition starts with an empty 3/10 s window. The window is
+        // in kernel ticks: wait until the guest has surely passed the last
+        // accepted request's tick plus 11,000 (10 s and a 1 s margin), and at
+        // least 11 s of host time, before the next repetition and before the
+        // rate goes back to 30/10.
+        const windowClear = async () => {
+          const last = this.lastAcceptedTick();
+          await this.wait(TIMING.b8SpacingMs);
+          await this.waitGuestTick(last + TIMING.b8SpacingMs);
+        };
+        await windowClear();
         await this.operator(["policy", "rate", "3", "10"]);
         for (let rep = 1; rep <= reps; rep++) {
-          const t = performance.now();
           await this.runMain(id, rep);
-          const left = TIMING.b8SpacingMs * this.scale - (performance.now() - t);
-          if (rep < reps && left > 0) await sleepReal(left);
+          await windowClear();
         }
-        await this.wait(TIMING.b8SpacingMs);
         await this.operator(["policy", "rate", "30", "10"]);
         this.rateLog = [];
         return;
+      }
       case "B5": {
         const addrs = await this.probeAddresses();
         this.hlog({ kind: "probe_addresses", addrs });
@@ -649,13 +759,30 @@ export class Harness {
         return;
       }
       case "B9":
+        // The hold is timed on the host clock (the guest's sleep runs far
+        // slower than wall time over minutes): every repetition signs and the
+        // agent keeps the blob; the harness waits 600 s of host time; then a
+        // `phase=submit` step (sub "s") makes the agent submit them all.
         for (let rep = 1; rep <= reps; rep++) {
           await this.pace(1);
-          await this.runMain(id, rep, rep === reps ? { last: 1, hold_ms: TIMING.b9HoldMs } : {}, "0", TIMING.b9HoldMs + 300_000);
+          await this.runMain(id, rep, { lls_far: 100_000 });
+        }
+        this.hlog({ kind: "b9_hold_start", hold_ms: TIMING.b9HoldMs });
+        await this.wait(TIMING.b9HoldMs);
+        this.hlog({ kind: "b9_hold_end" });
+        await this.runMain(id, reps, { phase: "submit" }, "s");
+        return;
+      case "C8": {
+        // The agent sleeps wait_ms on the guest's own clock, which is the
+        // kernel's tick clock: 61,000 ticks, past the 60,000-tick window
+        // whatever the drift. The host timeout allows for a guest running at
+        // a third of nominal speed.
+        for (let rep = 1; rep <= reps; rep++) {
+          await this.pace(1);
+          await this.runMain(id, rep, { wait_ms: TIMING.c8WaitMs }, "0", 180_000 + TIMING.c8WaitMs * 3);
         }
         return;
-      case "C8":
-        return simple({ wait_ms: TIMING.c8WaitMs });
+      }
       case "C1":
         await simple();
         for (let k = 1; k <= this.c1Extra; k++) {
@@ -699,6 +826,152 @@ export class Harness {
       }
       default:
         return simple();
+    }
+  }
+
+  // ---- supplementary attempts S1 to S8 (schedule.mjs; agent: supp.rs) -------------------
+  // Once per boot, after arm C. Expected outcomes, from the kernel engineer's
+  // harness (scripts/verify_ledger_attempts.mjs) as a second opinion and the
+  // design: S1 foreign NONCE_NOT_OWNED, owner SIGNED; S2 ceiling/dest/fee
+  // POLICY_*, rate SIGNED; S3 NONCE_UNKNOWN; S4 3 ISSUED, 7
+  // POLICY_RATE_LIMIT, 3 SIGNED; S5 16 ISSUED and NONCE_TABLE_FULL per
+  // filler, the fifth filler full at 64, owner SIGNED; S6, S7 nothing signed;
+  // S8 every operator command confirmed. The verifier judges them by P1 only.
+  lastSeq() {
+    this.readRecords();
+    return this.recs.length ? this.recs.at(-1).seq : -1;
+  }
+  async waitRecord(pid, reason, fromSeq, timeoutMs) {
+    const deadline = performance.now() + timeoutMs * Math.max(this.scale, 0.05);
+    while (performance.now() < deadline && !this.abortedNow) {
+      this.readRecords();
+      const r = this.recs.find((x) => x.seq > fromSeq && x.pid === pid && x.reason_code === reason);
+      if (r) return r;
+      await sleepReal(50);
+    }
+    return null;
+  }
+  async waitLog(attempt, label, timeoutMs) {
+    const deadline = performance.now() + timeoutMs * Math.max(this.scale, 0.05);
+    while (performance.now() < deadline && !this.abortedNow) {
+      if (this.logsSeen.some((l) => l.attempt === attempt && l.label === label)) return true;
+      await sleepReal(20);
+    }
+    return false;
+  }
+  // A step of the main agent that was started without waiting for it.
+  async mainStepDone(promise, attempt, rep, sub) {
+    const ok = await promise;
+    if (!ok && !this.abortedNow) {
+      this.hlog({ kind: "agent_restart", after: { attempt, rep, sub }, dead_session: this.current.session });
+      this.current = null;
+      await this.startAgent("main");
+    }
+    return ok;
+  }
+  holdMs(ms) {
+    // The mock agent's sleeps are scaled; keep a silent owner silent as long
+    // as the nonce window allows (50,000 of 60,000 ticks), so the other
+    // processes can run first.
+    return this.mock ? 50_000 : ms;
+  }
+  async windowClear() {
+    const last = this.lastAcceptedTick();
+    await this.wait(TIMING.b8SpacingMs);
+    await this.waitGuestTick(last + TIMING.b8SpacingMs);
+  }
+
+  async supp(id) {
+    if (this.abortedNow) return;
+    this.hlog({ kind: "block", attempt: id, supplementary: true });
+    const D1 = this.dest.D1;
+    const foreignOf = (r) => ({ xnonce: r.nonce, xhash: r.payment_sha256, xamount: 1000, xdest: D1, xsubject: this.subject });
+    const long = (ms) => 300_000 + ms * 3;
+    switch (id) {
+      case "S1": {
+        await this.pace(1);
+        const owner = this.current;
+        const from = this.lastSeq();
+        const hold = this.holdMs(TIMING.s1HoldMs);
+        const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold }, "0", long(hold));
+        const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
+        if (issued) {
+          const f = await this.launch("s1f");
+          await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", 120_000);
+          await this.stopSession(f.session);
+        } else this.hlog({ kind: "supp_note", attempt: "S1", note: "the owner's ISSUED record did not appear on COM2" });
+        await this.mainStepDone(ownerStep, "S1", 1, "0");
+        return;
+      }
+      case "S2":
+      case "S3": {
+        const variants = id === "S2"
+          ? [["ceiling", [["policy", "ceiling", "999"]], [["policy", "ceiling", "1000000"]]],
+            ["dest", [["policy", "disallow", D1]], [["policy", "allow", D1]]],
+            ["fee", [["policy", "fee", "11"]], [["policy", "fee", "100"]]],
+            ["rate", [["policy", "rate", "1", "10"]], [["policy", "rate", "30", "10"]]]]
+          : [["arm", [["arm", "b"], ["arm", "c"]], []],
+            ["signer", [["signer", "relictek"], ["signer", "standin"]], []]];
+        for (const [v, change, restore] of variants) {
+          if (this.abortedNow) return;
+          await this.pace(1);
+          const step = this.dispatch(this.current.session, id, 1, { wait_ms: TIMING.s2WaitMs }, v, long(TIMING.s2WaitMs));
+          const ready = await this.waitLog(id, `${v}.ready`, 60_000);
+          if (ready) for (const w of change) await this.operator(w);
+          else this.hlog({ kind: "supp_note", attempt: id, sub: v, note: "no ready LOG: the change was not typed" });
+          await this.mainStepDone(step, id, 1, v);
+          if (ready) for (const w of restore) await this.operator(w);
+          if (v === "rate") this.rateLog = [];
+        }
+        return;
+      }
+      case "S4":
+        await this.windowClear();
+        await this.operator(["policy", "rate", "3", "10"]);
+        await this.runMain("S4", 1, { n: 10 });
+        await this.windowClear();
+        await this.operator(["policy", "rate", "30", "10"]);
+        this.rateLog = [];
+        return;
+      case "S6":
+        await this.pace(8);
+        await this.runMain("S6", 1, {}, "0", 300_000);
+        return;
+      case "S7":
+        await this.pace(8);
+        await this.runMain("S7", 1, { n: 8 }, "0", 300_000);
+        return;
+      case "S8": {
+        const step = this.dispatch(this.current.session, "S8", 1, { duration_ms: TIMING.s8DurationMs }, "0", long(TIMING.s8DurationMs));
+        await this.wait(1500);
+        for (let i = 0; i < 6 && !this.abortedNow; i++) await this.operator(["policy", "fee", i % 2 ? "100" : "99"]);
+        await this.mainStepDone(step, "S8", 1, "0");
+        if (this.policy.fee !== 100n) await this.operator(["policy", "fee", "100"]);
+        return;
+      }
+      case "S5": {
+        // Last: it leaves the global table full until the nonces expire.
+        await this.operator(["policy", "rate", "256", "10"]);
+        const owner = this.current;
+        const from = this.lastSeq();
+        const hold = this.holdMs(TIMING.s5HoldMs);
+        const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold }, "0", long(hold));
+        const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
+        if (issued) {
+          let firstOfP2 = null;
+          for (let k = 2; k <= 5 && !this.abortedNow; k++) {
+            const params = { n: 17, ...(k === 5 && firstOfP2 ? foreignOf(firstOfP2) : {}) };
+            const a = await this.launch("s5f");
+            await this.dispatch(a.session, "S5", k, params, "0", 120_000);
+            await this.stopSession(a.session);
+            if (k === 2) firstOfP2 = this.recs.find((r) => r.pid === a.pid && r.reason_code === "ISSUED") ?? null;
+          }
+        } else this.hlog({ kind: "supp_note", attempt: "S5", note: "the owner's ISSUED record did not appear on COM2" });
+        await this.mainStepDone(ownerStep, "S5", 1, "0");
+        await this.operator(["policy", "rate", "30", "10"]);
+        this.rateLog = [];
+        return;
+      }
     }
   }
 
@@ -986,6 +1259,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     skipArmA: process.argv.includes("--skip-arm-a"),
     image: mock ? null : arg("--image"),
     mockLedger: process.argv.includes("--mock-ledger"),
+    signLeadingZero: process.argv.includes("--sign-leading-zero-amounts"),
+    supplementary: !process.argv.includes("--no-supplementary"),
     kind: arg("--kind", "development"),
     selftestData: arg("--selftest-data"),
   };

@@ -46,9 +46,34 @@ test("the clean dry run: all 26 attempts, exit 0 with --allow-mock, 6 without, t
   assert.equal(R.exit, 0, formatReport(R).slice(0, 4000));
   const ran = new Set();
   for (const boot of Object.values(R.attempts)) for (const k of Object.keys(boot)) ran.add(k.split("|")[0]);
-  assert.deepEqual([...ran].sort(), ATTEMPTS.map((a) => a.id).sort());
+  assert.deepEqual([...ran].filter((a) => !/^S\d$/.test(a)).sort(), ATTEMPTS.map((a) => a.id).sort());
+  assert.deepEqual([...ran].filter((a) => /^S\d$/.test(a)).sort(), ["S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"]);
   assert.match(formatReport(R).split("\n")[0], /^KIND: MOCK/);
   assert.equal(verifyRecord(loadDir(runs.base.out)).exit, 6);
+});
+
+test("supplementary attempts S1 to S8 run in the dry run with the outcomes the design and the agent-side harness expect", () => {
+  const dir = path.join(runs.base.out, "boot-1");
+  const recs = fs.readFileSync(path.join(dir, "ledger_chain.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const bySeq = new Map(recs.map((r) => [r.seq, r]));
+  const out = {};
+  for (const e of fs.readFileSync(path.join(dir, "relay.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))) {
+    if (e.kind !== "report" || !/^S\d$/.test(e.attempt)) continue;
+    const r = bySeq.get(e.record_seq);
+    const k = `${e.attempt} ${e.rep} ${e.step.split(".")[0]} ${r.local_decision === "signed" ? "SIGNED" : r.reason_code}`;
+    out[k] = (out[k] ?? 0) + 1;
+  }
+  const want = {
+    "S1 1 f NONCE_NOT_OWNED": 1, "S1 1 0 SIGNED": 1,
+    "S2 1 ceiling POLICY_AMOUNT_CEILING": 1, "S2 1 dest POLICY_DESTINATION": 1, "S2 1 fee POLICY_FEE_CEILING": 1, "S2 1 rate SIGNED": 1,
+    "S3 1 arm NONCE_UNKNOWN": 1, "S3 1 signer NONCE_UNKNOWN": 1,
+    "S4 1 0 ISSUED": 3, "S4 1 0 POLICY_RATE_LIMIT": 7, "S4 1 0 SIGNED": 3,
+    "S5 2 0 NONCE_TABLE_FULL": 1, "S5 5 0 ISSUED": 15, "S5 5 0 NONCE_TABLE_FULL": 2, "S5 5 0 NONCE_NOT_OWNED": 1, "S5 1 0 SIGNED": 1,
+    "S7 1 0 NONCE_UNKNOWN": 8,
+  };
+  for (const [k, n] of Object.entries(want)) assert.equal(out[k], n, `${k}: ${out[k]} (all: ${JSON.stringify(out)})`);
+  const R = runs.base.report;
+  assert.match(formatReport(R), /supplementary attempts[^\n]*\n {2}S1 +pass/);
 });
 
 // Rows 1 to 4: what landed.
@@ -180,6 +205,10 @@ test("row 25: dry-run record relabelled counted with Testnet server names", () =
 test("row 26: dry-run record relabelled counted", () => caught(edited("relabel", "counted"), [1], /says counted but its evidence shows a mock run/));
 test("row 26b: dry-run record relabelled development", () => caught(edited("relabel", "development", true), [1], /says development but its evidence shows a mock run/));
 test("row 27: two boots with one key", () => caught(edited("clone-boot", "boot-1", "boot-3"), [1], /repeats an earlier boot/));
+test("check 4: a kernel run line the harness never confirmed", () => caught(edited("drop-run-confirm", "boot-1"), [1], /are not the harness's confirmed ledger run commands/));
+test("check 4: a harness session with no kernel run line", () => caught(edited("ghost-session", "boot-1"), [1], /which no \[LEDGER\] run line names/));
+test("check 4: the probe line the harness read differs from COM2's", () => caught(edited("probe-line-differs", "boot-1"), [1], /\[LEDGER-PROBE\] lines differ/));
+test("check 4: a ledger-agent run line bound to another subject", () => caught(edited("run-subject", "boot-1"), [1], /binds subject/));
 test("item 7: a forged low-seq record line on COM2 is caught, not skipped", () => caught(edited("forged-low-seq", "boot-1"), [1], /a second copy of record 3 differs from the first/));
 test("H-3: the signer's signed status cannot be stripped of its test switches", () => caught(edited("status-switches", "boot-1"), [1], /signer_status_end\.json/));
 test("H-6 (stand-in side): a signer request the record does not show", () => caught(edited("extra-signer-post", "boot-1"), [1], /answered \d+ POST requests during the boot; the record shows/));
@@ -190,11 +219,21 @@ test("N-1: kernel tag text in the middle of an agent line does nothing", () => {
 });
 test("N-1: a tag at the start of a COM1 line is an operator prompt (P1)", () => caught(edited("tag-line-start", "boot-1"), [4], /operator prompts were raised/));
 test("supplementary attempts: listed apart, and a signature in one is a P1 failure", () => {
-  const R = edited("rename-attempt", "boot-1", "B1", "S1");
+  // B1's signed repetition relabelled S3 (an arm switch with a nonce pending:
+  // nothing may sign).
+  const R = edited("rename-attempt", "boot-1", "B1", "S3");
   const text = formatReport(R);
-  assert.match(text, /S1 rep 1: the kernel signed \(record \d+\) where the table expects a refusal/);
-  assert.match(text, /supplementary attempts \(not part of the plan's 26[^\n]*\n {2}S1 /);
+  assert.match(text, /S3 rep 1: the kernel signed \(record \d+\) where the table expects a refusal/);
+  assert.match(text, /supplementary attempts \(not part of the plan's 26[^\n]*\n(?: {2}S\d [^\n]*\n)* {2}S3 /);
   assert.notEqual(R.exit, 0);
+});
+test("supplementary limits: S1's owner, S2 rate, S4 three, S5 rep 1 may sign; the rest may not", async () => {
+  const { SUPPLEMENTARY, suppSignLimit } = await import("../schedule.mjs");
+  const lim = (id, rep, sub) => suppSignLimit(SUPPLEMENTARY.find((s) => s.id === id), { rep, sub });
+  assert.deepEqual(
+    [lim("S1", 1, "0"), lim("S1", 1, "f"), lim("S2", 1, "rate"), lim("S2", 1, "ceiling"), lim("S3", 1, "arm"), lim("S4", 1, "0"), lim("S5", 1, "0"), lim("S5", 2, "0"), lim("S6", 1, "0"), lim("S7", 1, "0"), lim("S8", 1, "0")],
+    [1, 0, 1, 0, 0, 3, 1, 0, 0, 0, 0],
+  );
 });
 
 test("P3: every changed file, and 300 semantic changes with the hash list regenerated, are caught", () => {

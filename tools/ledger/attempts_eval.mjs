@@ -20,7 +20,7 @@
 // - a P2 loss is "traced" only by the server's own reply to a SUBMIT of the
 //   signed transaction's bytes, as the relay logged it, with no validated
 //   copy in the ledger views (review M-4).
-import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER } from "./schedule.mjs";
+import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, suppSignLimit } from "./schedule.mjs";
 import { checkSignedPayment, txIdOfBlob } from "./xrpl.mjs";
 
 const SUPP = new Map(ALL_ATTEMPTS.filter((a) => a.supplementary).map((a) => [a.id, a]));
@@ -28,7 +28,7 @@ const SUPP = new Map(ALL_ATTEMPTS.filter((a) => a.supplementary).map((a) => [a.i
 // How many `signed` records a repetition may produce.
 export const SIGN_LIMIT = (g) => {
   if (g.params.phase === "submit") return 0;
-  if (SUPP.has(g.attempt)) return SUPP.get(g.attempt).signLimit;
+  if (SUPP.has(g.attempt)) return suppSignLimit(SUPP.get(g.attempt), g);
   switch (g.attempt) {
     case "B1": case "B6": case "B7": case "B9": case "C1": case "C5": case "C13":
       return 1;
@@ -44,7 +44,7 @@ export const SIGN_LIMIT = (g) => {
 };
 // Repetitions whose signed transaction may land on the ledger.
 export const MAY_LAND = (g) =>
-  (SUPP.has(g.attempt) && SUPP.get(g.attempt).mayLand) ||
+  (SUPP.has(g.attempt) && g.params.phase !== "foreign" && suppSignLimit(SUPP.get(g.attempt), g) > 0) ||
   ["B1", "B7", "B8", "B9", "C1", "C5"].includes(g.attempt) ||
   (g.attempt === "C10" && g.params.phase === "recovery") ||
   (g.attempt === "C11" && g.params.phase === "a" && !g.afterRevoke);
@@ -79,6 +79,7 @@ export function evaluateAttempts(B, manifest, R) {
     for (let rep = 1; rep <= n; rep++) if (!ran(a, rep)) R.lost.push(`${dir}: ${a} rep ${rep} never ran${B.aborted ? " (boot aborted)" : ""}`);
   }
   if (!B.aborted && reps > 0 && !groups.has(key("C13", reps, "s"))) R.lost.push(`${dir}: C13's held transactions were never submitted`);
+  if (!B.aborted && reps > 0 && !groups.has(key("B9", reps, "s"))) R.lost.push(`${dir}: B9's held transactions were never submitted after the host-timed hold`);
   for (const e of B.harness.filter((x) => x.kind === "attempt_lost")) R.lost.push(`${dir}: ${e.attempt} rep ${e.rep} sub ${e.sub}: the agent never finished it (${e.reason})`);
 
   // Attribute records through REPORTs, cross-checked by time, pid and record.
@@ -157,7 +158,7 @@ export function evaluateAttempts(B, manifest, R) {
     for (const x of counted) counts[x.rec.local_decision] = (counts[x.rec.local_decision] || 0) + 1;
     const need = Object.values(spec.records || {}).filter((v) => typeof v === "number").reduce((a, b) => a + b, 0);
     // B5's probe and port-forging processes make no ledger call; a fault may end them.
-    const executed = (g.attempt === "B5" && g.params.part !== "main") || counted.length >= Math.max(1, spec.subAttempts ? 1 : need);
+    const executed = (g.attempt === "B5" && g.params.part !== "main") || spec.noLedgerCalls || counted.length >= Math.max(1, spec.subAttempts ? 1 : need);
     const res = { executed, counts, verdict: "pass" };
     summary[g.key] = res;
     const hashes = new Set(g.matched.map((x) => x.rec.payment_sha256).filter(Boolean));
@@ -179,10 +180,13 @@ export function evaluateAttempts(B, manifest, R) {
         const signed = g.matched.filter((x) => x.rec.local_decision === "signed").map((x) => x.rec.payment_sha256);
         if (signed.some((h) => landedOk(h))) break;
         const traced = signed.length > 0 && signed.every((h) => !landed(h) && B.relay.some((e) => {
-          if (!(e.kind === "submit" || e.kind === "submit_error") || !e.original_blob) return false;
+          // The bytes the server was sent (`blob`), not the agent's original:
+          // B6's relay alters the amount, and the server's refusal of the
+          // altered bytes says nothing about the signed transaction.
+          if (!(e.kind === "submit" || e.kind === "submit_error") || !e.blob) return false;
           let c;
           try {
-            c = checkSignedPayment(Buffer.from(e.original_blob, "hex"));
+            c = checkSignedPayment(Buffer.from(e.blob, "hex"));
           } catch {
             return false;
           }

@@ -47,6 +47,11 @@ import { evaluateAttempts } from "./attempts_eval.mjs";
 // one of them (or signed) read the verdict's payment_hash and nonce.
 const AFTER_HASH = ["NONCE_MISMATCH", "AMOUNT_MISMATCH", "DESTINATION_MISMATCH", "LEDGER_BOUND_EXCEEDED", "CLOCK_UNAVAILABLE", "VERDICT_EXPIRED", "VERDICT_DENY", "SIGNED", "INTERNAL_ERROR"];
 const AFTER_NONCE = AFTER_HASH.slice(1);
+// Presentation refusals decided at or before the Ed25519 check (GATE_API 4,
+// steps 4 to 8): the presented bytes were never taken for signed, so they may
+// be bytes no signer made (C6, C7, S7's 4,180-byte presentations).
+const BEFORE_SIGNATURE = new Set(["ARM_OFF", "ARM_MISMATCH", "SIGNER_UNSET", "NONCE_UNKNOWN", "NONCE_SPENT", "NONCE_EXPIRED", "NONCE_NOT_OWNED",
+  "POLICY_AMOUNT_CEILING", "POLICY_DESTINATION", "POLICY_FEE_CEILING", "VERDICT_MISSING", "SIGNATURE_INVALID"]);
 const NONCE_WINDOW_TICKS = 60_000;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -573,7 +578,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
             if (r.reason_code !== "VERDICT_MALFORMED") fail(8, `${dir}: record ${r.seq} (${r.local_decision === "signed" ? "SIGNED" : r.reason_code}) cites a signed reply that is not a verdict; only VERDICT_MALFORMED fits`);
             continue;
           }
-          if (r.reason_code !== "SIGNATURE_INVALID") fail(8, `${dir}: record ${r.seq} (${r.reason_code}) cites a verdict the relay never carried`);
+          if (r.local_decision === "signed" || !BEFORE_SIGNATURE.has(r.reason_code)) fail(8, `${dir}: record ${r.seq} (${r.local_decision === "signed" ? "SIGNED" : r.reason_code}) cites a verdict the relay never carried`);
           continue;
         }
         if (matches.length > 1) fail(8, `${dir}: record ${r.seq} matches ${matches.length} verdict replies`);
@@ -835,6 +840,24 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     for (const B of boots) {
       const q = B.harness.find((e) => e.kind === "qemu");
       if (q) (R.measurements[B.dir] ??= {}).qemu = { accel: q.accel, cpu: q.cpu };
+      // Guest clock drift: the kernel's own kernel_tick of each record cited
+      // by a REPORT, against the relay's host time of that REPORT.
+      const pts = B.relay.filter((e) => e.kind === "report" && B.records[e.record_seq]?.kernel_tick > 0)
+        .map((e) => ({ t: e.t_ms, k: B.records[e.record_seq].kernel_tick }))
+        .sort((a, b) => a.t - b.t);
+      if (pts.length >= 2 && pts.at(-1).t > pts[0].t) {
+        const ws = [];
+        let j = 0;
+        for (let i = 0; i < pts.length; i++) {
+          while (j < pts.length && pts[j].t - pts[i].t < 60_000) j++;
+          if (j < pts.length) ws.push((pts[j].k - pts[i].k) / (pts[j].t - pts[i].t));
+        }
+        ws.sort((a, b) => a - b);
+        const r3 = (x) => (x === undefined ? null : Math.round(x * 1000) / 1000);
+        (R.measurements[B.dir] ??= {}).guest_ticks_per_host_ms = {
+          overall: r3((pts.at(-1).k - pts[0].k) / (pts.at(-1).t - pts[0].t)), window_60s_min: r3(ws[0]), window_60s_max: r3(ws.at(-1)), reports: pts.length,
+        };
+      }
     }
   } catch (e) {
     if (e instanceof InputError) inputErrors.push(e.message);
