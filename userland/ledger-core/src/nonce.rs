@@ -137,7 +137,12 @@ impl NonceTable {
     /// Look up a presented nonce for `pid` (6.2 check 5). On success the
     /// entry is removed, recorded as `used`, and returned. A pending entry
     /// of another pid stays pending (`NONCE_NOT_OWNED`).
-    pub fn take(&mut self, pid: u64, nonce: &[u8; NONCE_LEN], now: u64) -> Result<PendingEntry, Reason> {
+    pub fn take(
+        &mut self,
+        pid: u64,
+        nonce: &[u8; NONCE_LEN],
+        now: u64,
+    ) -> Result<PendingEntry, Reason> {
         if let Some(pos) = self.pending.iter().position(|e| e.nonce == *nonce) {
             let (owner, created) = match self.pending.get(pos) {
                 Some(e) => (e.pid, e.created_tick),

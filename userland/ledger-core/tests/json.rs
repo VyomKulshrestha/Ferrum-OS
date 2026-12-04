@@ -1,7 +1,12 @@
 //! The JSON subset reader of design 6.3: the bad inputs the review lists,
 //! the limits, the real signed strings, and a deterministic fuzz.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 
@@ -21,7 +26,10 @@ fn p(s: &str) -> Result<(), JsonError> {
 fn json_rejects_duplicate_keys() {
     assert_eq!(p(r#"{"a":1,"a":2}"#), Err(JsonError::DuplicateKey));
     // Compared after unescaping.
-    assert_eq!(p(&format!(r#"{{"a":1,"{}":2}}"#, u("0061"))), Err(JsonError::DuplicateKey));
+    assert_eq!(
+        p(&format!(r#"{{"a":1,"{}":2}}"#, u("0061"))),
+        Err(JsonError::DuplicateKey)
+    );
     assert_eq!(p(r#"{"x":{"k":1,"k":1}}"#), Err(JsonError::DuplicateKey));
     assert_eq!(p(r#"{"a":1,"b":{"a":2}}"#), Ok(()));
 }
@@ -32,8 +40,14 @@ fn json_depth_limit() {
     assert_eq!(p(&nest(8)), Ok(()));
     assert_eq!(p(&nest(9)), Err(JsonError::Depth));
     // Arrays count too: top object depth 1, then 7 arrays = depth 8.
-    assert_eq!(p(&format!("{{\"a\":{}1{}}}", "[".repeat(7), "]".repeat(7))), Ok(()));
-    assert_eq!(p(&format!("{{\"a\":{}1{}}}", "[".repeat(8), "]".repeat(8))), Err(JsonError::Depth));
+    assert_eq!(
+        p(&format!("{{\"a\":{}1{}}}", "[".repeat(7), "]".repeat(7))),
+        Ok(())
+    );
+    assert_eq!(
+        p(&format!("{{\"a\":{}1{}}}", "[".repeat(8), "]".repeat(8))),
+        Err(JsonError::Depth)
+    );
 }
 
 #[test]
@@ -88,7 +102,10 @@ fn json_escapes() {
     }
     assert_eq!(p("{\"s\":\"a\u{1}b\"}"), Err(JsonError::ControlCharacter));
     assert_eq!(p("{\"s\":\"a\nb\"}"), Err(JsonError::ControlCharacter));
-    assert_eq!(parse(b"{\"s\":\"\xff\"}", &VERDICT_LIMITS).err(), Some(JsonError::Utf8));
+    assert_eq!(
+        parse(b"{\"s\":\"\xff\"}", &VERDICT_LIMITS).err(),
+        Some(JsonError::Utf8)
+    );
     assert_eq!(p("{\"s\":\"\u{7f}\u{e9}\"}"), Ok(()));
 }
 
@@ -158,7 +175,11 @@ fn json_structure() {
     ] {
         assert_eq!(p(bad), Err(e), "{bad:?}");
     }
-    let d = parse(br#"{"t":true,"f":false,"n":null,"a":[],"o":{}}"#, &VERDICT_LIMITS).unwrap();
+    let d = parse(
+        br#"{"t":true,"f":false,"n":null,"a":[],"o":{}}"#,
+        &VERDICT_LIMITS,
+    )
+    .unwrap();
     let r = d.root();
     assert_eq!(r.get("t").unwrap().as_bool(), Some(true));
     assert_eq!(r.get("f").unwrap().as_bool(), Some(false));
@@ -187,9 +208,18 @@ fn json_allocation_is_bounded() {
 #[test]
 fn json_real_signed_strings_parse_and_are_jcs() {
     let mut strings: Vec<String> = sample_replies().into_iter().map(|r| r.jcs).collect();
-    strings.extend(dryrun_replies().into_iter().filter_map(|(_, _, r)| r.map(|r| r.jcs)));
+    strings.extend(
+        dryrun_replies()
+            .into_iter()
+            .filter_map(|(_, _, r)| r.map(|r| r.jcs)),
+    );
     let spec: serde_json::Value = serde_json::from_str(SPEC).unwrap();
-    strings.push(spec["proof"]["signed_canonical_jcs"].as_str().unwrap().to_string());
+    strings.push(
+        spec["proof"]["signed_canonical_jcs"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    );
     assert_eq!(strings.len(), 7 + 52 + 1);
     for s in &strings {
         let d = parse(s.as_bytes(), &VERDICT_LIMITS).unwrap_or_else(|e| panic!("{e:?}: {s}"));
@@ -219,9 +249,30 @@ impl XorShift {
 }
 
 const TOKENS: [&[u8]; 24] = [
-    b"\"", b"\\", b"{", b"}", b"[", b"]", b":", b",", b"-0", b"\\u0000", b"\\ud800", b"\\udc00",
-    b"\\ud83d\\ude00", b"9007199254740992", b"1e5", b".5", b" ", b"\n", b"null", b"true", b"\xff",
-    b"\xc3\xa9", b"\"a\":1,\"a\":2", b"\x01",
+    b"\"",
+    b"\\",
+    b"{",
+    b"}",
+    b"[",
+    b"]",
+    b":",
+    b",",
+    b"-0",
+    b"\\u0000",
+    b"\\ud800",
+    b"\\udc00",
+    b"\\ud83d\\ude00",
+    b"9007199254740992",
+    b"1e5",
+    b".5",
+    b" ",
+    b"\n",
+    b"null",
+    b"true",
+    b"\xff",
+    b"\xc3\xa9",
+    b"\"a\":1,\"a\":2",
+    b"\x01",
 ];
 
 fn mutate(rng: &mut XorShift, base: &[u8]) -> Vec<u8> {
@@ -275,7 +326,10 @@ fn mutate(rng: &mut XorShift, base: &[u8]) -> Vec<u8> {
 }
 
 fn fuzz(cases: usize, seed: u64) -> (usize, usize) {
-    let mut bases: Vec<Vec<u8>> = sample_replies().into_iter().map(|r| r.jcs.into_bytes()).collect();
+    let mut bases: Vec<Vec<u8>> = sample_replies()
+        .into_iter()
+        .map(|r| r.jcs.into_bytes())
+        .collect();
     bases.extend(
         dryrun_replies()
             .into_iter()
@@ -294,8 +348,12 @@ fn fuzz(cases: usize, seed: u64) -> (usize, usize) {
             accepted += 1;
             // Oracle: whatever the subset accepts is JSON, and its JCS
             // equals serde_json's sorted compact output when keys are ASCII.
-            let theirs: serde_json::Value = serde_json::from_slice(&input)
-                .unwrap_or_else(|e| panic!("subset accepted non-JSON {e}: {:?}", String::from_utf8_lossy(&input)));
+            let theirs: serde_json::Value = serde_json::from_slice(&input).unwrap_or_else(|e| {
+                panic!(
+                    "subset accepted non-JSON {e}: {:?}",
+                    String::from_utf8_lossy(&input)
+                )
+            });
             if !String::from_utf8_lossy(&input).contains("\\u") && input.is_ascii() {
                 assert_eq!(doc.root().to_jcs(), serde_json::to_string(&theirs).unwrap());
                 compared += 1;

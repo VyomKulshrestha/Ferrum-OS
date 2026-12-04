@@ -402,10 +402,7 @@ impl Parser<'_> {
     fn hex4(&mut self) -> Result<u32, JsonError> {
         let mut v = 0u32;
         for _ in 0..4 {
-            let d = self
-                .bump()
-                .and_then(hex_digit)
-                .ok_or(JsonError::Escape)?;
+            let d = self.bump().and_then(hex_digit).ok_or(JsonError::Escape)?;
             v = (v << 4) | d;
         }
         Ok(v)
@@ -663,8 +660,9 @@ impl<'a> Value<'a> {
     /// The member key of this value inside its parent object ("" otherwise).
     pub fn key(&self) -> &'a str {
         match self.node() {
-            Some(n) => core::str::from_utf8(span(&self.doc.text, n.key_start, n.key_len))
-                .unwrap_or(""),
+            Some(n) => {
+                core::str::from_utf8(span(&self.doc.text, n.key_start, n.key_len)).unwrap_or("")
+            }
             None => "",
         }
     }
@@ -717,7 +715,10 @@ impl<'a> Value<'a> {
             Kind::Str => self.as_str() == other.as_str(),
             Kind::Array => {
                 self.len() == other.len()
-                    && self.elements().zip(other.elements()).all(|(a, b)| a.same_as(&b))
+                    && self
+                        .elements()
+                        .zip(other.elements())
+                        .all(|(a, b)| a.same_as(&b))
             }
             Kind::Object => {
                 self.len() == other.len()

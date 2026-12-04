@@ -195,7 +195,8 @@ pub fn check_export(root: &Value<'_>, pins: &ChainPins<'_>) -> Result<ChainSumma
         .get("proof")
         .filter(|p| p.kind() == Kind::Object)
         .ok_or(ChainError::Head("proof"))?;
-    let signed = s(&proof, "signed_canonical_jcs").ok_or(ChainError::Head("signed_canonical_jcs"))?;
+    let signed =
+        s(&proof, "signed_canonical_jcs").ok_or(ChainError::Head("signed_canonical_jcs"))?;
     let sig = s(&head, "signature")
         .and_then(decode_signature_b64url)
         .ok_or(ChainError::Head("signature encoding"))?;
@@ -324,7 +325,8 @@ pub fn check_verdict_event(
     verdict_jcs: &[u8],
     http_status: u32,
 ) -> Result<(), ChainError> {
-    let vdoc = json::parse(verdict_jcs, &VERDICT_LIMITS).map_err(|_| ChainError::Verdict("parse"))?;
+    let vdoc =
+        json::parse(verdict_jcs, &VERDICT_LIMITS).map_err(|_| ChainError::Verdict("parse"))?;
     let v = vdoc.root();
     let seq = v
         .get("a2a_pass_seq")
@@ -336,7 +338,8 @@ pub fn check_verdict_event(
     if ev.get("seq").and_then(|x| x.as_int()) != Some(seq) {
         return Err(ChainError::Verdict("seq"));
     }
-    if s(&ev, "event_sha256") != s(&v, "a2a_pass_event_sha256") || s(&ev, "event_sha256").is_none() {
+    if s(&ev, "event_sha256") != s(&v, "a2a_pass_event_sha256") || s(&ev, "event_sha256").is_none()
+    {
         return Err(ChainError::Verdict("event_sha256"));
     }
     if s(&ev, "actor") != s(&v, "subject") {
@@ -359,16 +362,25 @@ pub fn check_verdict_event(
     let ph = s(&v, "payment_hash").ok_or(ChainError::Verdict("payment_hash"))?;
     let checks: [(&'static str, bool); 8] = [
         ("decision", Some(sum.decision.as_str()) == s(&v, "decision")),
-        ("http", sum.http == json::u64_decimal(u64::from(http_status))),
+        (
+            "http",
+            sum.http == json::u64_decimal(u64::from(http_status)),
+        ),
         ("reason", Some(sum.reason.as_str()) == s(&v, "reason")),
-        ("amount_drops", Some(sum.amount_drops.as_str()) == s(&v, "amount_drops")),
+        (
+            "amount_drops",
+            Some(sum.amount_drops.as_str()) == s(&v, "amount_drops"),
+        ),
         ("dest", Some(sum.dest.as_str()) == s(&v, "destination")),
         ("nonce", sum.nonce == nonce),
         (
             "max_ledger",
             u64::try_from(max_ledger).map(json::u64_decimal).ok() == Some(sum.max_ledger.clone()),
         ),
-        ("payment_hash", ph.get(..16) == Some(sum.payment_hash_prefix.as_str())),
+        (
+            "payment_hash",
+            ph.get(..16) == Some(sum.payment_hash_prefix.as_str()),
+        ),
     ];
     for (name, ok) in checks {
         if !ok {

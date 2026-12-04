@@ -121,10 +121,7 @@ fn read_u64(b: &[u8], off: usize) -> Option<u64> {
 }
 
 fn put(b: &mut [u8], off: usize, v: &[u8]) {
-    if let Some(dst) = off
-        .checked_add(v.len())
-        .and_then(|end| b.get_mut(off..end))
-    {
+    if let Some(dst) = off.checked_add(v.len()).and_then(|end| b.get_mut(off..end)) {
         dst.copy_from_slice(v);
     }
 }
@@ -161,9 +158,7 @@ impl RequestIn {
         {
             return Err(bad);
         }
-        let field = b
-            .get(request_off::DESTINATION..REQUEST_IN_LEN)
-            .ok_or(bad)?;
+        let field = b.get(request_off::DESTINATION..REQUEST_IN_LEN).ok_or(bad)?;
         let len = field.iter().position(|&c| c == 0).unwrap_or(field.len());
         if field.get(len..).unwrap_or(&[]).iter().any(|&c| c != 0) {
             return Err(bad);
@@ -297,10 +292,18 @@ impl OutRecord {
             out_off::DECISION_TICK,
             &self.decision_tick.to_le_bytes(),
         );
-        put(&mut b, out_off::HANDLER_CYCLES, &handler_cycles.to_le_bytes());
+        put(
+            &mut b,
+            out_off::HANDLER_CYCLES,
+            &handler_cycles.to_le_bytes(),
+        );
         put(&mut b, out_off::PAYMENT_HASH, &self.payment_hash);
         put(&mut b, out_off::NONCE, &self.nonce);
-        if let Some(blob) = self.signed.as_ref().filter(|s| s.len() <= out_off::SIGNED_CAP) {
+        if let Some(blob) = self
+            .signed
+            .as_ref()
+            .filter(|s| s.len() <= out_off::SIGNED_CAP)
+        {
             let len = u32::try_from(blob.len()).unwrap_or(0);
             put(&mut b, out_off::SIGNED_LEN, &len.to_le_bytes());
             put(&mut b, out_off::SIGNED, blob);
@@ -435,7 +438,11 @@ impl InfoOut {
             info_off::AMOUNT_CEILING,
             &self.amount_ceiling.to_le_bytes(),
         );
-        put(&mut b, info_off::FEE_CEILING, &self.fee_ceiling.to_le_bytes());
+        put(
+            &mut b,
+            info_off::FEE_CEILING,
+            &self.fee_ceiling.to_le_bytes(),
+        );
         put(&mut b, info_off::RATE_COUNT, &self.rate_count.to_le_bytes());
         put(
             &mut b,

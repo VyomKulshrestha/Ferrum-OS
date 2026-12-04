@@ -13,8 +13,8 @@ use crate::abi::{InfoOut, OutRecord, PresentIn, RequestIn, SERVICE_CLOSED, SERVI
 use crate::hex::encode_hex_lower;
 use crate::nonce::{NonceTable, PendingEntry, WINDOW_MS};
 use crate::policy::{snapshot, Arm, Policy, PolicyError, RateWindow, SignerChoice};
-use crate::record::{head_line, Chain, Record, RecordFields, POLICY_PREFIX};
 use crate::reason::OperatorKind;
+use crate::record::{head_line, Chain, Record, RecordFields, POLICY_PREFIX};
 use crate::time::format_rtc_utc;
 use crate::verdict::{check_verdict, Expected, SignerKey};
 use crate::{account_id_from_public_key, AccountId, Error, Payment, Reason, MAX_DROPS};
@@ -34,8 +34,7 @@ pub const AGENT_NOCAP_NAME: &str = "ledger-agent-nocap";
 pub fn valid_subject(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_SUBJECT_LEN
-        && s
-            .bytes()
+        && s.bytes()
             .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'-'))
 }
 
@@ -46,8 +45,7 @@ pub fn valid_subject(s: &str) -> bool {
 pub fn valid_session(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_SESSION_LEN
-        && s
-            .bytes()
+        && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
@@ -207,8 +205,7 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 }
 
 fn valid_kernel_build(s: &str) -> bool {
-    s == "unknown"
-        || (s.len() == 40 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    s == "unknown" || (s.len() == 40 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 fn internal(_e: Error) -> Reason {
@@ -223,8 +220,8 @@ impl Gate {
         if !valid_kernel_build(&cfg.kernel_build) {
             return Err(GateError::KernelBuild);
         }
-        let account = account_id_from_public_key(&cfg.signing_pub_key)
-            .map_err(|_| GateError::SigningKey)?;
+        let account =
+            account_id_from_public_key(&cfg.signing_pub_key).map_err(|_| GateError::SigningKey)?;
         let window_ticks = WINDOW_MS
             .checked_mul(cfg.ticks_per_second)
             .map(|v| v / 1000)
@@ -417,7 +414,10 @@ impl Gate {
         } else {
             "none"
         });
-        f.payment_sha256 = p.payment_hash.map(|h| encode_hex_lower(&h)).unwrap_or_default();
+        f.payment_sha256 = p
+            .payment_hash
+            .map(|h| encode_hex_lower(&h))
+            .unwrap_or_default();
         f.nonce = p.nonce.map(|n| encode_hex_lower(&n)).unwrap_or_default();
         f.verdict_sha256 = p
             .verdict_sha256
@@ -512,10 +512,7 @@ impl Gate {
             }
             _ => {}
         }
-        let destination = match req
-            .destination_text()
-            .map(AccountId::from_address)
-        {
+        let destination = match req.destination_text().map(AccountId::from_address) {
             Some(Ok(d)) => d,
             _ => return Pending::refused(Reason::BadDestination),
         };

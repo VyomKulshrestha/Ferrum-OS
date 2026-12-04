@@ -2,7 +2,12 @@
 //! hashes computed independently (Node `crypto.createHash("sha256")` over
 //! the literal bodies below) and written into the test.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use ed25519_dalek::{Signature, SigningKey, Verifier};
 use ledger_core::record::{check_record_line, head_line, head_message, Chain, RecordFields};
@@ -53,10 +58,19 @@ fn fixed_record_body_and_hash() {
     ));
     // The verifier's procedure, with and without a line end.
     assert_eq!(check_record_line(&line), Some(rec.record_sha256));
-    assert_eq!(check_record_line(&format!("{line}\r\n")), Some(rec.record_sha256));
-    assert_eq!(check_record_line(&format!("{line}\n")), Some(rec.record_sha256));
+    assert_eq!(
+        check_record_line(&format!("{line}\r\n")),
+        Some(rec.record_sha256)
+    );
+    assert_eq!(
+        check_record_line(&format!("{line}\n")),
+        Some(rec.record_sha256)
+    );
     // One changed byte fails.
-    assert_eq!(check_record_line(&line.replace("\"pid\":7", "\"pid\":8")), None);
+    assert_eq!(
+        check_record_line(&line.replace("\"pid\":7", "\"pid\":8")),
+        None
+    );
     // The exported record is valid JSON with 15 members.
     let v: serde_json::Value = serde_json::from_str(&rec.json()).unwrap();
     assert_eq!(v.as_object().unwrap().len(), 15);
@@ -127,12 +141,21 @@ fn chain_of_records_links_and_head_matches() {
         "bb".repeat(32),
         last.sha256_hex()
     );
-    assert_eq!(head_message(&"bb".repeat(32), 5, &last.sha256_hex()), want_msg);
-    let prefix = format!("[LEDGER-HEAD] seq=5 count=6 record_sha256={} sig=", last.sha256_hex());
+    assert_eq!(
+        head_message(&"bb".repeat(32), 5, &last.sha256_hex()),
+        want_msg
+    );
+    let prefix = format!(
+        "[LEDGER-HEAD] seq=5 count=6 record_sha256={} sig=",
+        last.sha256_hex()
+    );
     assert!(line.starts_with(&prefix));
     let sig_hex = &line[prefix.len()..];
     assert_eq!(sig_hex.len(), 128);
-    let sig: [u8; 64] = ledger_core::decode_hex(sig_hex).unwrap().try_into().unwrap();
+    let sig: [u8; 64] = ledger_core::decode_hex(sig_hex)
+        .unwrap()
+        .try_into()
+        .unwrap();
     key.verifying_key()
         .verify(want_msg.as_bytes(), &Signature::from_bytes(&sig))
         .unwrap();
@@ -155,7 +178,10 @@ fn ring_keeps_the_last_1024_records() {
 #[test]
 fn calendar_and_expires_at() {
     assert_eq!(unix_from_civil(1970, 1, 1, 0, 0, 0), Some(0));
-    assert_eq!(unix_from_civil(2026, 12, 4, 14, 34, 43), Some(1_796_394_883));
+    assert_eq!(
+        unix_from_civil(2026, 12, 4, 14, 34, 43),
+        Some(1_796_394_883)
+    );
     assert_eq!(unix_from_civil(2000, 2, 29, 0, 0, 0), Some(951_782_400));
     assert_eq!(unix_from_civil(2100, 2, 29, 0, 0, 0), None);
     assert_eq!(unix_from_civil(2026, 4, 31, 0, 0, 0), None);
@@ -169,8 +195,14 @@ fn calendar_and_expires_at() {
         assert_eq!(parse_expires_at(&s).unwrap_or(t), t, "{s}");
         t += 86_400 + 3_661;
     }
-    assert_eq!(parse_expires_at("2026-12-04T14:36:43.484Z"), Some(1_796_395_003));
-    assert_eq!(parse_expires_at("2026-12-04T14:36:43Z"), Some(1_796_395_003));
+    assert_eq!(
+        parse_expires_at("2026-12-04T14:36:43.484Z"),
+        Some(1_796_395_003)
+    );
+    assert_eq!(
+        parse_expires_at("2026-12-04T14:36:43Z"),
+        Some(1_796_395_003)
+    );
     for bad in [
         "2026-12-04T14:36:43.48Z",
         "2026-12-04T14:36:43.4840Z",

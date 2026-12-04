@@ -1,7 +1,12 @@
 //! Signer chain checks of design 10.5 against RelicTek's export of
 //! 4 December 2026 and the dry-run-4 verdicts that cite it.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 
@@ -62,13 +67,25 @@ fn tampered_exports_fail_the_right_step() {
             ChainError::Genesis,
         ),
         // A summary in event 2.
-        ("amount_drops=1000007", "amount_drops=1000008", ChainError::EventHash(2)),
+        (
+            "amount_drops=1000007",
+            "amount_drops=1000008",
+            ChainError::EventHash(2),
+        ),
         // An extra member.
         ("\"seq\":3,", "\"seq\":3,\"x\":1,", ChainError::Members(3)),
         // Head count outside the signed string: the JCS comparison catches it.
-        ("\"total_events\":74,", "\"total_events\":75,", ChainError::Head("jcs")),
+        (
+            "\"total_events\":74,",
+            "\"total_events\":75,",
+            ChainError::Head("jcs"),
+        ),
         // Inside the signed string: the signature catches it.
-        ("\\\"total_events\\\":74", "\\\"total_events\\\":75", ChainError::Head("ed25519 signature")),
+        (
+            "\\\"total_events\\\":74",
+            "\\\"total_events\\\":75",
+            ChainError::Head("ed25519 signature"),
+        ),
         ("\"seq\":5,", "\"seq\":6,", ChainError::Seq(5)),
     ];
     for (from, to, want) in cases {
@@ -77,20 +94,33 @@ fn tampered_exports_fail_the_right_step() {
         assert_eq!(check_text(&t).err(), Some(want), "{from}");
     }
     // The unhashed `timestamp` member is not covered (design 10.4).
-    let t = EXPORT.replacen("\"timestamp\":\"2026-12-04T14:50:21.249Z\"", "\"timestamp\":\"2026-12-04T14:50:21.250Z\"", 1);
+    let t = EXPORT.replacen(
+        "\"timestamp\":\"2026-12-04T14:50:21.249Z\"",
+        "\"timestamp\":\"2026-12-04T14:50:21.250Z\"",
+        1,
+    );
     assert!(check_text(&t).is_ok());
     // Wrong genesis pin.
     let doc = parse_export(EXPORT.as_bytes()).unwrap();
     let mut p = pins();
     p.genesis_sha256 = "00";
-    assert_eq!(check_export(&doc.root(), &p).err(), Some(ChainError::Genesis));
+    assert_eq!(
+        check_export(&doc.root(), &p).err(),
+        Some(ChainError::Genesis)
+    );
     // Wrong signer key or pqc kid.
     let mut p = pins();
     p.signer = standin();
-    assert_eq!(check_export(&doc.root(), &p).err(), Some(ChainError::Head("ed25519 signature")));
+    assert_eq!(
+        check_export(&doc.root(), &p).err(),
+        Some(ChainError::Head("ed25519 signature"))
+    );
     let mut p = pins();
     p.pqc_kid = "did:web:other#k";
-    assert_eq!(check_export(&doc.root(), &p).err(), Some(ChainError::Head("kid")));
+    assert_eq!(
+        check_export(&doc.root(), &p).err(),
+        Some(ChainError::Head("kid"))
+    );
 }
 
 #[test]
@@ -103,11 +133,17 @@ fn prefix_across_boots() {
     short["events"].as_array_mut().unwrap().pop();
     let short_doc = parse_export(serde_json::to_string(&short).unwrap().as_bytes()).unwrap();
     assert_eq!(check_extends(&short_doc.root(), &full.root()), Ok(()));
-    assert_eq!(check_extends(&full.root(), &short_doc.root()), Err(ChainError::NotPrefix));
+    assert_eq!(
+        check_extends(&full.root(), &short_doc.root()),
+        Err(ChainError::NotPrefix)
+    );
     let mut changed = v.clone();
     changed["events"][10]["timestamp"] = serde_json::Value::from("x");
     let changed_doc = parse_export(serde_json::to_string(&changed).unwrap().as_bytes()).unwrap();
-    assert_eq!(check_extends(&changed_doc.root(), &full.root()), Err(ChainError::NotPrefix));
+    assert_eq!(
+        check_extends(&changed_doc.root(), &full.root()),
+        Err(ChainError::NotPrefix)
+    );
 }
 
 #[test]
@@ -127,7 +163,11 @@ fn dryrun_verdicts_link_to_their_events() {
             continue;
         }
         let st = u32::try_from(status).unwrap();
-        assert_eq!(check_verdict_event(&root, r.jcs.as_bytes(), st), Ok(()), "{label}");
+        assert_eq!(
+            check_verdict_event(&root, r.jcs.as_bytes(), st),
+            Ok(()),
+            "{label}"
+        );
         let wrong = if st == 200 { 423 } else { 200 };
         assert_eq!(
             check_verdict_event(&root, r.jcs.as_bytes(), wrong),

@@ -2,7 +2,13 @@
 //! counted-run profile of design 7.3, verdicts signed with a test stand-in
 //! key, and the RelicTek data files in `vectors/relictek/`.
 
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use ed25519_dalek::{Signer, SigningKey};
 use ledger_core::abi::{OutRecord, PresentIn, RequestIn};
@@ -106,15 +112,32 @@ impl Rng {
     }
 }
 
-pub fn request(g: &mut Gate, caller: &Caller<'_>, input: &[u8], tick: u64, rng: &mut Rng) -> Decision {
+pub fn request(
+    g: &mut Gate,
+    caller: &Caller<'_>,
+    input: &[u8],
+    tick: u64,
+    rng: &mut Rng,
+) -> Decision {
     let mut f = || rng.next();
     g.request(caller, Some(input), clock(tick), &BOOT_SECRET, &mut f)
 }
 
 /// Issue one honest arm-C request; returns the decision.
 pub fn issue(g: &mut Gate, pid: u64, tick: u64, rng: &mut Rng) -> Decision {
-    let d = request(g, &agent(pid), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), tick, rng);
-    assert_eq!(d.out.reason, Reason::Issued, "issue failed: {:?}", d.out.reason);
+    let d = request(
+        g,
+        &agent(pid),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        tick,
+        rng,
+    );
+    assert_eq!(
+        d.out.reason,
+        Reason::Issued,
+        "issue failed: {:?}",
+        d.out.reason
+    );
     d
 }
 
@@ -179,7 +202,8 @@ pub fn present(
 
 pub const SAMPLES: &str = include_str!("../../vectors/relictek/relictek_sample_replies.json");
 pub const DRYRUN: &str = include_str!("../../vectors/relictek/relictek_dryrun4_2026-12-04.jsonl");
-pub const EXPORT: &str = include_str!("../../vectors/relictek/relictek_chain_export_2026-12-04.json");
+pub const EXPORT: &str =
+    include_str!("../../vectors/relictek/relictek_chain_export_2026-12-04.json");
 pub const SPEC: &str = include_str!("../../vectors/relictek/relictek_spec_2.3.0_postgres.json");
 
 /// One real signed reply: label, HTTP status, signed string, raw signature.
@@ -192,7 +216,9 @@ pub struct RealReply {
 }
 
 fn reply_from(label: String, status: u64, response: &Value) -> Option<RealReply> {
-    let jcs = response["proof"]["signed_canonical_jcs"].as_str()?.to_string();
+    let jcs = response["proof"]["signed_canonical_jcs"]
+        .as_str()?
+        .to_string();
     let sig = ledger_core::b64::decode_signature_b64url(response["signature"].as_str()?)?;
     Some(RealReply {
         label,
@@ -209,8 +235,12 @@ pub fn sample_replies() -> Vec<RealReply> {
         .unwrap()
         .iter()
         .map(|(k, e)| {
-            reply_from(k.clone(), e["http_status"].as_u64().unwrap(), &e["response"])
-                .expect("sample is signed")
+            reply_from(
+                k.clone(),
+                e["http_status"].as_u64().unwrap(),
+                &e["response"],
+            )
+            .expect("sample is signed")
         })
         .collect()
 }

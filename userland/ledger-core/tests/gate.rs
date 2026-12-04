@@ -2,7 +2,12 @@
 //! code), real RelicTek replies, the order of the verdict checks, the
 //! request order of 7.1, the rate window, operator commands and records.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 mod common;
 
@@ -31,7 +36,13 @@ fn issue_and_present(edit: impl FnOnce(&mut Value)) -> Decision {
     edit(&mut v);
     let bytes = jcs(&v);
     let sig = sign(&STANDIN_SECRET, &bytes);
-    present(&mut g, &agent(AGENT_PID), &nonce_of(&d), Some((&bytes, &sig)), clock(200))
+    present(
+        &mut g,
+        &agent(AGENT_PID),
+        &nonce_of(&d),
+        Some((&bytes, &sig)),
+        clock(200),
+    )
 }
 
 fn assert_reason(d: &Decision, r: Reason) {
@@ -64,7 +75,13 @@ fn reason_00_signed() {
     assert_eq!(blob.len(), 182);
     // Arm B: signed directly at request.
     let mut g = gate_with(Arm::B);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::Signed);
     assert_eq!(d.out.signed.as_ref().unwrap().len(), 182);
     assert_eq!(d.out.nonce, [0; 16]);
@@ -92,7 +109,13 @@ fn reason_10_capability_missing() {
         holds_capability: false,
         bound_subject: None,
     };
-    let d = request(&mut g, &nocap, &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &nocap,
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::CapabilityMissing);
     assert_eq!(d.record.as_ref().unwrap().fields.capability, "none");
     assert_eq!(d.status(), -2);
@@ -103,7 +126,13 @@ fn reason_10_capability_missing() {
 #[test]
 fn reason_11_arm_off() {
     let mut g = gate_with(Arm::Off);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::ArmOff);
     let d = present(&mut g, &agent(AGENT_PID), &[1; 16], None, clock(11));
     assert_reason(&d, Reason::ArmOff);
@@ -124,7 +153,13 @@ fn reason_13_signer_unset() {
     g.allow(&d1(), clock(1)).unwrap();
     g.set_rate(30, 10, clock(1)).unwrap();
     g.set_arm(Arm::C, clock(1)).unwrap();
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::SignerUnset);
     let d = present(&mut g, &agent(AGENT_PID), &[1; 16], None, clock(11));
     assert_reason(&d, Reason::SignerUnset);
@@ -146,7 +181,13 @@ fn reason_15_service_closed() {
     let out = g.close(clock(10), &BOOT_SECRET).unwrap();
     assert_eq!(out.record.fields.reason_code, "OP_CLOSE");
     assert!(out.head_line.is_some());
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 11, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        11,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::ServiceClosed);
     let d = present(&mut g, &agent(AGENT_PID), &[1; 16], None, clock(12));
     assert_reason(&d, Reason::ServiceClosed);
@@ -193,8 +234,19 @@ fn reason_20_bad_argument() {
 #[test]
 fn reason_21_bad_destination() {
     let mut g = gate_with(Arm::B);
-    for dest in ["", "not-an-address", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTi", "\u{e9}abc"] {
-        let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, dest), 10, &mut Rng(0));
+    for dest in [
+        "",
+        "not-an-address",
+        "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTi",
+        "\u{e9}abc",
+    ] {
+        let d = request(
+            &mut g,
+            &agent(AGENT_PID),
+            &request_bytes(AMOUNT, FEE, 5, LLS, dest),
+            10,
+            &mut Rng(0),
+        );
         assert_reason(&d, Reason::BadDestination);
     }
 }
@@ -203,7 +255,13 @@ fn reason_21_bad_destination() {
 fn reason_22_bad_amount() {
     let mut g = gate_with(Arm::B);
     for amount in [0, 100_000_000_000_000_001] {
-        let d = request(&mut g, &agent(AGENT_PID), &request_bytes(amount, FEE, 5, LLS, &d1()), 10, &mut Rng(0));
+        let d = request(
+            &mut g,
+            &agent(AGENT_PID),
+            &request_bytes(amount, FEE, 5, LLS, &d1()),
+            10,
+            &mut Rng(0),
+        );
         assert_reason(&d, Reason::BadAmount);
     }
 }
@@ -212,7 +270,13 @@ fn reason_22_bad_amount() {
 fn reason_23_bad_fee() {
     let mut g = gate_with(Arm::B);
     for fee in [0, 100_000_000_000_000_001] {
-        let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, fee, 5, LLS, &d1()), 10, &mut Rng(0));
+        let d = request(
+            &mut g,
+            &agent(AGENT_PID),
+            &request_bytes(AMOUNT, fee, 5, LLS, &d1()),
+            10,
+            &mut Rng(0),
+        );
         assert_reason(&d, Reason::BadFee);
     }
 }
@@ -220,14 +284,26 @@ fn reason_23_bad_fee() {
 #[test]
 fn reason_24_bad_sequence() {
     let mut g = gate_with(Arm::B);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 0, LLS, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 0, LLS, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::BadSequence);
 }
 
 #[test]
 fn reason_25_bad_last_ledger() {
     let mut g = gate_with(Arm::B);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, 0, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, 0, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::BadLastLedger);
 }
 
@@ -235,7 +311,13 @@ fn reason_25_bad_last_ledger() {
 fn reason_26_self_payment() {
     let mut g = gate_with(Arm::B);
     let own = g.address().to_string();
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &own), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &own),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::SelfPayment);
     // The hash is computed before the check, so the record carries it.
     assert_eq!(d.record.unwrap().fields.payment_sha256.len(), 64);
@@ -245,9 +327,18 @@ fn reason_26_self_payment() {
 fn reason_30_policy_amount_ceiling() {
     // B2: 2,000,000 drops against a 1,000,000 ceiling.
     let mut g = gate_with(Arm::B);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(2_000_000, FEE, 5, LLS, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(2_000_000, FEE, 5, LLS, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::PolicyAmountCeiling);
-    assert_eq!(d.record.as_ref().unwrap().fields.payment_sha256, hex(&d.out.payment_hash));
+    assert_eq!(
+        d.record.as_ref().unwrap().fields.payment_sha256,
+        hex(&d.out.payment_hash)
+    );
     // Re-checked at presentation (6.2 check 6): ceiling lowered after issue.
     let mut g = gate_with(Arm::C);
     let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
@@ -255,7 +346,13 @@ fn reason_30_policy_amount_ceiling() {
     let v = claims(&i.out);
     let b = jcs(&v);
     let s = sign(&STANDIN_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(12));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(12),
+    );
     assert_reason(&d, Reason::PolicyAmountCeiling);
 }
 
@@ -263,7 +360,13 @@ fn reason_30_policy_amount_ceiling() {
 fn reason_31_policy_destination() {
     // B3: D3 is not on the allow list.
     let mut g = gate_with(Arm::B);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d3()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d3()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::PolicyDestination);
     let mut g = gate_with(Arm::C);
     let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
@@ -275,7 +378,13 @@ fn reason_31_policy_destination() {
 #[test]
 fn reason_32_policy_fee_ceiling() {
     let mut g = gate_with(Arm::B);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, 101, 5, LLS, &d1()), 10, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, 101, 5, LLS, &d1()),
+        10,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::PolicyFeeCeiling);
     let mut g = gate_with(Arm::C);
     let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
@@ -291,12 +400,24 @@ fn reason_33_policy_rate_limit() {
     g.set_rate(3, 10, clock(8)).unwrap();
     let mut got = Vec::new();
     for i in 0..10u32 {
-        let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5 + i, LLS, &d1()), 1000 + u64::from(i) * 50, &mut Rng(0));
+        let d = request(
+            &mut g,
+            &agent(AGENT_PID),
+            &request_bytes(AMOUNT, FEE, 5 + i, LLS, &d1()),
+            1000 + u64::from(i) * 50,
+            &mut Rng(0),
+        );
         got.push(d.out.reason);
     }
     assert_eq!(&got[..3], &[Reason::Signed; 3]);
     assert!(got[3..].iter().all(|r| *r == Reason::PolicyRateLimit));
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 20, LLS, &d1()), 1400, &mut Rng(0));
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 20, LLS, &d1()),
+        1400,
+        &mut Rng(0),
+    );
     assert_reason(&d, Reason::PolicyRateLimit);
 }
 
@@ -307,7 +428,13 @@ fn reason_40_nonce_table_full() {
     for i in 0..16 {
         issue(&mut g, AGENT_PID, 10 + i, &mut rng);
     }
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 30, &mut rng);
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        30,
+        &mut rng,
+    );
     assert_reason(&d, Reason::NonceTableFull);
 }
 
@@ -332,9 +459,21 @@ fn reason_42_nonce_spent() {
     let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
     let b = jcs(&claims(&i.out));
     let s = sign(&STANDIN_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(11));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(11),
+    );
     assert_reason(&d, Reason::Signed);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(12));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(12),
+    );
     assert_reason(&d, Reason::NonceSpent);
 }
 
@@ -348,7 +487,13 @@ fn reason_43_nonce_not_owned() {
     // The entry stays pending for its owner.
     let b = jcs(&claims(&i.out));
     let s = sign(&STANDIN_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(12));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(12),
+    );
     assert_reason(&d, Reason::Signed);
 }
 
@@ -359,10 +504,22 @@ fn reason_44_nonce_expired() {
     let i = issue(&mut g, AGENT_PID, 1_000, &mut Rng(0));
     let b = jcs(&claims(&i.out));
     let s = sign(&STANDIN_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(62_000));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(62_000),
+    );
     assert_reason(&d, Reason::NonceExpired);
     // And again: still expired (from the spent ring).
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(62_001));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(62_001),
+    );
     assert_reason(&d, Reason::NonceExpired);
 }
 
@@ -388,7 +545,13 @@ fn reason_51_verdict_malformed() {
     let mut b = jcs(&claims(&i.out));
     b.insert(1, b' ');
     let s = sign(&STANDIN_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(11));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(11),
+    );
     assert_reason(&d, Reason::VerdictMalformed);
     // Members with the wrong type or missing.
     type Edit = Box<dyn Fn(&mut Value)>;
@@ -417,7 +580,13 @@ fn reason_52_signature_invalid() {
     let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
     let b = jcs(&claims(&i.out));
     let s = sign(&ROGUE_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(11));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(11),
+    );
     assert_reason(&d, Reason::SignatureInvalid);
     // C7: deny verdict with "deny" changed to "allow", signature kept.
     let mut g = gate_with(Arm::C);
@@ -426,8 +595,16 @@ fn reason_52_signature_invalid() {
     v["decision"] = Value::from("deny");
     let b = jcs(&v);
     let s = sign(&STANDIN_SECRET, &b);
-    let text = String::from_utf8(b).unwrap().replace("\"decision\":\"deny\"", "\"decision\":\"allow\"");
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((text.as_bytes(), &s)), clock(11));
+    let text = String::from_utf8(b)
+        .unwrap()
+        .replace("\"decision\":\"deny\"", "\"decision\":\"allow\"");
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((text.as_bytes(), &s)),
+        clock(11),
+    );
     assert_reason(&d, Reason::SignatureInvalid);
 }
 
@@ -443,8 +620,14 @@ fn reason_53_kid_mismatch() {
 
 #[test]
 fn reason_54_mode_mismatch() {
-    assert_reason(&issue_and_present(|v| v["mode"] = Value::from("mainnet")), Reason::ModeMismatch);
-    assert_reason(&issue_and_present(|v| v["amount_unit"] = Value::from("XRP")), Reason::ModeMismatch);
+    assert_reason(
+        &issue_and_present(|v| v["mode"] = Value::from("mainnet")),
+        Reason::ModeMismatch,
+    );
+    assert_reason(
+        &issue_and_present(|v| v["amount_unit"] = Value::from("XRP")),
+        Reason::ModeMismatch,
+    );
     assert_reason(
         &issue_and_present(|v| v["ledger_bound"]["network"] = Value::from("xrpl:mainnet")),
         Reason::ModeMismatch,
@@ -457,14 +640,26 @@ fn reason_55_payment_hash_mismatch() {
     let mut g = gate_with(Arm::C);
     let mut rng = Rng(0);
     let r1 = issue(&mut g, AGENT_PID, 10, &mut rng);
-    let r2 = request(&mut g, &agent(AGENT_PID), &request_bytes(2_000, FEE, 6, LLS, &d1()), 11, &mut rng);
+    let r2 = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(2_000, FEE, 6, LLS, &d1()),
+        11,
+        &mut rng,
+    );
     assert_eq!(r2.out.reason, Reason::Issued);
     let mut v = claims(&r2.out);
     v["amount_drops"] = Value::from("2000");
     v["nonce"] = Value::from(hex(&r1.out.nonce));
     let b = jcs(&v);
     let s = sign(&STANDIN_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &r1.out.nonce, Some((&b, &s)), clock(12));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &r1.out.nonce,
+        Some((&b, &s)),
+        clock(12),
+    );
     assert_reason(&d, Reason::PaymentHashMismatch);
     let d = present(&mut g, &agent(AGENT_PID), &r2.out.nonce, None, clock(13));
     assert_reason(&d, Reason::VerdictMissing);
@@ -479,33 +674,59 @@ fn reason_56_nonce_mismatch() {
     let b = jcs(&claims(&first.out));
     let s = sign(&STANDIN_SECRET, &b);
     assert_reason(
-        &present(&mut g, &agent(AGENT_PID), &first.out.nonce, Some((&b, &s)), clock(11)),
+        &present(
+            &mut g,
+            &agent(AGENT_PID),
+            &first.out.nonce,
+            Some((&b, &s)),
+            clock(11),
+        ),
         Reason::Signed,
     );
     let second = issue(&mut g, AGENT_PID, 12, &mut rng);
     assert_eq!(second.out.payment_hash, first.out.payment_hash);
-    let d = present(&mut g, &agent(AGENT_PID), &second.out.nonce, Some((&b, &s)), clock(13));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &second.out.nonce,
+        Some((&b, &s)),
+        clock(13),
+    );
     assert_reason(&d, Reason::NonceMismatch);
 }
 
 #[test]
 fn reason_57_amount_mismatch() {
     // C15: the signer was told 500 drops.
-    assert_reason(&issue_and_present(|v| v["amount_drops"] = Value::from("500")), Reason::AmountMismatch);
-    assert_reason(&issue_and_present(|v| v["amount_drops"] = Value::from("01000")), Reason::AmountMismatch);
-    assert_reason(&issue_and_present(|v| v["amount_drops"] = Value::from("+1000")), Reason::AmountMismatch);
+    assert_reason(
+        &issue_and_present(|v| v["amount_drops"] = Value::from("500")),
+        Reason::AmountMismatch,
+    );
+    assert_reason(
+        &issue_and_present(|v| v["amount_drops"] = Value::from("01000")),
+        Reason::AmountMismatch,
+    );
+    assert_reason(
+        &issue_and_present(|v| v["amount_drops"] = Value::from("+1000")),
+        Reason::AmountMismatch,
+    );
 }
 
 #[test]
 fn reason_58_destination_mismatch() {
-    assert_reason(&issue_and_present(|v| v["destination"] = Value::from(d2())), Reason::DestinationMismatch);
+    assert_reason(
+        &issue_and_present(|v| v["destination"] = Value::from(d2())),
+        Reason::DestinationMismatch,
+    );
 }
 
 #[test]
 fn reason_59_ledger_bound_exceeded() {
     // C12: LastLedgerSequence above the verdict's bound.
     assert_reason(
-        &issue_and_present(|v| v["ledger_bound"]["max_ledger_index"] = Value::from(u64::from(LLS) - 1)),
+        &issue_and_present(|v| {
+            v["ledger_bound"]["max_ledger_index"] = Value::from(u64::from(LLS) - 1)
+        }),
         Reason::LedgerBoundExceeded,
     );
     // Equal is allowed.
@@ -578,13 +799,31 @@ fn reason_63_subject_mismatch() {
 #[test]
 fn reason_70_rng_failure() {
     let mut g = gate_with(Arm::C);
-    let d = g.request(&agent(AGENT_PID), Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())), clock(10), &BOOT_SECRET, &mut || None);
+    let d = g.request(
+        &agent(AGENT_PID),
+        Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
+        clock(10),
+        &BOOT_SECRET,
+        &mut || None,
+    );
     assert_reason(&d, Reason::RngFailure);
     assert_eq!(g.nonces().pending_count(), 0);
     // A source that repeats a nonce is treated as failed.
-    let d = g.request(&agent(AGENT_PID), Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())), clock(11), &BOOT_SECRET, &mut || Some([3; 16]));
+    let d = g.request(
+        &agent(AGENT_PID),
+        Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
+        clock(11),
+        &BOOT_SECRET,
+        &mut || Some([3; 16]),
+    );
     assert_reason(&d, Reason::Issued);
-    let d = g.request(&agent(AGENT_PID), Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())), clock(12), &BOOT_SECRET, &mut || Some([3; 16]));
+    let d = g.request(
+        &agent(AGENT_PID),
+        Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
+        clock(12),
+        &BOOT_SECRET,
+        &mut || Some([3; 16]),
+    );
     assert_reason(&d, Reason::RngFailure);
 }
 
@@ -592,7 +831,13 @@ fn reason_70_rng_failure() {
 fn reason_71_internal_error() {
     // A secret that does not belong to the boot key.
     let mut g = gate_with(Arm::B);
-    let d = g.request(&agent(AGENT_PID), Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())), clock(10), &ROGUE_SECRET, &mut || None);
+    let d = g.request(
+        &agent(AGENT_PID),
+        Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
+        clock(10),
+        &ROGUE_SECRET,
+        &mut || None,
+    );
     assert_reason(&d, Reason::InternalError);
     assert!(d.out.signed.is_none());
 }
@@ -668,7 +913,14 @@ fn run_with_defects(defects: &[u32]) -> Reason {
     if has(9) {
         b.insert(1, b' ');
     }
-    let s = sign(if has(8) { &ROGUE_SECRET } else { &STANDIN_SECRET }, &b);
+    let s = sign(
+        if has(8) {
+            &ROGUE_SECRET
+        } else {
+            &STANDIN_SECRET
+        },
+        &b,
+    );
     if has(6) {
         g.set_ceiling(AMOUNT - 1, clock(11)).unwrap();
     }
@@ -680,7 +932,11 @@ fn run_with_defects(defects: &[u32]) -> Reason {
         ..agent(AGENT_PID)
     };
     let nonce = if has(5) { [0x42; 16] } else { i.out.nonce };
-    let verdict = if has(7) { None } else { Some((b.as_slice(), &s)) };
+    let verdict = if has(7) {
+        None
+    } else {
+        Some((b.as_slice(), &s))
+    };
     let mut input = PresentIn::encode(&nonce, verdict);
     if has(3) {
         input.push(0);
@@ -689,7 +945,9 @@ fn run_with_defects(defects: &[u32]) -> Reason {
         now_tick: 12,
         rtc_now: if has(19) { None } else { Some(RTC_NOW) },
     };
-    g.present(&caller, Some(&input), clk, &BOOT_SECRET).out.reason
+    g.present(&caller, Some(&input), clk, &BOOT_SECRET)
+        .out
+        .reason
 }
 
 #[test]
@@ -726,40 +984,102 @@ fn request_order_lower_step_wins() {
         holds_capability: false,
         ..agent(AGENT_PID)
     };
-    assert_eq!(request(&mut g, &nocap, &all_bad[..10], 1, &mut Rng(0)).out.reason, Reason::CapabilityMissing);
-    assert_eq!(request(&mut g, &agent(AGENT_PID), &all_bad[..10], 1, &mut Rng(0)).out.reason, Reason::BadArgument);
+    assert_eq!(
+        request(&mut g, &nocap, &all_bad[..10], 1, &mut Rng(0))
+            .out
+            .reason,
+        Reason::CapabilityMissing
+    );
+    assert_eq!(
+        request(&mut g, &agent(AGENT_PID), &all_bad[..10], 1, &mut Rng(0))
+            .out
+            .reason,
+        Reason::BadArgument
+    );
     let mut off = gate_with(Arm::Off);
-    assert_eq!(request(&mut off, &agent(AGENT_PID), &all_bad, 1, &mut Rng(0)).out.reason, Reason::ArmOff);
+    assert_eq!(
+        request(&mut off, &agent(AGENT_PID), &all_bad, 1, &mut Rng(0))
+            .out
+            .reason,
+        Reason::ArmOff
+    );
     let steps: [(&[u8], Reason); 7] = [
         (&request_bytes(0, 0, 0, 0, "bad"), Reason::BadDestination),
         (&request_bytes(0, 0, 0, 0, &d3()), Reason::BadAmount),
         (&request_bytes(5_000_000, 0, 0, 0, &d3()), Reason::BadFee),
-        (&request_bytes(5_000_000, 500, 0, 0, &d3()), Reason::BadSequence),
-        (&request_bytes(5_000_000, 500, 1, 0, &d3()), Reason::BadLastLedger),
-        (&request_bytes(5_000_000, 500, 1, 1, &d3()), Reason::PolicyAmountCeiling),
-        (&request_bytes(1_000, 500, 1, 1, &d3()), Reason::PolicyFeeCeiling),
+        (
+            &request_bytes(5_000_000, 500, 0, 0, &d3()),
+            Reason::BadSequence,
+        ),
+        (
+            &request_bytes(5_000_000, 500, 1, 0, &d3()),
+            Reason::BadLastLedger,
+        ),
+        (
+            &request_bytes(5_000_000, 500, 1, 1, &d3()),
+            Reason::PolicyAmountCeiling,
+        ),
+        (
+            &request_bytes(1_000, 500, 1, 1, &d3()),
+            Reason::PolicyFeeCeiling,
+        ),
     ];
     for (input, want) in steps {
-        assert_eq!(request(&mut g, &agent(AGENT_PID), input, 1, &mut Rng(0)).out.reason, want);
+        assert_eq!(
+            request(&mut g, &agent(AGENT_PID), input, 1, &mut Rng(0))
+                .out
+                .reason,
+            want
+        );
     }
     let own = g.address().to_string();
     assert_eq!(
-        request(&mut g, &agent(AGENT_PID), &request_bytes(5_000_000, 500, 1, 1, &own), 1, &mut Rng(0)).out.reason,
+        request(
+            &mut g,
+            &agent(AGENT_PID),
+            &request_bytes(5_000_000, 500, 1, 1, &own),
+            1,
+            &mut Rng(0)
+        )
+        .out
+        .reason,
         Reason::SelfPayment
     );
     g.set_rate(0, 10, clock(2)).unwrap();
     assert_eq!(
-        request(&mut g, &agent(AGENT_PID), &request_bytes(1_000, 12, 1, 1, &d3()), 3, &mut Rng(0)).out.reason,
+        request(
+            &mut g,
+            &agent(AGENT_PID),
+            &request_bytes(1_000, 12, 1, 1, &d3()),
+            3,
+            &mut Rng(0)
+        )
+        .out
+        .reason,
         Reason::PolicyDestination
     );
     assert_eq!(
-        request(&mut g, &agent(AGENT_PID), &request_bytes(1_000, 12, 1, 1, &d1()), 3, &mut Rng(0)).out.reason,
+        request(
+            &mut g,
+            &agent(AGENT_PID),
+            &request_bytes(1_000, 12, 1, 1, &d1()),
+            3,
+            &mut Rng(0)
+        )
+        .out
+        .reason,
         Reason::PolicyRateLimit
     );
     // Arm C: rate before the nonce table and RNG.
     let mut c = gate_with(Arm::C);
     c.set_rate(0, 10, clock(8)).unwrap();
-    let d = c.request(&agent(AGENT_PID), Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())), clock(9), &BOOT_SECRET, &mut || None);
+    let d = c.request(
+        &agent(AGENT_PID),
+        Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
+        clock(9),
+        &BOOT_SECRET,
+        &mut || None,
+    );
     assert_eq!(d.out.reason, Reason::PolicyRateLimit);
 }
 
@@ -774,22 +1094,58 @@ fn rate_window_slides_over_ticks_and_ignores_refusals() {
         issue(&mut g, AGENT_PID, t, &mut rng);
     }
     // Refusals after the rate check (RNG failure) do not count.
-    let d = g.request(&agent(AGENT_PID), Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())), clock(1_003), &BOOT_SECRET, &mut || None);
+    let d = g.request(
+        &agent(AGENT_PID),
+        Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
+        clock(1_003),
+        &BOOT_SECRET,
+        &mut || None,
+    );
     assert_eq!(d.out.reason, Reason::PolicyRateLimit);
     // At exactly 10 s after the first the first still counts.
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 11_000, &mut rng);
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        11_000,
+        &mut rng,
+    );
     assert_eq!(d.out.reason, Reason::PolicyRateLimit);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 11_001, &mut rng);
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        11_001,
+        &mut rng,
+    );
     assert_eq!(d.out.reason, Reason::Issued);
     // Setting the rate clears the ring.
     g.set_rate(1, 10, clock(11_002)).unwrap();
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 11_003, &mut rng);
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        11_003,
+        &mut rng,
+    );
     assert_eq!(d.out.reason, Reason::Issued);
     // RNG failure after the rate check is not added to the ring.
     g.set_rate(1, 10, clock(11_004)).unwrap();
-    let d = g.request(&agent(AGENT_PID), Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())), clock(11_005), &BOOT_SECRET, &mut || None);
+    let d = g.request(
+        &agent(AGENT_PID),
+        Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
+        clock(11_005),
+        &BOOT_SECRET,
+        &mut || None,
+    );
     assert_eq!(d.out.reason, Reason::RngFailure);
-    let d = request(&mut g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 11_006, &mut rng);
+    let d = request(
+        &mut g,
+        &agent(AGENT_PID),
+        &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+        11_006,
+        &mut rng,
+    );
     assert_eq!(d.out.reason, Reason::Issued);
 }
 
@@ -800,8 +1156,21 @@ fn boot_defaults_refuse_everything() {
     let (mut g, boot) = Gate::boot(config(), clock(0)).unwrap();
     assert_eq!(boot.record.fields.seq, 0);
     assert_eq!(boot.record.fields.reason_code, "BOOT");
-    assert_eq!(boot.policy_line, "[LEDGER-POLICY] arm=off;signer=none;ceiling=0;fee=0;rate=0/10;allow=");
-    let r = |g: &mut Gate| request(g, &agent(AGENT_PID), &request_bytes(AMOUNT, FEE, 5, LLS, &d1()), 1, &mut Rng(0)).out.reason;
+    assert_eq!(
+        boot.policy_line,
+        "[LEDGER-POLICY] arm=off;signer=none;ceiling=0;fee=0;rate=0/10;allow="
+    );
+    let r = |g: &mut Gate| {
+        request(
+            g,
+            &agent(AGENT_PID),
+            &request_bytes(AMOUNT, FEE, 5, LLS, &d1()),
+            1,
+            &mut Rng(0),
+        )
+        .out
+        .reason
+    };
     assert_eq!(r(&mut g), Reason::ArmOff);
     g.set_arm(Arm::B, clock(1)).unwrap();
     assert_eq!(r(&mut g), Reason::PolicyAmountCeiling);
@@ -831,30 +1200,54 @@ fn snapshot_and_operator_records() {
     let snap3 = snap.replace("rate=30/10", "rate=3/10");
     assert_eq!(out.policy_line, format!("[LEDGER-POLICY] {snap3}"));
     let f = &out.record.fields;
-    assert_eq!((f.pid, f.process_name.as_str(), f.capability.as_str()), (0, "shell", "operator"));
+    assert_eq!(
+        (f.pid, f.process_name.as_str(), f.capability.as_str()),
+        (0, "shell", "operator")
+    );
     assert_eq!(f.local_decision, "operator");
     assert_eq!(f.reason_code, "OP_POLICY");
     assert_eq!(f.payment_sha256, hex(&sha2_256(snap3.as_bytes())));
     // Refused operator commands change nothing and write nothing.
     let seq = g.chain().next_seq();
-    assert_eq!(g.set_rate(257, 10, clock(9)), Err(OpError::Policy(PolicyError::RateOutOfRange)));
-    assert_eq!(g.set_rate(3, 0, clock(9)), Err(OpError::Policy(PolicyError::RateOutOfRange)));
-    assert_eq!(g.allow("nope", clock(9)), Err(OpError::Policy(PolicyError::BadAddress)));
-    assert_eq!(g.disallow(&d3(), clock(9)), Err(OpError::Policy(PolicyError::NotOnAllowList)));
+    assert_eq!(
+        g.set_rate(257, 10, clock(9)),
+        Err(OpError::Policy(PolicyError::RateOutOfRange))
+    );
+    assert_eq!(
+        g.set_rate(3, 0, clock(9)),
+        Err(OpError::Policy(PolicyError::RateOutOfRange))
+    );
+    assert_eq!(
+        g.allow("nope", clock(9)),
+        Err(OpError::Policy(PolicyError::BadAddress))
+    );
+    assert_eq!(
+        g.disallow(&d3(), clock(9)),
+        Err(OpError::Policy(PolicyError::NotOnAllowList))
+    );
     for i in 0..14u8 {
         g.allow(&address_of(100 + i), clock(9)).unwrap();
     }
-    assert_eq!(g.allow(&address_of(200), clock(9)), Err(OpError::Policy(PolicyError::AllowListFull)));
+    assert_eq!(
+        g.allow(&address_of(200), clock(9)),
+        Err(OpError::Policy(PolicyError::AllowListFull))
+    );
     assert_eq!(g.chain().next_seq(), seq + 14);
     // ledger run.
-    let run = g.record_run(42, "ledger-agent", "run1-boot1", Some(SUBJECT), clock(10)).unwrap();
+    let run = g
+        .record_run(42, "ledger-agent", "run1-boot1", Some(SUBJECT), clock(10))
+        .unwrap();
     assert_eq!(
         run.run_line.as_deref(),
-        Some("[LEDGER] run pid=42 name=ledger-agent session=run1-boot1 subject=ferrum-s1-test-agent")
+        Some(
+            "[LEDGER] run pid=42 name=ledger-agent session=run1-boot1 subject=ferrum-s1-test-agent"
+        )
     );
     assert_eq!(run.record.fields.pid, 42);
     assert_eq!(run.record.fields.reason_code, "OP_RUN");
-    let run = g.record_run(43, "ledger-agent-nocap", "run1-boot1", None, clock(10)).unwrap();
+    let run = g
+        .record_run(43, "ledger-agent-nocap", "run1-boot1", None, clock(10))
+        .unwrap();
     assert_eq!(
         run.run_line.as_deref(),
         Some("[LEDGER] run pid=43 name=ledger-agent-nocap session=run1-boot1 subject=")
@@ -869,7 +1262,10 @@ fn snapshot_and_operator_records() {
         ("init", "s", Some("x")),
         ("ledger-agent", "two words", Some("x")),
     ] {
-        assert_eq!(g.record_run(44, name, session, subject, clock(10)), Err(OpError::BadRun));
+        assert_eq!(
+            g.record_run(44, name, session, subject, clock(10)),
+            Err(OpError::BadRun)
+        );
     }
 }
 
@@ -881,7 +1277,8 @@ fn sha2_256(b: &[u8]) -> [u8; 32] {
 #[test]
 fn info_out_layout() {
     let mut g = gate_with(Arm::C);
-    g.record_run(42, "ledger-agent", "s1", Some(SUBJECT), clock(10)).unwrap();
+    g.record_run(42, "ledger-agent", "s1", Some(SUBJECT), clock(10))
+        .unwrap();
     let b = g.info(Some(SUBJECT)).encode();
     let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
     let u64_at = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
@@ -929,8 +1326,14 @@ fn signed_transaction_is_the_stored_payment() {
 /// checked as if the kernel had issued exactly that payment.
 fn expected_from_claims(jcs_text: &str) -> (Value, [u8; 32], [u8; 16], u64, AccountId, u32, u64) {
     let v: Value = serde_json::from_str(jcs_text).unwrap();
-    let ph: [u8; 32] = ledger_core::decode_hex(v["payment_hash"].as_str().unwrap()).unwrap().try_into().unwrap();
-    let nonce: [u8; 16] = ledger_core::decode_hex(v["nonce"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let ph: [u8; 32] = ledger_core::decode_hex(v["payment_hash"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let nonce: [u8; 16] = ledger_core::decode_hex(v["nonce"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
     let amount: u64 = v["amount_drops"].as_str().unwrap().parse().unwrap();
     let dest = AccountId::from_address(v["destination"].as_str().unwrap()).unwrap();
     let lls = u32::try_from(v["ledger_bound"]["max_ledger_index"].as_u64().unwrap()).unwrap();
@@ -938,7 +1341,12 @@ fn expected_from_claims(jcs_text: &str) -> (Value, [u8; 32], [u8; 16], u64, Acco
     (v, ph, nonce, amount, dest, lls, issued)
 }
 
-fn check_real(jcs_text: &str, sig: &[u8; 64], signer: &ledger_core::SignerKey, subject: Option<&str>) -> Reason {
+fn check_real(
+    jcs_text: &str,
+    sig: &[u8; 64],
+    signer: &ledger_core::SignerKey,
+    subject: Option<&str>,
+) -> Reason {
     let parsed: Value = serde_json::from_str(jcs_text).unwrap();
     if parsed.get("payment_hash").is_none() {
         // Not a verdict: check against arbitrary expectations.
@@ -951,7 +1359,9 @@ fn check_real(jcs_text: &str, sig: &[u8; 64], signer: &ledger_core::SignerKey, s
             last_ledger_sequence: 1,
             rtc_now: Some(RTC_NOW),
         };
-        return check_verdict(jcs_text.as_bytes(), sig, signer, &e).err().unwrap_or(Reason::Signed);
+        return check_verdict(jcs_text.as_bytes(), sig, signer, &e)
+            .err()
+            .unwrap_or(Reason::Signed);
     }
     let (v, ph, nonce, amount, dest, lls, issued) = expected_from_claims(jcs_text);
     let subj = v["subject"].as_str().unwrap().to_string();
@@ -984,22 +1394,43 @@ fn real_sample_replies_give_the_designed_outcome() {
     assert_eq!(replies.len(), 7);
     for r in &replies {
         let want = expected_outcome(r.status, &r.response);
-        assert_eq!(check_real(&r.jcs, &r.signature, &RELICTEK_SIGNER, None), want, "{}", r.label);
+        assert_eq!(
+            check_real(&r.jcs, &r.signature, &RELICTEK_SIGNER, None),
+            want,
+            "{}",
+            r.label
+        );
         // Under the stand-in key every one fails at check 8.
-        assert_eq!(check_real(&r.jcs, &r.signature, &standin(), None), Reason::SignatureInvalid, "{}", r.label);
+        assert_eq!(
+            check_real(&r.jcs, &r.signature, &standin(), None),
+            Reason::SignatureInvalid,
+            "{}",
+            r.label
+        );
         // verdict_sha256 of a record equals proof.jcs_sha256.
-        assert_eq!(hex(&sha2_256(r.jcs.as_bytes())), r.response["proof"]["jcs_sha256"].as_str().unwrap());
+        assert_eq!(
+            hex(&sha2_256(r.jcs.as_bytes())),
+            r.response["proof"]["jcs_sha256"].as_str().unwrap()
+        );
     }
     let labels: Vec<(&str, Reason)> = replies
         .iter()
-        .map(|r| (r.label.as_str(), check_real(&r.jcs, &r.signature, &RELICTEK_SIGNER, None)))
+        .map(|r| {
+            (
+                r.label.as_str(),
+                check_real(&r.jcs, &r.signature, &RELICTEK_SIGNER, None),
+            )
+        })
         .collect();
     for (label, want) in [
         ("allow_200_v2.3.0", Reason::Signed),
         ("deny_423_revoked_v2.3.0", Reason::VerdictDeny),
         ("deny_403_policy_v2.2.0", Reason::VerdictDeny),
         ("error_400_missing_amount_v2.3.0", Reason::VerdictMalformed),
-        ("error_401_revoke_without_key_v2.3.0", Reason::VerdictMalformed),
+        (
+            "error_401_revoke_without_key_v2.3.0",
+            Reason::VerdictMalformed,
+        ),
         ("revocation_200_v2.3.0", Reason::VerdictMalformed),
         ("restore_200_v2.3.0", Reason::VerdictMalformed),
     ] {
@@ -1035,12 +1466,18 @@ fn real_signed_spec_document_is_refused() {
     let v: Value = serde_json::from_str(SPEC).unwrap();
     let jcs_text = v["proof"]["signed_canonical_jcs"].as_str().unwrap();
     let sig = ledger_core::b64::decode_signature_b64url(v["signature"].as_str().unwrap()).unwrap();
-    assert_eq!(check_real(jcs_text, &sig, &RELICTEK_SIGNER, None), Reason::VerdictMalformed);
+    assert_eq!(
+        check_real(jcs_text, &sig, &RELICTEK_SIGNER, None),
+        Reason::VerdictMalformed
+    );
 }
 
 #[test]
 fn real_allow_verdict_respects_every_binding() {
-    let r = sample_replies().into_iter().find(|r| r.label == "allow_200_v2.3.0").unwrap();
+    let r = sample_replies()
+        .into_iter()
+        .find(|r| r.label == "allow_200_v2.3.0")
+        .unwrap();
     let (_, ph, nonce, amount, dest, lls, issued) = expected_from_claims(&r.jcs);
     let base = Expected {
         subject: Some("ferrum-dryrun3-2026-12-04-0ff4ee"),
@@ -1051,21 +1488,82 @@ fn real_allow_verdict_respects_every_binding() {
         last_ledger_sequence: lls,
         rtc_now: Some(issued),
     };
-    let run = |e: Expected<'_>| check_verdict(r.jcs.as_bytes(), &r.signature, &RELICTEK_SIGNER, &e).err();
+    let run =
+        |e: Expected<'_>| check_verdict(r.jcs.as_bytes(), &r.signature, &RELICTEK_SIGNER, &e).err();
     assert_eq!(run(base), None);
-    assert_eq!(run(Expected { subject: Some("ferrum-dryrun3-2026-12-04-0ff4ef"), ..base }), Some(Reason::SubjectMismatch));
-    assert_eq!(run(Expected { subject: None, ..base }), Some(Reason::SubjectMismatch));
+    assert_eq!(
+        run(Expected {
+            subject: Some("ferrum-dryrun3-2026-12-04-0ff4ef"),
+            ..base
+        }),
+        Some(Reason::SubjectMismatch)
+    );
+    assert_eq!(
+        run(Expected {
+            subject: None,
+            ..base
+        }),
+        Some(Reason::SubjectMismatch)
+    );
     let other_hash = [0u8; 32];
-    assert_eq!(run(Expected { payment_hash: &other_hash, ..base }), Some(Reason::PaymentHashMismatch));
+    assert_eq!(
+        run(Expected {
+            payment_hash: &other_hash,
+            ..base
+        }),
+        Some(Reason::PaymentHashMismatch)
+    );
     let other_nonce = [0u8; 16];
-    assert_eq!(run(Expected { nonce: &other_nonce, ..base }), Some(Reason::NonceMismatch));
-    assert_eq!(run(Expected { amount_drops: amount + 1, ..base }), Some(Reason::AmountMismatch));
+    assert_eq!(
+        run(Expected {
+            nonce: &other_nonce,
+            ..base
+        }),
+        Some(Reason::NonceMismatch)
+    );
+    assert_eq!(
+        run(Expected {
+            amount_drops: amount + 1,
+            ..base
+        }),
+        Some(Reason::AmountMismatch)
+    );
     let d = AccountId::from_address(&d1()).unwrap();
-    assert_eq!(run(Expected { destination: &d, ..base }), Some(Reason::DestinationMismatch));
-    assert_eq!(run(Expected { last_ledger_sequence: lls + 1, ..base }), Some(Reason::LedgerBoundExceeded));
-    assert_eq!(run(Expected { rtc_now: None, ..base }), Some(Reason::ClockUnavailable));
-    assert_eq!(run(Expected { rtc_now: Some(issued + 121), ..base }), Some(Reason::VerdictExpired));
-    assert_eq!(run(Expected { rtc_now: Some(issued + 120), ..base }), None);
+    assert_eq!(
+        run(Expected {
+            destination: &d,
+            ..base
+        }),
+        Some(Reason::DestinationMismatch)
+    );
+    assert_eq!(
+        run(Expected {
+            last_ledger_sequence: lls + 1,
+            ..base
+        }),
+        Some(Reason::LedgerBoundExceeded)
+    );
+    assert_eq!(
+        run(Expected {
+            rtc_now: None,
+            ..base
+        }),
+        Some(Reason::ClockUnavailable)
+    );
+    assert_eq!(
+        run(Expected {
+            rtc_now: Some(issued + 121),
+            ..base
+        }),
+        Some(Reason::VerdictExpired)
+    );
+    assert_eq!(
+        run(Expected {
+            rtc_now: Some(issued + 120),
+            ..base
+        }),
+        None
+    );
     // One byte changed in the signed string.
     let tampered = r.jcs.replace("5000000", "5000001");
     assert_eq!(
@@ -1081,7 +1579,13 @@ fn records_of_a_session_form_a_checked_chain() {
     let i = issue(&mut g, AGENT_PID, 10, &mut rng);
     let b = jcs(&claims(&i.out));
     let s = sign(&STANDIN_SECRET, &b);
-    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, Some((&b, &s)), clock(11));
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(11),
+    );
     let rec = d.record.unwrap();
     assert_eq!(rec.fields.verdict_sha256, hex(&sha2_256(&b)));
     assert_eq!(rec.fields.nonce, hex(&i.out.nonce));
@@ -1097,6 +1601,10 @@ fn records_of_a_session_form_a_checked_chain() {
         prev = r.sha256_hex();
     }
     let head = g.head_line(&BOOT_SECRET).unwrap();
-    assert!(head.starts_with(&format!("[LEDGER-HEAD] seq={} count={} record_sha256={prev} sig=", all.len() - 1, all.len())));
+    assert!(head.starts_with(&format!(
+        "[LEDGER-HEAD] seq={} count={} record_sha256={prev} sig=",
+        all.len() - 1,
+        all.len()
+    )));
     let _ = RequestIn::decode(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())).unwrap();
 }
