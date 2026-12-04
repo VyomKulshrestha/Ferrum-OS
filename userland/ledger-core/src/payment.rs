@@ -213,6 +213,21 @@ impl Payment {
 
     fn serialize(&self, signature: Option<&[u8; 64]>) -> Result<Vec<u8>, Error> {
         self.validate()?;
+        self.serialize_fields(signature)
+    }
+
+    /// Signing bytes without [`Payment::validate`]. Used by the gate only to
+    /// hash a payment it is about to refuse (design 7.1 computes the hash
+    /// before `SELF_PAYMENT`); never signed.
+    pub(crate) fn signing_bytes_unchecked(&self) -> Result<Vec<u8>, Error> {
+        let body = self.serialize_fields(None)?;
+        let mut out = Vec::with_capacity(body.len().saturating_add(4));
+        out.extend_from_slice(&HASH_PREFIX_TRANSACTION_SIGN);
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
+    fn serialize_fields(&self, signature: Option<&[u8; 64]>) -> Result<Vec<u8>, Error> {
         // (type code, field code, encoded value incl. any VL prefix).
         let mut fields: Vec<(u8, u8, Vec<u8>)> = Vec::with_capacity(11);
         fields.push((
