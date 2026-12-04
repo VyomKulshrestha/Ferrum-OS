@@ -453,32 +453,40 @@ async function main() {
   // launcher instead of this file's own copy of its arguments (it takes the
   // QEMU lock itself).
   const argLauncher = process.argv.indexOf("--launcher");
-  const release = argLauncher > 0 ? () => {} : await acquireLock();
-  let vm = null;
-  try {
-    vm = argLauncher > 0 ? await bootWithLauncher(path.resolve(process.argv[argLauncher + 1]), relayPort) : await bootQemu(relayPort);
-    note(`launcher: ${argLauncher > 0 ? process.argv[argLauncher + 1] : "verify_ledger_kernel.mjs (design 14.3 arguments)"}`);
-    note(`booted in ${vm.bootMs} ms, accel=${vm.accel} cpu=${vm.cpu}`);
-    await run(vm, server);
-  } catch (e) {
-    check("harness ran to completion", false, e.stack || String(e));
-  } finally {
-    if (vm) {
-      fs.writeFileSync(path.join(outDir, "monitor.txt"), vm.stdout());
-      await vm.quit();
+  // Two boots: the agents run in the first; the self-test runs in a second
+  // boot of its own, since it latches `ledger run` off and is refused once an
+  // agent has run (review K-1, K-5).
+  for (const mode of ["agents", "selftest"]) {
+    const release = argLauncher > 0 ? () => {} : await acquireLock();
+    let vm = null;
+    try {
+      vm = argLauncher > 0 ? await bootWithLauncher(path.resolve(process.argv[argLauncher + 1]), relayPort) : await bootQemu(relayPort);
+      note(`boot ${mode}: launcher ${argLauncher > 0 ? process.argv[argLauncher + 1] : "verify_ledger_kernel.mjs (design 14.3 arguments)"}`);
+      note(`booted in ${vm.bootMs} ms, accel=${vm.accel} cpu=${vm.cpu}`);
+      await run(vm, server, mode);
+    } catch (e) {
+      check(`harness ran to completion (${mode} boot)`, false, e.stack || String(e));
+    } finally {
+      if (vm) {
+        fs.writeFileSync(path.join(outDir, `monitor-${mode}.txt`), vm.stdout());
+        await vm.quit();
+        for (const f of ["serial.log", "ledger.log"]) {
+          try { fs.copyFileSync(path.join(outDir, f), path.join(outDir, `${mode}-${f}`)); } catch {}
+        }
+      }
+      release();
     }
-    release();
-    server.close();
-    fs.writeFileSync(path.join(outDir, "relay.jsonl"), server.log.map((e) => JSON.stringify(e)).join("\n") + "\n");
-    fs.writeFileSync(path.join(outDir, "evidence.txt"), evidence.join("\n") + "\n");
   }
+  server.close();
+  fs.writeFileSync(path.join(outDir, "relay.jsonl"), server.log.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  fs.writeFileSync(path.join(outDir, "evidence.txt"), evidence.join("\n") + "\n");
   const failed = results.filter((l) => l.startsWith("FAIL"));
   console.log(`\nverify_ledger_kernel: ${results.length - failed.length}/${results.length} checks passed`);
   console.log(`logs: ${outDir}`);
   process.exitCode = failed.length ? 1 : 0;
 }
 
-async function run(vm, server) {
+async function run(vm, server, mode) {
   const L = () => ledgerLines(vm.ledger());
   // ---- 1. boot lines ------------------------------------------------------
   await vm.waitFor("[LEDGER-REC] ", 10, { source: vm.ledger });
@@ -515,7 +523,7 @@ async function run(vm, server) {
   check("self-test: ring-3 cap:system:all holder refused on 68 and 69 with -2", a.sysall_68 === "-2" && a.sysall_69 === "-2");
   check("self-test: ring-3 process holding nothing refused on 68 with -2", a.none_68 === "-2");
   check("self-test: bad pointer and bad length refused with -3", a.badptr_68 === "-3" && a.badlen_68 === "-3");
-  check("self-test: well-formed request to an address off the allow list refused with -8", a.valid_68 === "-8");
+  check("self-test: well-formed request at boot (arm off) refused with -8", a.valid_68 === "-8");
   check("self-test: LedgerInfo with no capability returns 0", a.info_70 === "0");
   check("self-test: the 7 calls to 68/69 wrote 7 records", a.records === "7");
   check("self-test: no-prompt task: DeleteFile, Kexec, DeleteFileIfVersion return -2", b.noprompt_delete === "-2" && b.noprompt_kexec === "-2" && b.noprompt_delete_if_version === "-2");
@@ -533,10 +541,33 @@ async function run(vm, server) {
     const bad = byName("selftest-ledger-badptr")[0];
     check("record: bad pointer -> BAD_ARGUMENT, capability ledger:sign", !!bad && bad.reason_code === "BAD_ARGUMENT" && bad.capability === "ledger:sign");
     const valid = byName("selftest-ledger-valid")[0];
-    check("record: well-formed request without a subject, destination off the list -> POLICY_DESTINATION", !!valid && valid.reason_code === "POLICY_DESTINATION");
+    check("record: well-formed request at boot -> ARM_OFF", !!valid && valid.reason_code === "ARM_OFF");
     for (const r of [rootRec, sys, bad, valid].filter(Boolean)) note(`record ${r.seq} pid=${r.pid} ${r.process_name} ${r.capability} ${r.reason_code}`);
   }
   };
+
+  if (mode === "selftest") {
+    // Guest sessions cannot run self-tests (review K-1) or `ledger head` (K-9).
+    await vm.command("session guest");
+    const g = await vm.command("test-syscall iopl3-on");
+    check("guest session: `test-syscall` refused (review K-1)", /permission denied: cap:system:all/.test(g) && !/selftest iopl3-on/.test(g));
+    const gh = await vm.command("ledger head");
+    check("guest session: `ledger head` refused (review K-9)", /permission denied/.test(gh));
+    await vm.command("session root");
+    const st0 = await vm.command("ledger status");
+    check("before any self-test: `ledger status` shows no latch", /protections_weakened=no agents_started=0/.test(st0));
+    await runSelfTest();
+    const before = L().length;
+    const out = await vm.command(`ledger run ledger-agent ${SESSION} ${SUBJECT}`);
+    check("after a self-test: `ledger run` refused, naming the self-test, nothing on COM2", /refused: protections were weakened in this boot \(test-syscall ledger-paths\)/.test(out) && L().length === before, out.split("\n").find((l) => /ledger:/.test(l)));
+    const st3 = await vm.command("ledger status");
+    check("after a self-test: `ledger status` shows the latch", /protections_weakened=yes by=test-syscall ledger-paths/.test(st3));
+    await vm.command("test-syscall iopl3-off");
+    const st4 = await vm.command("ledger status");
+    check("the latch is not cleared by a matching `-off`/`-on` switch", /protections_weakened=yes by=test-syscall ledger-paths/.test(st4));
+    verifyChain(L(), bootKeyId);
+    return;
+  }
 
   // ---- 3. operator commands --------------------------------------------------
   const policy = { arm: "off", signer: "none", ceiling: 0, fee: 0, rate: "0/10", allow: [] };
@@ -703,22 +734,11 @@ async function run(vm, server) {
   const byeAt = server.log.findIndex((e, i) => i > helloAt && e.dir === "in" && e.line === "BYE");
   check("agent said BYE after DONE and exited", !!done && helloAt >= 0 && byeAt > helloAt, `hello@${helloAt} bye@${byeAt}`);
 
-  // ---- self-test, then the latch it sets ------------------------------------------
-  await runSelfTest();
+  // ---- the self-test is refused once an agent has run (review K-5) ---------------
   {
     const before = L().length;
-    const out = await vm.command(`ledger run ledger-agent ${SESSION} ${SUBJECT}`);
-    check("after a self-test: `ledger run` refused, naming the self-test, nothing on COM2", /refused: protections were weakened in this boot \(test-syscall ledger-paths\)/.test(out) && L().length === before, out.split("\n").find((l) => /ledger:/.test(l)));
-    const st3 = await vm.command("ledger status");
-    check("after a self-test: `ledger status` shows the latch", /protections_weakened=yes by=test-syscall ledger-paths/.test(st3));
     const again = await vm.command("test-syscall ledger-paths");
-    check("`ledger-paths` refused once an agent has run (it would write into the agent's chain)", /refused: ledger-paths after ledger run/.test(again));
-    await vm.command("session guest");
-    const g = await vm.command("test-syscall iopl3-on");
-    check("guest session: `test-syscall` refused (review K-1)", /permission denied: cap:system:all/.test(g) && !/selftest iopl3-on/.test(g));
-    const gh = await vm.command("ledger head");
-    check("guest session: `ledger head` refused (review K-9)", /permission denied/.test(gh));
-    await vm.command("session root");
+    check("`ledger-paths` refused once an agent has run (it would write into the agent's chain), nothing on COM2", /refused: ledger-paths after ledger run/.test(again) && L().length === before);
   }
 
   // ---- 8. head, export, probe, close, and the whole chain -----------------------
