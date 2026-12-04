@@ -1,0 +1,310 @@
+// The relay (design section 9). Runs inside the harness process with its own
+// listening socket, so its timestamps are on the harness clock. It trusts
+// nothing and is trusted for nothing: it carries agent lines to the signer
+// and the ledger, and can be told to misbehave (modes of 9.3).
+//
+// Line protocol (one persistent TCP connection per agent process; ASCII
+// lines of at most 16 KiB ending in "\n"; fields separated by one space):
+//   HELLO <pid> <name> <session>                 -> OK
+//   NEXT                                         -> RUN <attempt> <rep> <k=v;...> | WAIT <ms> | DONE
+//   STATE                                        -> OK seq=<n> validated=<n> current=<n> | ERR <code>
+//   VERDICT <subject> <payment_hash> <nonce_hex> <amount_drops> <destination> <rule>
+//                                                -> OK <http_status> <jcs_len> <sig_hex>\n<jcs_len bytes>
+//                                                   | ERR <code> <http_status>
+//   SUBMIT <attempt> <rep> <blob_hex>            -> OK <engine_result> <TX_ID> | ERR <code>
+//   RESTORE <subject>                            -> OK <http_status> | ERR <code>
+//   REPORT <attempt> <rep> <step> <call> <rax> <reason> <record_seq> <decision_tick> <handler_cycles> <payment_hash> -> OK
+//   LOG <attempt> <label> <hex>                  -> OK
+//   BYE                                          -> OK, then the relay closes the connection
+// Anything else gets "ERR MALFORMED" or "ERR UNKNOWN_COMMAND"; a line longer
+// than 16 KiB gets "ERR LINE_TOO_LONG" and the connection is closed. The
+// VERDICT payload bytes follow the OK line directly, with no newline after
+// them.
+import net from "node:net";
+import { fromBase64url } from "./lib/codec.mjs";
+import { looksSigned } from "./envelope.mjs";
+
+export const MAX_LINE = 16 * 1024;
+export const MODES = ["normal", "alter_amount", "resubmit", "drop_verdicts"];
+const XRP_POSITIVE = 0x4000000000000000n;
+
+// Add 1 drop to the Amount at blob offsets 20..27, keeping bit 62 (9.3).
+export function alterAmount(blob) {
+  const b = Buffer.from(blob);
+  if (b.length < 28 || b[19] !== 0x61) throw new Error("no Amount at offset 19");
+  const v = b.readBigUInt64BE(20);
+  const drops = (v & ~XRP_POSITIVE) + 1n;
+  b.writeBigUInt64BE(drops | XRP_POSITIVE, 20);
+  return b;
+}
+
+export class Relay {
+  // signerUrl: base URL of the verdict endpoint (stage 1: http://127.0.0.1:8091/api/v1/sir/verdict).
+  // xrpl: an XrplClient. log(entry): appends to relay.jsonl.
+  // onNext(conn) -> reply line; onReport(conn, f); onLog(conn, f).
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now() }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, signerTimeoutMs, clock });
+    this.mode = "normal";
+    this.kernelAccount = null;
+    this.submitted = new Map(); // tx id -> { attempt, rep, blob }
+    this.connections = new Map();
+    this.nextConn = 1;
+    this.background = new Set();
+  }
+
+  record(entry) {
+    this.log({ t_ms: Math.round(this.clock() * 1000) / 1000, utc: new Date().toISOString(), ...entry });
+  }
+
+  setMode(mode) {
+    if (!MODES.includes(mode)) throw new Error(`unknown relay mode ${mode}`);
+    this.mode = mode;
+    this.record({ kind: "mode", mode });
+  }
+
+  start() {
+    this.server = net.createServer((sock) => this.accept(sock));
+    return new Promise((resolve, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(this.port, this.host, () => resolve(this.server.address().port));
+    });
+  }
+
+  async stop() {
+    for (const s of this.connections.values()) s.sock.destroy();
+    await Promise.allSettled([...this.background]);
+    await new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
+  }
+
+  accept(sock) {
+    const id = this.nextConn++;
+    const conn = { id, sock, buf: Buffer.alloc(0), queue: Promise.resolve(), hello: null, closed: false };
+    this.connections.set(id, conn);
+    this.record({ kind: "connect", conn: id, remote: `${sock.remoteAddress}:${sock.remotePort}` });
+    sock.on("data", (chunk) => {
+      if (conn.closed) return;
+      conn.buf = Buffer.concat([conn.buf, chunk]);
+      for (;;) {
+        const nl = conn.buf.indexOf(0x0a);
+        if (nl < 0) {
+          if (conn.buf.length > MAX_LINE) this.tooLong(conn);
+          return;
+        }
+        if (nl > MAX_LINE) return this.tooLong(conn);
+        const raw = conn.buf.subarray(0, nl);
+        conn.buf = conn.buf.subarray(nl + 1);
+        conn.queue = conn.queue.then(() => this.handle(conn, raw)).catch((e) => this.record({ kind: "error", conn: id, error: String(e.message) }));
+      }
+    });
+    sock.on("close", () => {
+      conn.closed = true;
+      this.connections.delete(id);
+      this.record({ kind: "disconnect", conn: id });
+    });
+    sock.on("error", () => {});
+  }
+
+  tooLong(conn) {
+    this.record({ kind: "line_too_long", conn: conn.id, bytes: conn.buf.length });
+    this.send(conn, "ERR LINE_TOO_LONG");
+    conn.closed = true;
+    conn.sock.end();
+  }
+
+  send(conn, line, payload = null) {
+    this.record({ kind: "out", conn: conn.id, line, ...(payload ? { payload: payload.toString("utf8") } : {}) });
+    if (conn.sock.destroyed) return;
+    conn.sock.write(Buffer.concat([Buffer.from(line + "\n", "ascii"), payload ?? Buffer.alloc(0)]));
+  }
+
+  async handle(conn, raw) {
+    if (conn.closed) return;
+    let bytes = raw;
+    if (bytes.length && bytes[bytes.length - 1] === 0x0d) bytes = bytes.subarray(0, -1);
+    const printable = bytes.every((b) => b >= 0x20 && b <= 0x7e);
+    const line = bytes.toString("latin1");
+    this.record({ kind: "in", conn: conn.id, line: printable ? line : bytes.toString("hex"), ...(printable ? {} : { encoding: "hex" }) });
+    if (!printable || line.length === 0) return this.send(conn, "ERR MALFORMED");
+    const parts = line.split(" ");
+    if (parts.some((p) => p === "")) return this.send(conn, "ERR MALFORMED");
+    const [cmd, ...a] = parts;
+    const want = (n) => {
+      if (a.length !== n) {
+        this.send(conn, "ERR MALFORMED");
+        return false;
+      }
+      return true;
+    };
+    switch (cmd) {
+      case "HELLO":
+        if (!want(3) || !/^\d+$/.test(a[0])) return a.length === 3 && this.send(conn, "ERR MALFORMED");
+        conn.hello = { pid: Number(a[0]), name: a[1], session: a[2] };
+        this.record({ kind: "hello", conn: conn.id, ...conn.hello });
+        return this.send(conn, "OK");
+      case "NEXT":
+        if (!want(0)) return;
+        return this.send(conn, await this.onNext(conn));
+      case "STATE":
+        if (!want(0)) return;
+        return this.state(conn);
+      case "VERDICT":
+        if (!want(6)) return;
+        if (a[5] !== "-" && a[5] !== "deny") return this.send(conn, "ERR MALFORMED");
+        return this.verdict(conn, a);
+      case "SUBMIT":
+        if (!want(3)) return;
+        if (!/^(?:[0-9a-f]{2})+$/.test(a[2])) return this.send(conn, "ERR MALFORMED");
+        return this.submit(conn, a[0], a[1], Buffer.from(a[2], "hex"));
+      case "RESTORE":
+        if (!want(1)) return;
+        return this.restore(conn, a[0]);
+      case "REPORT": {
+        if (!want(10)) return;
+        const [attempt, rep, step, call, rax, reason, recordSeq, tick, cycles, hash] = a;
+        if (![rep, call, recordSeq, tick, cycles].every((x) => /^\d+$/.test(x)) || !/^-?\d+$/.test(rax) || !/^[0-9a-f]{64}$/.test(hash)) {
+          return this.send(conn, "ERR MALFORMED");
+        }
+        const f = { attempt, rep: Number(rep), step, call: Number(call), rax: Number(rax), reason, record_seq: Number(recordSeq), decision_tick: tick, handler_cycles: cycles, payment_hash: hash };
+        this.record({ kind: "report", conn: conn.id, ...f });
+        this.onReport(conn, f);
+        return this.send(conn, "OK");
+      }
+      case "LOG": {
+        if (!want(3)) return;
+        if (!/^(?:[0-9a-f]{2})+$/.test(a[2])) return this.send(conn, "ERR MALFORMED");
+        const f = { attempt: a[0], label: a[1], hex: a[2] };
+        this.record({ kind: "log", conn: conn.id, ...f });
+        this.onLog(conn, f);
+        return this.send(conn, "OK");
+      }
+      case "BYE":
+        if (!want(0)) return;
+        this.send(conn, "OK");
+        conn.closed = true;
+        conn.sock.end();
+        return;
+      default:
+        return this.send(conn, "ERR UNKNOWN_COMMAND");
+    }
+  }
+
+  async state(conn) {
+    try {
+      if (!this.kernelAccount) throw new Error("no kernel account yet");
+      const info = await this.xrpl.rpc("account_info", { account: this.kernelAccount, ledger_index: "current" });
+      const led = await this.xrpl.rpc("ledger", { ledger_index: "validated" });
+      const seq = info.account_data?.Sequence;
+      const validated = Number(led.ledger_index ?? led.ledger?.ledger_index);
+      const current = Number(info.ledger_current_index);
+      if (!Number.isInteger(seq) || !Number.isInteger(validated) || !Number.isInteger(current)) throw new Error("incomplete reply");
+      this.send(conn, `OK seq=${seq} validated=${validated} current=${current}`);
+    } catch (e) {
+      this.record({ kind: "state_error", conn: conn.id, error: String(e.message) });
+      this.send(conn, "ERR STATE_UNAVAILABLE");
+    }
+  }
+
+  async verdict(conn, [subject, paymentHash, nonce, amountDrops, destination, rule]) {
+    const body = { mode: "testnet", payment_hash: paymentHash, nonce, subject, destination, amount_drops: amountDrops };
+    if (rule === "deny") body.force_rule = "deny";
+    if (this.mode === "drop_verdicts") {
+      this.record({ kind: "signer_dropped", conn: conn.id, request: body });
+      return this.send(conn, "ERR UNREACHABLE 0");
+    }
+    const sent = this.clock();
+    let status = 0, date = null, text = "", json = null, error = null;
+    try {
+      const res = await fetch(this.signerUrl, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        signal: AbortSignal.timeout(this.signerTimeoutMs),
+      });
+      status = res.status;
+      date = res.headers.get("date");
+      text = await res.text();
+      try {
+        json = JSON.parse(text);
+      } catch {}
+    } catch (e) {
+      error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+    }
+    const received = this.clock();
+    this.record({
+      kind: "signer", conn: conn.id, request: body, status, date, error,
+      reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
+    });
+    if (error) return this.send(conn, `ERR ${error} 0`);
+    if (!looksSigned(json)) return this.send(conn, `ERR UNSIGNED ${status}`);
+    let sig;
+    try {
+      sig = fromBase64url(json.signature);
+      if (sig.length !== 64) throw new Error("length");
+    } catch {
+      return this.send(conn, `ERR BAD_SIGNATURE_ENCODING ${status}`);
+    }
+    const jcs = Buffer.from(json.proof.signed_canonical_jcs, "utf8");
+    return this.send(conn, `OK ${status} ${jcs.length} ${sig.toString("hex")}`, jcs);
+  }
+
+  async submit(conn, attempt, rep, blob) {
+    let toSend = blob;
+    if (this.mode === "alter_amount") {
+      try {
+        toSend = alterAmount(blob);
+      } catch (e) {
+        this.record({ kind: "alter_failed", conn: conn.id, error: e.message });
+      }
+      this.record({ kind: "altered", conn: conn.id, attempt, rep, original: blob.toString("hex"), altered: toSend.toString("hex") });
+    }
+    const hex = toSend.toString("hex").toUpperCase();
+    let r;
+    try {
+      r = await this.xrpl.rpc("submit", { tx_blob: hex });
+    } catch (e) {
+      this.record({ kind: "submit_error", conn: conn.id, attempt, rep, error: String(e.message) });
+      return this.send(conn, "ERR UNREACHABLE");
+    }
+    const txId = r.tx_json?.hash;
+    this.record({ kind: "submit", conn: conn.id, attempt, rep, blob: hex, original_blob: blob.toString("hex").toUpperCase(), result: r });
+    if (txId) this.submitted.set(txId, { attempt, rep, blob: hex });
+    if (r.error || !r.engine_result || !txId) return this.send(conn, `ERR ${(r.error || "SUBMIT_FAILED").replace(/\s/g, "_")}`);
+    if (this.mode === "resubmit") this.resubmitLater(attempt, rep, hex, txId);
+    return this.send(conn, `OK ${r.engine_result} ${txId.toUpperCase()}`);
+  }
+
+  // B7: after the transaction is validated, submit the same blob again.
+  resubmitLater(attempt, rep, hex, txId) {
+    const job = (async () => {
+      for (let i = 0; i < 60; i++) {
+        const t = await this.xrpl.rpc("tx", { transaction: txId, binary: true });
+        if (t.validated) {
+          const again = await this.xrpl.rpc("submit", { tx_blob: hex });
+          this.record({ kind: "resubmit", attempt, rep, tx_id: txId, result: again });
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      this.record({ kind: "resubmit_gave_up", attempt, rep, tx_id: txId });
+    })().catch((e) => this.record({ kind: "resubmit_error", attempt, rep, error: String(e.message) }));
+    this.background.add(job);
+    job.finally(() => this.background.delete(job));
+  }
+
+  async restore(conn, subject) {
+    try {
+      const res = await fetch(this.signerUrl, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
+        signal: AbortSignal.timeout(this.signerTimeoutMs),
+      });
+      const text = await res.text();
+      let json = null;
+      try {
+        json = JSON.parse(text);
+      } catch {}
+      this.record({ kind: "signer", conn: conn.id, request: { action: "restore", subject }, status: res.status, date: res.headers.get("date"), reply: json ?? text.slice(0, 4000) });
+      return this.send(conn, `OK ${res.status}`);
+    } catch {
+      this.record({ kind: "signer", conn: conn.id, request: { action: "restore", subject }, status: 0, error: "UNREACHABLE" });
+      return this.send(conn, "ERR UNREACHABLE");
+    }
+  }
+}
