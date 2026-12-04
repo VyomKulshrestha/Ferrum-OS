@@ -6,6 +6,16 @@ with an Ed25519 key, and returns the signed blob and the transaction id. It has
 no I/O, no `unsafe`, no floating point, and returns an `Error` value instead of
 panicking. The kernel will link it later; this crate does not touch `src/`.
 
+It also holds the gate's decision logic (design sections 5 to 8 and 10.5): the
+JSON subset reader (`json`), the ordered verdict checks (`verdict`), policy and
+rate window (`policy`), nonce table (`nonce`), records and head (`record`),
+system-call byte layouts (`abi`), reason codes (`reason`), the two system-call
+paths in order (`gate`) and the signer chain checks (`chain`). The kernel-facing
+API, call order and departures from the design are in `GATE_API.md`. Gate tests
+are `tests/gate.rs`, `json.rs`, `nonce.rs`, `records.rs` and `chain.rs`; the
+RelicTek replies and chain export they use are in `vectors/relictek/` (sources
+in `SOURCES.txt`).
+
 ## API
 
 - `AccountId::from_address(&str)` decodes a classic address with full
