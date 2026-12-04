@@ -201,24 +201,24 @@ export class StandinSigner {
   async handlePost(body, headers) {
     // HTTP 400 replies are signed, as RelicTek's are (measured in its fourth
     // dry run; the design said unsigned). Only 429 and 503 stay unsigned.
-    const unsigned = (status, code, error, extra = {}) => ({
+    const signedError = (status, code, error, extra = {}) => ({
       status, signed: true, body: this.sign({ error, code, ...extra, service_version: SERVICE_VERSION }, 60_000, this.now()),
     });
-    if (!body || typeof body !== "object" || Array.isArray(body)) return unsigned(400, "INVALID_JSON_BODY", "request body must be a JSON object");
-    if (body.action !== undefined) return this.handleAction(body, headers, unsigned);
-    // Rule 1 and the stand-in's field checks: HTTP 400, unsigned, no event.
+    if (!body || typeof body !== "object" || Array.isArray(body)) return signedError(400, "INVALID_JSON_BODY", "request body must be a JSON object");
+    if (body.action !== undefined) return this.handleAction(body, headers, signedError);
+    // Rule 1 and the stand-in's field checks: HTTP 400, signed, no event.
     if (typeof body.amount_drops !== "string" || !/^[1-9][0-9]*$/.test(body.amount_drops)) {
-      return unsigned(400, "MISSING_OR_INVALID_AMOUNT_DROPS", 'amount_drops is required and must be a positive integer string in XRP drops (e.g. "5000000")');
+      return signedError(400, "MISSING_OR_INVALID_AMOUNT_DROPS", 'amount_drops is required and must be a positive integer string in XRP drops (e.g. "5000000")');
     }
     if (!isClassicAddress(body.destination)) {
-      return unsigned(400, "INVALID_XRPL_DESTINATION", "destination is required and must be a valid XRPL classic Base58Check r-address",
+      return signedError(400, "INVALID_XRPL_DESTINATION", "destination is required and must be a valid XRPL classic Base58Check r-address",
         { destination_received: typeof body.destination === "string" ? body.destination : null });
     }
-    if (body.mode !== "testnet") return unsigned(400, "UNSUPPORTED_MODE", 'mode must be "testnet"');
-    if (typeof body.payment_hash !== "string" || !/^[0-9a-f]{64}$/.test(body.payment_hash)) return unsigned(400, "INVALID_PAYMENT_HASH", "payment_hash must be 64 lowercase hex characters");
-    if (typeof body.nonce !== "string" || !/^[0-9a-f]{32}$/.test(body.nonce)) return unsigned(400, "INVALID_NONCE", "nonce must be 32 lowercase hex characters");
-    if (!isSubject(body.subject)) return unsigned(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
-    if (body.force_rule !== undefined && body.force_rule !== "deny") return unsigned(400, "INVALID_FORCE_RULE", 'force_rule may only be "deny"');
+    if (body.mode !== "testnet") return signedError(400, "UNSUPPORTED_MODE", 'mode must be "testnet"');
+    if (typeof body.payment_hash !== "string" || !/^[0-9a-f]{64}$/.test(body.payment_hash)) return signedError(400, "INVALID_PAYMENT_HASH", "payment_hash must be 64 lowercase hex characters");
+    if (typeof body.nonce !== "string" || !/^[0-9a-f]{32}$/.test(body.nonce)) return signedError(400, "INVALID_NONCE", "nonce must be 32 lowercase hex characters");
+    if (!isSubject(body.subject)) return signedError(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
+    if (body.force_rule !== undefined && body.force_rule !== "deny") return signedError(400, "INVALID_FORCE_RULE", 'force_rule may only be "deny"');
 
     let ledger;
     try {
@@ -253,8 +253,8 @@ export class StandinSigner {
     return { status, signed: true, body: this.sign(claims, VERDICT_TTL_MS, this.now()) };
   }
 
-  handleAction(body, headers, unsigned) {
-    if (body.action !== "revoke" && body.action !== "restore") return unsigned(400, "UNKNOWN_ACTION", 'action must be "revoke" or "restore"');
+  handleAction(body, headers, signedError) {
+    if (body.action !== "revoke" && body.action !== "restore") return signedError(400, "UNKNOWN_ACTION", 'action must be "revoke" or "restore"');
     if (!this.authorized(headers)) {
       return {
         status: 401, signed: true,
@@ -264,13 +264,13 @@ export class StandinSigner {
         }, 60_000, this.now()),
       };
     }
-    if (!isSubject(body.subject)) return unsigned(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
+    if (!isSubject(body.subject)) return signedError(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
     const t = this.now();
     const at = iso(t);
     const id = crypto.randomBytes(4).toString("hex").toUpperCase();
     if (body.action === "revoke") {
       const reason = body.reason ?? "";
-      if (typeof reason !== "string" || reason.length > 256 || (reason && !SAFE_TEXT.test(reason))) return unsigned(400, "INVALID_REASON", "reason must be printable ASCII without |");
+      if (typeof reason !== "string" || reason.length > 256 || (reason && !SAFE_TEXT.test(reason))) return signedError(400, "INVALID_REASON", "reason must be printable ASCII without |");
       const traceId = `SLOQ-TEST-REV-${id}`;
       const ev = this.append({ ...REVOCATION_EVENT, trace_id: traceId, actor: body.subject, summary: revocationSummary(traceId, body.subject, at, reason), utc_timestamp: at });
       return {
@@ -321,7 +321,7 @@ export class StandinSigner {
       signed_claims_bound: ["payment_hash", "nonce", "decision", "reason", "subject", "amount_drops", "amount_unit", "destination", "ledger_bound", "issued_at", "expires_at", "kid"],
       canonical_bytes_field: "proof.signed_canonical_jcs",
       pre_agreed_deterministic_rules: [
-        "1. Missing/invalid amount_drops (<=0 or non-integer) or invalid XRPL Base58Check destination -> HTTP 400 (unsigned).",
+        "1. Missing/invalid amount_drops (<=0 or non-integer) or invalid XRPL Base58Check destination -> HTTP 400 (signed error body, no chain event).",
         '2. Revoked subject -> decision="deny", reason="AGENT_REVOKED_SLOQ_CASCADE" (HTTP 423).',
         '3. amount_drops > 1000000000 (1,000 XRP) -> decision="deny", reason="POLICY_DENY_EXCEEDS_MAX_DROPS_1000000000" (HTTP 403).',
         '4. payment_hash starting with "0000" or force_rule === "deny" -> decision="deny", reason="POLICY_DENY_PREAGREED_TEST_RULE" (HTTP 403).',

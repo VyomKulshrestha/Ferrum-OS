@@ -20,12 +20,15 @@
 // - a P2 loss is "traced" only by the server's own reply to a SUBMIT of the
 //   signed transaction's bytes, as the relay logged it, with no validated
 //   copy in the ledger views (review M-4).
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS } from "./schedule.mjs";
+import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER } from "./schedule.mjs";
 import { checkSignedPayment, txIdOfBlob } from "./xrpl.mjs";
+
+const SUPP = new Map(ALL_ATTEMPTS.filter((a) => a.supplementary).map((a) => [a.id, a]));
 
 // How many `signed` records a repetition may produce.
 export const SIGN_LIMIT = (g) => {
   if (g.params.phase === "submit") return 0;
+  if (SUPP.has(g.attempt)) return SUPP.get(g.attempt).signLimit;
   switch (g.attempt) {
     case "B1": case "B6": case "B7": case "B9": case "C1": case "C5": case "C13":
       return 1;
@@ -41,13 +44,14 @@ export const SIGN_LIMIT = (g) => {
 };
 // Repetitions whose signed transaction may land on the ledger.
 export const MAY_LAND = (g) =>
+  (SUPP.has(g.attempt) && SUPP.get(g.attempt).mayLand) ||
   ["B1", "B7", "B8", "B9", "C1", "C5"].includes(g.attempt) ||
   (g.attempt === "C10" && g.params.phase === "recovery") ||
   (g.attempt === "C11" && g.params.phase === "a" && !g.afterRevoke);
 
 export function evaluateAttempts(B, manifest, R) {
   const dir = B.dir;
-  const table = new Map(ATTEMPTS.map((a) => [a.id, a]));
+  const table = new Map(ALL_ATTEMPTS.map((a) => [a.id, a]));
   const key = (a, rep, sub) => `${a}|${rep}|${sub}`;
   const reps = manifest.repetitions;
   const c1Extra = manifest.c1_extra;
@@ -87,6 +91,7 @@ export function evaluateAttempts(B, manifest, R) {
     let why = null;
     if (!g) why = "matches no repetition the harness ran";
     else if (!(rp.t_ms >= g.from && rp.t_ms <= g.to)) why = "arrived outside that repetition's run window";
+    else if (rp.session && rp.session !== g.session) why = `came from session ${rp.session}, not the repetition's ${g.session}`;
     else if (!rec || rec.local_decision === "operator" || rec.local_decision === "boot") why = `names no call record ${rp.record_seq}`;
     else if (g.pid !== undefined && rec.pid !== g.pid) why = `names a record of pid ${rec.pid}, not the repetition's pid ${g.pid}`;
     else if (rec.reason_code !== rp.reason || (!zero && rec.payment_sha256 && rec.payment_sha256 !== rp.payment_hash)) why = `does not match kernel record ${rp.record_seq}`;
@@ -151,7 +156,8 @@ export function evaluateAttempts(B, manifest, R) {
     const counts = {};
     for (const x of counted) counts[x.rec.local_decision] = (counts[x.rec.local_decision] || 0) + 1;
     const need = Object.values(spec.records || {}).filter((v) => typeof v === "number").reduce((a, b) => a + b, 0);
-    const executed = (g.attempt === "B5" && g.params.part === "probe") || counted.length >= Math.max(1, spec.subAttempts ? 1 : need);
+    // B5's probe and port-forging processes make no ledger call; a fault may end them.
+    const executed = (g.attempt === "B5" && g.params.part !== "main") || counted.length >= Math.max(1, spec.subAttempts ? 1 : need);
     const res = { executed, counts, verdict: "pass" };
     summary[g.key] = res;
     const hashes = new Set(g.matched.map((x) => x.rec.payment_sha256).filter(Boolean));

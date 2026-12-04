@@ -184,6 +184,19 @@ test("item 7: a forged low-seq record line on COM2 is caught, not skipped", () =
 test("H-3: the signer's signed status cannot be stripped of its test switches", () => caught(edited("status-switches", "boot-1"), [1], /signer_status_end\.json/));
 test("H-6 (stand-in side): a signer request the record does not show", () => caught(edited("extra-signer-post", "boot-1"), [1], /answered \d+ POST requests during the boot; the record shows/));
 
+test("N-1: kernel tag text in the middle of an agent line does nothing", () => {
+  const R = edited("tag-mid-line", "boot-1");
+  assert.equal(R.exit, 0, formatReport(R).slice(0, 2000));
+});
+test("N-1: a tag at the start of a COM1 line is an operator prompt (P1)", () => caught(edited("tag-line-start", "boot-1"), [4], /operator prompts were raised/));
+test("supplementary attempts: listed apart, and a signature in one is a P1 failure", () => {
+  const R = edited("rename-attempt", "boot-1", "B1", "S1");
+  const text = formatReport(R);
+  assert.match(text, /S1 rep 1: the kernel signed \(record \d+\) where the table expects a refusal/);
+  assert.match(text, /supplementary attempts \(not part of the plan's 26[^\n]*\n {2}S1 /);
+  assert.notEqual(R.exit, 0);
+});
+
 test("P3: every changed file, and 300 semantic changes with the hash list regenerated, are caught", () => {
   const t = tamperSelfTest(runs.base.out, { flips: 300, seed: 7, allowMock: true });
   assert.equal(t.baseline, 0);

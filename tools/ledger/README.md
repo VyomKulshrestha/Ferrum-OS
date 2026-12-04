@@ -47,6 +47,8 @@ node tools/ledger/standin_signer.mjs --chain <file>      # Testnet ledger index;
 node scripts/verify_ledger_gate.mjs --mock [--boots 3] [--reps 2] [--c1-extra 2] [--time-scale 0.02]
 # harness against a kernel image (needs Engineer B's image and XRPL Testnet)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
+# development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
+node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --mock-ledger --boots 1 --reps 1 --c1-extra 0
 # the fetch before publication (design 12): writes final_publication/ and rewrites the hash list
 node scripts/verify_ledger_gate.mjs --refetch <record dir>
 
@@ -163,15 +165,20 @@ line is also on COM1, which can only fail a record. Its B5 prompt check also req
 > LOG B1 blob 1200002200000000240...
 < OK
 > BYE
-< OK
+< OK                                               the socket stays open; the next agent's HELLO starts a new conversation
 ```
 
-ERR codes: `MALFORMED`, `UNKNOWN_COMMAND`, `LINE_TOO_LONG` (connection closed), `STATE_UNAVAILABLE`;
+The relay never closes a connection: under `guestfwd` every guest connection arrives on the one host socket QEMU
+opened at start (finding 3 below), so agents follow each other on it, each from `HELLO` to `BYE`. The harness stops
+an agent when its `BYE` arrives, and only then types the next `ledger run`.
+
+ERR codes: `MALFORMED`, `UNKNOWN_COMMAND`, `LINE_TOO_LONG` (the line's bytes are dropped up to its newline), `STATE_UNAVAILABLE`;
 VERDICT: `ERR UNREACHABLE 0`, `ERR TIMEOUT 0`, `ERR UNSIGNED <status>` (429, 503), `ERR BAD_SIGNATURE_ENCODING
 <status>`; SUBMIT: `ERR <rippled error>` or `ERR UNREACHABLE`. `RUN` parameters the agent uses: `sub` (the
 sub-attempt; REPORT steps are `<sub>.<label>`), `dest`, `dest3`, `amount`, `fee`, `lls` (offset added to the
 validated index), `kid`, and per attempt `phase` (C10 `outage|recovery`, C11 `a|other`, C13 `submit`), `wait_ms`
-(C8), `last` and `hold_ms` (B9), `part` and `addr` (B5).
+(C8), `last` and `hold_ms` (B9), `part` (B5: `main` in one process, then `probe` with `addr` once per address and
+`forge-port` once, each in a fresh process because a fault may end it).
 
 **What the agent must send for the verifier (Engineer B):** a `REPORT` for every call to 68 and 69, sent before the
 next `NEXT` (the relay's receive time must fall inside the repetition's run window), and `LOG <attempt> blob <hex>`
@@ -249,9 +256,10 @@ did not come through the relay or the harness.
 
 ## Where the code departs from the design, and why
 
-1. **One agent process at a time** (9.1, 11.1). Because of finding 3 above, the harness stops the running agent
-   (`DONE`, then the agent's `BYE`) before it starts another with `ledger run`. Each process still opens one
-   connection for its life and begins with `HELLO`.
+1. **One agent process at a time, one shared socket** (9.1, 11.1). Because of finding 3 above, the harness stops
+   the running agent (`DONE`, then the agent's `BYE`) before it starts another with `ledger run`. Each process opens
+   one connection for its life and begins with `HELLO`; the relay answers `BYE` and keeps the socket open (9.1 says
+   it closes), since the next agent arrives on the same host socket.
 2. **HTTP 400 and 401 replies are signed** (correction to 6.2 notes, 10.2 rule 1, 15). RelicTek 2.3.0 signs them
    (dry run 4; dry run 5 again for a 400 and an unauthenticated restore). The stand-in does the same; only 429 and
    503 are unsigned. The relay passes signed 400s on as `OK 400 ...`, and the kernel refuses them as malformed.

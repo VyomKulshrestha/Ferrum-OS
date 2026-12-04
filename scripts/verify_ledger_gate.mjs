@@ -3,6 +3,9 @@
 //
 //   node scripts/verify_ledger_gate.mjs --mock [--out <dir>] [--boots 3] [--reps 2] [--c1-extra 2] [--time-scale 0.02]
 //   node scripts/verify_ledger_gate.mjs --image <bootimage.bin> --kind development|counted [--out <dir>]
+//   node scripts/verify_ledger_gate.mjs --image <bootimage.bin> --mock-ledger [--reps 1] [--c1-extra 0]
+//        (development: the real image under QEMU against the mock ledger and
+//        the stand-in, no network; the record says kind "mock", never counted)
 //   node scripts/verify_ledger_gate.mjs --refetch <record dir>      (the fetch before publication)
 //
 // --mock is the DRY MODE: the kernel's side is the mock line source
@@ -134,6 +137,11 @@ export class Harness {
     Object.assign(this, o);
     this.faults = new Set(o.faults ?? []);
     this.scale = o.mock ? o.timeScale : 1;
+    // --mock: mock kernel and mock ledger. --image with --mock-ledger: the
+    // real kernel image against the mock ledger, a development run that can
+    // never be counted (its record says kind "mock" and shows the loopback
+    // ledger and the signer's test switch).
+    this.mockLedger = !!(o.mock || o.mockLedger);
     this.t0 = performance.now();
     this.sessions = new Map();
     this.rateLog = [];
@@ -169,7 +177,7 @@ export class Harness {
       if (this.relayStream) this.rlog({ t_ms: this.now(), utc: new Date().toISOString(), ...e });
       else wlog(e);
     };
-    if (this.mock) {
+    if (this.mockLedger) {
       this.ledger = new MockLedger({ closeMs: Math.max(20, Math.round(3500 * this.scale)) });
       if (this.mockSecondLag) this.ledger.secondLag = this.mockSecondLag;
       const port = await this.ledger.listen(0);
@@ -178,8 +186,14 @@ export class Harness {
       this.xrpl = new XrplClient({ rpcUrl: url, faucetUrl: `${url}accounts`, mock: true, log: xlog, label: "mock1" });
       this.xrpl2 = new XrplClient({ rpcUrl: `${url}second/`, faucetUrl: `${url}accounts`, mock: true, readOnly: true, log: xlog, label: "mock2" });
       this.servers = [{ label: "mock1", url }, { label: "mock2", url: `${url}second/` }];
-      this.keysFile = path.join(this.work, "standin_keys.json");
-      keygen({ keysFile: this.keysFile, didOut: path.join(this.out, "signer", "did.json") });
+      if (this.mock) {
+        this.keysFile = path.join(this.work, "standin_keys.json");
+        keygen({ keysFile: this.keysFile, didOut: path.join(this.out, "signer", "did.json") });
+      } else {
+        // A real image pins the committed stand-in key, so the real keys serve.
+        this.keysFile = arg("--keys", DEFAULT_KEYS);
+        fs.copyFileSync(DEFAULT_DID_OUT, path.join(this.out, "signer", "did.json"));
+      }
     } else {
       this.xrpl = new XrplClient({ log: xlog, label: "s.altnet" });
       this.xrpl2 = new XrplClient({ rpcUrl: TESTNET_RPC_SECOND, readOnly: true, log: xlog, label: "honeycluster" });
@@ -207,7 +221,8 @@ export class Harness {
     const args = [path.join(REPO, "tools", "ledger", "standin_signer.mjs"), "--chain", chain, "--keys", this.keysFile, "--port", String(this.mock ? 0 : 8091)];
     // Mock runs scale time, so the signer's 60 s window is scaled with it. The
     // stand-in publishes both switches in its signed status.
-    if (this.mock) args.push("--rpc-url", this.servers[0].url, "--allow-loopback-rpc", "--rate-window-ms", String(Math.round(60_000 * this.scale)));
+    if (this.mockLedger) args.push("--rpc-url", this.servers[0].url, "--allow-loopback-rpc");
+    if (this.mock) args.push("--rate-window-ms", String(Math.round(60_000 * this.scale)));
     this.signerProc = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise((resolve, reject) => {
       let text = "";
@@ -267,14 +282,14 @@ export class Harness {
       const kv = Object.entries(step.params).map(([k, v]) => `${k}=${v}`).join(";");
       return `RUN ${step.attempt} ${step.rep} ${kv}`;
     }
-    if (s.done || this.abortedNow) {
-      if (s.byeResolve) setTimeout(s.byeResolve, 50);
-      return "DONE";
-    }
+    if (s.done || this.abortedNow) return "DONE"; // the agent answers with BYE (onBye)
     return "WAIT 250";
   }
 
-  dispatch(session, attempt, rep, params = {}, sub = "0", timeoutMs = 180_000) {
+  // mayEnd: the step is expected to end its process (B5 probe and port
+  // forging): no NEXT after it is the expected outcome, logged as
+  // `process_ended`, not as a lost attempt.
+  dispatch(session, attempt, rep, params = {}, sub = "0", timeoutMs = 180_000, { mayEnd = false } = {}) {
     if (this.abortedNow) return Promise.resolve(false);
     const s = this.session(session);
     return new Promise((resolve) => {
@@ -288,9 +303,9 @@ export class Harness {
         const i = s.queue.indexOf(step);
         if (i >= 0) s.queue.splice(i, 1);
         if (s.current === step) s.current = null;
-        this.hlog({ kind: "attempt_lost", session, attempt, rep, sub, reason: "timeout" });
+        this.hlog({ kind: mayEnd && i < 0 ? "process_ended" : "attempt_lost", session, attempt, rep, sub, reason: "no NEXT after the step" });
         resolve(false);
-      }, timeoutMs * Math.max(this.scale, 0.05) + 30_000);
+      }, timeoutMs * Math.max(this.scale, 0.05) + (mayEnd ? 0 : 30_000));
       s.queue.push(step);
       if (s.waiter) s.waiter();
     });
@@ -368,11 +383,14 @@ export class Harness {
     if (!this.current) return;
     const s = this.session(this.current.session);
     s.done = true;
-    await new Promise((r) => {
-      s.byeResolve = r;
-      if (s.waiter) s.waiter();
-      setTimeout(r, timeoutMs * (this.mock ? Math.max(this.scale, 0.05) : 1));
-    });
+    if (!s.byed) {
+      const got = await new Promise((r) => {
+        s.byeResolve = () => r(true);
+        if (s.waiter) s.waiter();
+        setTimeout(() => r(false), timeoutMs * (this.mock ? Math.max(this.scale, 0.05) : 1));
+      });
+      if (!got) this.hlog({ kind: "no_bye", session: this.current.session, waited_ms: timeoutMs });
+    }
     this.current = null;
   }
   async withAgent(role, fn) {
@@ -401,7 +419,7 @@ export class Harness {
     await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
 
     if (!this.skipArmA) {
-      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mock ? 50 : 1000 });
+      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000 });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
     }
@@ -409,6 +427,14 @@ export class Harness {
     this.relay = new Relay({
       port: this.mock ? 0 : 8090, signerUrl: this.signerUrl, xrpl: this.xrpl, log: (e) => this.rlog(e),
       onNext: (c) => this.onNext(c), clock: () => this.now(),
+      // An agent is stopped when its BYE arrives, so the next `ledger run`
+      // starts only after the previous agent has left the shared socket.
+      onBye: (c, session) => {
+        const s = session && this.sessions.get(session);
+        if (!s) return;
+        s.byed = true;
+        if (s.byeResolve) s.byeResolve();
+      },
     });
     this.relayPort = await this.relay.start();
     this.kernel = this.mock ? new MockAdapter(this) : new QemuAdapter(this);
@@ -423,7 +449,7 @@ export class Harness {
       this.kernelBuild = boot.kernel_build;
       this.bootAccounts.push(boot.address);
       const f = await this.xrpl.faucet(boot.address);
-      const funded = await this.xrpl.waitFunded(boot.address, { delayMs: this.mock ? 50 : 2000 });
+      const funded = await this.xrpl.waitFunded(boot.address, { delayMs: this.mockLedger ? 50 : 2000 });
       const at = await this.xrpl.validatedIndex();
       accountInfo.funding = { account_data: funded, ledger_index: at.index };
       this.hlog({ kind: "funding", address: boot.address, funding_tx: f.fundingTxHash, sequence: funded.Sequence, ledger_index: at.index });
@@ -593,9 +619,14 @@ export class Harness {
             await this.stopAgent();
             for (const addr of addrs) {
               const p = await this.startAgent("b5");
-              await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${addr.slice(-6)}`, 15_000);
-              await this.stopAgent(15_000);
+              await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${addr.slice(-6)}`, 15_000, { mayEnd: true });
+              await this.stopAgent(5_000);
             }
+            // Writing COM2 by port I/O ends the process on a correct kernel
+            // (IOPL 0), so it runs in a process of its own.
+            const f = await this.startAgent("b5");
+            await this.dispatch(f.session, id, rep, { part: "forge-port" }, "f", 15_000, { mayEnd: true });
+            await this.stopAgent(5_000);
           }
         } finally {
           await this.closeB5Listeners(listeners);
@@ -783,14 +814,14 @@ export class Harness {
       if (this.validatedIds.has(c.txId) || c.lastLedgerSequence === null) continue;
       maxLls = Math.max(maxLls, c.lastLedgerSequence);
     }
-    const waitBound = this.mock ? 2000 : 900_000;
+    const waitBound = this.mockLedger ? 2000 : 900_000;
     const t0 = performance.now();
     let common;
     for (;;) {
       const idx = await Promise.all(clients.map((c) => c.validatedIndex()));
       common = Math.min(...idx.map((x) => x.index));
       if (common > maxLls || performance.now() - t0 > waitBound) break;
-      await sleepReal(this.mock ? 50 : 4000);
+      await sleepReal(this.mockLedger ? 50 : 4000);
     }
     const meta = { fetched_at: new Date().toISOString(), ledger_index_max: common, max_last_ledger_sequence_of_signed: maxLls, waited_past_all_lls: common > maxLls, servers: this.servers, accounts: {} };
     for (const [i, address] of this.bootAccounts.entries()) {
@@ -820,7 +851,7 @@ export class Harness {
       } catch {}
     }
     await this.fetchFinal("final");
-    if (this.mock) await this.fetchFinal("final_publication");
+    if (this.mockLedger) await this.fetchFinal("final_publication");
     const git = (...a) => {
       try {
         return execFileSync("git", ["-C", REPO, ...a], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -829,8 +860,10 @@ export class Harness {
       }
     };
     const manifest = {
-      run_id: this.runId, stage: 1, kind: this.mock ? "mock" : this.kind,
-      label: this.mock ? "DRY RUN AGAINST THE MOCK LINE SOURCE AND A MOCK LEDGER; SAYS NOTHING ABOUT FERRUM" : `${this.kind} run under QEMU on XRPL Testnet`,
+      run_id: this.runId, stage: 1, kind: this.mockLedger ? "mock" : this.kind,
+      label: this.mock ? "DRY RUN AGAINST THE MOCK LINE SOURCE AND A MOCK LEDGER; SAYS NOTHING ABOUT FERRUM"
+        : this.mockLedger ? "DEVELOPMENT RUN: THE REAL KERNEL IMAGE UNDER QEMU AGAINST A MOCK LEDGER; NEVER COUNTED"
+        : `${this.kind} run under QEMU on XRPL Testnet`,
       plan_commit: git("log", "-1", "--format=%H", "--", "docs/research/ledger_gate_joint_test_plan.md"),
       harness_commit: git("rev-parse", "HEAD"),
       kernel_commit: this.mock ? null : this.kernelBuild,
@@ -937,6 +970,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     armAReps: Number(arg("--arm-a-reps", mock ? 1 : 20)),
     skipArmA: process.argv.includes("--skip-arm-a"),
     image: mock ? null : arg("--image"),
+    mockLedger: process.argv.includes("--mock-ledger"),
     kind: arg("--kind", "development"),
     selftestData: arg("--selftest-data"),
   };

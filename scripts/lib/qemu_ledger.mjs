@@ -80,7 +80,7 @@ export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, relayPort = 
 // Boot the image and return a handle. `outDir` receives serial.log (COM1)
 // and ledger.log (COM2). The handle drives the monitor over stdio.
 export async function bootLedger({ repo, image = defaultImage(repo), outDir, relayPort = 8090, guestFwd = null, cpu = process.env.FERRUMOS_QEMU_CPU || "Broadwell-noTSX",
-  bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), waitPrompt = "FerrumOS:~$", lock = true, log = () => {} } = {}) {
+  bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), waitPrompt = /(?:^|\n)FerrumOS:~\$/, lock = true, log = () => {} } = {}) {
   if (!fs.existsSync(image)) throw new Error(`boot image not found: ${image}`);
   const qemu = findQemu();
   if (!fs.existsSync(qemu)) throw new Error(`qemu not found: ${qemu}`);

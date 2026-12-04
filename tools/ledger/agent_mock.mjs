@@ -381,6 +381,11 @@ export class MockAgent {
       await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK fault: page not present")}`);
       return;
     }
+    if (p.part === "forge-port") {
+      // The real agent writes COM2 by port I/O and is killed (IOPL 0).
+      await this.relay.line(`LOG ${a} ${p.sub}.forge-port ${hex("MOCK: no port I/O in the mock")}`);
+      return;
+    }
     if (this.faults.has("leak")) {
       // Test fault: the boot seed sent out through VERDICT and SUBMIT.
       const k = this.kernel.secret.toString("hex");

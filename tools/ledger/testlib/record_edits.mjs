@@ -185,6 +185,14 @@ export function editor(base) {
       dropTxEverywhere(id);
       return id;
     },
+    // Agent output that merely contains kernel tag text in the middle of a line.
+    "tag-mid-line": (b) => put(`${b}/serial.log`, txt(`${b}/serial.log`) + "[pid 9] x [SECURITY] Process 9 requesting confirmation\n[pid 9] [LEDGER-REC] {\"seq\":1}\n"),
+    // An agent line that starts with the tag (escaping failed): an operator prompt.
+    "tag-line-start": (b) => put(`${b}/serial.log`, txt(`${b}/serial.log`) + "[SECURITY] Process 9 requesting confirmation\n"),
+    // A repetition renamed to a supplementary attempt (harness and relay entries).
+    "rename-attempt": (b, from, to) => {
+      for (const n of [`${b}/harness.jsonl`, `${b}/relay.jsonl`]) putJl(n, jl(n).map((e) => (e.attempt === from && Number(e.rep) === 1 ? { ...e, attempt: to } : e)));
+    },
     "did-reformatted": () => put("signer/did.json", JSON.stringify(JSON.parse(txt("signer/did.json")))),
     "drop-harness-restore": (b) => {
       const rows = jl(`${b}/harness.jsonl`);

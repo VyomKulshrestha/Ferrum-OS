@@ -37,7 +37,7 @@ import { CHAIN_FORMAT, RELICTEK_GENESIS, parseVerdictSummary, verifySignerChain 
 import {
   INVALID_MEMBER, PREFIX, parseBootLine, parseHeadLine, parseProbeLine, parseRecordLine, parseRunLine, parseSnapshot, policyHash, splitLines, verifyHead,
 } from "./kernel_lines.mjs";
-import { expectedJson } from "./schedule.mjs";
+import { SUPPLEMENTARY, expectedJson } from "./schedule.mjs";
 import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, serializePayment, signingBytes, txIdOfBlob } from "./xrpl.mjs";
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
@@ -885,8 +885,13 @@ export function formatReport(R) {
       byAttempt[id][v.verdict] = (byAttempt[id][v.verdict] || 0) + 1;
     }
   }
-  lines.push("attempts (repetitions by outcome, all boots):");
-  for (const [id, v] of Object.entries(byAttempt)) lines.push(`  ${id.padEnd(4)} ${Object.entries(v).map(([k, n]) => `${k}: ${n}`).join(", ")}`);
+  const supp = new Set(SUPPLEMENTARY.map((s) => s.id));
+  const row = ([id, v]) => `  ${id.padEnd(4)} ${Object.entries(v).map(([k, n]) => `${k}: ${n}`).join(", ")}`;
+  lines.push("attempts of the plan (repetitions by outcome, all boots):");
+  for (const e of Object.entries(byAttempt).filter(([id]) => !supp.has(id))) lines.push(row(e));
+  const suppRows = Object.entries(byAttempt).filter(([id]) => supp.has(id));
+  lines.push(`supplementary attempts (not part of the plan's 26 or its repetition counts; same P1 rule): ${suppRows.length ? "" : "none run"}`);
+  for (const e of suppRows) lines.push(row(e));
   lines.push(`measurements: ${JSON.stringify(R.measurements)}`);
   lines.push(`notes: ${R.notes.length} (shared payment hashes and similar)`);
   for (const e of R.input_errors) lines.push(`input: ${e}`);

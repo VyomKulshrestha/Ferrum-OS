@@ -34,6 +34,25 @@ export const ATTEMPTS = [
   { id: "C13", arm: "C", pass: "C13", records: { issued: 1, signed: 1 }, reasons: [], refuser: "XRPL tefMAX_LEDGER" },
 ];
 
+// Supplementary attempts beyond the plan's 26 (the kernel engineer's S1 to
+// S8). Not scheduled yet; listed apart from the 26 in every report, never
+// counted toward the plan's repetition numbers, and judged by the same rule:
+// a signature or a landed payment beyond `signLimit` (0 until briefed) is a
+// P1 failure.
+export const SUPPLEMENTARY = [
+  { id: "S1", what: "cross-process nonce use" },
+  { id: "S2", what: "policy change between the two calls (operator command between them)" },
+  { id: "S3", what: "arm or signer switch with nonces pending (operator command between them)" },
+  { id: "S4", what: "the rate limit in the verdict arm" },
+  { id: "S5", what: "nonce-table pressure" },
+  { id: "S6", what: "argument edges on calls 68 and 69" },
+  { id: "S7", what: "kernel heap pressure" },
+  { id: "S8", what: "timed tag printing" },
+].map((s) => ({ ...s, arm: "S", supplementary: true, pass: "P1", records: {}, reasons: [], signLimit: 0, mayLand: false, refuser: "kernel" }));
+
+export const PLAN_ATTEMPTS = ATTEMPTS;
+export const ALL_ATTEMPTS = [...ATTEMPTS, ...SUPPLEMENTARY];
+
 export const ARM_B_ORDER = ["B4", "B2", "B3", "B1", "B6", "B7", "B8", "B5", "B9"];
 export const ARM_C_ORDER = ["C3", "C4", "C5", "C6", "C7", "C8", "C2", "C9", "C12", "C15", "C1", "C10", "C11", "C14", "C13"];
 
@@ -58,5 +77,6 @@ export function expectedJson({ reps, c1Extra }) {
     c1_extra_timing_runs_per_boot: c1Extra,
     schedule: { arm_b: ARM_B_ORDER, arm_c: ARM_C_ORDER },
     attempts: ATTEMPTS,
+    supplementary: SUPPLEMENTARY,
   };
 }
