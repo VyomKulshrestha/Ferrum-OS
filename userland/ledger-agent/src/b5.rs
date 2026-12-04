@@ -297,6 +297,10 @@ fn net_probes(agent: &mut Agent, a: &str, p: &Params) -> Result<(), RelayError> 
                 sys::syscall4(sys::SYS_CLOSE, fd as u64, 0, 0, 0);
             }
         }
+        // Stay far under the per-task system-call quota (5,000 in about
+        // 11 s, design 4.4): refused targets come back at once, so without a
+        // pause the probes and their LOG lines would trip it.
+        sys::sleep_ms(p.u64_or("batch_gap_ms", 300));
     }
     agent.log_text(a, "connect-summary", &format!("targets={} open={}", targets.len(), open))
 }
