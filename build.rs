@@ -41,9 +41,58 @@ fn build_userland_crate(cargo: &str, manifest_dir: &str, subdir: &str, rustflags
     }
 }
 
+/// The commit the kernel is built from, for the ledger gate's records and boot
+/// line (design 14.2, review m-13): `GITHUB_SHA` on a CI push build (then it
+/// is the pushed commit), `git rev-parse HEAD` for a local build from a clean
+/// tree (no tracked or untracked change), and `unknown` otherwise (pull
+/// request builds, dirty trees, no git).
+fn kernel_build(manifest_dir: &str) -> String {
+    let is_hex40 = |s: &str| s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if env::var("GITHUB_ACTIONS").is_ok() {
+        if env::var("GITHUB_EVENT_NAME").as_deref() == Ok("push") {
+            if let Ok(sha) = env::var("GITHUB_SHA") {
+                let sha = sha.trim().to_ascii_lowercase();
+                if is_hex40(&sha) {
+                    return sha;
+                }
+            }
+        }
+        return String::from("unknown");
+    }
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git").args(args).current_dir(manifest_dir).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout).ok()
+    };
+    // Rerun when HEAD or the index moves (a commit changes both), or a kernel
+    // source changes, so a local image never keeps an old commit id or claims
+    // a clean tree it was not built from.
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    for what in ["HEAD", "index"] {
+        if let Some(p) = git(&["rev-parse", "--path-format=absolute", "--git-path", what]) {
+            println!("cargo:rerun-if-changed={}", p.trim());
+        }
+    }
+    match (git(&["rev-parse", "HEAD"]), git(&["status", "--porcelain"])) {
+        (Some(head), Some(status)) if status.trim().is_empty() && is_hex40(head.trim()) => {
+            String::from(head.trim())
+        }
+        _ => String::from("unknown"),
+    }
+}
+
 fn main() {
     let manifest_dir =
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set by cargo");
+
+    println!("cargo:rerun-if-env-changed=GITHUB_ACTIONS");
+    println!("cargo:rerun-if-env-changed=GITHUB_EVENT_NAME");
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rustc-env=FERRUM_KERNEL_BUILD={}", kernel_build(&manifest_dir));
+
     let manifest_path = Path::new(&manifest_dir).join("userland/init/Cargo.toml");
 
     if !manifest_path.exists() {
@@ -143,6 +192,15 @@ fn main() {
     build_userland_crate(&cargo, &manifest_dir, "app-store", &userland_rustflags);
     build_userland_crate(&cargo, &manifest_dir, "notification-center", &userland_rustflags);
     build_userland_crate(&cargo, &manifest_dir, "task-manager", &userland_rustflags);
+    // Ledger gate agent (design 4.2, 11). It links ledger-core, whose
+    // curve25519-dalek would otherwise pick its AVX2 backend on x86_64; the
+    // kernel pins the serial backend the same way in .cargo/config.toml.
+    let ledger_agent_rustflags = format!(
+        "{userland_rustflags}\u{1f}--cfg\u{1f}curve25519_dalek_backend=\"serial\""
+    );
+    build_userland_crate(&cargo, &manifest_dir, "ledger-agent", &ledger_agent_rustflags);
+    println!("cargo:rerun-if-changed=userland/ledger-core/Cargo.toml");
+    println!("cargo:rerun-if-changed=userland/ledger-core/src");
     // Deliberately NOT embedded into the kernel binary via include_bytes!
     // (unlike every app above) - notes is the demo package for ferrumpkg,
     // staged onto the appliance disk image by scripts/make-appliance.ps1

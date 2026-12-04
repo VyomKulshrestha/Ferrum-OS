@@ -198,6 +198,15 @@ pub fn init() {
             "notification:manage",
             true,
         ),
+        // Ledger gate (design 4.2): not delegatable, and checked by the
+        // ledger calls as an exact token, so `cap:system:all` does not grant
+        // it. Only `ledger run` gives it to a process.
+        (
+            "cap:ledger:sign",
+            "XRPL Testnet Payment Signing",
+            "ledger:sign",
+            false,
+        ),
     ];
 
     for (name, desc, resource, delegatable) in &default_caps {

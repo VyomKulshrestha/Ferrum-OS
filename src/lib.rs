@@ -137,6 +137,10 @@ pub mod heliox;
 /// Structured kernel logging with security audit events
 pub mod logging;
 
+/// Ledger gate, stage 1: the boot key, the gate state, the second serial port
+/// (docs/research/ledger_gate_stage1_design.md)
+pub mod ledger;
+
 /// Hardware identification and tier classification
 pub mod hardware;
 

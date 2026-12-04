@@ -41,6 +41,11 @@ pub static APP_STORE_ELF: &[u8] = include_bytes!("../../userland/app-store/targe
 pub static NOTIFICATION_CENTER_ELF: &[u8] = include_bytes!("../../userland/notification-center/target/x86_64-unknown-none/release/notification-center");
 pub static TASK_MANAGER_ELF: &[u8] = include_bytes!("../../userland/task-manager/target/x86_64-unknown-none/release/task-manager");
 
+/// Ledger gate agent (design 4.2, 11). Started only by the shell command
+/// `ledger run`, as `ledger-agent` or `ledger-agent-nocap`; it has no program
+/// manifest, so no other launcher can start it.
+pub static LEDGER_AGENT_ELF: &[u8] = include_bytes!("../../userland/ledger-agent/target/x86_64-unknown-none/release/ledger-agent");
+
 extern crate alloc;
 
 use alloc::string::{String, ToString};

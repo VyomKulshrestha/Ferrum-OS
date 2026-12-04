@@ -96,6 +96,76 @@ pub fn calculate_epoch(
     Some(seconds)
 }
 
+/// Raw CMOS date-time registers (second, minute, hour, day, month, year,
+/// register B), read after the update-in-progress flag clears.
+fn read_rtc_registers() -> Option<[u8; 7]> {
+    let mut retries = 0;
+    while get_update_in_progress_flag() {
+        retries += 1;
+        if retries > 10000 {
+            return None;
+        }
+    }
+    Some(unsafe {
+        [
+            read_cmos_register(0x00),
+            read_cmos_register(0x02),
+            read_cmos_register(0x04),
+            read_cmos_register(0x07),
+            read_cmos_register(0x08),
+            read_cmos_register(0x09),
+            read_cmos_register(0x0B),
+        ]
+    })
+}
+
+/// The CMOS calendar time as plain UTC fields (year, month, day, hour,
+/// minute, second), BCD and 12-hour form decoded, for the ledger gate, which
+/// converts them with `ledger_core::time::unix_from_civil` (design 6.4).
+/// The registers are read twice and must agree, so a read that straddles an
+/// update is not used; `None` if no two reads agree, or a field is not
+/// valid BCD. Years are 2000 + the two-digit register (the ledger accepts
+/// 2000 to 2099 only).
+pub fn read_rtc_fields() -> Option<(u32, u32, u32, u32, u32, u32)> {
+    let mut regs = None;
+    for _ in 0..5 {
+        let a = read_rtc_registers()?;
+        let b = read_rtc_registers()?;
+        if a == b {
+            regs = Some(a);
+            break;
+        }
+    }
+    let [sec, min, hour, day, month, year, reg_b] = regs?;
+    let binary = reg_b & 0x04 != 0;
+    let h24 = reg_b & 0x02 != 0;
+    let bcd = |v: u8| -> Option<u32> {
+        if binary {
+            Some(u32::from(v))
+        } else if v & 0x0F <= 9 && v >> 4 <= 9 {
+            Some(u32::from(v >> 4) * 10 + u32::from(v & 0x0F))
+        } else {
+            None
+        }
+    };
+    let pm = hour & 0x80 != 0;
+    let mut hr = bcd(hour & 0x7F)?;
+    if !h24 {
+        if hr == 0 || hr > 12 {
+            return None;
+        }
+        hr = match (pm, hr) {
+            (false, 12) => 0,
+            (true, 12) => 12,
+            (true, h) => h + 12,
+            (false, h) => h,
+        };
+    } else if pm {
+        return None;
+    }
+    Some((2000 + bcd(year)?, bcd(month)?, bcd(day)?, hr, bcd(min)?, bcd(sec)?))
+}
+
 /// Read the calendar clock from the CMOS RTC.
 /// Returns the Unix epoch seconds, or None if the read timed out or failed.
 pub fn read_rtc_time() -> Option<u64> {
