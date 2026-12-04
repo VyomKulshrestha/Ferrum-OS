@@ -1821,10 +1821,19 @@ fn cmd_test_syscall(args: &[&str]) {
             // Every self-test beyond the five above can weaken a protection
             // or write ledger records; any of them latches the ledger gate
             // off for `ledger run` for the rest of the boot (review K-1, K-5).
-            // `ledger-paths` writes into the live chain, so it is refused once
-            // an agent has run.
-            if other == "ledger-paths" && crate::ledger::agents_started() > 0 {
-                println!("test-syscall: refused: ledger-paths after ledger run would write into an agent's chain");
+            // A boot is a self-test boot or a ledger boot, never both, in
+            // either order (review N-4): once any agent has been started by
+            // `ledger run`, every self-test is refused, so no switch can
+            // weaken a protection under a running or finished agent, and
+            // `ledger-paths` cannot write into an agent's chain.
+            if crate::ledger::agents_started() > 0 {
+                if other == "ledger-paths" {
+                    println!("test-syscall: refused: ledger-paths after ledger run would write into an agent's chain");
+                } else {
+                    println!(
+                        "test-syscall: refused: a ledger agent was started in this boot; self-tests run only in a boot without ledger agents"
+                    );
+                }
                 return;
             }
             crate::ledger::mark_weakened(other);

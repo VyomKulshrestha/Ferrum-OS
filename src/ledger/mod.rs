@@ -446,6 +446,17 @@ fn run(name: &str, session: &str, subject: Option<&str>) {
         crate::println!("ledger: refused: protections were weakened in this boot ({})", reason);
         return;
     }
+    // A prompt raised before the agent exists would still eat the next key the
+    // harness types (review N-6).
+    let pending: Vec<u64> = crate::scheduler::list_tasks()
+        .iter()
+        .filter(|t| t.blocked_on_confirmation && t.state != crate::scheduler::TaskState::Dead)
+        .map(|t| t.id)
+        .collect();
+    if !pending.is_empty() {
+        crate::println!("ledger: refused: a confirmation prompt is pending (pid {:?})", pending);
+        return;
+    }
     {
         let st = LEDGER.lock();
         let refusal = match st.gate.as_ref() {

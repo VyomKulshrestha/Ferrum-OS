@@ -404,9 +404,11 @@ pub fn dispatch_for_process(pid: u64, number: u64, args: [u64; 6]) -> SyscallRes
     if refused_no_prompt {
         // Audit only: no `[SECURITY] Process` line, which the ledger harness
         // treats as a prompt (design 7.4).
+        // The pid and the number let the ledger harness tie the refusal to
+        // the process that made the call (kernel-side evidence for B5 (b)).
         crate::logging::audit::log_event(
             crate::logging::audit::AuditEvent::PermissionDenied,
-            "gated syscall refused without a prompt (ledger task)",
+            &alloc::format!("gated syscall {} refused without a prompt (ledger task) pid={}", number, pid),
         );
     }
     if refused_while_pending {
@@ -477,14 +479,16 @@ pub fn confirmation_subject(number: u64, args: [u64; 6]) -> alloc::string::Strin
     }
 }
 
-/// `s` as printable ASCII: bytes 0x20 to 0x7E except `\` and `"` as they
-/// are, every other byte as `\xNN`. A path is shown to the operator through
-/// this, so it cannot carry terminal escapes, line breaks or a forged second
-/// line.
+/// `s` as printable ASCII: bytes 0x20 to 0x7E except `\`, `"`, `[` and `]`
+/// as they are, every other byte as `\xNN`. A path is shown to the operator
+/// through this, so it cannot carry terminal escapes, line breaks, a forged
+/// second line, or a kernel tag such as `[SECURITY]` or `[LEDGER-REC]`
+/// anywhere in the line (ledger review N-1). Every kernel print of caller
+/// text goes through it.
 pub fn escape_printable(s: &str) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(s.len());
     for b in s.bytes() {
-        if (0x20..0x7F).contains(&b) && b != b'\\' && b != b'"' {
+        if (0x20..0x7F).contains(&b) && !matches!(b, b'\\' | b'"' | b'[' | b']') {
             out.push(b as char);
         } else {
             out.push_str(&alloc::format!("\\x{:02x}", b));
@@ -578,7 +582,7 @@ fn dispatch_with_context(
             if !crate::security::has_capability(held_capabilities, "process:spawn") {
                 crate::logging::audit::log_event(
                     crate::logging::audit::AuditEvent::PermissionDenied,
-                    "ring3 exec denied: caller lacks process:spawn",
+                    &alloc::format!("ring3 exec denied: caller lacks process:spawn pid={}", caller_pid),
                 );
                 return SyscallResult::err(SyscallStatus::PermissionDenied);
             }
@@ -713,7 +717,7 @@ fn dispatch_with_context(
             if !crate::security::has_capability(held_capabilities, "process:spawn") {
                 crate::logging::audit::log_event(
                     crate::logging::audit::AuditEvent::PermissionDenied,
-                    "ring3 exec denied: caller lacks process:spawn",
+                    &alloc::format!("ring3 exec denied: caller lacks process:spawn pid={}", caller_pid),
                 );
                 return SyscallResult::err(SyscallStatus::PermissionDenied);
             }

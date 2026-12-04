@@ -727,7 +727,9 @@ async function run(vm, server, mode) {
   }
   server.done.add("ledger-agent");
   await waitFor(() => server.log.some((e) => e.dir === "in" && e.line === "BYE" && e.conn === agent.conn), 30).catch(() => {});
-  const done = await waitFor(() => vm.serial().includes(`[pid ${agent.pid}] [ledger-agent] done`), 15).catch(() => false);
+  // A ledger task's own `[` and `]` reach the console as \x5b and \x5d
+  // (review N-1): no tag can come from it.
+  const done = await waitFor(() => vm.serial().includes(`[pid ${agent.pid}] \\x5bledger-agent\\x5d done`), 15).catch(() => false);
   // The BYE must come after this agent's HELLO (one shared host socket under
   // guestfwd; review K-10).
   const helloAt = server.log.findIndex((e) => e.dir === "in" && e.line.startsWith(`HELLO ${agent.pid} `));
@@ -739,6 +741,13 @@ async function run(vm, server, mode) {
     const before = L().length;
     const again = await vm.command("test-syscall ledger-paths");
     check("`ledger-paths` refused once an agent has run (it would write into the agent's chain), nothing on COM2", /refused: ledger-paths after ledger run/.test(again) && L().length === before);
+    // Review N-4: a boot is a self-test boot or a ledger boot, never both.
+    for (const sw of ["console-mark-off", "iopl3-on", "smep-off", "confirm-single-off", "ledger-off"]) {
+      const out = await vm.command(`test-syscall ${sw}`);
+      check(`\`test-syscall ${sw}\` refused once a ledger agent was started (review N-4)`, /test-syscall: refused: a ledger agent was started in this boot/.test(out) && !/selftest /.test(out), out.split("\n").find((l) => /test-syscall/.test(l) && /refused/.test(l)));
+    }
+    const st = await vm.command("ledger status");
+    check("after the refused switches: no latch set, the agent count stays", /protections_weakened=no agents_started=[1-9]/.test(st), st.split("\n").find((l) => /ledger status: protections/.test(l)));
   }
 
   // ---- 8. head, export, probe, close, and the whole chain -----------------------

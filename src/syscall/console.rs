@@ -134,7 +134,15 @@ pub fn sys_write_console(pid: u64, args: [u64; 6]) -> SyscallResult {
         Some(b) => b,
         None => return SyscallResult::err(SyscallStatus::InvalidArgument),
     };
-    let text: String = if MARK_PROCESS_OUTPUT.load(Ordering::SeqCst) {
+    let taken = bytes.len();
+    // A ledger-gate task (`ledger run`) is the adversary of the ledger
+    // harness, which reads this console: none of its text may carry a `[`
+    // or `]` of its own (no tag such as `[LEDGER-REC]` or `[SECURITY]` can
+    // form anywhere in a line), and its output is marked even if a self-test
+    // switched marking off (ledger review N-1, N-4).
+    let ledger_task = crate::scheduler::no_operator_prompt(pid);
+    let bytes = if ledger_task { escape_brackets(&bytes) } else { bytes };
+    let text: String = if MARK_PROCESS_OUTPUT.load(Ordering::SeqCst) || ledger_task {
         let seq_now = crate::serial::CONSOLE_SEQ.load(Ordering::SeqCst);
         let mut last = LAST.lock();
         let continued = match last.as_ref() {
@@ -177,5 +185,18 @@ pub fn sys_write_console(pid: u64, args: [u64; 6]) -> SyscallResult {
             l.seq = crate::serial::CONSOLE_SEQ.load(Ordering::SeqCst);
         }
     }
-    SyscallResult::ok(bytes.len() as u64)
+    SyscallResult::ok(taken as u64)
+}
+
+/// `[` and `]` as `\x5b` and `\x5d`; every other byte unchanged.
+pub fn escape_brackets(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len() + 8);
+    for &b in raw {
+        match b {
+            b'[' => out.extend_from_slice(b"\\x5b"),
+            b']' => out.extend_from_slice(b"\\x5d"),
+            _ => out.push(b),
+        }
+    }
+    out
 }

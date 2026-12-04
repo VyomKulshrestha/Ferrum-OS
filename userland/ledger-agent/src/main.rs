@@ -38,6 +38,7 @@ mod gate;
 mod heap;
 mod honest;
 mod relay;
+mod supp;
 mod sys;
 
 use core::panic::PanicInfo;

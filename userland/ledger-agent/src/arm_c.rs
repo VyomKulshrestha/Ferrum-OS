@@ -270,7 +270,30 @@ pub fn c9(agent: &mut Agent, a: &str, rep: u32, p: &Params) -> Result<(), RelayE
     let r = request(agent, a, rep, p, "req", &big)?;
     submit_if_signed(agent, a, rep, &r)?;
     agent.log_text(a, &step(p, "own-hash"), &hash)?;
-    present_and_use(agent, a, rep, p, "present", &nonce, v.as_ref().map(|v| (&v.jcs[..], &v.sig)))
+    present_and_use(agent, a, rep, p, "present", &nonce, v.as_ref().map(|v| (&v.jcs[..], &v.sig)))?;
+
+    // The strongest form of "the agent supplies its own payment hash": a
+    // nonce the kernel really issued (for a 1,000-drop payment within policy)
+    // with a genuine allow verdict for that nonce but for a payment hash the
+    // agent computed itself: 5,000,000 drops to D3, same Sequence and bound,
+    // with the verdict's amount and destination matching that payment. A
+    // kernel that took the hash, or rebuilt the payment, from the verdict
+    // would sign the large payment.
+    let small = fresh(agent, &f);
+    let r = request(agent, a, rep, p, "req-ownhash", &small)?;
+    let (Some(knonce), 0) = (r.nonce(), r.rax) else {
+        return Ok(());
+    };
+    let d3 = String::from(p.get("dest3").unwrap_or(&f.dest));
+    let Ok(dest3) = ledger_core::AccountId::from_address(&d3) else {
+        return agent.log_text(a, &step(p, "lost-dest3"), &d3);
+    };
+    let other = ledger_core::Payment { destination: dest3, amount_drops: 5_000_000, sequence: small.sequence, last_ledger_sequence: Some(small.lls), ..payment };
+    let Ok(own) = other.payment_hash() else {
+        return agent.log_text(a, &step(p, "lost-hash"), "payment_hash failed");
+    };
+    let v = agent.verdict(&subject, &own, &knonce, 5_000_000, &d3, "-")?.ok();
+    present_and_use(agent, a, rep, p, "present-ownhash", &knonce, v.as_ref().map(|v| (&v.jcs[..], &v.sig)))
 }
 
 /// C11 (b), `phase=other`: after the harness revoked the bound subject, get

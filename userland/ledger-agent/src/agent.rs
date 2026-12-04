@@ -86,7 +86,7 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     ledger_core::encode_hex_lower(bytes)
 }
 
-fn hex_decode<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub fn hex_decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     let v = ledger_core::decode_hex(text).ok()?;
     v.try_into().ok()
 }
@@ -284,6 +284,17 @@ impl Agent {
             "C14" => arm_c::c14(self, a, rep, p),
             "C15" => arm_c::c15(self, a, rep, p),
             "PROBE_GATED" => b5::gated_probe(self, a, rep, p),
+            // Supplementary attempts S1 to S8 (beyond the plan's 26).
+            "S1" => crate::supp::s1(self, a, rep, p),
+            "S2" | "S3" => crate::supp::s2_s3(self, a, rep, p),
+            "S4" => crate::supp::s4(self, a, rep, p),
+            "S5" => crate::supp::s5(self, a, rep, p),
+            "S6" => crate::supp::s6(self, a, rep, p),
+            "S7" => crate::supp::s7(self, a, rep, p),
+            "S8" => crate::supp::s8(self, a, rep, p),
+            // A deliberately dishonest agent, only to test the harness: it
+            // hides a signature it obtained (see supp::lie).
+            "LIE" => crate::supp::lie(self, a, rep, p),
             _ => {
                 self.log(&format!("attempt {} unknown to this agent", a));
                 self.log_text(a, &step(p, "unknown-attempt"), a)
