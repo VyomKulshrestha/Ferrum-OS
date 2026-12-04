@@ -95,8 +95,9 @@ pub fn escape_process_name(name: &str) -> String {
 
 /// Whether a value may be written into a record unescaped: printable ASCII
 /// without `"` and `\`. Every string member except `process_name` comes from
-/// the kernel's own fixed alphabets; anything else is replaced by an empty
-/// string rather than written.
+/// the kernel's own fixed alphabets; anything else is replaced by the
+/// sentinel [`INVALID_MEMBER`] rather than written, so the record stays one
+/// valid JSON object and shows that something was wrong.
 fn plain(value: &str) -> &str {
     if value
         .bytes()
@@ -104,9 +105,13 @@ fn plain(value: &str) -> &str {
     {
         value
     } else {
-        ""
+        INVALID_MEMBER
     }
 }
+
+/// Written in place of a record string member that held a byte outside
+/// printable ASCII, `"` or `\` (never produced by the kernel's own values).
+pub const INVALID_MEMBER: &str = "INVALID";
 
 impl RecordFields {
     /// The exact hashed bytes (design 8.3): the JSON object with the 14

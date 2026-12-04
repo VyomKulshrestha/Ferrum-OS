@@ -82,16 +82,23 @@ pub enum ChainError {
     Verdict(&'static str),
 }
 
-/// A checked export.
+/// What [`check_export_without_mldsa87`] could check. It is not a pass of
+/// design 10.5: the ML-DSA-87 head signature (step 5) and step 8 remain,
+/// and the offline verifier is the component that performs them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainSummary {
     /// Number of events.
     pub total_events: u64,
     /// Last `event_sha256`.
     pub head_sha256: String,
-    /// Always false: ML-DSA-87 is not verified here.
-    pub mldsa87_checked: bool,
+    /// The checks of 10.5 this crate did not perform; always
+    /// [`NOT_CHECKED_HERE`].
+    pub not_checked: &'static str,
 }
+
+/// The parts of design 10.5 left to the offline verifier.
+pub const NOT_CHECKED_HERE: &str =
+    "step 5: ML-DSA-87 signature of the head (proof.mldsa87_signature); step 8: revoke and restore order against the harness log";
 
 /// Parse an export (whitespace allowed, large sizes).
 pub fn parse_export(bytes: &[u8]) -> Result<Document, ChainError> {
@@ -143,8 +150,14 @@ fn check_members(event: &Value<'_>, seq: u64) -> Result<(), ChainError> {
     Ok(())
 }
 
-/// Steps 1 to 5 of design 10.5 on one export (Ed25519 only in step 5).
-pub fn check_export(root: &Value<'_>, pins: &ChainPins<'_>) -> Result<ChainSummary, ChainError> {
+/// Steps 1 to 4 of design 10.5 and the Ed25519 part of step 5, on one
+/// export. `Ok` does NOT mean step 5 passed: the head's ML-DSA-87 signature
+/// is not checked here (see [`ChainSummary::not_checked`]); the offline
+/// verifier performs it, and step 8.
+pub fn check_export_without_mldsa87(
+    root: &Value<'_>,
+    pins: &ChainPins<'_>,
+) -> Result<ChainSummary, ChainError> {
     // Step 1.
     if s(root, "format") != Some(pins.format) {
         return Err(ChainError::Format);
@@ -228,7 +241,7 @@ pub fn check_export(root: &Value<'_>, pins: &ChainPins<'_>) -> Result<ChainSumma
     Ok(ChainSummary {
         total_events: count,
         head_sha256: prev_hash,
-        mldsa87_checked: false,
+        not_checked: NOT_CHECKED_HERE,
     })
 }
 

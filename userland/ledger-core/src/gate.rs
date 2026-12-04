@@ -16,7 +16,7 @@ use crate::policy::{snapshot, Arm, Policy, PolicyError, RateWindow, SignerChoice
 use crate::reason::OperatorKind;
 use crate::record::{head_line, Chain, Record, RecordFields, POLICY_PREFIX};
 use crate::time::format_rtc_utc;
-use crate::verdict::{check_verdict, Expected, SignerKey};
+use crate::verdict::{check_verdict, signer_key_usable, Expected, SignerKey};
 use crate::{account_id_from_public_key, AccountId, Error, Payment, Reason, MAX_DROPS};
 
 /// Line printed on both serial ports when RDRAND fails at boot (design 2).
@@ -58,6 +58,9 @@ pub enum GateError {
     SigningKey,
     /// `ticks_per_second` is 0 or so large the windows overflow.
     TickRate,
+    /// A pinned signer key (`standin` or `relictek`) does not decode to a
+    /// curve point, or is a small-order (weak) point.
+    SignerKey,
 }
 
 /// Why an operator command was refused. State is unchanged and no record
@@ -222,6 +225,9 @@ impl Gate {
         }
         let account =
             account_id_from_public_key(&cfg.signing_pub_key).map_err(|_| GateError::SigningKey)?;
+        if !signer_key_usable(&cfg.standin) || !signer_key_usable(&cfg.relictek) {
+            return Err(GateError::SignerKey);
+        }
         let window_ticks = WINDOW_MS
             .checked_mul(cfg.ticks_per_second)
             .map(|v| v / 1000)
@@ -316,7 +322,13 @@ impl Gate {
     }
 
     /// `[LEDGER-HEAD] ...` signed with the boot secret (`ledger head`).
+    /// `None` if the chain is empty or `secret` does not belong to the boot
+    /// key (review m-9), so a wrong secret never yields a head that fails to
+    /// verify later.
     pub fn head_line(&self, secret: &[u8; 32]) -> Option<String> {
+        if crate::ed25519_public_key_from_secret(secret) != self.cfg.signing_pub_key {
+            return None;
+        }
         let last = self.chain.last()?;
         Some(head_line(
             secret,

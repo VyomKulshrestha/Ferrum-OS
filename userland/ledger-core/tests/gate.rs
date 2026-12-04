@@ -12,14 +12,17 @@
 mod common;
 
 use common::*;
+use ed25519_dalek::VerifyingKey;
 use ledger_core::abi::{InfoOut, OutRecord, PresentIn, RequestIn, OUT_LEN};
-use ledger_core::gate::{Caller, Clock, Decision, Gate, OpError};
+use ledger_core::gate::{Caller, Clock, Decision, Gate, GateConfig, GateError, OpError};
 use ledger_core::policy::PolicyError;
 use ledger_core::reason::ALL_REASONS;
 use ledger_core::record::check_record_line;
 use ledger_core::time::parse_expires_at;
-use ledger_core::verdict::{check_verdict, Expected};
-use ledger_core::{AccountId, Arm, Reason, RELICTEK_SIGNER};
+use ledger_core::verdict::{
+    check_verdict, signer_key_usable, standin_signer, verify_signature, Expected,
+};
+use ledger_core::{AccountId, Arm, Reason, SignerChoice, SignerKey, RELICTEK_SIGNER};
 use serde_json::Value;
 
 fn nonce_of(d: &Decision) -> [u8; 16] {
@@ -1093,7 +1096,8 @@ fn rate_window_slides_over_ticks_and_ignores_refusals() {
     for t in [1_000u64, 1_001, 1_002] {
         issue(&mut g, AGENT_PID, t, &mut rng);
     }
-    // Refusals after the rate check (RNG failure) do not count.
+    // The ring is full: the rate check refuses before the RNG is asked (the
+    // closure would fail, but it is never called).
     let d = g.request(
         &agent(AGENT_PID),
         Some(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())),
@@ -1607,4 +1611,205 @@ fn records_of_a_session_form_a_checked_chain() {
         all.len()
     )));
     let _ = RequestIn::decode(&request_bytes(AMOUNT, FEE, 5, LLS, &d1())).unwrap();
+}
+
+// ----- tests added after the code review of 4 December (findings in
+// ----- lg-handoff/gate_code_review_findings.md; most adapted from the
+// ----- reviewer's review_extra.rs) -----------------------------------------
+
+/// M-1: check 8 must use `verify_strict`. With a small-order pinned key (the
+/// identity point) the signature R = identity, s = 0 verifies for every
+/// message under plain `verify`; `verify_strict` refuses it.
+#[test]
+fn check_08_strict_verification_refuses_small_order_forgery() {
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    let weak = standin_signer(identity);
+    let mut forged = [0u8; 64];
+    forged[0] = 1;
+    for msg in [b"{}".as_slice(), b"anything at all"] {
+        assert!(!verify_signature(msg, &forged, &weak));
+    }
+    assert!(!signer_key_usable(&weak));
+    assert!(signer_key_usable(&standin()));
+    assert!(signer_key_usable(&RELICTEK_SIGNER));
+}
+
+/// M-1: boot refuses a pinned signer key that is weak or does not decode.
+#[test]
+fn boot_refuses_weak_or_invalid_signer_keys() {
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    // A y coordinate that is not on the curve (no square root for x).
+    let mut not_a_point = [0u8; 32];
+    not_a_point[0] = 2;
+    assert!(VerifyingKey::from_bytes(&not_a_point).is_err());
+    for bad in [identity, not_a_point, [0u8; 32]] {
+        let cfg = GateConfig {
+            standin: standin_signer(bad),
+            ..config()
+        };
+        assert_eq!(Gate::boot(cfg, clock(0)).err(), Some(GateError::SignerKey));
+        let cfg = GateConfig {
+            relictek: SignerKey {
+                kid: RELICTEK_SIGNER.kid,
+                public_key: bad,
+            },
+            ..config()
+        };
+        assert_eq!(Gate::boot(cfg, clock(0)).err(), Some(GateError::SignerKey));
+    }
+    assert!(Gate::boot(config(), clock(0)).is_ok());
+}
+
+/// M-2 (design 5, last row): `ledger signer` forgets nonces issued under the
+/// previous signer.
+#[test]
+fn signer_change_clears_pending_nonces() {
+    let mut g = gate_with(Arm::C);
+    let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
+    g.set_signer(SignerChoice::Relictek, clock(11)).unwrap();
+    g.set_signer(SignerChoice::Standin, clock(12)).unwrap();
+    assert_eq!(g.nonces().pending_count(), 0);
+    let b = jcs(&claims(&i.out));
+    let s = sign(&STANDIN_SECRET, &b);
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(13),
+    );
+    assert_eq!(d.out.reason, Reason::NonceUnknown);
+}
+
+/// m-1 (review m-5 of the design): a request refused at insertion (repeated
+/// nonce, `RNG_FAILURE`) does not take a rate slot.
+#[test]
+fn insert_refusal_does_not_take_rate_slot() {
+    let mut g = gate_with(Arm::C);
+    g.set_rate(2, 10, clock(8)).unwrap();
+    let req = request_bytes(AMOUNT, FEE, 5, LLS, &d1());
+    let r = |g: &mut Gate, t: u64, n: u8| {
+        g.request(
+            &agent(AGENT_PID),
+            Some(&req),
+            clock(t),
+            &BOOT_SECRET,
+            &mut || Some([n; 16]),
+        )
+        .out
+        .reason
+    };
+    assert_eq!(r(&mut g, 10, 3), Reason::Issued);
+    assert_eq!(r(&mut g, 11, 3), Reason::RngFailure);
+    assert_eq!(r(&mut g, 12, 4), Reason::Issued);
+    assert_eq!(r(&mut g, 13, 5), Reason::PolicyRateLimit);
+}
+
+/// m-2: check 11 wants 32 lowercase hex for `nonce`.
+#[test]
+fn check_11_uppercase_nonce_is_malformed() {
+    let d = issue_and_present(|v| {
+        let n = v["nonce"].as_str().unwrap().to_uppercase();
+        v["nonce"] = Value::from(n);
+    });
+    assert_reason(&d, Reason::VerdictMalformed);
+    let d = issue_and_present(|v| {
+        let n = v["payment_hash"].as_str().unwrap().to_uppercase();
+        v["payment_hash"] = Value::from(n);
+    });
+    assert_reason(&d, Reason::VerdictMalformed);
+}
+
+/// m-4: adding an address already on the allow list changes nothing.
+#[test]
+fn duplicate_allow_changes_nothing() {
+    let mut g = gate_with(Arm::B);
+    let before = g.snapshot();
+    let out = g.allow(&d1(), clock(9)).unwrap();
+    assert_eq!(g.snapshot(), before);
+    assert_eq!(out.policy_line, format!("[LEDGER-POLICY] {before}"));
+    assert_eq!(g.policy().allow_list().len(), 2);
+}
+
+/// m-9: the head is never signed with a secret that is not the boot key's.
+#[test]
+fn head_line_refuses_a_foreign_secret() {
+    let mut g = gate_with(Arm::B);
+    assert!(g.head_line(&BOOT_SECRET).is_some());
+    assert_eq!(g.head_line(&ROGUE_SECRET), None);
+    let out = g.close(clock(9), &ROGUE_SECRET).unwrap();
+    assert_eq!(out.head_line, None);
+}
+
+/// The hash bound into the verdict is the hash of exactly the bytes the
+/// returned signature covers (reviewer's test).
+#[test]
+fn payment_hash_is_hash_of_signed_message() {
+    use sha2::Digest;
+    let mut g = gate_with(Arm::C);
+    let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
+    let b = jcs(&claims(&i.out));
+    let s = sign(&STANDIN_SECRET, &b);
+    let d = present(
+        &mut g,
+        &agent(AGENT_PID),
+        &i.out.nonce,
+        Some((&b, &s)),
+        clock(11),
+    );
+    assert_eq!(d.out.reason, Reason::Signed);
+    let blob = d.out.signed.unwrap();
+    let mut msg = b"STX\0".to_vec();
+    msg.extend_from_slice(&blob[..72]);
+    msg.extend_from_slice(&blob[138..]);
+    assert_eq!(msg.len(), 120);
+    let h: [u8; 32] = sha2::Sha256::digest(&msg).into();
+    assert_eq!(h, d.out.payment_hash);
+    assert_eq!(h, i.out.payment_hash);
+    let pk = VerifyingKey::from_bytes(&config().signing_pub_key[1..].try_into().unwrap()).unwrap();
+    let sig = ed25519_dalek::Signature::from_bytes(&blob[74..138].try_into().unwrap());
+    pk.verify_strict(&msg, &sig).unwrap();
+}
+
+/// m-10: `Out` decoding accepts only `signed_len` 0 or 182 and zero
+/// reserved bytes.
+#[test]
+fn out_decode_is_strict() {
+    let d = issue_and_present(|_| {});
+    let good = d.out.encode(5);
+    assert_eq!(OutRecord::decode(&good).unwrap(), d.out);
+    let mut b = good;
+    b[80..84].copy_from_slice(&183u32.to_le_bytes());
+    assert_eq!(OutRecord::decode(&b), None);
+    let mut b = good;
+    b[84] = 1; // reserved after signed_len
+    assert_eq!(OutRecord::decode(&b), None);
+    let mut b = good;
+    b[88 + 182] = 1; // signed field after the transaction
+    assert_eq!(OutRecord::decode(&b), None);
+    let mut b = good;
+    b[511] = 1; // trailing reserved
+    assert_eq!(OutRecord::decode(&b), None);
+    let mut b = good;
+    b[0] = 2; // version
+    assert_eq!(OutRecord::decode(&b), None);
+}
+
+/// m-6: a signed verdict above the value limit is refused, one within it is
+/// accepted (both within 4,096 bytes).
+#[test]
+fn check_09_value_limit_on_a_signed_verdict() {
+    let pad = |n_arrays: usize| {
+        move |v: &mut Value| {
+            let inner: Vec<Value> = (0..60).map(|_| Value::from(0)).collect();
+            v["pad"] = Value::from(vec![Value::from(inner); n_arrays]);
+        }
+    };
+    // claims() holds 25 values; pad adds 1 + n * 61.
+    let d = issue_and_present(pad(16)); // 25 + 1 + 976 = 1002 values
+    assert_reason(&d, Reason::Signed);
+    let d = issue_and_present(pad(17)); // 25 + 1 + 1037 = 1063 values
+    assert_reason(&d, Reason::VerdictMalformed);
 }

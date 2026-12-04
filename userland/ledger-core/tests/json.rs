@@ -11,7 +11,7 @@
 mod common;
 
 use common::*;
-use ledger_core::json::{parse, JsonError, Kind, VERDICT_LIMITS};
+use ledger_core::json::{parse, JsonError, Kind, MAX_VERDICT_VALUES, NODE_BYTES, VERDICT_LIMITS};
 
 /// A JSON `\u` escape with these four hex digits, built at run time.
 fn u(hex4: &str) -> String {
@@ -190,17 +190,60 @@ fn json_structure() {
 }
 
 #[test]
-fn json_allocation_is_bounded() {
-    // About 2000 tiny values in 4096 bytes need more than 64 KiB of nodes;
-    // the reader refuses before allocating.
+fn json_value_limit_refuses_large_trees() {
+    // About 2,000 tiny values in 4,096 bytes: refused by the value count,
+    // before any allocation (review m-6).
     let inner = format!("[{}]", vec!["0"; 64].join(","));
     let outer = vec![inner.as_str(); 31].join(",");
     let s = format!("{{\"a\":[{outer}]}}");
     assert!(s.len() <= 4096, "{}", s.len());
-    assert_eq!(p(&s), Err(JsonError::AllocLimit));
+    assert_eq!(p(&s), Err(JsonError::TooManyValues));
     // A smaller document of the same shape is accepted.
     let outer = [inner.as_str(); 8].join(",");
     assert_eq!(p(&format!("{{\"a\":[{outer}]}}")), Ok(()));
+}
+
+/// m-6: the three boundary vectors shared with the host verifier.
+#[test]
+fn json_value_limit_boundary_vectors() {
+    let cases: [(&[u8], usize, Result<(), JsonError>); 3] = [
+        (
+            include_bytes!("../vectors/json_limits/values_1023.json"),
+            1023,
+            Ok(()),
+        ),
+        (
+            include_bytes!("../vectors/json_limits/values_1024.json"),
+            1024,
+            Ok(()),
+        ),
+        (
+            include_bytes!("../vectors/json_limits/values_1025.json"),
+            1025,
+            Err(JsonError::TooManyValues),
+        ),
+    ];
+    fn count(v: &serde_json::Value) -> usize {
+        1 + match v {
+            serde_json::Value::Array(a) => a.iter().map(count).sum(),
+            serde_json::Value::Object(o) => o.values().map(count).sum(),
+            _ => 0,
+        }
+    }
+    for (bytes, values, want) in cases {
+        let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(count(&v), values);
+        assert_eq!(parse(bytes, &VERDICT_LIMITS).map(|_| ()), want, "{values}");
+    }
+    assert_eq!(MAX_VERDICT_VALUES, 1024);
+}
+
+/// m-6: with the value limit, the 64 KiB allocation bound can never be the
+/// reason for a refusal: 1,024 values plus 4,096 string bytes fit.
+#[test]
+fn json_value_limit_implies_allocation_bound() {
+    let worst = MAX_VERDICT_VALUES * NODE_BYTES + VERDICT_LIMITS.max_input;
+    assert!(worst <= VERDICT_LIMITS.max_alloc, "{worst}");
 }
 
 /// Every real signed string parses, and its JCS re-serialization equals the

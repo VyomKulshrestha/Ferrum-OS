@@ -19,6 +19,8 @@ pub const PRESENT_MAX_LEN: usize = 84 + MAX_JCS_LEN;
 pub const OUT_LEN: usize = 512;
 /// `InfoOut` length; the caller's buffer must be at least this long.
 pub const INFO_OUT_LEN: usize = 256;
+/// Length of a signed transaction in `Out` (design 3.3).
+pub const SIGNED_TX_LEN: usize = 182;
 /// The only structure version.
 pub const ABI_VERSION: u32 = 1;
 /// Width of the zero-padded address fields.
@@ -311,13 +313,28 @@ impl OutRecord {
         b
     }
 
-    /// Decode (used by the agent and by tests).
+    /// Decode (used by the agent and by tests). Refuses a version other than
+    /// 1, a `signed_len` other than 0 or 182, and any non-zero reserved byte
+    /// (including bytes of the signed field after `signed_len`).
     pub fn decode(b: &[u8]) -> Option<OutRecord> {
         if b.len() < OUT_LEN {
             return None;
         }
+        if read_u32(b, out_off::VERSION)? != ABI_VERSION {
+            return None;
+        }
         let reason = Reason::from_code(read_u32(b, out_off::REASON)?)?;
         let signed_len = read_u32(b, out_off::SIGNED_LEN)? as usize;
+        if signed_len != 0 && signed_len != SIGNED_TX_LEN {
+            return None;
+        }
+        let zero =
+            |from: usize, to: usize| b.get(from..to).is_some_and(|s| s.iter().all(|&c| c == 0));
+        if !zero(out_off::SIGNED_LEN + 4, out_off::SIGNED)
+            || !zero(out_off::SIGNED + signed_len, OUT_LEN)
+        {
+            return None;
+        }
         let signed = if signed_len == 0 {
             None
         } else {
