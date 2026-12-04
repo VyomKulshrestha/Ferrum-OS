@@ -140,10 +140,10 @@ pub fn execute(input: &str) {
 }
 
 /// Ledger gate operator commands (design 7.2). Every subcommand except
-/// `status` and `head` needs the root session; the state changes print their
-/// confirmation lines on the ledger serial port (COM2).
+/// `status` needs the root session: they change state or write on the ledger
+/// serial port (COM2) (`head` too, review K-9).
 fn cmd_ledger(args: &[&str]) {
-    let read_only = matches!(args, ["status"] | ["head"]);
+    let read_only = matches!(args, ["status"]);
     if !read_only && require_token("cap:system:all").is_err() {
         return;
     }
@@ -1760,6 +1760,14 @@ fn cmd_test_syscall(args: &[&str]) {
     // command exists so the sweep can assert the syscall
     // numbers, the priority logic, and the run-queue shape
     // without needing a second user process.
+    //
+    // The self-tests switch protections off (IOPL, SMEP, SMAP, console
+    // marking, single confirmation, heap budgets) and start ring-3 tasks with
+    // any capability, so only the root session may run them (ledger review
+    // K-1, K-5).
+    if require_token("cap:system:all").is_err() {
+        return;
+    }
     if args.is_empty() {
         println!("test-syscall: usage: test-syscall <yield|sleep|wait|priority>");
         return;
@@ -1810,6 +1818,16 @@ fn cmd_test_syscall(args: &[&str]) {
             );
         }
         other => {
+            // Every self-test beyond the five above can weaken a protection
+            // or write ledger records; any of them latches the ledger gate
+            // off for `ledger run` for the rest of the boot (review K-1, K-5).
+            // `ledger-paths` writes into the live chain, so it is refused once
+            // an agent has run.
+            if other == "ledger-paths" && crate::ledger::agents_started() > 0 {
+                println!("test-syscall: refused: ledger-paths after ledger run would write into an agent's chain");
+                return;
+            }
+            crate::ledger::mark_weakened(other);
             if !super::selftest::run(other)
                 && !super::selftest_p1::run(other)
                 && !super::selftest_k6::run(other)

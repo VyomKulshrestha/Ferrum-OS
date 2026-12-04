@@ -38,6 +38,8 @@ pub fn get_random(buf: &mut [u8]) -> Result<(), &'static str> {
             return Err("RDRAND hardware failure after retries");
         }
         chunk.copy_from_slice(&val.to_ne_bytes());
+        // The ledger's boot secret passes through here (review K-6).
+        unsafe { core::ptr::write_volatile(&mut val, 0) };
     }
 
     let remainder = chunks.into_remainder();
@@ -60,8 +62,12 @@ pub fn get_random(buf: &mut [u8]) -> Result<(), &'static str> {
         if success == 0 {
             return Err("RDRAND hardware failure after retries");
         }
-        let bytes = val.to_ne_bytes();
+        let mut bytes = val.to_ne_bytes();
         remainder.copy_from_slice(&bytes[..remainder.len()]);
+        unsafe {
+            core::ptr::write_volatile(&mut val, 0);
+            core::ptr::write_volatile(&mut bytes, [0u8; 8]);
+        }
     }
 
     Ok(())
