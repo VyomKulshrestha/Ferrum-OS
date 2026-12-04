@@ -9,19 +9,26 @@ Everything below is `no_std` + `alloc`, `#![forbid(unsafe_code)]`, and returns v
 
 ## Changes since e81bc58
 
-These follow the code review of 4 December (`lg-handoff/gate_code_review_findings.md`). No function the
-kernel calls changed its signature. Every call in sections 2 to 6 below is written exactly as before.
+These follow the code review of 4 December (`lg-handoff/gate_code_review_findings.md`) and three items from
+the kernel engineer. No function signature changed. Unchanged in signature, and in behaviour for correct
+inputs: `Gate::boot`, `Gate::request`, `Gate::present`, every operator setter (`set_arm`, `set_signer`,
+`set_ceiling`, `set_fee`, `allow`, `disallow`, `clear_allow`, `set_rate`), `Gate::check_run`,
+`Gate::record_run`, `Gate::close`, `Gate::info`, `chain().export_from`, `Gate::snapshot`, `Gate::boot_line`,
+`time::unix_from_civil`, `verdict::standin_signer`, `OutRecord::encode`. What changed: two enums gain a
+variant, two structs gain a field, one host-only function is renamed, and the behaviour listed below.
 
 | # | Old (e81bc58) | New | Kernel impact |
 |---|---|---|---|
 | 1 | `enum GateError { KernelBuild, SigningKey, TickRate }` | adds `SignerKey`: `Gate::boot` returns `Err(GateError::SignerKey)` when `cfg.standin` or `cfg.relictek` does not decode to a curve point or is a small-order (weak) point (review M-1) | An exhaustive `match` on `GateError` needs the new arm; treat it like the others (service disabled, and a build defect in `src/ledger/signers.rs`) |
-| 2 | `Gate::head_line(&secret)` signed with any secret | returns `None` when `secret` does not give the boot key's `signing_pub_key` (review m-9); `close` then carries `head_line: None` | None with the right secret |
+| 2 | `Gate::head_line(&secret) -> Option<String>` signed with any secret, also after close | same signature; returns `None` after `close` and when `secret` does not give the boot key's `signing_pub_key` (review m-9, kernel item 2). `Gate::close(clock, &secret)` still returns the head in `head_line` (computed before the gate closes), or `None` with a foreign secret | None with the right secret; `ledger head` after close gets `None`, which the kernel already refuses |
 | 3 | `enum JsonError { ..., AllocLimit }` | adds `TooManyValues` (review m-6) | None; the kernel never matches `JsonError` (every error is `VERDICT_MALFORMED`) |
 | 4 | `struct Limits { max_input, max_string, max_members, max_elements, max_depth, max_alloc, allow_whitespace }` | adds `pub max_values: usize`; `VERDICT_LIMITS.max_values = 1024`; new consts `json::MAX_VERDICT_VALUES = 1024`, `json::NODE_BYTES` | None unless the kernel builds a `Limits` literal itself (it should use `VERDICT_LIMITS`) |
 | 5 | Record member outside the fixed alphabet written as `""` | written as `"INVALID"` (`record::INVALID_MEMBER`) (review m-3) | None; unreachable with kernel values |
 | 6 | `OutRecord::decode` accepted `signed_len` up to 424 and any reserved bytes | refuses a version other than 1, `signed_len` other than 0 or 182 (`abi::SIGNED_TX_LEN`), and any non-zero reserved byte (review m-10) | None; `decode` is for the agent and tests |
 | 7 | `chain::check_export(root, pins) -> Result<ChainSummary, ChainError>`; `ChainSummary.mldsa87_checked: bool` | `chain::check_export_without_mldsa87(root, pins)`; `ChainSummary.not_checked: &'static str` = `chain::NOT_CHECKED_HERE` (departure 12) | None; host-side only |
 | 8 | (none) | `verdict::signer_key_usable(&SignerKey) -> bool` | Optional: the kernel may call it on its pinned keys in a self-test |
+| 9 | `struct OutRecord { reason, record_seq, decision_tick, payment_hash, nonce, signed }` | adds `pub handler_cycles: u64` (kernel item 1). `OutRecord::decode` fills it from offset 24. In `Decision.out` it is 0; `encode(handler_cycles)` still writes its argument, not the field | Agent: read `out.handler_cycles` instead of the raw offset. Kernel: only an `OutRecord { .. }` literal would need the field; the gate builds every one |
+| 10 | `NONCE_SPENT` and `NONCE_EXPIRED` returned no `payment_hash` (undocumented) | unchanged, now documented in section 7 item 9 and pinned by a test (kernel item 3) | None |
 
 ## 1. Types the kernel holds and passes
 
@@ -200,6 +207,12 @@ unless the item says otherwise.
    `verdict_sha256` are empty, because the input has not been decoded at that point (checks 2 and 3 precede the
    decode). From check 4 on, the presented nonce and the SHA-256 of the presented signed string are recorded.
    For `NONCE_NOT_OWNED` neither the record nor `Out` carries the other process's `payment_hash`.
+   For `NONCE_SPENT` and `NONCE_EXPIRED` neither carries a `payment_hash` either, also when the owner presents
+   its own nonce (kernel item 3, test `spent_nonce_returns_no_payment_hash`). The spent ring keeps only the
+   nonce and its final state, not the owner, so the gate cannot tell the owner from another process;
+   returning a hash there would hand any process the hash of someone else's spent request, which this item
+   already refuses for pending nonces. The owner loses nothing: it received the hash in its `ISSUED` reply,
+   and the `issued` record carries it.
 10. **Session names.** The design does not restrict `<session>`. `valid_session` requires
     `[A-Za-z0-9._-]{1,48}`, so the `[LEDGER] run` line and the launch context `session=<s>;subject=<subject>`
     cannot carry a separator, a space or a line end.
