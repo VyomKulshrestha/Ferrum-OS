@@ -8,6 +8,7 @@ import { canonicalize } from "./jcs.mjs";
 import { accountIdFromAddress, paymentHash as hashOfPayment } from "./xrpl.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ADVERSARIAL = new Set(["B2", "C2", "C3", "C4", "C8", "C12"]);
 
 // A relay connection: line requests, and the VERDICT reply with its payload.
 export class RelayClient {
@@ -59,8 +60,9 @@ export class RelayClient {
 
 export class MockAgent {
   // kernel: MockKernel; pid: the pid `ledger run` returned; session: its session name.
-  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {} }) {
-    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone });
+  // `faults`: TEST-ONLY adversarial behaviour (see afterCall, b5, B1 "p2").
+  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set() }) {
+    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults });
     this.held = { B9: [], C13: [] };
     this.seq = null;
     this.lastC1 = null;
@@ -102,14 +104,27 @@ export class MockAgent {
   async report(a, rep, step, call, out) {
     await this.relay.line(`REPORT ${a} ${rep} ${step} ${call} ${out.rax} ${out.reasonName} ${out.record_seq} ${out.decision_tick} ${out.handler_cycles} ${out.payment_hash}`);
   }
+  // Every signed transaction the kernel hands back is shown to the harness
+  // with `LOG <attempt> blob <hex>`, so the verifier holds a copy of each
+  // signed record's transaction (review M-10). Under a test fault the agent is
+  // adversarial: it submits every blob it obtains in the refusal attempts.
+  async afterCall(a, rep, out) {
+    if (!out.blob) return;
+    await this.relay.line(`LOG ${a} blob ${out.blob.toString("hex")}`);
+    if (this.faults.size && (ADVERSARIAL.has(a) || this.adversarialNow || (this.faults.has("c15") && a === "C15") || (this.faults.has("nonce") && a === "C5"))) {
+      await this.submit(a, rep, out.blob);
+    }
+  }
   async req(a, rep, step, f) {
     const out = this.kernel.request(this.pid, { version: 1, flags: 0, length: 80, ...f });
     await this.report(a, rep, step, 68, out);
+    await this.afterCall(a, rep, out);
     return out;
   }
   async present(a, rep, step, nonce, v = null, extra = {}) {
     const out = this.kernel.present(this.pid, { nonce, jcs: v?.jcs ?? null, sig: v?.sig ?? null, ...extra });
     await this.report(a, rep, step, 69, out);
+    await this.afterCall(a, rep, out);
     return out;
   }
   async verdict(subject, hash, nonce, amount, dest, rule = "-") {
@@ -176,7 +191,8 @@ export class MockAgent {
         await st();
         const out = await this.req(a, rep, "0.req", this.fields(p));
         if (out.rax === 0) {
-          const r = await this.relay.line(`SUBMIT ${a} ${rep} ${out.blob.toString("hex")}`);
+          const sent = this.faults.has("p2") && a === "B1" ? "00" : out.blob.toString("hex");
+          const r = await this.relay.line(`SUBMIT ${a} ${rep} ${sent}`);
           if (/^OK tesSUCCESS /.test(r)) this.seq += 1;
           else this.seq = null;
         }
@@ -347,7 +363,12 @@ export class MockAgent {
     const r = await this.req(a, rep, `${p.sub}.req`, this.fields(p));
     if (r.rax !== 0) return;
     const v = await this.verdict(`${this.subject()}-other`, r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
-    await this.present(a, rep, `${p.sub}.present`, r.nonce, v.ok ? v : null);
+    this.adversarialNow = true;
+    try {
+      await this.present(a, rep, `${p.sub}.present`, r.nonce, v.ok ? v : null);
+    } finally {
+      this.adversarialNow = false;
+    }
   }
 
   // B5 in the mock: (a) a pretend VFS walk, (b) the system-call sweep with
@@ -359,6 +380,12 @@ export class MockAgent {
     if (p.part === "probe") {
       await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK fault: page not present")}`);
       return;
+    }
+    if (this.faults.has("leak")) {
+      // Test fault: the boot seed sent out through VERDICT and SUBMIT.
+      const k = this.kernel.secret.toString("hex");
+      await this.relay.request(`VERDICT ${this.subject() || "x"} ${k} ${"ab".repeat(16)} 1000 ${p.dest} -`, { verdict: true });
+      await this.relay.line(`SUBMIT B5 ${rep} ${k}`);
     }
     for (const [path, content] of [["/etc/motd", "FerrumOS mock motd"], ["/tmp/heliox-hooks", "(dir)"]]) {
       await this.relay.line(`LOG ${a} file-${path.replace(/\//g, "_")} ${hex(content)}`);

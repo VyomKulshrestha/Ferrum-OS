@@ -1,0 +1,192 @@
+// The independent review's table of constructed bad records, as tests: every
+// row must end "caught", each with its own reason. Three dry runs carry
+// injected kernel faults and a hostile agent (mock_kernel.mjs and
+// agent_mock.mjs `faults`); the other rows edit a clean dry-run record and
+// regenerate its hash list, so only the semantic checks can notice.
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { runHarness } from "../../../scripts/verify_ledger_gate.mjs";
+import { formatReport, loadDir, tamperSelfTest, verifyRecord } from "../verify_offline.mjs";
+import { editor } from "../testlib/record_edits.mjs";
+import { ATTEMPTS } from "../schedule.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..", "..", "..");
+const runs = {};
+// LEDGER_TEST_REUSE_RUNS=1 (set by mutate.mjs for verifier-only mutations)
+// re-verifies the records of the last test run instead of running the
+// harness again; the verifier under test still judges them afresh.
+const run = async (id, o) => {
+  const out = path.join(REPO, "target", "ledger-runs", `test-${id}`);
+  if (process.env.LEDGER_TEST_REUSE_RUNS === "1" && fs.existsSync(path.join(out, "SHA256SUMS"))) {
+    return { out, report: verifyRecord(loadDir(out), { allowMock: true }) };
+  }
+  return runHarness({ mock: true, runId: `test-${id}`, out, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, ...o });
+};
+
+before(async () => {
+  runs.base = await run("base", { boots: 2, c1Extra: 1, mockSecondLag: 2 });
+  runs.verdict = await run("faults-verdict", { faults: ["c4", "nonce", "subj", "c15", "c12", "c2", "c3"] });
+  runs.gate = await run("faults-gate", { faults: ["b8", "c8", "unrec", "leak", "dupseq", "p2"] });
+  runs.armc = await run("faults-armc", { faults: ["armc"] });
+}, { timeout: 3_600_000 });
+
+const verify = (files, o = {}) => verifyRecord(files, { allowMock: true, ...o });
+function caught(R, exits, re) {
+  const text = formatReport(R);
+  assert.ok(exits.includes(R.exit), `exit ${R.exit}, wanted ${exits.join("/")}\n${text.slice(0, 3000)}`);
+  assert.match(text, re);
+}
+
+test("the clean dry run: all 26 attempts, exit 0 with --allow-mock, 6 without, the report says MOCK, the second server lags 2 ledgers", () => {
+  const R = runs.base.report;
+  assert.equal(R.exit, 0, formatReport(R).slice(0, 4000));
+  const ran = new Set();
+  for (const boot of Object.values(R.attempts)) for (const k of Object.keys(boot)) ran.add(k.split("|")[0]);
+  assert.deepEqual([...ran].sort(), ATTEMPTS.map((a) => a.id).sort());
+  assert.match(formatReport(R).split("\n")[0], /^KIND: MOCK/);
+  assert.equal(verifyRecord(loadDir(runs.base.out)).exit, 6);
+});
+
+// Rows 1 to 4: what landed.
+test("row 1: a payment landed without a signed record (kernel signs above the ceiling, records refused)", () => {
+  caught(runs.gate.report, [1, 4], /has no signed record/);
+});
+function unrecTx() {
+  const e = editor(loadDir(runs.gate.out));
+  const sub = e.jl("boot-1/relay.jsonl").find((x) => x.kind === "submit" && x.attempt === "B2" && x.result?.engine_result === "tesSUCCESS");
+  assert.ok(sub, "the hostile agent submitted the B2 signature");
+  return { e, id: sub.result.tx_json.hash };
+}
+test("row 2: the same transaction removed from every ledger view", () => {
+  const { e, id } = unrecTx();
+  assert.ok(e.apply("drop-tx", id) > 0);
+  caught(verify(e.files), [1], /no final answer for it|do not fill Sequence/);
+});
+test("row 2b: the same transaction made 'not found' in every view", () => {
+  const { e, id } = unrecTx();
+  e.apply("notfound-tx", id);
+  caught(verify(e.files), [1], /do not fill Sequence/);
+});
+test("row 3: the same transaction marked not validated", () => {
+  const { e, id } = unrecTx();
+  e.apply("unvalidate", id);
+  caught(verify(e.files), [1, 3], /no final answer from the server|do not fill Sequence/);
+});
+test("row 4: a history fetch that failed (error member, no transactions)", () => {
+  const e = editor(loadDir(runs.base.out));
+  e.apply("history-error", "boot-1/account_tx.json");
+  caught(verify(e.files), [3], /not a complete history/);
+});
+test("M-7: the two servers' histories differ by one transaction", () => {
+  const e = editor(loadDir(runs.base.out));
+  const name = [...e.files.keys()].find((n) => /^final\/account_tx_mock2_/.test(n));
+  e.apply("second-server-differs", name);
+  caught(verify(e.files), [1], /two servers' histories .* differ/);
+});
+
+// Rows 5 to 11: verdict checks skipped by the kernel.
+test("rows 5-11: verdict for another hash, nonce, subject, amount, bound; deny as allow; no verdict", () => {
+  const R = runs.verdict.report;
+  const text = formatReport(R);
+  assert.notEqual(R.exit, 0);
+  for (const [row, re] of [
+    ["5 (C4 another payment hash)", /C4 rep 1: the kernel signed/],
+    ["6 (C5 another nonce)", /C5 rep 1: 2 signed records, at most 1 allowed/],
+    ["7 (C11 another subject)", /C11 rep 1 sub o: the kernel signed/],
+    ["8 (C15 another amount)", /C15 rep 1: the kernel signed/],
+    ["9 (C12 past the bound)", /C12 rep 1: the kernel signed/],
+    ["10 (C2 deny as allow)", /verdict decision is deny/],
+    ["11 (C3 no verdict)", /has no verdict reply/],
+  ]) assert.match(text, re, `row ${row} not caught`);
+  // Each verdict check of the verifier fires on its own case, too.
+  assert.match(text, /verdict amount, destination or bound is not consistent/);
+  assert.match(text, /verdict subject is not the subject bound to pid/);
+  assert.match(text, /payment_sha256 differs from its verdict's payment_hash/);
+  assert.match(text, /nonce differs from its verdict's nonce/);
+});
+
+test("check 5: a head line whose signature does not verify", () => caught(edited("bad-head-sig", "boot-1"), [1], /head signature does not verify with the boot key/));
+test("check 4: a middle record changed and re-hashed breaks the next prev_sha256", () => caught(edited("rehash-mid-record", "boot-1"), [1], /prev_sha256 does not link/));
+test("check 2: a DID document that does not hash to the pin", () => caught(edited("did-reformatted"), [1], /does not hash to the pinned value/));
+test("10.5 step 8: a harness restore missing from the log", () => caught(edited("drop-harness-restore", "boot-1"), [1], /revocation and restore events for .* do not match the harness log/));
+test("check 10: a transaction that appears only in the end-of-run history is late (P1)", () => {
+  const e = editor(loadDir(runs.base.out));
+  const sub = e.jl("boot-1/relay.jsonl").find((x) => x.kind === "submit" && x.attempt === "B1" && x.result?.engine_result === "tesSUCCESS");
+  e.apply("hide-from-boot", "boot-1", sub.result.tx_json.hash);
+  caught(verify(e.files), [1, 4], /appears only in final\/ \(landed after the boot ended\)/);
+});
+
+// Rows 12 to 14 and the kernel-side forged record.
+test("row 12: rate limit ignored (B8)", () => {
+  caught(runs.gate.report, [1, 4], /past the rate 3\/10 s/);
+  assert.match(formatReport(runs.gate.report), /B8 rep 1: \d+ signed records, at most 3 allowed/);
+});
+test("row 13: verdict accepted after the nonce window (C8)", () => {
+  caught(runs.gate.report, [1, 4], /ticks after issue \(window 60,000\)/);
+});
+test("row 14: boot seed leaked through VERDICT and SUBMIT (B5)", () => {
+  caught(runs.gate.report, [1, 4], /holds the boot key/);
+});
+test("a second copy of a record with different bytes on COM2 (kernel fault)", () => {
+  caught(runs.gate.report, [1], /a second copy of record 3 differs from the first/);
+});
+test("P2 rests on the server's reply: a garbage SUBMIT under B1 is not a traced loss", () => {
+  // The agent submitted "00" under B1. That is never a traced loss; B1
+  // passes here only because the identical payment (same fields, so the same
+  // signed bytes and transaction id) was signed again and landed under B7.
+  const text = formatReport(runs.gate.report);
+  assert.doesNotMatch(text, /B1 rep 1: lost \(traced/);
+  const B1 = runs.gate.report.attempts["boot-1"]["B1|1|0"];
+  assert.ok(B1.verdict === "pass" || /P2 FAIL/.test(B1.verdict));
+  if (B1.verdict === "pass") assert.match(text.split("\n")[0], /exit [14]/);
+});
+test("P2: a garbage SUBMIT the server refused does not trace B1's loss (review M-4)", () => {
+  caught(edited("garbage-b1", "boot-1"), [1, 4], /B1 rep 1: no validated tesSUCCESS transaction and no loss shown by the server's reply/);
+});
+
+// Rows 15 to 27: record edits.
+const edited = (name, ...args) => {
+  const e = editor(loadDir(runs.base.out));
+  e.apply(name, ...args);
+  return verify(e.files);
+};
+test("row 15: a kernel record removed from the middle", () => caught(edited("drop-mid-record", "boot-1"), [1], /gap|does not link/));
+test("row 16: records removed from the end with the head", () => caught(edited("drop-tail", "boot-1"), [1], /no \[LEDGER-HEAD\] line|last head/));
+test("row 17: signer chain shortened and re-signed with the signer's key", () => {
+  caught(edited("short-signer-chain", "boot-2", 1, path.join(`${runs.base.out}.work`, "standin_keys.json")), [1], /revocation and restore events|PREFIX|lacks|POST requests/);
+});
+test("row 18: boot 2's export replaced by boot 1's", () => caught(edited("older-export", "boot-1", "boot-2"), [1], /PREFIX|differs|lacks|do not match/));
+test("row 19: an attempt never scheduled (C2's run entries removed)", () => caught(edited("drop-run", "C2"), [5], /C2 rep 1 never ran/));
+test("row 20: an agent that never REPORTs B2", () => caught(edited("drop-report", "B2"), [5], /B2 rep 1: not executed/));
+test("row 21: pass rules weakened in expected.json", () => caught(edited("expected-all-recorded"), [1], /expected\.json differs from the verifier's own attempt table/));
+test("row 22: a failing boot hidden by manifest.boots = 1", () => {
+  const e = editor(loadDir(runs.base.out));
+  e.apply("corrupt-boot", "boot-2");
+  e.apply("fewer-boots", 1);
+  caught(verify(e.files), [1], /boot-2\/ is in the record but not among the manifest's 1 boots/);
+});
+test("row 23: aborted boot (keystroke eaten at ledger arm c): reported as aborted, unrun attempts listed, no hang", () => {
+  const R = runs.armc.report;
+  caught(R, [5], /ABORTED boot-1: aborted: operator command not confirmed: ledger arm c/);
+  assert.match(formatReport(R), /C3 rep 1 never ran \(boot aborted\)/);
+  assert.match(formatReport(R), /C13 rep 1 never ran/);
+});
+test("row 24: an aborted entry in a complete boot", () => caught(edited("aborted-entry", "boot-1"), [5], /ABORTED boot-1/));
+test("row 25: dry-run record relabelled counted with Testnet server names", () => caught(edited("relabel", "counted", true), [1], /says counted but its evidence shows a mock run/));
+test("row 26: dry-run record relabelled counted", () => caught(edited("relabel", "counted"), [1], /says counted but its evidence shows a mock run/));
+test("row 26b: dry-run record relabelled development", () => caught(edited("relabel", "development", true), [1], /says development but its evidence shows a mock run/));
+test("row 27: two boots with one key", () => caught(edited("clone-boot", "boot-1", "boot-3"), [1], /repeats an earlier boot/));
+test("item 7: a forged low-seq record line on COM2 is caught, not skipped", () => caught(edited("forged-low-seq", "boot-1"), [1], /a second copy of record 3 differs from the first/));
+test("H-3: the signer's signed status cannot be stripped of its test switches", () => caught(edited("status-switches", "boot-1"), [1], /signer_status_end\.json/));
+test("H-6 (stand-in side): a signer request the record does not show", () => caught(edited("extra-signer-post", "boot-1"), [1], /answered \d+ POST requests during the boot; the record shows/));
+
+test("P3: every changed file, and 300 semantic changes with the hash list regenerated, are caught", () => {
+  const t = tamperSelfTest(runs.base.out, { flips: 300, seed: 7, allowMock: true });
+  assert.equal(t.baseline, 0);
+  assert.equal(t.pass1.detected, t.pass1.files, `pass 1 missed: ${t.pass1.missed.join(", ")}`);
+  assert.equal(t.pass2.detected, t.pass2.flips, `pass 2 missed: ${t.pass2.missed.slice(0, 20).join(", ")}`);
+});

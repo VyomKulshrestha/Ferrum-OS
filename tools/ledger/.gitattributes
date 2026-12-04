@@ -1,0 +1,3 @@
+# Files whose exact bytes are pinned by hash: never convert line ends.
+standin/did.json -text
+pins.json -text

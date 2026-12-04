@@ -18,6 +18,9 @@ export class MockLedger {
   constructor({ closeMs = 300, startIndex = 1_000_000, faucetDrops = 100_000_000n } = {}) {
     this.closeMs = closeMs;
     this.validated = startIndex;
+    this.startIndex = startIndex;
+    this.secondLag = 0;
+    this.hiddenFromSecond = new Set();
     this.closeTimes = new Map([[startIndex, Date.now()]]);
     this.accounts = new Map(); // address -> { balance, sequence, txs: [ids] }
     this.txs = new Map(); // id -> { blob, decoded, ledger_index, result, meta, validated }
@@ -96,24 +99,29 @@ export class MockLedger {
     if (!acct) return reply("terNO_ACCOUNT");
     if (d.sequence < acct.sequence) return reply("tefPAST_SEQ");
     if (d.lastLedgerSequence !== null && d.lastLedgerSequence <= this.validated) return reply("tefMAX_LEDGER");
-    this.txs.set(id, { blob: blobHex.toUpperCase(), decoded: d, validated: false });
+    this.txs.set(id, { id, blob: blobHex.toUpperCase(), decoded: d, validated: false });
     this.pending.push(id);
     return reply(d.sequence > acct.sequence ? "terPRE_SEQ" : "tesSUCCESS");
   }
 
-  rpc(method, p = {}) {
+  // `view` "second" is the second server: it lags `secondLag` ledgers behind,
+  // and test hooks can hide transactions from it (`hiddenFromSecond`).
+  rpc(method, p = {}, view = "first") {
     const m = { mock: true };
+    const second = view === "second";
+    const validated = second ? this.validated - (this.secondLag ?? 0) : this.validated;
+    const visible = (t) => t.validated && t.ledger_index <= validated && !(second && this.hiddenFromSecond?.has(t.id));
     switch (method) {
       case "server_info":
-        return { info: { network_id: 1, build_version: "MOCK-LEDGER", validated_ledger: { seq: this.validated } }, ...m };
+        return { info: { network_id: 1, build_version: "MOCK-LEDGER", complete_ledgers: `${this.startIndex}-${validated}`, validated_ledger: { seq: validated } }, ...m };
       case "fee":
         return { drops: { open_ledger_fee: "10", base_fee: "10" }, ...m };
       case "ledger_current":
         return { ledger_current_index: this.validated + 1, ...m };
       case "ledger":
         return {
-          ledger_index: this.validated, validated: true,
-          ledger: { ledger_index: String(this.validated), close_time: Math.floor((this.closeTimes.get(this.validated) ?? Date.now()) / 1000) - 946684800 },
+          ledger_index: validated, validated: true,
+          ledger: { ledger_index: String(validated), close_time: Math.floor((this.closeTimes.get(validated) ?? Date.now()) / 1000) - 946684800 },
           ...m,
         };
       case "account_info": {
@@ -128,7 +136,7 @@ export class MockLedger {
       }
       case "tx": {
         const t = this.txs.get(String(p.transaction).toUpperCase());
-        if (!t || !t.validated) return { error: "txnNotFound", ...m };
+        if (!t || !visible(t)) return { error: "txnNotFound", ...m };
         // Binary `tx` replies carry the blob as `tx`, as rippled 3.5 does.
         return { tx: t.blob, meta: t.meta, hash: p.transaction.toUpperCase(), ledger_index: t.ledger_index, validated: true, ...m };
       }
@@ -137,13 +145,16 @@ export class MockLedger {
         if (!a) return { error: "actNotFound", ...m };
         const start = p.marker ? Number(p.marker) : 0;
         const limit = p.limit ?? 200;
-        const ids = a.txs.slice(start, start + limit);
+        const max = Number.isInteger(p.ledger_index_max) && p.ledger_index_max >= 0 ? Math.min(p.ledger_index_max, validated) : validated;
+        const all = a.txs.filter((id) => visible(this.txs.get(id)) && this.txs.get(id).ledger_index <= max);
+        if (this.failAccountTx) return { error: this.failAccountTx, ...m };
+        const ids = all.slice(start, start + limit);
         const transactions = ids.map((id) => {
           const t = this.txs.get(id);
           return { tx_blob: t.blob, meta: t.meta, ledger_index: t.ledger_index, validated: true };
         });
         const r = { account: p.account, transactions, ...m };
-        if (start + limit < a.txs.length) r.marker = String(start + limit);
+        if (start + limit < all.length) r.marker = String(start + limit);
         return r;
       }
       case "submit":
@@ -168,7 +179,9 @@ export class MockLedger {
           const hash = this.fund(address);
           out = { account: { classicAddress: address, address }, amount: Number(this.faucetDrops / 1_000_000n), transactionHash: hash, mock: true };
         } else {
-          out = { result: this.rpc(body.method, (body.params || [])[0]) };
+          const second = req.url.startsWith("/second/");
+          // The second view is read-only, as the real second server is used.
+          out = { result: second && body.method === "submit" ? { error: "notAllowed", mock: true } : this.rpc(body.method, (body.params || [])[0], second ? "second" : "first") };
         }
         const text = JSON.stringify(out, (k, v) => (typeof v === "bigint" ? v.toString() : v));
         res.writeHead(200, { "content-type": "application/json" });

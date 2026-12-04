@@ -1,0 +1,53 @@
+{
+  "pins_version": 1,
+  "note": "What the offline verifier judges a record against. A run cannot weaken these: the record's own manifest, expected.json and signer/did.json are compared with them. The DID document hashes bind both signer keys (Ed25519 and ML-DSA-87). Values marked null are pinned by the dated amendment; until then a counted record cannot be verified (exit 3).",
+  "plan": {
+    "file": "docs/research/ledger_gate_joint_test_plan.md",
+    "commit": "e5b97d8911c983a0e0cdb8f5d0337369ee3f6572"
+  },
+  "counted": {
+    "boots": 3,
+    "repetitions": 20,
+    "c1_extra": 100,
+    "time_scale": 1,
+    "boot_image_sha256": null,
+    "kernel_build": null
+  },
+  "testnet_servers": [
+    { "label": "s.altnet", "url": "https://s.altnet.rippletest.net:51234/", "operator": "Ripple" },
+    { "label": "honeycluster", "url": "https://testnet.honeycluster.io/", "operator": "Honeycluster" }
+  ],
+  "signers": {
+    "1": {
+      "name": "standin",
+      "did": "did:web:standin.ferrum.invalid",
+      "did_document": "tools/ledger/standin/did.json",
+      "did_sha256": "c8bdea8015c6e93f04232b8df231f60a4ca562796ae9d7e81f8d02bdae0803d2",
+      "ed25519_hex": "2bd66b6a5dd50aeb7e7ab55c42a87e9ed7a9eef8d149e3eb3ead4b159ce35845",
+      "kid": "did:web:standin.ferrum.invalid#sir-ed25519-1",
+      "pqc_kid": "did:web:standin.ferrum.invalid#qglove-mldsa87-1",
+      "genesis_sha256": "2876131c5c0ceed48e3ba3047e4e9dca0a551d27a6a12b671133900ce1728dfb",
+      "service_version": "standin-1.0.0",
+      "storage_mode": "FILE_APPEND_SERIALIZED",
+      "chain_format": "RELICTEK_A2A_RAW_CHAIN_V2"
+    },
+    "2": {
+      "name": "relictek",
+      "did": "did:web:relicagentarmor.com",
+      "did_document": "userland/ledger-core/vectors/relictek/relictek_did.json",
+      "did_sha256": "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2",
+      "ed25519_hex": "c8b6813c4f45ba31935640205173546a6920e5c60cbee37025d10afd58516185",
+      "kid": "did:web:relicagentarmor.com#sir-ed25519-1",
+      "pqc_kid": "did:web:relicagentarmor.com#qglove-mldsa87-1",
+      "genesis_sha256": "912161fb40bc5cf58a4147227cfe9d6de8597c14d94f66a83fec1b8fc82075b8",
+      "service_version": null,
+      "storage_mode": "POSTGRES_SHARED_SERIALIZED",
+      "chain_format": "RELICTEK_A2A_RAW_CHAIN_V2"
+    }
+  },
+  "verdict_event_types": {
+    "200": "SWARM_EXECUTION_ALLOWED_HTTP_200",
+    "403": "POLICY_DENY_VERDICT_HTTP_403",
+    "423": "LINEAGE_REVOKED_CASCADE_HTTP_423"
+  }
+}

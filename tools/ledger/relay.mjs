@@ -260,7 +260,7 @@ export class Relay {
     try {
       r = await this.xrpl.rpc("submit", { tx_blob: hex });
     } catch (e) {
-      this.record({ kind: "submit_error", conn: conn.id, attempt, rep, error: String(e.message) });
+      this.record({ kind: "submit_error", conn: conn.id, attempt, rep, blob: hex, original_blob: blob.toString("hex").toUpperCase(), error: String(e.message) });
       return this.send(conn, "ERR UNREACHABLE");
     }
     const txId = r.tx_json?.hash;

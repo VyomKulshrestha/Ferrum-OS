@@ -55,7 +55,9 @@ export const restoreSummary = (traceId, subject, at, wasRevoked) =>
 export const VERDICT_EVENT_TYPES = {
   200: { event_type: "SWARM_EXECUTION_ALLOWED_HTTP_200", severity: "INFO" },
   423: { event_type: "LINEAGE_REVOKED_CASCADE_HTTP_423", severity: "WARN" },
-  403: { event_type: "POLICY_DENIED_HTTP_403", severity: "WARN" },
+  // Seen on RelicTek 2.3.0 in dry run 5 (4 December 2026, event 75); service
+  // 2.1.0 named it INITIAL_REFUSAL_HTTP_403.
+  403: { event_type: "POLICY_DENY_VERDICT_HTTP_403", severity: "WARN" },
 };
 export const REVOCATION_EVENT = { event_type: "SLOQ_CASCADE_REVOCATION_ISSUED", severity: "CRITICAL_CAPTAIN_REVIEW_REQUIRED" };
 export const RESTORE_EVENT = { event_type: "SLOQ_SUBJECT_RESTORED", severity: "INFO" };

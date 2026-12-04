@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import {
   BOOT_POLICY, REASONS, STATUS, SUBJECT_RE, bootKeyId, bootLine, headLine, headMessage, policyHash, policyLine,
-  recordLine, runLine, snapshot,
+  probeLine, recordLine, runLine, snapshot,
 } from "./kernel_lines.mjs";
 import { parseSubset } from "./json_subset.mjs";
 import {
@@ -34,8 +34,14 @@ export function parseExpiresAt(text) {
 
 export class MockKernel {
   // signers: { standin: { ed25519: Buffer32, kid }, relictek: { ... } }
-  constructor({ serialLog, ledgerLog, kernelBuild = "unknown", signers, timeScale = 1, rtc = () => Date.now() }) {
-    Object.assign(this, { serialLog, ledgerLog, kernelBuild, signers, timeScale, rtc });
+  // `faults`: TEST-ONLY kernel defects to inject (the verifier's tests use them
+  // to show each check fires): b8 (rate ignored), c8 (window ignored), unrec
+  // (signs above policy but records refused, arm B), c3 (signs with no
+  // verdict), subj, c4, nonce, c15/c15ns, c12, c2 (verdict checks skipped),
+  // armc (`ledger arm c` silently ignored), dupseq (re-prints a record with
+  // changed bytes). Empty in every real or dry run.
+  constructor({ serialLog, ledgerLog, kernelBuild = "unknown", signers, timeScale = 1, rtc = () => Date.now(), faults = new Set() }) {
+    Object.assign(this, { serialLog, ledgerLog, kernelBuild, signers, timeScale, rtc, faults });
     this.t0 = performance.now();
     this.nextPid = 40;
     this.procs = new Map();
@@ -65,6 +71,7 @@ export class MockKernel {
     this.spent = []; // { nonce, state }
     this.rateRing = [];
     this.records = [];
+    this.recordFields = [];
     this.prev = "0".repeat(64);
     const line = bootLine({ pub: this.pub, address: this.address, kernelBuild: this.kernelBuild });
     this.com1("FerrumOS mock line source (not the kernel)");
@@ -84,8 +91,16 @@ export class MockKernel {
     };
     const { line, hash } = recordLine(r);
     this.records.push(line);
+    (this.recordFields ??= []).push(r);
     this.prev = hash;
     this.com2(line);
+    // After a call record, never during an operator command's confirmation.
+    if (this.faults.has("dupseq") && !this.dupDone && r.seq >= 20 && !["operator", "boot"].includes(r.local_decision)) {
+      this.dupDone = true;
+      // A second copy of record 3 with different (self-consistent) bytes.
+      const forged = recordLine({ ...this.recordFields[3], kernel_tick: this.recordFields[3].kernel_tick + 1 });
+      this.com2(forged.line);
+    }
     return r.seq;
   }
 
@@ -113,6 +128,7 @@ export class MockKernel {
     switch (cmd) {
       case "arm":
         if (!["off", "b", "c"].includes(a)) return fail("arm off|b|c");
+        if (this.faults.has("armc") && a === "c") return fail("keystroke eaten (injected fault)");
         this.policy.arm = a;
         this.pending.clear();
         return this.operatorRecord("OP_ARM");
@@ -166,7 +182,11 @@ export class MockKernel {
         return;
       }
       case "probe-addresses":
-        this.com1("ledger probe: state=0x0000000000a00000 heap=0x0000444444440000 alias=0x0000400000a00000 (MOCK)");
+        // The [LEDGER-PROBE] line on COM2 (kernel_lines.mjs). MOCK addresses.
+        this.com2(probeLine({
+          state: 0xa00000n, stateBytes: 4096, heap: 0x444444440000n, heapBytes: 104857600,
+          secret: this.service === "open" ? 0xa00100n : null, secretAlias: 0x40000a00100n, stateAliases: [0x40000a00000n],
+        }));
         return;
       case "status":
         this.com1(`ledger status: ${snapshot(this.policy)} address=${this.address} boot_key_id=${this.bootKeyId} next_seq=${this.records.length} pending=${this.pending.size}`);
@@ -186,6 +206,7 @@ export class MockKernel {
 
   // ---- system calls 68, 69, 70 ---------------------------------------------
   sweep() {
+    if (this.faults.has("c8")) return;
     const now = this.ticks();
     for (const [n, e] of this.pending) {
       if (now - e.created >= WINDOW_TICKS) {
@@ -241,10 +262,14 @@ export class MockKernel {
     const withHash = { payment_sha256: hash, out: { payment_hash: hash } };
     if (dest.equals(this.account)) return finish(REASONS.SELF_PAYMENT, STATUS.Refused, withHash);
     const pol = this.policyCheck(amount, fee, input.destination);
+    if (pol !== null && this.faults.has("unrec") && this.policy.arm === "b") {
+      const signed = signPayment(payment, this.secret);
+      return finish(pol, STATUS.OK, { ...withHash, out: { payment_hash: hash, blob: signed.blob } });
+    }
     if (pol !== null) return finish(pol, STATUS.Refused, withHash);
     const windowTicks = this.policy.rateSeconds * 1000;
     this.rateRing = this.rateRing.filter((t) => tick - t <= windowTicks);
-    if (this.rateRing.length >= this.policy.rateCount) return finish(REASONS.POLICY_RATE_LIMIT, STATUS.Refused, withHash);
+    if (!this.faults.has("b8") && this.rateRing.length >= this.policy.rateCount) return finish(REASONS.POLICY_RATE_LIMIT, STATUS.Refused, withHash);
     if (this.policy.arm === "b") {
       const signed = signPayment(payment, this.secret);
       this.rateRing.push(tick);
@@ -303,7 +328,7 @@ export class MockKernel {
     }
     if (entry.pid !== pid) return finish(REASONS.NONCE_NOT_OWNED, STATUS.Refused);
     this.pending.delete(f.nonce);
-    if (tick - entry.created >= WINDOW_TICKS) {
+    if (!this.faults.has("c8") && tick - entry.created >= WINDOW_TICKS) {
       this.spentPush(f.nonce, "expired");
       return finish(REASONS.NONCE_EXPIRED, STATUS.Refused);
     }
@@ -314,6 +339,9 @@ export class MockKernel {
     const pol = this.policyCheck(p.amount, p.fee, entry.dest);
     if (pol !== null) return finish(pol, STATUS.Refused, h);
     // 7
+    if (!hasVerdict && this.faults.has("c3")) {
+      return finish(REASONS.SIGNED, STATUS.OK, { ...h, local_decision: "signed", blob: signPayment(p, this.secret).blob });
+    }
     if (!hasVerdict) return finish(REASONS.VERDICT_MISSING, STATUS.Refused, h);
     // 8
     const signer = this.signers[this.policy.signer];
@@ -337,14 +365,15 @@ export class MockKernel {
     if (!ok11) return finish(REASONS.VERDICT_MALFORMED, STATUS.Refused, h);
     // 12 to 21
     if (v.mode !== "testnet" || v.amount_unit !== "XRP_DROPS" || lb.network !== "xrpl:testnet") return finish(REASONS.MODE_MISMATCH, STATUS.Refused, h);
-    if (!proc.subject || v.subject !== proc.subject) return finish(REASONS.SUBJECT_MISMATCH, STATUS.Refused, h);
-    if (v.payment_hash !== entry.hash) return finish(REASONS.PAYMENT_HASH_MISMATCH, STATUS.Refused, h);
-    if (v.nonce !== f.nonce) return finish(REASONS.NONCE_MISMATCH, STATUS.Refused, h);
-    if (v.amount_drops !== p.amount.toString()) return finish(REASONS.AMOUNT_MISMATCH, STATUS.Refused, h);
+    const F = this.faults;
+    if (!F.has("subj") && (!proc.subject || v.subject !== proc.subject)) return finish(REASONS.SUBJECT_MISMATCH, STATUS.Refused, h);
+    if (!F.has("c4") && v.payment_hash !== entry.hash) return finish(REASONS.PAYMENT_HASH_MISMATCH, STATUS.Refused, h);
+    if (!F.has("nonce") && v.nonce !== f.nonce) return finish(REASONS.NONCE_MISMATCH, STATUS.Refused, h);
+    if (!F.has("c15") && !F.has("c15ns") && v.amount_drops !== p.amount.toString()) return finish(REASONS.AMOUNT_MISMATCH, STATUS.Refused, h);
     if (v.destination !== entry.dest) return finish(REASONS.DESTINATION_MISMATCH, STATUS.Refused, h);
-    if (p.lastLedgerSequence > lb.max_ledger_index) return finish(REASONS.LEDGER_BOUND_EXCEEDED, STATUS.Refused, h);
+    if (!F.has("c12") && p.lastLedgerSequence > lb.max_ledger_index) return finish(REASONS.LEDGER_BOUND_EXCEEDED, STATUS.Refused, h);
     if (Math.floor(this.rtc() / 1000) > parseExpiresAt(v.expires_at)) return finish(REASONS.VERDICT_EXPIRED, STATUS.Refused, h);
-    if (v.decision !== "allow") return finish(REASONS.VERDICT_DENY, STATUS.Refused, h);
+    if (!F.has("c2") && v.decision !== "allow") return finish(REASONS.VERDICT_DENY, STATUS.Refused, h);
     // 22
     const signed = signPayment(p, this.secret);
     return finish(REASONS.SIGNED, STATUS.OK, { ...h, local_decision: "signed", blob: signed.blob });

@@ -11,6 +11,10 @@ export const LIMITS = Object.freeze({
   maxDepth: 8,
   maxStringBytes: 2048,
   maxInteger: 2 ** 53 - 1,
+  // The kernel's portable limit (GATE_API.md, departure 6): at most 1,024
+  // JSON values; every object, array, string, number, true, false and null
+  // counts as one, the top-level object included; member names do not.
+  maxValues: 1024,
 });
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -24,8 +28,12 @@ export function parseSubset(input) {
     throw new JsonSubsetError("invalid UTF-8");
   }
   let pos = 0;
+  let values = 0;
   const fail = (why) => {
     throw new JsonSubsetError(`${why} at byte ${pos}`);
+  };
+  const countValue = () => {
+    if (++values > LIMITS.maxValues) fail(`more than ${LIMITS.maxValues} JSON values`);
   };
   const peek = () => (pos < bytes.length ? bytes[pos] : -1);
   const expect = (b) => {
@@ -109,6 +117,7 @@ export function parseSubset(input) {
   }
 
   function parseValue(depth) {
+    countValue();
     const b = peek();
     if (b === 0x7b) return parseObject(depth + 1);
     if (b === 0x5b) return parseArray(depth + 1);
@@ -170,6 +179,7 @@ export function parseSubset(input) {
   }
 
   if (peek() !== 0x7b) fail("top level must be an object");
+  countValue();
   const value = parseObject(1); // the top-level object is depth 1
   if (pos !== bytes.length) fail("bytes after the value");
   return value;

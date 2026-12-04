@@ -89,11 +89,21 @@ export function keygen({ keysFile = DEFAULT_KEYS, didOut = DEFAULT_DID_OUT, forc
     harness_key_hex: crypto.randomBytes(32).toString("hex"),
   };
   fs.writeFileSync(keysFile, JSON.stringify(keys, null, 2), { mode: 0o600 });
+  restrictToOwner(keysFile);
   const edRaw = ed.publicKey.export({ format: "der", type: "spki" }).subarray(12);
   const pqRaw = pq.publicKey.export({ format: "der", type: "spki" }).subarray(22);
   fs.mkdirSync(path.dirname(didOut), { recursive: true });
   fs.writeFileSync(didOut, JSON.stringify(didDocument(edRaw, pqRaw), null, 2) + "\n");
   return { keysFile, didOut, ed25519Hex: edRaw.toString("hex") };
+}
+
+// mode 0o600 means nothing on Windows: there, remove inherited ACL entries and
+// grant only the current user (review m-4).
+export function restrictToOwner(file) {
+  if (process.platform !== "win32") return;
+  const user = process.env.USERNAME;
+  if (!user) throw new Error("USERNAME not set; cannot restrict the key file");
+  execFileSync("icacls", [file, "/inheritance:r", "/grant:r", `${user}:F`], { stdio: "ignore" });
 }
 
 export function loadKeys(keysFile = DEFAULT_KEYS) {
@@ -113,8 +123,15 @@ const SAFE_TEXT = /^[\x20-\x7b\x7d\x7e]+$/; // printable ASCII without "|"
 const isSubject = (s) => typeof s === "string" && s.length >= 1 && s.length <= 128 && SAFE_TEXT.test(s) && !s.includes(" ");
 
 export class StandinSigner {
-  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now() }) {
+  // testSwitches: every option that departs from a real run (loopback
+  // ledger, changed rate limit or window). They are published in the signed
+  // status object, so the verifier can tell a dry run's signer from a real one.
+  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {} }) {
     Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now });
+    this.testSwitches = { ...testSwitches };
+    if (rateLimit !== 120) this.testSwitches.rate_limit = rateLimit;
+    if (rateWindowMs !== 60_000) this.testSwitches.rate_window_ms = rateWindowMs;
+    this.counts = { posts: 0, gets: 0 };
     this.hits = [];
     this.events = [];
     this.revoked = new Map();
@@ -327,6 +344,18 @@ export class StandinSigner {
     return new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
   }
 
+  // Signed status (stage 1 only): the test switches in force and how many
+  // HTTP requests the process has answered. The harness saves it at the start
+  // and end of each boot; the verifier requires no switches outside a mock
+  // record and compares the POST count with the requests the record shows.
+  status() {
+    return this.sign({
+      service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, did: STANDIN_DID,
+      test_switches: this.testSwitches, http_posts: this.counts.posts, http_gets: this.counts.gets,
+      chain_events: this.events.length,
+    }, 300_000, this.now());
+  }
+
   route(req, res) {
     const send = (status, obj) => {
       const text = JSON.stringify(obj);
@@ -334,6 +363,8 @@ export class StandinSigner {
       res.end(text);
     };
     const url = new URL(req.url, "http://127.0.0.1");
+    if (req.method === "POST") this.counts.posts += 1;
+    else this.counts.gets += 1;
     if (url.pathname === "/api/v1/sir/verdict") {
       if (this.rateLimited()) return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
       if (req.method === "GET") return send(200, this.describe());
@@ -359,6 +390,7 @@ export class StandinSigner {
       });
       return;
     }
+    if (req.method === "GET" && url.pathname === "/api/v1/ferrum/status") return send(200, this.status());
     if (req.method === "GET" && url.pathname === "/api/v1/a2a/pass" && url.searchParams.get("format") === "raw") return send(200, this.exportChain());
     if (req.method === "GET" && url.pathname === "/.well-known/did.json") return send(200, didDocument(this.keys.edRaw, this.keys.pqRaw));
     send(404, { error: "NOT_FOUND" });
@@ -385,7 +417,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const rpcUrl = arg("--rpc-url", TESTNET_RPC);
       const mock = process.argv.includes("--allow-loopback-rpc");
       const rpc = new XrplClient({ rpcUrl, faucetUrl: mock ? rpcUrl : undefined, mock, label: "standin" });
-      const signer = new StandinSigner({ keys: loadKeys(keysFile), chainFile: chain, rpc, rateLimit: Number(arg("--rate-limit", 120)), rateWindowMs: Number(arg("--rate-window-ms", 60_000)) });
+      const signer = new StandinSigner({
+        keys: loadKeys(keysFile), chainFile: chain, rpc, rateLimit: Number(arg("--rate-limit", 120)), rateWindowMs: Number(arg("--rate-window-ms", 60_000)),
+        testSwitches: mock ? { allow_loopback_rpc: rpcUrl } : {},
+      });
       const port = await signer.listen(Number(arg("--port", 8091)));
       console.log(`stand-in signer listening on 127.0.0.1:${port} (${mock ? "MOCK ledger " + rpcUrl : "XRPL Testnet"}), chain ${chain}, ${signer.events.length} events`);
     }

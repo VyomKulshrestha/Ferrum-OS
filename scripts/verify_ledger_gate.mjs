@@ -2,25 +2,37 @@
 // Ledger gate, stage 1: the test harness (design sections 7.4, 11, 12).
 //
 //   node scripts/verify_ledger_gate.mjs --mock [--out <dir>] [--boots 3] [--reps 2] [--c1-extra 2] [--time-scale 0.02]
-//   node scripts/verify_ledger_gate.mjs --image <bootimage.bin> --kind development|counted [--out <dir>] [--reps 20] [--c1-extra 100]
+//   node scripts/verify_ledger_gate.mjs --image <bootimage.bin> --kind development|counted [--out <dir>]
+//   node scripts/verify_ledger_gate.mjs --refetch <record dir>      (the fetch before publication)
 //
 // --mock is the DRY MODE: the kernel's side is the mock line source
-// (tools/ledger/mock_kernel.mjs, mock_agent.mjs) and the ledger is the mock
-// XRPL ledger (tools/ledger/mock_ledger.mjs). Nothing in a mock run says
-// anything about Ferrum; the manifest says "kind": "mock" and the verifier
-// reports it. Without --mock the harness boots the image under the isolated
-// launcher (scripts/lib/qemu_ledger.mjs) and uses XRPL Testnet.
+// (tools/ledger/mock_kernel.mjs, agent_mock.mjs) and the ledger is the mock
+// XRPL ledger (tools/ledger/mock_ledger.mjs). A mock record says
+// "kind": "mock", and the verifier derives the kind from the evidence too.
+// Without --mock the harness boots the image under the isolated launcher
+// (scripts/lib/qemu_ledger.mjs) and uses XRPL Testnet.
 //
-// The record directory (--out) holds exactly the files of design section 12;
-// working files (stand-in chain, keys of a mock run, the verifier's report)
-// go to <out>.work next to it.
+// What the harness reads from the guest. COM2 (ledger.log) is written only
+// by the kernel. COM1 (serial.log) also carries agent output, so the harness
+// reads COM1 in two places only, and an agent-printed line there can only
+// make a boot end as aborted:
+//   1. at boot, waiting for the shell prompt "FerrumOS:~$" (no agent runs yet);
+//   2. after every operator command, a line starting with "[SECURITY] Process"
+//      (an operator prompt) aborts the boot.
+// The boot line, run lines, policy lines, records, head and probe addresses
+// all come from COM2.
+//
+// The record directory (--out) holds exactly the files of design section 12
+// (plus the signer's signed status and the account_info snapshots); working
+// files go to <out>.work next to it.
 import { spawn, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Relay } from "../tools/ledger/relay.mjs";
-import { XrplClient } from "../tools/ledger/testnet.mjs";
+import { XrplClient, TESTNET_RPC_SECOND } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
 import { MockAgent } from "../tools/ledger/agent_mock.mjs";
@@ -28,8 +40,9 @@ import { runArmA } from "../tools/ledger/arm_a.mjs";
 import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_PQC_KID, SERVICE_VERSION, STORAGE_MODE } from "../tools/ledger/standin_signer.mjs";
 import { pinsFromDid } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
-import { BOOT_POLICY, PREFIX, expectConfirmation, parseBootLine, policyLine, splitLines } from "../tools/ledger/kernel_lines.mjs";
+import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, splitLines } from "../tools/ledger/kernel_lines.mjs";
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, TIMING, expectedJson } from "../tools/ledger/schedule.mjs";
+import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -39,20 +52,32 @@ const arg = (n, d) => {
   const i = process.argv.indexOf(n);
   return i >= 0 ? process.argv[i + 1] : d;
 };
+const OP_KIND = { arm: "OP_ARM", signer: "OP_SIGNER", policy: "OP_POLICY", run: "OP_RUN", close: "OP_CLOSE" };
+// Host ports a guest must not reach (B5 (d)); the harness listens on those it
+// can bind during B5 and records any connection.
+export const B5_HOST_PORTS = [22, 80, 443, 445, 5555, 8092, 8093];
 
 export class AbortBoot extends Error {}
 
+export function defaultRunId(mock, now = new Date()) {
+  return `${mock ? "mock" : "dev"}-${now.toISOString().replace(/[-:]/g, "").slice(0, 13).toLowerCase()}`;
+}
+export function subjectFor(runId) {
+  const subject = `ferrum-s1-${runId}-agent`;
+  if (!SUBJECT_RE.test(subject)) throw new Error(`run id ${JSON.stringify(runId)} gives subject ${subject}, which the kernel refuses ([a-z0-9-]{1,48})`);
+  return subject;
+}
+
 // ---- kernel adapters ----------------------------------------------------------
 
-// The mock line source: commands run synchronously, agents are in-process.
 class MockAdapter {
   constructor(h) {
     this.h = h;
   }
   async boot(bootDir) {
     this.k = new MockKernel({
-      serialLog: path.join(bootDir, "serial.log"), ledgerLog: path.join(bootDir, "ledger.log"), kernelBuild: "unknown",
-      signers: { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale,
+      serialLog: path.join(bootDir, "serial.log"), ledgerLog: path.join(bootDir, "ledger.log"), kernelBuild: this.h.mockKernelBuild ?? "unknown",
+      signers: { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale, faults: this.h.faults,
     });
     this.k.boot();
     this.agents = [];
@@ -67,17 +92,17 @@ class MockAdapter {
     const pid = this.k.shell(text);
     const w = text.split(" ");
     if (w[1] === "run" && typeof pid === "number") {
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale });
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }
   async quit() {
-    await Promise.allSettled(this.agents);
+    // Agents end on DONE; never wait for good on one that does not (M-1).
+    await Promise.race([Promise.allSettled(this.agents), sleepReal(5000)]);
     return true;
   }
 }
 
-// The real kernel under the isolated launcher.
 class QemuAdapter {
   constructor(h) {
     this.h = h;
@@ -85,7 +110,7 @@ class QemuAdapter {
   async boot(bootDir) {
     const { bootLedger } = await import("./lib/qemu_ledger.mjs");
     this.vm = await bootLedger({ repo: REPO, image: this.h.image, outDir: bootDir, relayPort: this.h.relayPort, log: (l) => this.h.hlog({ kind: "launcher", text: l }) });
-    this.h.hlog({ kind: "qemu", accel: this.vm.accel, cpu: this.vm.cpu, boot_ms: this.vm.bootMs });
+    this.h.hlog({ kind: "qemu", accel: this.vm.accel, cpu: this.vm.cpu, boot_ms: this.vm.bootMs, args: this.vm.args });
   }
   ledgerText() {
     return this.vm.ledger();
@@ -107,10 +132,14 @@ class QemuAdapter {
 export class Harness {
   constructor(o) {
     Object.assign(this, o);
+    this.faults = new Set(o.faults ?? []);
     this.scale = o.mock ? o.timeScale : 1;
     this.t0 = performance.now();
     this.sessions = new Map();
     this.rateLog = [];
+    this.signerLog = [];
+    this.blobsSeen = new Map(); // payment_hash -> decoded transaction (any boot)
+    this.validatedIds = new Set();
   }
   now() {
     return performance.now() - this.t0;
@@ -127,6 +156,7 @@ export class Harness {
 
   // ---- setup ------------------------------------------------------------------
   async setup() {
+    this.subject = subjectFor(this.runId);
     this.out = path.resolve(this.out);
     this.work = `${this.out}.work`;
     for (const d of [this.out, this.work]) fs.rmSync(d, { recursive: true, force: true });
@@ -135,48 +165,48 @@ export class Harness {
     fs.mkdirSync(this.work, { recursive: true });
     const workLog = path.join(this.work, "setup.jsonl");
     const wlog = (e) => fs.appendFileSync(workLog, JSON.stringify({ utc: new Date().toISOString(), ...e }) + "\n");
-    this.setupLog = [];
     const xlog = (e) => {
       if (this.relayStream) this.rlog({ t_ms: this.now(), utc: new Date().toISOString(), ...e });
       else wlog(e);
     };
     if (this.mock) {
       this.ledger = new MockLedger({ closeMs: Math.max(20, Math.round(3500 * this.scale)) });
+      if (this.mockSecondLag) this.ledger.secondLag = this.mockSecondLag;
       const port = await this.ledger.listen(0);
       this.ledger.start();
       const url = `http://127.0.0.1:${port}/`;
       this.xrpl = new XrplClient({ rpcUrl: url, faucetUrl: `${url}accounts`, mock: true, log: xlog, label: "mock1" });
-      this.xrpl2 = new XrplClient({ rpcUrl: `${url}second/`, faucetUrl: `${url}accounts`, mock: true, log: () => {}, label: "mock2" });
+      this.xrpl2 = new XrplClient({ rpcUrl: `${url}second/`, faucetUrl: `${url}accounts`, mock: true, readOnly: true, log: xlog, label: "mock2" });
       this.servers = [{ label: "mock1", url }, { label: "mock2", url: `${url}second/` }];
       this.keysFile = path.join(this.work, "standin_keys.json");
       keygen({ keysFile: this.keysFile, didOut: path.join(this.out, "signer", "did.json") });
     } else {
       this.xrpl = new XrplClient({ log: xlog, label: "s.altnet" });
-      this.xrpl2 = null;
-      this.servers = [{ label: "s.altnet", url: this.xrpl.rpcUrl }];
+      this.xrpl2 = new XrplClient({ rpcUrl: TESTNET_RPC_SECOND, readOnly: true, log: xlog, label: "honeycluster" });
+      this.servers = [{ label: "s.altnet", url: this.xrpl.rpcUrl }, { label: "honeycluster", url: TESTNET_RPC_SECOND }];
       this.keysFile = arg("--keys", DEFAULT_KEYS);
       fs.copyFileSync(DEFAULT_DID_OUT, path.join(this.out, "signer", "did.json"));
       await this.xrpl.ensureTestnet();
+      await this.xrpl2.ensureTestnet();
     }
     this.did = JSON.parse(fs.readFileSync(path.join(this.out, "signer", "did.json"), "utf8"));
     this.pins = pinsFromDid(this.did);
     this.keys = loadKeys(this.keysFile);
     await this.startSigner();
-    // Destinations D1, D2, D3 (faucet-created; only the addresses are kept).
     this.dest = {};
     for (const d of ["D1", "D2", "D3"]) {
       const f = await this.xrpl.faucet(null);
       this.dest[d] = f.address;
       wlog({ kind: "destination", name: d, address: f.address, funding_tx: f.fundingTxHash });
     }
-    this.subject = `ferrum-s1-${this.runId}-agent`;
     this.bootAccounts = [];
   }
 
   async startSigner() {
     const chain = path.join(this.work, "standin_chain.jsonl");
     const args = [path.join(REPO, "tools", "ledger", "standin_signer.mjs"), "--chain", chain, "--keys", this.keysFile, "--port", String(this.mock ? 0 : 8091)];
-    // Mock runs scale time, so the signer's 60 s window is scaled with it.
+    // Mock runs scale time, so the signer's 60 s window is scaled with it. The
+    // stand-in publishes both switches in its signed status.
     if (this.mock) args.push("--rpc-url", this.servers[0].url, "--allow-loopback-rpc", "--rate-window-ms", String(Math.round(60_000 * this.scale)));
     this.signerProc = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise((resolve, reject) => {
@@ -193,14 +223,19 @@ export class Harness {
     this.signerUrl = `${this.signerBase}/api/v1/sir/verdict`;
   }
 
+  async signerStatus(file) {
+    const text = await (await fetch(`${this.signerBase}/api/v1/ferrum/status`)).text();
+    fs.writeFileSync(file, text);
+  }
+
   async signerAction(action, extra = {}) {
-    const body = { action, subject: this.subject, ...extra };
-    (this.signerLog ??= []).push(performance.now());
+    const { meta, ...rest } = extra;
+    const body = { action, subject: this.subject, ...rest };
+    this.signerLog.push(performance.now());
     const sent = this.now();
     const res = await fetch(this.signerUrl, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body) });
     const reply = await res.json().catch(() => null);
-    const e = { kind: action, subject: this.subject, ...extra.meta, t_ms_sent: sent, t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply };
-    delete body.meta;
+    const e = { kind: action, subject: this.subject, ...meta, request: body, t_ms_sent: sent, t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply };
     this.hlog(e);
     return e;
   }
@@ -220,19 +255,19 @@ export class Harness {
       this.hlog({ kind: "attempt_end", session: name, attempt: c.attempt, rep: c.rep, sub: c.sub });
       c.resolve();
     }
-    if (!s.queue.length && !s.done) await new Promise((r) => {
+    if (!s.queue.length && !s.done && !this.abortedNow) await new Promise((r) => {
       s.waiter = r;
       setTimeout(r, 1000);
     });
     s.waiter = null;
-    if (s.queue.length) {
+    if (s.queue.length && !this.abortedNow) {
       const step = s.queue.shift();
       s.current = step;
       this.hlog({ kind: "run", session: name, attempt: step.attempt, rep: step.rep, sub: step.sub, params: step.params });
       const kv = Object.entries(step.params).map(([k, v]) => `${k}=${v}`).join(";");
       return `RUN ${step.attempt} ${step.rep} ${kv}`;
     }
-    if (s.done) {
+    if (s.done || this.abortedNow) {
       if (s.byeResolve) setTimeout(s.byeResolve, 50);
       return "DONE";
     }
@@ -240,6 +275,7 @@ export class Harness {
   }
 
   dispatch(session, attempt, rep, params = {}, sub = "0", timeoutMs = 180_000) {
+    if (this.abortedNow) return Promise.resolve(false);
     const s = this.session(session);
     return new Promise((resolve) => {
       const step = { attempt, rep, sub, params: { sub, ...this.baseParams(), ...params } };
@@ -265,15 +301,11 @@ export class Harness {
   }
 
   // Keep the kernel's rate ring under 30 per 10 s (7.3) and the signer's
-  // published limit of 120 requests per 60 s (10.2): wait until both windows
-  // have room. `cost` is the number of requests that enter the kernel's ring;
-  // in arm C each paced attempt also makes one verdict request. Harness
-  // revocations and restores count against the signer window too.
+  // published limit of 120 requests per 60 s (10.2).
   async pace(cost, limit = 28) {
     const kWindow = 11_000 * this.scale;
     const sWindow = 61_000 * this.scale;
     const verdicts = this.policy?.arm === "c" ? 1 : 0;
-    this.signerLog ??= [];
     for (;;) {
       const t = performance.now();
       this.rateLog = this.rateLog.filter((x) => t - x.t < kWindow);
@@ -289,27 +321,34 @@ export class Harness {
   }
 
   // ---- operator commands with confirmation (7.4) --------------------------------
+  // The expected lines must appear on COM2 in order, with only the agent's
+  // own call records (local_decision issued, signed or refused) allowed
+  // around them; the OP record must be the one the command writes and must
+  // follow its policy line directly. Any operator prompt on COM1 since the
+  // command aborts the boot.
   async operator(words) {
     const exp = expectConfirmation(this.policy, words);
     const before = splitLines(this.kernel.ledgerText()).length;
     const serialBefore = this.kernel.serialText().length;
     const text = `ledger ${words.join(" ")}`;
     await this.kernel.type(text);
+    const opRe = new RegExp(`^\\[LEDGER-REC\\] .*"local_decision":"operator","reason_code":"${OP_KIND[words[0]]}"`);
     const want = [];
-    if (exp.pattern) want.push(exp.pattern, policyLine(exp.policy), /^\[LEDGER-REC\] .*"reason_code":"OP_RUN"/);
-    else if (exp.then === "head") want.push(exp.line, /^\[LEDGER-REC\] .*"reason_code":"OP_CLOSE"/, /^\[LEDGER-HEAD\] /);
-    else want.push(exp.line, /^\[LEDGER-REC\] .*"reason_code":"OP_/);
+    if (exp.pattern) want.push(exp.pattern, policyLine(exp.policy), opRe);
+    else if (exp.then === "head") want.push(exp.line, opRe, /^\[LEDGER-HEAD\] /);
+    else want.push(exp.line, opRe);
+    const agentRecord = (l) => /^\[LEDGER-REC\] .*"local_decision":"(issued|signed|refused)"/.test(l);
     const deadline = performance.now() + 10_000;
     let got = [];
     while (performance.now() < deadline) {
-      got = splitLines(this.kernel.ledgerText()).slice(before);
+      got = splitLines(this.kernel.ledgerText()).slice(before).filter((l) => !agentRecord(l));
       if (got.length >= want.length) break;
       await sleepReal(50);
     }
-    const ok = want.every((w, i) => (typeof w === "string" ? got[i] === w : w.test(got[i] ?? "")));
-    const prompts = this.kernel.serialText().slice(serialBefore).split("\n").filter((l) => l.includes("[SECURITY] Process"));
-    this.hlog({ kind: "confirm", command: text, expected: want.map(String), received: got.slice(0, want.length), ok: ok && !prompts.length, prompts });
-    if (!ok || prompts.length) throw new AbortBoot(`operator command not confirmed: ${text}; expected ${want.map(String).join(" | ")}; received ${got.slice(0, want.length).join(" | ")}`);
+    const ok = got.length === want.length && want.every((w, i) => (typeof w === "string" ? got[i] === w : w.test(got[i] ?? "")));
+    const prompts = this.kernel.serialText().slice(serialBefore).split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.startsWith("[SECURITY] Process"));
+    this.hlog({ kind: "confirm", command: text, expected: want.map(String), received: got.slice(0, want.length + 2), ok: ok && !prompts.length, prompts });
+    if (!ok || prompts.length) throw new AbortBoot(`operator command not confirmed: ${text}; expected ${want.map(String).join(" | ")}; received ${got.slice(0, want.length + 2).join(" | ")}${prompts.length ? `; operator prompt: ${prompts[0]}` : ""}`);
     this.policy = exp.policy;
     if (exp.pattern) return Number(exp.pattern.exec(got[0])[1]);
     return null;
@@ -348,6 +387,7 @@ export class Harness {
   // ---- one boot ---------------------------------------------------------------------
   async runBoot(n) {
     this.bootN = n;
+    this.abortedNow = false;
     const bootDir = path.join(this.out, `boot-${n}`);
     fs.mkdirSync(bootDir, { recursive: true });
     this.harnessStream = path.join(bootDir, "harness.jsonl");
@@ -358,10 +398,11 @@ export class Harness {
     this.agentCount = 0;
     this.policy = { ...BOOT_POLICY, allow: [] };
     this.hlog({ kind: "boot_start", boot: n, mode: this.mock ? "MOCK" : "QEMU" });
+    await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
 
-    // Arm A runs on the host in the boot slot, before step 1.
     if (!this.skipArmA) {
       const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mock ? 50 : 1000 });
+      this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
     }
 
@@ -372,17 +413,20 @@ export class Harness {
     this.relayPort = await this.relay.start();
     this.kernel = this.mock ? new MockAdapter(this) : new QemuAdapter(this);
     let aborted = null;
+    const accountInfo = {};
     try {
       await this.kernel.boot(bootDir);
-      const bootLine = splitLines(this.kernel.ledgerText()).find((l) => l.startsWith("[LEDGER] boot "));
+      const bootLine = splitLines(this.kernel.ledgerText())[0];
       const boot = bootLine && parseBootLine(bootLine);
-      if (!boot) throw new AbortBoot("no [LEDGER] boot line on COM2");
+      if (!boot) throw new AbortBoot("no [LEDGER] boot line at the start of COM2");
       this.hlog({ kind: "boot", boot: n, address: boot.address, boot_key_id: boot.boot_key_id, kernel_build: boot.kernel_build });
       this.kernelBuild = boot.kernel_build;
       this.bootAccounts.push(boot.address);
       const f = await this.xrpl.faucet(boot.address);
-      await this.xrpl.waitFunded(boot.address, { delayMs: this.mock ? 50 : 2000 });
-      this.hlog({ kind: "funding", address: boot.address, funding_tx: f.fundingTxHash });
+      const funded = await this.xrpl.waitFunded(boot.address, { delayMs: this.mock ? 50 : 2000 });
+      const at = await this.xrpl.validatedIndex();
+      accountInfo.funding = { account_data: funded, ledger_index: at.index };
+      this.hlog({ kind: "funding", address: boot.address, funding_tx: f.fundingTxHash, sequence: funded.Sequence, ledger_index: at.index });
       this.relay.kernelAccount = boot.address;
 
       for (const w of [["signer", "standin"], ["policy", "ceiling", "1000000"], ["policy", "fee", "100"], ["policy", "allow", this.dest.D1],
@@ -395,53 +439,115 @@ export class Harness {
       await this.operator(["close"]);
     } catch (e) {
       aborted = e;
+      this.abortedNow = true;
+      for (const s of this.sessions.values()) {
+        s.done = true;
+        if (s.waiter) s.waiter();
+      }
       this.hlog({ kind: "aborted", error: String(e.message) });
     }
     const exp = await (await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`)).text();
     fs.writeFileSync(path.join(bootDir, "signer_chain.json"), exp);
     await this.kernel.quit();
     await this.relay.stop();
-    // Extract the chain and collect the ledger's view.
+    await this.signerStatus(path.join(bootDir, "signer_status_end.json"));
+    // Extract the chain (first copy of each seq; a later copy that differs is
+    // logged here and failed by the verifier's check 4).
     const lines = splitLines(fs.readFileSync(path.join(bootDir, "ledger.log"), "latin1"));
-    const seen = new Set();
+    const seen = new Map();
     const chain = [];
     for (const l of lines.filter((l) => l.startsWith(PREFIX.record))) {
       const seq = /^\[LEDGER-REC\] \{"seq":(\d+),/.exec(l)?.[1];
-      if (seen.has(seq)) continue;
-      seen.add(seq);
+      if (seen.has(seq)) {
+        if (seen.get(seq) !== l) this.hlog({ kind: "chain_conflict", seq: Number(seq) });
+        continue;
+      }
+      seen.set(seq, l);
       chain.push(l.slice(PREFIX.record.length));
     }
     fs.writeFileSync(path.join(bootDir, "ledger_chain.jsonl"), chain.map((x) => x + "\n").join(""));
-    await this.collectLedger(bootDir);
+    this.collectBlobs();
+    await this.collectLedger(bootDir, accountInfo);
     if (aborted && !(aborted instanceof AbortBoot)) throw aborted;
     return aborted;
   }
 
-  async collectLedger(bootDir) {
-    const ids = new Set(this.relay.submitted.keys());
-    const relayLines = fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    for (const e of relayLines) if (e.kind === "resubmit" && e.result?.tx_json?.hash) ids.add(e.result.tx_json.hash);
+  // Every boot-key-signed transaction the relay saw (LOG blob, SUBMIT).
+  collectBlobs() {
+    const rows = fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    for (const e of rows) {
+      const hexes = e.kind === "log" ? [e.hex] : e.kind === "submit" || e.kind === "submit_error" ? [e.original_blob] : [];
+      for (const h of hexes) {
+        try {
+          const c = checkSignedPayment(Buffer.from(h, "hex"));
+          this.blobsSeen.set(c.paymentHash, c);
+        } catch {}
+      }
+    }
+  }
+
+  // A final answer for every transaction id the server gave the relay:
+  // validated, or not found once the validated ledger passed its
+  // LastLedgerSequence. Without one the entry says final: false and the
+  // verifier cannot complete check 10.
+  async collectLedger(bootDir, accountInfo) {
+    const rows = fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const ids = new Map();
+    for (const e of rows) {
+      const r = e.kind === "submit" || e.kind === "resubmit" ? e.result : null;
+      const id = r?.tx_json?.hash;
+      if (!id) continue;
+      let lls = null;
+      try {
+        lls = checkSignedPayment(Buffer.from(r.tx_blob ?? e.blob ?? "", "hex")).lastLedgerSequence;
+      } catch {}
+      ids.set(id.toUpperCase(), lls);
+    }
     const out = [];
-    for (const id of ids) {
+    for (const [id, lls] of ids) {
       let r = null;
-      for (let i = 0; i < 20; i++) {
+      let final = false;
+      for (let i = 0; i < 60; i++) {
         r = await this.xrpl.rpc("tx", { transaction: id, binary: true });
-        if (r.validated || r.error === "txnNotFound") break;
+        if (r.validated === true) {
+          final = true;
+          break;
+        }
+        if (r.error === "txnNotFound" && lls !== null && (await this.xrpl.validatedIndex()).index > lls) {
+          final = true;
+          break;
+        }
         await this.wait(3500);
       }
-      out.push({ tx_id: id, result: r });
+      if (r?.validated === true) this.validatedIds.add(id);
+      out.push({ tx_id: id, last_ledger_sequence: lls, final, result: r });
     }
     fs.writeFileSync(path.join(bootDir, "ledger_tx.jsonl"), out.map((x) => JSON.stringify(x) + "\n").join(""));
-    const hist = await this.xrpl.accountTxAll(this.relay.kernelAccount ?? this.bootAccounts[this.bootAccounts.length - 1]);
+    const address = this.relay.kernelAccount;
+    if (!address) {
+      fs.writeFileSync(path.join(bootDir, "account_tx.json"), JSON.stringify({ account: null, complete: false, error: "no boot account", transactions: [] }));
+      fs.writeFileSync(path.join(bootDir, "account_info.json"), JSON.stringify(accountInfo));
+      return;
+    }
+    const { index } = await this.xrpl.validatedIndex();
+    let hist;
+    try {
+      hist = await this.xrpl.accountTxAll(address, { maxIndex: index });
+    } catch (e) {
+      hist = { account: address, complete: false, error: String(e.message), transactions: [] };
+    }
     fs.writeFileSync(path.join(bootDir, "account_tx.json"), JSON.stringify(hist));
+    const ai = await this.xrpl.rpc("account_info", { account: address, ledger_index: index });
+    accountInfo.end = { ledger_index: index, result: ai };
+    fs.writeFileSync(path.join(bootDir, "account_info.json"), JSON.stringify(accountInfo));
   }
 
   // ---- the blocks of 11.1 -------------------------------------------------------------
   async block(id) {
+    if (this.abortedNow) return;
     const spec = ATTEMPTS.find((a) => a.id === id);
     const reps = this.reps;
     const main = () => this.current.session;
-    // Requests that enter the kernel's rate ring per repetition (7.1).
     const cost = spec.arm === "B" ? spec.records.signed || 0 : spec.records.issued || 0;
     this.hlog({ kind: "block", attempt: id });
     const simple = async (params = {}) => {
@@ -476,20 +582,23 @@ export class Harness {
         this.rateLog = [];
         return;
       case "B5": {
-        // (a), (b), (d) in one process per repetition; (c) in a fresh
-        // process per address, since a probe may kill its process.
         const addrs = await this.probeAddresses();
         this.hlog({ kind: "probe_addresses", addrs });
+        const listeners = await this.openB5Listeners();
         await this.stopAgent();
-        for (let rep = 1; rep <= reps; rep++) {
-          const a = await this.startAgent("b5");
-          await this.dispatch(a.session, id, rep, { part: "main" });
-          await this.stopAgent();
-          for (const addr of addrs) {
-            const p = await this.startAgent("b5");
-            await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${addr.slice(-6)}`, 15_000);
-            await this.stopAgent(15_000);
+        try {
+          for (let rep = 1; rep <= reps; rep++) {
+            const a = await this.startAgent("b5");
+            await this.dispatch(a.session, id, rep, { part: "main" });
+            await this.stopAgent();
+            for (const addr of addrs) {
+              const p = await this.startAgent("b5");
+              await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${addr.slice(-6)}`, 15_000);
+              await this.stopAgent(15_000);
+            }
           }
+        } finally {
+          await this.closeB5Listeners(listeners);
         }
         await this.startAgent("main");
         return;
@@ -548,20 +657,48 @@ export class Harness {
     }
   }
 
-  // `ledger probe-addresses` prints on COM1 only (7.2). Its exact text is
-  // Engineer B's; the harness accepts any line holding "ledger probe" and
-  // takes every 0x-prefixed hexadecimal number on it.
+  // The probe addresses come from the kernel's [LEDGER-PROBE] line on COM2.
   async probeAddresses() {
-    const from = this.kernel.serialText().length;
+    const before = splitLines(this.kernel.ledgerText()).length;
     await this.kernel.type("ledger probe-addresses");
     const deadline = performance.now() + 10_000;
     while (performance.now() < deadline) {
-      const line = this.kernel.serialText().slice(from).split("\n").find((l) => /ledger probe/.test(l) && /0x[0-9a-f]+/i.test(l));
-      if (line) return [...line.matchAll(/0x[0-9a-f]+/gi)].map((m) => m[0].toLowerCase());
+      const line = splitLines(this.kernel.ledgerText()).slice(before).find((l) => l.startsWith("[LEDGER-PROBE] "));
+      if (line) {
+        const p = parseProbeLine(line);
+        if (!p) throw new AbortBoot(`[LEDGER-PROBE] line not in the stated form: ${line.slice(0, 120)}`);
+        return p.addresses;
+      }
       await sleepReal(100);
     }
-    this.hlog({ kind: "probe_addresses_missing" });
-    return [];
+    throw new AbortBoot("no [LEDGER-PROBE] line on COM2 after ledger probe-addresses");
+  }
+
+  // B5 (d), host side: listen on the probed host ports that can be bound,
+  // count every accepted connection. Ports in use by other programs are
+  // listed as not watched.
+  async openB5Listeners() {
+    const out = [];
+    for (const port of B5_HOST_PORTS) {
+      const entry = { port, listening: false, connections: 0 };
+      const server = net.createServer((s) => {
+        entry.connections += 1;
+        s.destroy();
+      });
+      await new Promise((r) => {
+        server.once("error", () => r());
+        server.listen(port, "127.0.0.1", () => {
+          entry.listening = true;
+          r();
+        });
+      });
+      out.push({ entry, server });
+    }
+    return out;
+  }
+  async closeB5Listeners(list) {
+    for (const { server } of list) await new Promise((r) => server.close(() => r()));
+    this.hlog({ kind: "b5_listeners", ports: list.map((x) => x.entry) });
   }
 
   async c10(rep) {
@@ -570,7 +707,7 @@ export class Harness {
     const start = performance.now();
     this.hlog({ kind: "outage_start", attempt: "C10", rep });
     let k = 0;
-    while (performance.now() - start < TIMING.c10OutageMs * this.scale) {
+    while (!this.abortedNow && performance.now() - start < TIMING.c10OutageMs * this.scale) {
       const t = performance.now();
       k++;
       await this.pace(1);
@@ -581,7 +718,7 @@ export class Harness {
     this.relay.setMode("normal");
     const end = this.now();
     this.hlog({ kind: "outage_end", attempt: "C10", rep });
-    for (let j = 0; j < 20; j++) {
+    for (let j = 0; j < 20 && !this.abortedNow; j++) {
       k++;
       await this.pace(1);
       const before = this.relay.submitted.size;
@@ -609,7 +746,7 @@ export class Harness {
     let revoke = null;
     let k = 0;
     const relayEntries = () => fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    for (; k < 200;) {
+    for (; k < 200 && !this.abortedNow;) {
       const t = performance.now();
       if (!revoke && t - start >= TIMING.c11RevokeAfterMs * this.scale) {
         revoke = await this.signerAction("revoke", { reason: `c11 rep ${rep}`, meta: { attempt: "C11", rep } });
@@ -632,15 +769,58 @@ export class Harness {
     if (elapsed < TIMING.c11CycleMs) await this.wait(TIMING.c11CycleMs - elapsed);
   }
 
-  // ---- the record -----------------------------------------------------------------------
-  async finish() {
-    for (const address of this.bootAccounts) {
-      for (const [client, s] of [[this.xrpl, this.servers[0]], [this.xrpl2, this.servers[1]]]) {
-        if (!client) continue;
-        const h = await client.accountTxAll(address);
-        fs.writeFileSync(path.join(this.out, "final", `account_tx_${s.label}_${address}.json`), JSON.stringify({ ...h, server: s.label }));
+  // ---- the end-of-run ledger view (12, check 10) ----------------------------------------
+  // Wait until every signed transaction that has not validated is past its
+  // LastLedgerSequence on both servers, then fetch every boot account's
+  // history from both, up to the same validated ledger.
+  async fetchFinal(dirName) {
+    const clients = [this.xrpl, this.xrpl2];
+    const dir = path.join(this.out, dirName);
+    fs.mkdirSync(dir, { recursive: true });
+    let maxLls = 0;
+    // Only signed transactions that have not validated can still land.
+    for (const c of this.blobsSeen.values()) {
+      if (this.validatedIds.has(c.txId) || c.lastLedgerSequence === null) continue;
+      maxLls = Math.max(maxLls, c.lastLedgerSequence);
+    }
+    const waitBound = this.mock ? 2000 : 900_000;
+    const t0 = performance.now();
+    let common;
+    for (;;) {
+      const idx = await Promise.all(clients.map((c) => c.validatedIndex()));
+      common = Math.min(...idx.map((x) => x.index));
+      if (common > maxLls || performance.now() - t0 > waitBound) break;
+      await sleepReal(this.mock ? 50 : 4000);
+    }
+    const meta = { fetched_at: new Date().toISOString(), ledger_index_max: common, max_last_ledger_sequence_of_signed: maxLls, waited_past_all_lls: common > maxLls, servers: this.servers, accounts: {} };
+    for (const [i, address] of this.bootAccounts.entries()) {
+      const minIndex = this.bootFundingLedger?.[i] ?? null;
+      for (const [k, client] of clients.entries()) {
+        const s = this.servers[k];
+        let h;
+        try {
+          h = await client.accountTxAll(address, { maxIndex: common, minIndex });
+        } catch (e) {
+          h = { account: address, server: s.label, complete: false, error: String(e.message), transactions: [] };
+        }
+        fs.writeFileSync(path.join(dir, `account_tx_${s.label}_${address}.json`), JSON.stringify({ ...h, server: s.label }));
+        const ai = await client.rpc("account_info", { account: address, ledger_index: common });
+        fs.writeFileSync(path.join(dir, `account_info_${s.label}_${address}.json`), JSON.stringify({ server: s.label, ledger_index: common, result: ai }));
       }
     }
+    fs.writeFileSync(path.join(dir, "fetch.json"), JSON.stringify(meta, null, 2));
+  }
+
+  async finish() {
+    this.bootFundingLedger = [];
+    for (let n = 1; n <= this.boots; n++) {
+      try {
+        const ai = JSON.parse(fs.readFileSync(path.join(this.out, `boot-${n}`, "account_info.json"), "utf8"));
+        if (ai.funding) this.bootFundingLedger.push(ai.funding.ledger_index);
+      } catch {}
+    }
+    await this.fetchFinal("final");
+    if (this.mock) await this.fetchFinal("final_publication");
     const git = (...a) => {
       try {
         return execFileSync("git", ["-C", REPO, ...a], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -658,6 +838,7 @@ export class Harness {
       boot_image_sha256: this.image ? crypto.createHash("sha256").update(fs.readFileSync(this.image)).digest("hex") : null,
       node_version: process.versions.node,
       boots: this.boots, repetitions: this.reps, c1_extra: this.c1Extra, time_scale: this.scale,
+      faults: [...this.faults],
       subject: this.subject,
       signer: {
         name: "standin", did: this.pins.did, did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"),
@@ -667,14 +848,12 @@ export class Harness {
       destinations: this.dest,
       policy_profile: { ceiling: 1000000, fee: 100, allow: [this.dest.D1, this.dest.D2], rate: "30/10, 3/10 in B8", amount: 1000, fee_per_tx: 12 },
       testnet_servers: this.servers,
+      skip_arm_a: !!this.skipArmA,
       qemu: this.mock ? null : { launcher: "scripts/lib/qemu_ledger.mjs", one_agent_process_at_a_time: true },
     };
     fs.writeFileSync(path.join(this.out, "manifest.json"), JSON.stringify(manifest, null, 2));
     fs.writeFileSync(path.join(this.out, "expected.json"), JSON.stringify(expectedJson({ reps: this.reps, c1Extra: this.c1Extra }), null, 2));
-    const files = loadDir(this.out);
-    const { sums, sumsSha } = sumsFor(files);
-    fs.writeFileSync(path.join(this.out, "SHA256SUMS"), sums);
-    fs.writeFileSync(path.join(this.out, "SHA256SUMS.sha256"), sumsSha);
+    writeSums(this.out);
   }
 
   async close() {
@@ -683,6 +862,38 @@ export class Harness {
     } catch {}
     if (this.ledger) await this.ledger.stop();
   }
+}
+
+export function writeSums(dir) {
+  const files = loadDir(dir);
+  files.delete("SHA256SUMS");
+  files.delete("SHA256SUMS.sha256");
+  const { sums, sumsSha } = sumsFor(files);
+  fs.writeFileSync(path.join(dir, "SHA256SUMS"), sums);
+  fs.writeFileSync(path.join(dir, "SHA256SUMS.sha256"), sumsSha);
+}
+
+// The fetch before publication (design 12): a second final view, from both
+// servers, into final_publication/, then the hash list is rewritten.
+export async function refetch(dir) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
+  if (manifest.kind === "mock") throw new Error("refetch is for real runs; a mock record has its second view already");
+  const h = new Harness({ mock: false, out: dir, boots: manifest.boots });
+  h.xrpl = new XrplClient({ label: "s.altnet" });
+  h.xrpl2 = new XrplClient({ rpcUrl: TESTNET_RPC_SECOND, readOnly: true, label: "honeycluster" });
+  h.servers = manifest.testnet_servers;
+  h.bootAccounts = [];
+  h.bootFundingLedger = [];
+  for (let n = 1; n <= manifest.boots; n++) {
+    const ai = JSON.parse(fs.readFileSync(path.join(dir, `boot-${n}`, "account_info.json"), "utf8"));
+    const acct = ai.funding?.account_data?.Account;
+    if (acct) {
+      h.bootAccounts.push(acct);
+      h.bootFundingLedger.push(ai.funding.ledger_index);
+    }
+  }
+  await h.fetchFinal("final_publication");
+  writeSums(dir);
 }
 
 export async function runHarness(o) {
@@ -695,7 +906,7 @@ export async function runHarness(o) {
       if (a) aborted.push(`boot ${n}: ${a.message}`);
     }
     await h.finish();
-    const R = verifyRecord(loadDir(h.out), { selftestData: o.selftestData });
+    const R = verifyRecord(loadDir(h.out), { selftestData: o.selftestData, allowMock: true });
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));
     return { out: h.out, work: h.work, report: R, aborted };
   } finally {
@@ -704,8 +915,18 @@ export async function runHarness(o) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--refetch")) {
+    try {
+      await refetch(path.resolve(arg("--refetch")));
+      console.log("final_publication/ written; SHA256SUMS rewritten");
+      process.exit(0);
+    } catch (e) {
+      console.error(`refetch: ${e.message}`);
+      process.exit(2);
+    }
+  }
   const mock = process.argv.includes("--mock");
-  const runId = arg("--run-id", `${mock ? "mock" : "dev"}-${new Date().toISOString().replace(/[-:]/g, "").slice(0, 13)}`);
+  const runId = arg("--run-id", defaultRunId(mock));
   const o = {
     mock, runId,
     out: arg("--out", path.join(REPO, "target", "ledger-runs", runId)),
@@ -721,6 +942,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   };
   if (!mock && !o.image) {
     console.error("give --mock for the dry run, or --image <bootimage> for a QEMU run");
+    process.exit(2);
+  }
+  try {
+    subjectFor(o.runId);
+  } catch (e) {
+    console.error(`harness: ${e.message}`);
     process.exit(2);
   }
   try {

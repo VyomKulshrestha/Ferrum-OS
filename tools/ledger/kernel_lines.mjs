@@ -129,6 +129,7 @@ export const RECORD_MEMBERS = Object.freeze([
   "nonce", "verdict_sha256", "local_decision", "reason_code", "rtc_utc", "kernel_tick",
 ]);
 const INT_MEMBERS = new Set(["seq", "pid", "kernel_tick"]);
+export const INVALID_MEMBER = "INVALID";
 
 // process_name: every byte outside 0x21..0x7E, and '"' and '\', becomes
 // \u00xx with lowercase hex, one escape per byte. `name` is a Buffer or a
@@ -150,7 +151,9 @@ export function recordBody(r) {
       return `"${k}":${v.toString()}`;
     }
     if (k === "process_name") return `"${k}":"${escapeProcessName(v)}"`;
-    if (typeof v !== "string" || /[\x00-\x1f"\\\x7f-￿]/.test(v)) throw new Error(`${k} must be a plain ASCII string`);
+    // A member the kernel cannot write is the literal INVALID (GATE_API.md,
+    // record::INVALID_MEMBER); the verifier reports such records.
+    if (typeof v !== "string" || /[\x00-\x1f"\\\x7f-￿]/.test(v)) return `"${k}":"${INVALID_MEMBER}"`;
     return `"${k}":"${v}"`;
   });
   return `{${parts.join(",")}}`;

@@ -121,9 +121,31 @@ test("rules 1 to 5, signed 400 and 401, verdict events and summaries", async () 
     assert.deepEqual(verifyEnvelope(r401.body, pins), []);
   }
   const n = signer.events.length;
-  await post({ action: "restore", subject: s });
+  const unauth = await post({ action: "restore", subject: s });
+  assert.equal(unauth.status, 401, "restore without a key is refused (RelicTek 2.2.0 dry run 2 T12, 2.3.0 dry run 5)");
+  assert.deepEqual(Object.keys(unauth.body), ["error", "code", "action", "service_version", "kid", "issued_at", "expires_at", "signature", "proof"]);
   assert.equal(signer.events.length, n, "a 401 writes no chain event");
+  const bad = await post(verdictReq(s, { amount_drops: "0" }));
+  assert.deepEqual(Object.keys(bad.body), ["error", "code", "service_version", "kid", "issued_at", "expires_at", "signature", "proof"], "400 members as RelicTek 2.3.0");
+  assert.equal(signer.events.length, n, "a 400 writes no chain event");
   assert.equal((await post(verdictReq(s, { subject: "bad|subject" }))).status, 400);
+  // 403 policy deny: RelicTek 2.3.0's event type (dry run 5).
+  const deny = await post(verdictReq(s, { amount_drops: "1000000001" }));
+  const dev = signer.exportChain().events[deny.body.a2a_pass_seq - 1];
+  assert.equal(dev.event_type, "POLICY_DENY_VERDICT_HTTP_403");
+  assert.equal(dev.severity, "WARN");
+});
+
+test("signed status: test switches and request counts", async () => {
+  const st = await (await fetch(url.replace("/sir/verdict", "/ferrum/status"))).json();
+  assert.deepEqual(verifyEnvelope(st, pins), []);
+  assert.deepEqual(st.test_switches, { rate_limit: 100000 });
+  const before = st.http_posts;
+  await post(verdictReq("ferrum-s1-count"));
+  const st2 = await (await fetch(url.replace("/sir/verdict", "/ferrum/status"))).json();
+  assert.equal(st2.http_posts, before + 1);
+  const real = new StandinSigner({ keys, chainFile: path.join(tmp, "chain4.jsonl"), rpc: signer.rpc });
+  assert.deepEqual(real.status().test_switches, {});
 });
 
 test("rate limit: HTTP 429 unsigned after the published 120 per 60 s", async () => {

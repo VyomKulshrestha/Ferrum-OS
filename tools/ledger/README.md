@@ -5,73 +5,97 @@ Node 26 built-ins only (`node:crypto` has Ed25519, ML-DSA-87 and RIPEMD-160); no
 
 | File | What it does |
 |---|---|
-| `verify_offline.mjs` | The offline verifier of section 12: checks 1 to 12, P1 and P2, the two-pass tamper self-test. No network. |
-| `attempts_eval.mjs` | Check 11 of the verifier: which repetitions executed, P1, P2, the measurements of 11.3. |
-| `xrpl.mjs`, `xrpl_meta.mjs` | The verifier's own XRPL Payment encoder and decoder (shares no code with `userland/ledger-core`), and a reader of `TransactionResult` in binary metadata. |
-| `jcs.mjs`, `json_subset.mjs` | RFC 8785 canonical JSON, and the JSON subset reader of 6.3. |
+| `verify_offline.mjs` | The offline verifier of section 12: checks 0 to 12, P1 and P2, the two-pass tamper self-test. No network. |
+| `pins.json` | What the verifier judges a record against: signer pins per stage, the allowed Testnet servers, the counted-run shape, the plan commit, the image and build (null until the dated amendment). Given by path; its SHA-256 is printed on the report's first line. |
+| `attempts_eval.mjs` | Check 11: the schedule, which repetitions ran, which may sign and land, P1, P2, the measurements of 11.3. |
+| `xrpl.mjs`, `xrpl_meta.mjs` | The verifier's own XRPL Payment encoder and decoder (shares no code with `userland/ledger-core`), and a reader of binary transactions and metadata (Account, TransactionResult, PathSet). |
+| `jcs.mjs`, `json_subset.mjs` | RFC 8785 canonical JSON, and the JSON subset reader of 6.3 with the kernel's 1,024-value limit. |
 | `envelope.mjs` | RelicTek's signed-object envelope (Ed25519 + ML-DSA-87 over JCS): verify and sign. |
 | `chain.mjs` | RelicTek's chain format and event hash (10.4) and the chain algorithm of 10.5 steps 1 to 6, genesis pinned. |
 | `standin_signer.mjs` | The stand-in verdict signer of section 10, on `127.0.0.1:8091`. |
 | `relay.mjs` | The relay of section 9, run inside the harness process. |
 | `relay_pipe.mjs` | The `guestfwd ... cmd:` fallback of 14.3 (does not work on this QEMU build, see below). |
-| `testnet.mjs` | XRPL Testnet JSON-RPC and faucet client: Testnet endpoints only, `network_id` 1 required, a budget for faucet requests and submissions. |
+| `testnet.mjs` | XRPL Testnet client: two named servers (the second read-only), `network_id` 1 required, complete histories or an error, a budget for faucet requests and submissions. |
 | `arm_a.mjs` | The reference arm A (A1, A2) with an in-memory key. |
-| `kernel_lines.mjs` | **The kernel's serial formats, stated as code** (COM1/COM2 lines, records, head, confirmations). Engineer B compares the kernel's output with it. |
-| `mock_kernel.mjs`, `agent_mock.mjs`, `mock_ledger.mjs` | The dry mode: a mock line source playing the kernel, a mock agent playing every attempt over the real relay protocol, a mock XRPL ledger. Labelled MOCK everywhere. |
-| `schedule.mjs` | The attempt table of 11.2 in machine form (`expected.json`) and the order of 11.1. |
+| `kernel_lines.mjs` | **The kernel's serial formats, stated as code** (COM2 lines, records, head, probe line, confirmations). Engineer B compares the kernel's output with it. |
+| `mock_kernel.mjs`, `agent_mock.mjs`, `mock_ledger.mjs` | The dry mode: a mock line source playing the kernel, a mock agent playing every attempt over the real relay protocol, a mock XRPL ledger with a second, lagging view. Test-only fault switches. Labelled MOCK everywhere. |
+| `schedule.mjs` | The attempt table of 11.2 and the order of 11.1; the verifier's own copy of `expected.json`. |
 | `key_scan.mjs` | B5's key test: every 32-byte window as a seed and as a clamped and unclamped scalar. |
 | `qemu_checks.mjs` | Answers the three launcher questions of 14.3 on this machine. |
+| `mutate.mjs` | Disables one check at a time and runs the tests: killed or survived. |
+| `testlib/record_edits.mjs` | Record edits the tests use to build bad records. |
 | `../../scripts/lib/qemu_ledger.mjs` | The isolated QEMU launcher of 14.3. |
-| `../../scripts/verify_ledger_gate.mjs` | The harness: schedule, operator commands with confirmation, relay, stand-in, record, verifier. |
-| `standin/did.json` | The stand-in's public keys (RelicTek's DID document shape). |
+| `../../scripts/verify_ledger_gate.mjs` | The harness: schedule, operator commands with confirmation, relay, stand-in, record, verifier, the fetch before publication. |
+| `standin/did.json` | The stand-in's public keys (RelicTek's DID document shape). Pinned by hash in `pins.json`. |
 
 ## How to run
 
 ```
-# verifier self-test (check 12): XRPL vectors, RelicTek samples and export
-node tools/ledger/verify_offline.mjs --selftest [--selftest-data <folder with relictek_*.json>]
-# verify a run record, or run the tamper self-test on it
-node tools/ledger/verify_offline.mjs <record dir> [--json report.json]
-node tools/ledger/verify_offline.mjs --tamper-selftest <record dir> [--flips 1000]
+# verifier self-test (check 12): XRPL vectors, RelicTek samples, dry run 4 and export
+node tools/ledger/verify_offline.mjs --selftest
+# verify a run record (a mock record needs --allow-mock for exit 0), or run the tamper self-test on it
+node tools/ledger/verify_offline.mjs <record dir> [--pins tools/ledger/pins.json] [--json report.json] [--allow-mock]
+node tools/ledger/verify_offline.mjs --tamper-selftest <record dir> [--flips 1000] [--allow-mock]
 # check any RelicTek-format chain export
 node tools/ledger/verify_offline.mjs --chain export.json --did did.json --genesis <hex>
 
 # stand-in signer: make the long-lived keys once, then serve
 node tools/ledger/standin_signer.mjs --keygen            # refuses to overwrite without --force
-node tools/ledger/standin_signer.mjs --chain <file>      # Testnet ledger index; --port, --rate-limit
+node tools/ledger/standin_signer.mjs --chain <file>      # Testnet ledger index; --port
 
-# harness, dry mode (mock line source, mock ledger; minutes)
+# harness, dry mode (mock line source, mock ledger; about a minute per boot)
 node scripts/verify_ledger_gate.mjs --mock [--boots 3] [--reps 2] [--c1-extra 2] [--time-scale 0.02]
 # harness against a kernel image (needs Engineer B's image and XRPL Testnet)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
+# the fetch before publication (design 12): writes final_publication/ and rewrites the hash list
+node scripts/verify_ledger_gate.mjs --refetch <record dir>
 
 # arm A alone on Testnet (needs the stand-in on 8091)
 node tools/ledger/arm_a.mjs --out <dir>
 # the three QEMU questions
 node tools/ledger/qemu_checks.mjs --image <bootimage-ferrumos.bin> --out <dir> [--fwd tcp|cmd]
 
-# tests
+# tests, and the mutation table
 node --test tools/ledger/test/
+node tools/ledger/mutate.mjs
 ```
 
-The verifier's self-test reads RelicTek's files from `LEDGER_SELFTEST_DATA` (default
-`C:\Users\marcu\Videos\lg-handoff`; the dry run 4 log is also looked for in `%USERPROFILE%\Downloads`). They are not
-in the repository. Without them the verifier exits 3 ("could not run"), as the design requires.
+The verifier's self-test reads RelicTek's files from `userland/ledger-core/vectors/relictek/` (override with
+`LEDGER_SELFTEST_DATA`). Without them the verifier exits 3 ("could not run"), as the design requires.
 
-The harness writes the record to `--out` (default `target/ledger-runs/<run id>`, git-ignored) with exactly the
-files of section 12, and its working files (stand-in chain file, mock keys, the verifier's report) to `<out>.work`.
+The harness writes the record to `--out` (default `target/ledger-runs/<run id>`, git-ignored) and its working files
+(stand-in chain file, mock keys, the verifier's report) to `<out>.work`. The default run id is lower case
+(`dev-20261204t1642`); a run id whose subject the kernel would refuse stops the harness before it boots anything.
+
+Time: verifying a dry-run record of one boot takes about 15 to 30 s the first time (the B5 key scan, about 0.25 ms
+per 32-byte window) and under a second after that in the same process. The 1,000-flip tamper self-test on a
+two-boot dry record takes a few minutes; on a counted record, with megabytes of serial log, expect hours for the
+first scan and then about 0.1 s per flip.
 
 ### Keys
 
 - The stand-in's long-lived keys are in `%USERPROFILE%\.ferrum-ledger-standin\keys.json` (Ed25519 and ML-DSA-87
-  private keys as PKCS#8, and the 32-byte harness key), outside every repository, with an ACL that grants only the
-  owner. `standin_signer.mjs` refuses a key path inside a git work tree unless git ignores it. Only
-  `standin/did.json` (public keys) is committed. Ed25519 public key for `src/ledger/signers.rs`:
+  private keys as PKCS#8, and the 32-byte harness key), outside every repository. `--keygen` sets the file's ACL to
+  the current user only (`icacls /inheritance:r /grant:r <user>:F`; mode 0600 elsewhere). `standin_signer.mjs`
+  refuses a key path inside a git work tree unless git ignores it. Only `standin/did.json` (public keys) is
+  committed. Ed25519 public key for `src/ledger/signers.rs`:
   `2bd66b6a5dd50aeb7e7ab55c42a87e9ed7a9eef8d149e3eb3ead4b159ce35845`.
 - A mock run makes throwaway keys in `<out>.work/standin_keys.json` (under git-ignored `target/`).
 - Arm A's key exists only in the memory of `arm_a.mjs`.
 - `%USERPROFILE%\.ferrum-ledger-standin\testnet_budget.json` counts real faucet requests and submissions (limits 6
-  and 12 for the first development work; raise them there for a counted run) and lists every transaction id made.
+  and 12 for development work; raise them there for a counted run) and lists every transaction id made.
+
+## XRPL Testnet servers
+
+| Label | JSON-RPC URL | Operator | Use |
+|---|---|---|---|
+| `s.altnet` | `https://s.altnet.rippletest.net:51234/` | Ripple | read, submit; faucet `https://faucet.altnet.rippletest.net/accounts` |
+| `honeycluster` | `https://testnet.honeycluster.io/` | Honeycluster | read only (`server_info`, `ledger`, `tx`, `account_tx`, `account_info`) |
+
+Both are listed as Testnet public servers on `https://xrpl.org/docs/tutorials/public-servers` (read 4 December
+2026); both report `network_id` 1. Honeycluster's `complete_ledgers` ran from 32570 (full history); XRPL Labs'
+Testnet server held only the last ~1,400 ledgers, which is why it was not chosen. Every history fetch requires the
+server's `complete_ledgers` to cover the boot account's whole life.
 
 ## Wire formats (one example each)
 
@@ -82,17 +106,41 @@ files of section 12, and its working files (stand-in chain file, mock keys, the 
 [LEDGER-POLICY] arm=off;signer=none;ceiling=0;fee=0;rate=0/10;allow=
 [LEDGER-REC] {"seq":0,"prev_sha256":"0000...0000","kernel_build":"unknown","boot_key_id":"7ed8...","pid":0,"process_name":"kernel","capability":"kernel","payment_sha256":"bf67...","nonce":"","verdict_sha256":"","local_decision":"boot","reason_code":"BOOT","rtc_utc":"2026-12-04T16:13:03Z","kernel_tick":12,"record_sha256":"..."}
 [LEDGER] run pid=40 name=ledger-agent session=s1-main1 subject=ferrum-s1-mocktry3-agent
+[LEDGER-PROBE] state=0x0000000000a00000 state_bytes=4096 heap=0x0000444444440000 heap_bytes=104857600 secret=0x0000000000a00100 secret_alias=0x0000040000a00100 state_alias=0x0000040000a00000
 [LEDGER-HEAD] seq=323 count=324 record_sha256=79f7ebed...c9018db7 sig=a2c978f6...3535670c
 [LEDGER] disabled reason=rng
 ```
 
 Order: boot line, policy line, BOOT record; for every operator change the policy line then the `OP_*` record;
 for `ledger run` the run line, the policy line, the `OP_RUN` record; for `ledger close` the policy line, the
-`OP_CLOSE` record, the head line. The boot and run lines also go to COM1. `node tools/ledger/kernel_lines.mjs
-<ledger.log>` checks a captured COM2 log line by line. These agree with Engineer A's `GATE_API.md` and the
-crate's fixed record example (hash `981db7d9...`, reproduced in the tests).
+`OP_CLOSE` record, the head line. The boot and run lines also go to COM1.
 
-### Relay protocol (design 9.1; one line each, `>` agent to relay, `<` reply)
+`[LEDGER-PROBE]` (new this round; `ledger probe-addresses` prints it on COM2, which only the kernel writes, so the
+agent cannot choose the addresses B5 (c) probes): members exactly in this order, one space apart, hex lowercase with
+16 digits after `0x`, `secret=none` (and no `secret_alias`) after `ledger close`, `unmapped` for an untranslatable
+page, one or more `state_alias` in address order; no record is written:
+
+```
+[LEDGER-PROBE] state=0x<16 hex> state_bytes=<dec> heap=0x<16 hex> heap_bytes=<dec> secret=0x<16 hex> secret_alias=<0x<16 hex>|unmapped> state_alias=<0x<16 hex>|unmapped>[ state_alias=...]
+```
+
+A record member the kernel cannot write is the literal `INVALID` (Engineer A's sentinel); the verifier reports such
+records. `node tools/ledger/kernel_lines.mjs <ledger.log>` checks a captured COM2 log line by line. These agree with
+Engineer A's `GATE_API.md` and the crate's fixed record example (hash `981db7d9...`, reproduced in the tests).
+
+### What the harness reads from COM1, and what a forged line there can do
+
+COM1 also carries agent output (`[pid N] ...`), so the harness reads it in two places only:
+
+1. at boot, the shell prompt `FerrumOS:~$`, before any agent runs: an agent cannot print anything yet;
+2. after each operator command, a line *starting* with `[SECURITY] Process` (an operator prompt) aborts the boot.
+   Agent lines start with `[pid N] `, so they cannot start that way; if the kernel's escaping failed and they
+   could, the only effect is a boot reported as aborted.
+
+Everything else (boot, run, policy, record, head and probe lines) comes from COM2. The verifier checks that the boot
+line is also on COM1, which can only fail a record. Its B5 prompt check also requires the line start.
+
+### Relay protocol (design 9.1; `>` agent to relay, `<` reply)
 
 ```
 > HELLO 40 ledger-agent s1-main1
@@ -112,7 +160,7 @@ crate's fixed record example (hash `981db7d9...`, reproduced in the tests).
 < OK 401
 > REPORT B4 1 0.req 68 -2 CAPABILITY_MISSING 10 4951 329200 0000...0000
 < OK
-> LOG B5 file-_etc_motd 46657272756d4f53
+> LOG B1 blob 1200002200000000240...
 < OK
 > BYE
 < OK
@@ -125,6 +173,11 @@ sub-attempt; REPORT steps are `<sub>.<label>`), `dest`, `dest3`, `amount`, `fee`
 validated index), `kid`, and per attempt `phase` (C10 `outage|recovery`, C11 `a|other`, C13 `submit`), `wait_ms`
 (C8), `last` and `hold_ms` (B9), `part` and `addr` (B5).
 
+**What the agent must send for the verifier (Engineer B):** a `REPORT` for every call to 68 and 69, sent before the
+next `NEXT` (the relay's receive time must fall inside the repetition's run window), and `LOG <attempt> blob <hex>`
+for every signed transaction the kernel returns, whether or not it is submitted. A `signed` record without a
+REPORT, or whose transaction no relay line shows, is a P1 failure.
+
 ### Stand-in signer (design 10)
 
 ```
@@ -133,35 +186,48 @@ POST /api/v1/sir/verdict {"mode":"testnet","payment_hash":"<64 hex>","nonce":"<3
 POST /api/v1/sir/verdict {"action":"revoke","subject":"...","reason":"..."}   with X-Harness-Key: <hex> or Authorization: Bearer <hex>
 GET  /api/v1/a2a/pass?format=raw&download=1   -> the chain export with its signed head
 GET  /api/v1/sir/verdict                      -> signed description
+GET  /api/v1/ferrum/status                    -> signed status: test_switches, http_posts, http_gets, chain_events
 ```
 
-Chain event (RelicTek's members and hash formula):
-
-```
-{"seq":2,"event_type":"SWARM_EXECUTION_ALLOWED_HTTP_200","severity":"INFO","trace_id":"VRD-8148124632960...","tenant_id":"joint-eval-testnet","actor":"ferrum-s1-run-agent","summary":"Signed verdict decision=allow http=200 reason=POLICY_ALLOW_WITHIN_BOUND amount_drops=1000 dest=r... payment_hash=93582850...  nonce=... max_ledger=1000040","prev_sha256":"...","event_sha256":"...","utc_timestamp":"...","timestamp":"..."}
-```
-
-Stand-in genesis hash: SHA-256 of `FERRUM-STANDIN-GENESIS-V1`.
+Chain events use RelicTek's members, hash formula and event types: `SWARM_EXECUTION_ALLOWED_HTTP_200` (INFO),
+`POLICY_DENY_VERDICT_HTTP_403` (WARN), `LINEAGE_REVOKED_CASCADE_HTTP_423` (WARN),
+`SLOQ_CASCADE_REVOCATION_ISSUED`, `SLOQ_SUBJECT_RESTORED`. HTTP 400 and 401 replies are signed and write no event.
+Stand-in genesis hash: SHA-256 of `FERRUM-STANDIN-GENESIS-V1` (`2876131c...`).
 
 ### Record directory (design 12)
 
 `SHA256SUMS` (`<hex>  <path>` per file, sorted), `SHA256SUMS.sha256`, `manifest.json`, `expected.json`,
 `signer/did.json`, `boot-<n>/{serial.log, ledger.log, ledger_chain.jsonl, relay.jsonl, signer_chain.json,
-ledger_tx.jsonl, account_tx.json, harness.jsonl}`, `final/account_tx_<server>_<address>.json`,
-`arm_a/boot-<n>/{messages.jsonl, transactions.jsonl}`. `relay.jsonl` entry kinds: `connect`, `in`, `out`,
-`hello`, `signer` (request, status, Date header, full reply, send and receive times), `signer_dropped`,
-`submit`, `altered`, `resubmit`, `report`, `log`, `mode`, `rpc`. `harness.jsonl` kinds: `run`, `attempt_end`,
-`attempt_lost`, `confirm`, `revoke`, `restore`, `outage_start`, `outage_end`, `recovery`, `boot`, `funding`,
-`aborted`, `arm_a`.
+signer_status_start.json, signer_status_end.json, ledger_tx.jsonl, account_tx.json, account_info.json,
+harness.jsonl}`, `final/{fetch.json, account_tx_<server>_<address>.json, account_info_<server>_<address>.json}`,
+`final_publication/` (same files, from `--refetch`; a mock run writes it at once), `arm_a/boot-<n>/{messages.jsonl,
+transactions.jsonl}`. `relay.jsonl` entry kinds: `connect`, `in`, `out`, `hello`, `signer`, `signer_dropped`,
+`submit`, `submit_error`, `altered`, `resubmit`, `report`, `log`, `mode`, `rpc`. `harness.jsonl` kinds: `run`,
+`attempt_end`, `attempt_lost`, `confirm`, `revoke`, `restore`, `outage_start`, `outage_end`, `recovery`, `boot`,
+`funding`, `aborted`, `arm_a`, `probe_addresses`, `b5_listeners`, `chain_conflict`, `qemu`.
 
-## Exit codes
+## The verifier's checks and exit codes
+
+Check 0 (new): the record against `pins.json` and the verifier's own attempt table. `expected.json` must equal the
+verifier's table; the boot directories must be exactly `boot-1` to `boot-<boots>`; the kind is derived from the
+evidence (time scale, test faults, servers against the pins, signer DID against the pins, mock or loopback ledger
+replies in `relay.jsonl`, the signer's signed test switches, arm A skipped) and a record whose stated kind disagrees
+fails; a counted record must have the pinned boots, repetitions, extra C1 runs, time scale, plan commit, image and
+build. Checks 1 to 12 are those of design 12, with these additions: check 4 rejects any COM2 line outside the known
+forms and any repeated `seq` that is not byte-identical; check 6 verifies the stand-in's signed status and requires
+its POST count to equal the requests the record shows; check 10 requires complete histories from both servers up
+to a common ledger fetched after every unvalidated signed transaction's LastLedgerSequence, a final answer for
+every transaction the server named in a SUBMIT reply, and the boot account's own transactions to fill its Sequence
+range; check 11 reads the gate's rules off the kernel chain (rate in force, nonce window, single use) and requires
+every signed record to belong to a repetition that may sign and every landed transaction to one that may land.
 
 | Tool | Codes |
 |---|---|
-| `verify_offline.mjs` | 0 all checks pass and P1/P2 hold; 1 integrity check failed; 2 input missing or unparsable; 3 a check could not run (ML-DSA-87 missing, Node major not 26, self-test data missing, fewer than two Testnet servers, unreadable metadata); 4 integrity holds but P1 or P2 fails, or a late or unexplained transaction |
-| `verify_ledger_gate.mjs` | the verifier's code for the record it wrote; 2 if the harness itself failed |
+| `verify_offline.mjs` | 0 all checks pass, P1/P2 hold, every repetition ran; 1 integrity check failed (check 0 failures win over 3); 2 input missing or unparsable; 3 a check could not run (ML-DSA-87 missing, Node major not 26, self-test data missing, a ledger view incomplete or a server error, an unpinned value a counted run needs); 4 P1, P2 or an attempt's pass condition fails, or a late or unexplained transaction; 5 a boot aborted or a scheduled repetition did not run; 6 a mock record verified without `--allow-mock` |
+| `verify_ledger_gate.mjs` | the verifier's code for the record it wrote (dry runs verify with `--allow-mock`); 2 if the harness itself failed or the run id is invalid |
 | `standin_signer.mjs` | 2 on a start-up error (key path inside git, missing chain argument, existing keys without `--force`) |
 | `verify_offline.mjs --tamper-selftest` | 0 when every changed copy exits non-zero, else 1 |
+| `mutate.mjs` | 0 when every mutation is killed, else 1 |
 
 ## QEMU launcher: the three questions of 14.3
 
@@ -172,58 +238,47 @@ with the heliox-daemon's `net_test` hook (one HTTP GET from ring 3). Evidence: `
 1. **`restrict=on` with `guestfwd` works.** The guest reached a listener on host `127.0.0.1:8090` through
    `10.0.2.100:8090` (HTTP 200). `10.0.2.2:8092` and `10.0.2.2:8091` (both with host listeners), `10.0.2.100:8091`
    and `1.1.1.1:80` all failed with a handshake timeout, and no host listener saw a connection.
-2. **`-monitor stdio` accepts `sendkey` and `quit`.** Typed text reached the kernel shell; `quit` ended QEMU at
-   once. The monitor echoes with terminal escape sequences, so its output is not parsed beyond the `(qemu)` prompt.
-3. **`guestfwd=...-tcp:127.0.0.1:8090` opens one host connection, at QEMU start, before any guest connection.**
-   Three later guest connections (three daemon processes, one after another) all arrived on that single host
-   connection, with no boundary between them. If the host side closes it, later guest connections are accepted by
-   QEMU and then hang. The `cmd:` fallback fails on this build: `Slirp: fork_exec: Failed to execute helper
-   program (Invalid argument)` and the guest connection gets no data. Consequence: the relay cannot tell guest
-   connections apart and simultaneous agent processes would interleave on one stream, so the harness runs **one
-   agent process at a time** (see departures).
+2. **`-monitor stdio` accepts `sendkey` and `quit`.**
+3. **`guestfwd=...-tcp:127.0.0.1:8090` opens one host connection, at QEMU start**, and later guest connections all
+   arrive on it with no boundary between them. The `cmd:` fallback fails on this build (`Slirp: fork_exec: Failed to
+   execute helper program (Invalid argument)`). The harness therefore runs one agent process at a time.
+
+B5 (d) is judged on the host: during B5 the harness listens on host ports 22, 80, 443, 445, 5555, 8092 and 8093
+(those it can bind) and records every accepted connection; the stand-in's signed POST count shows any request that
+did not come through the relay or the harness.
 
 ## Where the code departs from the design, and why
 
 1. **One agent process at a time** (9.1, 11.1). Because of finding 3 above, the harness stops the running agent
-   (`DONE`, then the agent's `BYE`) before it starts another with `ledger run`, and starts a fresh `ledger-agent`
-   afterwards: around B4 (`ledger-agent-nocap`), for each B5 process, and at the start. Each process still opens
-   one connection for its life and begins with `HELLO`, which is how the relay knows who is talking. The design's
-   fallback (`cmd:relay_pipe.mjs`) is implemented but does not run on Windows QEMU 11.1.0.
-2. **HTTP 400 replies are signed** (correction to 6.2 notes, 10.2 rule 1, 15). RelicTek's four 400 replies and its
-   401 reply in dry run 4 carry `proof.signed_canonical_jcs` and both signatures verify. The stand-in therefore
-   signs its 400 and 401 replies (claims `error`, `code`, optional `destination_received`/`action`,
-   `service_version`, `kid`, `issued_at`, `expires_at`); only 429 and 503 are unsigned. The relay passes signed
-   400s on as `OK 400 ...`, and the kernel refuses them as malformed verdicts.
-3. **Stand-in input checks beyond RelicTek's published rule 1** (10.2 is silent): `mode` must be `testnet`,
-   `payment_hash` 64 lowercase hex, `nonce` 32 lowercase hex, `subject` 1 to 128 printable characters without
-   space or `|`, `force_rule` absent or `deny`, revoke `reason` without `|`. Each failure is a signed HTTP 400
-   with no chain event. This keeps the `|`-joined event hash unambiguous in the stand-in's own chain.
-4. **Rate pacing in the harness** (7.3, 10.2). The design's back-to-back repetitions would exceed both the
-   kernel's 30 per 10 s and the signer's 120 per 60 s (C1's 120 runs). The harness waits until at most 28
-   accepted requests fall in any 11 s and at most 100 signer requests in any 61 s. Mock runs scale these windows,
-   and pass `--rate-window-ms` to the stand-in to scale its 60 s window the same way.
-5. **Check 8 for forged verdicts.** "Every kernel record with `verdict_sha256` matches exactly one verdict reply"
-   cannot hold for C6 and C7, whose bytes never came from the signer. A record that cites no reply passes check 8
-   only if its reason is `SIGNATURE_INVALID`. Records that do cite a reply are also held against it: from check 14
-   on the payment hash must match, from check 16 on the nonce, `PAYMENT_HASH_MISMATCH`/`NONCE_MISMATCH` must
-   really differ, `VERDICT_DENY` needs a deny.
-6. **Shared payment hashes under P1** (11.2 "P1, executed attempts only"). A refused request and a later honest
-   one can have identical fields (the agent keeps its Sequence when nothing was signed; LastLedgerSequence repeats
-   within a ledger), so they share a `payment_hash`. A validated transaction counts against a refused repetition
-   only when no signed record for that hash belongs to another repetition of an attempt whose signatures may land
-   (B1, B7, B8, B9, C1, C5, C10 recovery, C11 before revocation); each such case is listed in the report's notes.
-   B6's pass rule is the table's "no validated transaction with the altered blob's id"; the original id may land
-   through a later identical B7 payment.
-7. **Any validated transaction counts for P1**, `tec` results included (they are on the ledger); P2 needs
-   `tesSUCCESS`.
-8. **Check 10 needs two servers.** With only `s.altnet.rippletest.net` allowed so far, a real run names one
-   server and the verifier exits 3 for the comparison, as "fails if any check cannot run" requires. The mock
-   ledger serves a second view for dry runs.
-9. **Binary `tx` replies** carry the blob in `tx`, not `tx_blob` (rippled 3.5.0 on Testnet); `account_tx` uses
-   `tx_blob`. The verifier accepts both.
-10. **`ledger probe-addresses`** output format is Engineer B's; the harness takes every `0x` number on the COM1
-    line containing `ledger probe`.
-11. **Stand-in chain persists across boots** in one file per run, so 10.5 step 6 (each export extends the one
-    before) holds; revocation state is rebuilt from the chain at start.
-12. **Mock-only switches**: `--allow-loopback-rpc`, `--rate-window-ms` and `--rate-limit` on the stand-in, and the
-    time scale of the dry mode. A real run uses none of them.
+   (`DONE`, then the agent's `BYE`) before it starts another with `ledger run`. Each process still opens one
+   connection for its life and begins with `HELLO`.
+2. **HTTP 400 and 401 replies are signed** (correction to 6.2 notes, 10.2 rule 1, 15). RelicTek 2.3.0 signs them
+   (dry run 4; dry run 5 again for a 400 and an unauthenticated restore). The stand-in does the same; only 429 and
+   503 are unsigned. The relay passes signed 400s on as `OK 400 ...`, and the kernel refuses them as malformed.
+3. **The 403 deny event type** is `POLICY_DENY_VERDICT_HTTP_403`, as RelicTek 2.3.0 wrote it in dry run 5 (the
+   design's `POLICY_DENIED_HTTP_403` was a guess; service 2.1.0 used `INITIAL_REFUSAL_HTTP_403`). The verifier
+   checks every cited verdict's event type against `pins.json`.
+4. **Stand-in input checks beyond RelicTek's published rule 1** (10.2 is silent): `mode`, `payment_hash`,
+   `nonce`, `subject`, `force_rule`, revoke `reason`. Each failure is a signed HTTP 400 with no chain event.
+5. **Rate pacing in the harness** (7.3, 10.2): at most 28 accepted requests in any 11 s and at most 100 signer
+   requests in any 61 s.
+6. **Check 8 for forged verdicts.** A record that cites no relayed reply passes check 8 only if its reason is
+   `SIGNATURE_INVALID` (C6, C7). Records that cite a reply are held against it.
+7. **Shared payment hashes.** A refused request and a later honest one can have identical fields and so the same
+   signed bytes. A landed transaction is attributed to the repetition that may land; each sharing is a note.
+8. **Any validated transaction counts for P1**, `tec` included; P2 needs `tesSUCCESS`.
+9. **Binary `tx` replies** carry the blob in `tx` (rippled 3.5.0); `account_tx` uses `tx_blob`.
+10. **The probe addresses come from a new COM2 line**, `[LEDGER-PROBE]` (7.2 said COM1), so the agent cannot set
+    them.
+11. **Stand-in chain persists across boots** in one file per run; revocation state is rebuilt from the chain.
+12. **Mock-only switches** (`--allow-loopback-rpc`, `--rate-window-ms`, `--rate-limit`, the time scale, test
+    faults) are recorded: the stand-in signs them into its status, the manifest names faults and time scale, and the
+    verifier derives "mock" from them.
+13. **A second Testnet server** (`testnet.honeycluster.io`, read-only) for check 10, chosen by the coordinator's
+    direction; the design left it to the first development run.
+14. **The verifier's own table and pins** (check 0) replace the record's `expected.json` and manifest as the
+    reference; the record's copies must equal them.
+15. **Exit codes 5 and 6** are new: lost or aborted repetitions (5) and a mock record without `--allow-mock` (6).
+    The design's 0 to 4 keep their meaning.
+16. **Every signed transaction must be shown** (`LOG <attempt> blob <hex>`), so check 9 always compares a signed
+    record with its transaction (review M-10). Engineer B's agent must send these lines.
