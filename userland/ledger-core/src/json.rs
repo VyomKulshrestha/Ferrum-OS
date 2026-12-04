@@ -15,13 +15,21 @@
 //!   surrogates and `\u0000` rejected, raw bytes below 0x20 rejected;
 //! - integers only: `0` or `-?[1-9][0-9]*`, `-0` rejected, magnitude at most
 //!   2^53-1, fractions and exponents rejected;
-//! - literals `true`, `false`, `null`.
+//! - literals `true`, `false`, `null`;
+//! - at most 1,024 values in the whole document. Every object, array,
+//!   string, number, `true`, `false` and `null` counts as one value wherever
+//!   it appears, the top-level object included; member names are not values.
+//!
+//! The value limit is the portable form of "allocates at most 64 KiB": a
+//! second implementation counts values the same way. With 1,024 values and
+//! at most 4,096 bytes of unescaped string text the tree always fits in the
+//! 64 KiB `max_alloc`, which stays as a second, unreachable guard.
 //!
 //! The reader runs in two passes over the input. The first validates
-//! everything except duplicate keys and counts the nodes and the unescaped
+//! everything except duplicate keys and counts the values and the unescaped
 //! string bytes; it allocates nothing. If the exact size of the tree is
-//! within `max_alloc` (64 KiB for verdicts) the second pass allocates exactly
-//! that much once and builds the tree, then checks duplicate keys. Recursion
+//! within `max_alloc` the second pass allocates exactly that much once and
+//! builds the tree, then checks duplicate keys. Recursion
 //! never goes deeper than `max_depth`, and every loop advances the input
 //! position, so the reader terminates on every input.
 
@@ -42,11 +50,18 @@ pub struct Limits {
     pub max_elements: usize,
     /// Deepest container; the top-level object is depth 1.
     pub max_depth: usize,
+    /// Most values in the whole document (objects, arrays, strings, numbers
+    /// and literals, each counted once; member names not counted).
+    pub max_values: usize,
     /// Largest allocation for the tree (nodes plus string bytes).
     pub max_alloc: usize,
     /// Whether JSON whitespace is accepted between tokens.
     pub allow_whitespace: bool,
 }
+
+/// Most values in a verdict document. The largest real signed string in
+/// `vectors/relictek/` holds 52 values.
+pub const MAX_VERDICT_VALUES: usize = 1024;
 
 /// Design 6.3: the limits of the kernel's verdict reader.
 pub const VERDICT_LIMITS: Limits = Limits {
@@ -55,6 +70,7 @@ pub const VERDICT_LIMITS: Limits = Limits {
     max_members: 64,
     max_elements: 64,
     max_depth: 8,
+    max_values: MAX_VERDICT_VALUES,
     max_alloc: 64 * 1024,
     allow_whitespace: false,
 };
@@ -67,6 +83,7 @@ pub const EXPORT_LIMITS: Limits = Limits {
     max_members: 64,
     max_elements: 1_000_000,
     max_depth: 8,
+    max_values: 16 * 1024 * 1024,
     max_alloc: 256 * 1024 * 1024,
     allow_whitespace: true,
 };
@@ -112,7 +129,13 @@ pub enum JsonError {
     DuplicateKey,
     /// The tree would need more than `max_alloc` bytes, or allocation failed.
     AllocLimit,
+    /// More than `max_values` values in the document.
+    TooManyValues,
 }
+
+/// Bytes one value takes in the tree; with [`MAX_VERDICT_VALUES`] values and
+/// 4,096 string bytes the verdict tree stays within 64 KiB (tested).
+pub const NODE_BYTES: usize = core::mem::size_of::<Node>();
 
 /// The type of one value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +324,9 @@ impl Parser<'_> {
     fn new_node(&mut self, node: Node) -> Result<u32, JsonError> {
         let idx = self.node_count;
         self.node_count = self.node_count.saturating_add(1);
+        if self.node_count > self.lim.max_values {
+            return Err(JsonError::TooManyValues);
+        }
         if let Some(b) = self.build.as_mut() {
             if b.nodes.len() >= b.nodes.capacity() {
                 return Err(JsonError::AllocLimit);

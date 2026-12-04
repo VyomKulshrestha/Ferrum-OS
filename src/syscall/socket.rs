@@ -130,7 +130,9 @@ pub fn sys_recv(
 /// Send data through a socket.
 /// args: fd, buf_ptr (pointer to data), len (data length)
 /// Returns number of bytes sent.
-pub fn sys_send(caller_pid: u64, fd: u64, buf_ptr: u64, len: u64) -> SyscallResult {
+/// `nonblocking`: return WouldBlock instead of parking the caller while the
+/// socket cannot take data yet (handshake in progress, send buffer full).
+pub fn sys_send(caller_pid: u64, fd: u64, buf_ptr: u64, len: u64, nonblocking: bool) -> SyscallResult {
     // Poll before sending to ensure connection state is current
     iface::poll();
 
@@ -145,6 +147,7 @@ pub fn sys_send(caller_pid: u64, fd: u64, buf_ptr: u64, len: u64) -> SyscallResu
             iface::poll();
             SyscallResult::ok(n as u64)
         }
+        Err("blocked") if nonblocking => SyscallResult::err(SyscallStatus::WouldBlock),
         Err("blocked") => SyscallResult::err(SyscallStatus::Blocked),
         Err(error) => iface_error(error),
     }

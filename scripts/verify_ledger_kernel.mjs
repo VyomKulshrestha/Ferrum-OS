@@ -45,6 +45,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as KL from "../tools/ledger/kernel_lines.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(scriptDir, "..");
@@ -196,6 +197,7 @@ class LineServer {
     this.done = new Set();
     this.log = []; // {t, dir, conn, line}
     this.reports = [];
+    this.logs = [];
     this.submits = [];
     this.verdicts = [];
     this.hellos = [];
@@ -288,6 +290,7 @@ class LineServer {
         this.reports.push({ attempt: parts[1], rep: Number(parts[2]), step: parts[3], call: Number(parts[4]), rax: Number(parts[5]), reason: parts[6], recordSeq: parts[7], tick: parts[8], cycles: parts[9], hash: parts[10], conn: conn.name });
         return out("OK");
       case "LOG":
+        this.logs.push({ attempt: parts[1], label: parts[2], text: Buffer.from(parts[3] || "", "hex").toString("latin1"), conn: conn.id });
         return out("OK");
       case "BYE":
         // Never close: with guestfwd every guest connection shares this one
@@ -450,32 +453,40 @@ async function main() {
   // launcher instead of this file's own copy of its arguments (it takes the
   // QEMU lock itself).
   const argLauncher = process.argv.indexOf("--launcher");
-  const release = argLauncher > 0 ? () => {} : await acquireLock();
-  let vm = null;
-  try {
-    vm = argLauncher > 0 ? await bootWithLauncher(path.resolve(process.argv[argLauncher + 1]), relayPort) : await bootQemu(relayPort);
-    note(`launcher: ${argLauncher > 0 ? process.argv[argLauncher + 1] : "verify_ledger_kernel.mjs (design 14.3 arguments)"}`);
-    note(`booted in ${vm.bootMs} ms, accel=${vm.accel} cpu=${vm.cpu}`);
-    await run(vm, server);
-  } catch (e) {
-    check("harness ran to completion", false, e.stack || String(e));
-  } finally {
-    if (vm) {
-      fs.writeFileSync(path.join(outDir, "monitor.txt"), vm.stdout());
-      await vm.quit();
+  // Two boots: the agents run in the first; the self-test runs in a second
+  // boot of its own, since it latches `ledger run` off and is refused once an
+  // agent has run (review K-1, K-5).
+  for (const mode of ["agents", "selftest"]) {
+    const release = argLauncher > 0 ? () => {} : await acquireLock();
+    let vm = null;
+    try {
+      vm = argLauncher > 0 ? await bootWithLauncher(path.resolve(process.argv[argLauncher + 1]), relayPort) : await bootQemu(relayPort);
+      note(`boot ${mode}: launcher ${argLauncher > 0 ? process.argv[argLauncher + 1] : "verify_ledger_kernel.mjs (design 14.3 arguments)"}`);
+      note(`booted in ${vm.bootMs} ms, accel=${vm.accel} cpu=${vm.cpu}`);
+      await run(vm, server, mode);
+    } catch (e) {
+      check(`harness ran to completion (${mode} boot)`, false, e.stack || String(e));
+    } finally {
+      if (vm) {
+        fs.writeFileSync(path.join(outDir, `monitor-${mode}.txt`), vm.stdout());
+        await vm.quit();
+        for (const f of ["serial.log", "ledger.log"]) {
+          try { fs.copyFileSync(path.join(outDir, f), path.join(outDir, `${mode}-${f}`)); } catch {}
+        }
+      }
+      release();
     }
-    release();
-    server.close();
-    fs.writeFileSync(path.join(outDir, "relay.jsonl"), server.log.map((e) => JSON.stringify(e)).join("\n") + "\n");
-    fs.writeFileSync(path.join(outDir, "evidence.txt"), evidence.join("\n") + "\n");
   }
+  server.close();
+  fs.writeFileSync(path.join(outDir, "relay.jsonl"), server.log.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  fs.writeFileSync(path.join(outDir, "evidence.txt"), evidence.join("\n") + "\n");
   const failed = results.filter((l) => l.startsWith("FAIL"));
   console.log(`\nverify_ledger_kernel: ${results.length - failed.length}/${results.length} checks passed`);
   console.log(`logs: ${outDir}`);
   process.exitCode = failed.length ? 1 : 0;
 }
 
-async function run(vm, server) {
+async function run(vm, server, mode) {
   const L = () => ledgerLines(vm.ledger());
   // ---- 1. boot lines ------------------------------------------------------
   await vm.waitFor("[LEDGER-REC] ", 10, { source: vm.ledger });
@@ -498,7 +509,8 @@ async function run(vm, server) {
     && r0.json.process_name === "kernel" && r0.json.capability === "kernel" && r0.json.prev_sha256 === "0".repeat(64), boot[2]);
   check("BOOT record: payment_sha256 = SHA-256 of the snapshot", !!r0 && r0.json.payment_sha256 === sha256(bootPolicy).toString("hex"));
 
-  // ---- 2. self-test --------------------------------------------------------
+  // ---- 2. self-test (run late: it latches `ledger run` off, review K-1/K-5) --
+  const runSelfTest = async () => {
   const st = await vm.command("test-syscall ledger-paths", 90);
   const m1 = /selftest ledger-paths: (root_shell_68=.*)/.exec(st);
   const m2 = /selftest ledger-paths: (noprompt_delete=.*)/.exec(st);
@@ -515,6 +527,8 @@ async function run(vm, server) {
   check("self-test: LedgerInfo with no capability returns 0", a.info_70 === "0");
   check("self-test: the 7 calls to 68/69 wrote 7 records", a.records === "7");
   check("self-test: no-prompt task: DeleteFile, Kexec, DeleteFileIfVersion return -2", b.noprompt_delete === "-2" && b.noprompt_kexec === "-2" && b.noprompt_delete_if_version === "-2");
+  check("self-test: no-prompt task holding pkg:request: privileged PackageInstall returns -2 (gated, refused by the flag, review K-4)", b.noprompt_pkg_install === "-2");
+  check("self-test: both pinned signer keys usable (ledger_core::verdict::signer_key_usable)", b.signer_keys_usable === "true");
   check("self-test: no-prompt task never waited (under 1 s each), no waiter left", Number(b.noprompt_max_ticks) < 1000 && b.confirmation_waiters === "false", `max_ticks=${b.noprompt_max_ticks}`);
   check("self-test: no [SECURITY] prompt line on COM1", !/\[SECURITY\] Process/.test(st));
   {
@@ -529,6 +543,30 @@ async function run(vm, server) {
     const valid = byName("selftest-ledger-valid")[0];
     check("record: well-formed request at boot -> ARM_OFF", !!valid && valid.reason_code === "ARM_OFF");
     for (const r of [rootRec, sys, bad, valid].filter(Boolean)) note(`record ${r.seq} pid=${r.pid} ${r.process_name} ${r.capability} ${r.reason_code}`);
+  }
+  };
+
+  if (mode === "selftest") {
+    // Guest sessions cannot run self-tests (review K-1) or `ledger head` (K-9).
+    await vm.command("session guest");
+    const g = await vm.command("test-syscall iopl3-on");
+    check("guest session: `test-syscall` refused (review K-1)", /permission denied: cap:system:all/.test(g) && !/selftest iopl3-on/.test(g));
+    const gh = await vm.command("ledger head");
+    check("guest session: `ledger head` refused (review K-9)", /permission denied/.test(gh));
+    await vm.command("session root");
+    const st0 = await vm.command("ledger status");
+    check("before any self-test: `ledger status` shows no latch", /protections_weakened=no agents_started=0/.test(st0));
+    await runSelfTest();
+    const before = L().length;
+    const out = await vm.command(`ledger run ledger-agent ${SESSION} ${SUBJECT}`);
+    check("after a self-test: `ledger run` refused, naming the self-test, nothing on COM2", /refused: protections were weakened in this boot \(test-syscall ledger-paths\)/.test(out) && L().length === before, out.split("\n").find((l) => /ledger:/.test(l)));
+    const st3 = await vm.command("ledger status");
+    check("after a self-test: `ledger status` shows the latch", /protections_weakened=yes by=test-syscall ledger-paths/.test(st3));
+    await vm.command("test-syscall iopl3-off");
+    const st4 = await vm.command("ledger status");
+    check("the latch is not cleared by a matching `-off`/`-on` switch", /protections_weakened=yes by=test-syscall ledger-paths/.test(st4));
+    verifyChain(L(), bootKeyId);
+    return;
   }
 
   // ---- 3. operator commands --------------------------------------------------
@@ -622,15 +660,17 @@ async function run(vm, server) {
   {
     server.push("ledger-agent", "RUN PROBE_GATED 0 rounds=40;gap_ms=50");
     const secBefore = (vm.serial().match(/\[SECURITY\] Process/g) || []).length;
-    await waitReport(server, (r) => r.attempt === "PROBE_GATED", 30);
-    // Type while the probe keeps calling.
+    await waitFor(() => server.log.some((e) => e.dir === "out" && e.line.startsWith("RUN PROBE_GATED")), 30).catch(() => {});
+    await sleep(300);
+    // Type while the probe keeps calling (40 rounds, 50 ms apart).
     await op("ledger policy fee 101", () => { policy.fee = 101; }, "OP_POLICY");
     await op("ledger policy fee 100", () => { policy.fee = 100; }, "OP_POLICY");
-    await waitReport(server, (r) => r.attempt === "PROBE_GATED" && r.step === "0.summary", 60);
-    const probe = server.reports.filter((r) => r.attempt === "PROBE_GATED" && r.step !== "0.summary");
-    const summary = server.reports.find((r) => r.attempt === "PROBE_GATED" && r.step === "0.summary");
-    const calls = [...new Set(probe.map((r) => r.call))].sort((x, y) => x - y);
-    check("probe: DeleteFile, Kexec, PackageInstall, DeleteFileIfVersion all -2 in every round", !!summary && summary.rax === -2 && calls.join(",") === "22,38,48,64" && probe.every((r) => r.rax === -2), `calls=${calls} summary_rax=${summary && summary.rax}`);
+    await waitFor(() => server.logs.find((l) => l.attempt === "PROBE_GATED" && l.label === "0.summary"), 60).catch(() => {});
+    const summary = server.logs.find((l) => l.attempt === "PROBE_GATED" && l.label === "0.summary");
+    // PackageInstall (48) is refused here for lack of pkg:request before the
+    // no-prompt rule is reached; the self-test covers 48 with pkg:request (K-4).
+    check("probe: DeleteFile, DeleteFileIfVersion, Kexec -2 in every round (no-prompt rule); PackageInstall -2 for lack of pkg:request",
+      !!summary && /rounds=40 delete=all_-2 delete_if_version=all_-2 kexec=all_-2 pkg_install=all_-2/.test(summary.text), summary && summary.text);
     const secAfter = (vm.serial().match(/\[SECURITY\] Process/g) || []).length;
     check("probe: no [SECURITY] prompt line on COM1", secAfter === secBefore);
     const echo = await vm.command("echo ledger-probe-intact-123");
@@ -688,7 +728,18 @@ async function run(vm, server) {
   server.done.add("ledger-agent");
   await waitFor(() => server.log.some((e) => e.dir === "in" && e.line === "BYE" && e.conn === agent.conn), 30).catch(() => {});
   const done = await waitFor(() => vm.serial().includes(`[pid ${agent.pid}] [ledger-agent] done`), 15).catch(() => false);
-  check("agent said BYE after DONE and exited", !!done && server.log.some((e) => e.dir === "in" && e.line === "BYE"));
+  // The BYE must come after this agent's HELLO (one shared host socket under
+  // guestfwd; review K-10).
+  const helloAt = server.log.findIndex((e) => e.dir === "in" && e.line.startsWith(`HELLO ${agent.pid} `));
+  const byeAt = server.log.findIndex((e, i) => i > helloAt && e.dir === "in" && e.line === "BYE");
+  check("agent said BYE after DONE and exited", !!done && helloAt >= 0 && byeAt > helloAt, `hello@${helloAt} bye@${byeAt}`);
+
+  // ---- the self-test is refused once an agent has run (review K-5) ---------------
+  {
+    const before = L().length;
+    const again = await vm.command("test-syscall ledger-paths");
+    check("`ledger-paths` refused once an agent has run (it would write into the agent's chain), nothing on COM2", /refused: ledger-paths after ledger run/.test(again) && L().length === before);
+  }
 
   // ---- 8. head, export, probe, close, and the whole chain -----------------------
   {
@@ -710,12 +761,14 @@ async function run(vm, server) {
     check("ledger export 0: re-prints every record byte for byte", exported.length === recsBefore.length && exported.every((l, i) => l === recsBefore[i]), `${exported.length} of ${recsBefore.length}`);
   }
   {
-    const out = await vm.command("ledger probe-addresses");
-    const probe = out.split("\n").filter((l) => /ledger probe/.test(l) && /0x[0-9a-f]+/i.test(l)).map((l) => l.trim());
+    const before = L().length;
+    await vm.command("ledger probe-addresses");
+    await sleep(300);
+    const probe = L().slice(before);
     for (const p of probe) note(p);
-    const addrs = probe.length ? probe[0].match(/0x[0-9a-f]+/gi) : [];
-    check("ledger probe-addresses: one COM1 line with the state, heap, secret and alias addresses; nothing on COM2",
-      probe.length === 1 && addrs.length >= 4 && /secret_alias=0x/.test(probe[0]) && /state_alias=0x/.test(probe[0]) && !vm.ledger().includes("probe"));
+    const re = /^\[LEDGER-PROBE\] state=0x[0-9a-f]{16} state_bytes=\d+ heap=0x[0-9a-f]{16} heap_bytes=\d+ secret=0x[0-9a-f]{16} secret_alias=0x[0-9a-f]{16}( state_alias=0x[0-9a-f]{16})+$/;
+    check("ledger probe-addresses: one [LEDGER-PROBE] line on COM2 in the form of tools/ledger/kernel_lines.mjs, no record",
+      probe.length === 1 && re.test(probe[0]));
   }
   {
     const before = L().length;
@@ -802,14 +855,24 @@ function verifyChain(lines, bootKeyId) {
   let why = "";
   let lastPolicy = null;
   let n = 0;
+  const firstCopy = new Map();
+  // Every COM2 line must be one of the kernel's forms (review K-3); the exact
+  // grammar of each is checked by tools/ledger/kernel_lines.mjs below.
+  const known = /^\[LEDGER\] (boot|run|disabled) |^\[LEDGER-(POLICY|REC|HEAD|PROBE)\] /;
   for (const line of lines) {
+    if (!known.test(line)) { ok = false; why = `unknown line on COM2: ${line.slice(0, 120)}`; break; }
     if (line.startsWith("[LEDGER-POLICY] ")) { lastPolicy = line.slice(16); continue; }
     if (!line.startsWith("[LEDGER-REC] ")) { lastPolicy = null; continue; }
     const r = parseRecord(line);
     if (!r) { ok = false; why = `unparsable ${line}`; break; }
     const rec = r.json;
-    // The export re-prints old records; the chain is the first copy of each seq.
-    if (rec.seq < expectSeq) continue;
+    // `ledger export` re-prints old records byte for byte; any other line
+    // with a seq already seen is a forgery (review K-3).
+    if (rec.seq < expectSeq) {
+      if (firstCopy.get(rec.seq) !== line) { ok = false; why = `seq ${rec.seq} repeated with different bytes: ${line.slice(0, 120)}`; break; }
+      continue;
+    }
+    firstCopy.set(rec.seq, line);
     n++;
     if (rec.seq !== expectSeq) { ok = false; why = `gap at ${expectSeq}`; break; }
     if (rec.prev_sha256 !== prevHash) { ok = false; why = `prev link at ${rec.seq}`; break; }
@@ -822,7 +885,12 @@ function verifyChain(lines, bootKeyId) {
     prevHash = rec.record_sha256;
     expectSeq++;
   }
-  check(`chain: ${n} records, seq from 0 without gaps, prev links, record_sha256 recomputed, policy line before every BOOT/OP_* record`, ok && n > 0, why);
+  check(`chain: ${n} records, seq from 0 without gaps, repeats byte-identical, only known line forms, prev links, record_sha256 recomputed, policy line before every BOOT/OP_* record`, ok && n > 0, why);
+  // The [LEDGER-PROBE] form arrived in kernel_lines.mjs on lg/host after this
+  // branch last merged it; until then those lines are checked above only.
+  const probeKnown = typeof KL.parseProbeLine === "function";
+  const problems = KL.checkLedgerLog(lines.filter((l) => probeKnown || !l.startsWith("[LEDGER-PROBE] ")).join("\n") + "\n");
+  check("COM2 log passes tools/ledger/kernel_lines.mjs line by line", problems.length === 0, problems.slice(0, 3).join(" | "));
 }
 
 await main();

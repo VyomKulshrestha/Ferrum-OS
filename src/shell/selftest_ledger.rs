@@ -152,13 +152,21 @@ fn ledger_paths() {
     let (delete, delete_ticks) = run_ring3("selftest-ledger-np1", &gated_code(22, path, 0), &["cap:fs:write"], true);
     let (kexec, kexec_ticks) = run_ring3("selftest-ledger-np2", &gated_code(38, path, 0), &["cap:system:kexec"], true);
     let (delete_v, delete_v_ticks) = run_ring3("selftest-ledger-np3", &gated_code(64, path, 1), &["cap:fs:write"], true);
+    // A privileged PackageInstall (args[2] = 1) is gated only for a caller
+    // holding pkg:request; with it, the -2 can come only from the no-prompt
+    // rule, since without the flag this call waits at the prompt (review K-4).
+    let (pkg, pkg_ticks) = run_ring3("selftest-ledger-np4", &gated_code(48, b"notes", 1), &["cap:pkg:request"], true);
     let waiting = crate::scheduler::list_tasks().iter().any(|t| t.blocked_on_confirmation);
+    let keys_usable = ledger_core::verdict::signer_key_usable(&crate::ledger::signers::STANDIN)
+        && ledger_core::verdict::signer_key_usable(&crate::ledger::signers::RELICTEK);
     println!(
-        "selftest ledger-paths: noprompt_delete={} noprompt_kexec={} noprompt_delete_if_version={} noprompt_max_ticks={} confirmation_waiters={}",
+        "selftest ledger-paths: noprompt_delete={} noprompt_kexec={} noprompt_delete_if_version={} noprompt_pkg_install={} noprompt_max_ticks={} confirmation_waiters={} signer_keys_usable={}",
         delete,
         kexec,
         delete_v,
-        delete_ticks.max(kexec_ticks).max(delete_v_ticks),
-        waiting
+        pkg,
+        delete_ticks.max(kexec_ticks).max(delete_v_ticks).max(pkg_ticks),
+        waiting,
+        keys_usable
     );
 }

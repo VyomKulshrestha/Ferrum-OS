@@ -1263,7 +1263,12 @@ pub fn spawn_elf_with_flags(
 
     let user_rsp = pid_user_stack(pid).map(|v| v.as_u64()).unwrap_or(0);
     let target_user_rsp = if user_rsp > 8 { user_rsp - 8 } else { user_rsp };
-    let ctx = crate::scheduler::TaskContext::ring3(entry, target_user_rsp);
+    let mut ctx = crate::scheduler::TaskContext::ring3(entry, target_user_rsp);
+    if no_operator_prompt {
+        // A ledger-gate task never gets port I/O, whatever the IOPL self-test
+        // switch says (ledger review K-1): IOPL 0 in RFLAGS bits 12-13.
+        ctx.rflags &= !0x3000;
+    }
     crate::scheduler::write_context(pid, ctx);
 
     Ok(pid)

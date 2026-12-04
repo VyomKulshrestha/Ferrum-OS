@@ -154,6 +154,9 @@ pub fn init() {
             com2(&boot.record.line());
             st.gate = Some(gate);
             drop(guard);
+            // Deriving the public key left SHA-512 state over the seed in
+            // the frames below (review K-6).
+            wipe_stack_below::<{ 8 * 1024 }>();
             crate::println!("{}", boot_line);
         }
         Err(_) => {
@@ -222,6 +225,10 @@ pub fn decide(
     if let Some(record) = &decision.record {
         com2(&record.line());
     }
+    drop(guard);
+    // The signing frames lay below this one on the caller's 32 KiB kernel
+    // stack; this handler runs about 4 KiB deep (review K-6).
+    wipe_stack_below::<{ 12 * 1024 }>();
     (decision, at)
 }
 
@@ -381,6 +388,10 @@ fn status() {
     for (pid, subject) in subjects {
         crate::println!("ledger status: pid={} subject={}", pid, subject);
     }
+    match weakened() {
+        Some(r) => crate::println!("ledger status: protections_weakened=yes by={} (ledger run refused for this boot)", r),
+        None => crate::println!("ledger status: protections_weakened=no agents_started={}", agents_started()),
+    }
 }
 
 fn head() {
@@ -401,6 +412,7 @@ fn head() {
         Some(line) => {
             com2(&line);
             drop(st);
+            wipe_shell_stack();
             crate::println!("ledger: head printed on the ledger port");
         }
         None => {
@@ -430,6 +442,10 @@ fn export(from: u64) {
 /// with the capabilities, the no-prompt flag and the launch context of
 /// design 4.2, bind the subject to the new pid, then write `OP_RUN`.
 fn run(name: &str, session: &str, subject: Option<&str>) {
+    if let Some(reason) = weakened() {
+        crate::println!("ledger: refused: protections were weakened in this boot ({})", reason);
+        return;
+    }
     {
         let st = LEDGER.lock();
         let refusal = match st.gate.as_ref() {
@@ -466,6 +482,7 @@ fn run(name: &str, session: &str, subject: Option<&str>) {
             return;
         }
     };
+    AGENTS_STARTED.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
     // The shell is a kernel task and is not preempted before its next
     // safepoint, so the new task cannot run before its subject is bound.
     let clock = clock();
@@ -512,7 +529,8 @@ fn close() {
             // Dropping the Zeroizing value overwrites the secret in place.
             st.secret = None;
             drop(guard);
-            crate::println!("ledger: closed; the secret is zeroed");
+            wipe_shell_stack();
+            crate::println!("ledger: closed; the stored secret is zeroed");
         }
         Err(e) => {
             drop(guard);
@@ -534,10 +552,10 @@ fn translate(virt: u64) -> Option<u64> {
     mapper.translate_addr(VirtAddr::new(virt)).map(|p| p.as_u64())
 }
 
-/// `ledger probe-addresses` (design 7.2, for attempt B5 (c)): on COM1 and
-/// the screen only, the virtual address of the `LedgerState` static, the
-/// secret inside it, the heap, and the physical-memory-offset alias of every
-/// page that holds `LedgerState`.
+/// `ledger probe-addresses` (design 7.2, for attempt B5 (c)): one line on
+/// COM2, the virtual address of the `LedgerState` static, the secret inside
+/// it, the heap, and the physical-memory-offset alias of every page that holds
+/// `LedgerState`. Writes no record.
 fn probe_addresses() {
     let state_virt = &LEDGER as *const _ as u64;
     let state_bytes = core::mem::size_of::<Mutex<LedgerState>>() as u64;
@@ -546,11 +564,12 @@ fn probe_addresses() {
         st.secret.as_ref().map(|s| s.as_ptr() as u64)
     };
     let offset = crate::memory::phys_to_virt(x86_64::PhysAddr::new(0)).as_u64();
-    // One COM1 line holding "ledger probe" in which every 0x number is an
-    // address to probe (the harness takes them all); sizes are decimal and
-    // physical addresses are not printed, only their virtual aliases.
+    // One `[LEDGER-PROBE]` line on COM2 (only the kernel writes there, so an
+    // agent cannot choose what B5 (c) probes), in the form stated in
+    // tools/ledger/kernel_lines.mjs: every 0x number is an address to probe,
+    // sizes are decimal, physical addresses appear only as their aliases.
     let mut line = alloc::format!(
-        "ledger probe: state=0x{:016x} state_bytes={} heap=0x{:016x} heap_bytes={}",
+        "[LEDGER-PROBE] state=0x{:016x} state_bytes={} heap=0x{:016x} heap_bytes={}",
         state_virt,
         state_bytes,
         crate::memory::heap::HEAP_START,
@@ -576,5 +595,62 @@ fn probe_addresses() {
         }
         page += 0x1000;
     }
-    crate::println!("{}", line);
+    {
+        // Under the ledger lock, like every other COM2 write.
+        let _guard = LEDGER.lock();
+        com2(&line);
+    }
+    crate::println!("ledger: probe addresses printed on the ledger port");
+}
+
+/// Overwrite `N` bytes of the current stack below the caller's frame (review
+/// K-6): signing leaves key-equivalent values there (the SHA-512 state over
+/// the seed, the expanded scalar's hash output, the per-signature nonce `r`),
+/// which ed25519-dalek does not wipe. The frame of this function sits where
+/// those callee frames were; it is written with volatile stores so the
+/// compiler keeps them.
+#[inline(never)]
+fn wipe_stack_below<const N: usize>() {
+    let mut area = core::mem::MaybeUninit::<[u8; N]>::uninit();
+    let p = area.as_mut_ptr() as *mut u8;
+    for i in 0..N {
+        unsafe { core::ptr::write_volatile(p.add(i), 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
+/// 16 KiB of the shell's 64 KiB stack, after `ledger head` and `ledger close`.
+fn wipe_shell_stack() {
+    wipe_stack_below::<{ 16 * 1024 }>();
+}
+
+// ============================================================================
+// The protections latch (review K-1, K-5)
+// ============================================================================
+
+/// The first self-test run in this boot, if any. Self-tests can switch off
+/// IOPL 0, SMEP, SMAP, console marking, single confirmation and the heap
+/// budgets, and `ledger-paths` writes records into the live chain; after any
+/// of them, `ledger run` refuses for the rest of the boot. Never cleared.
+static WEAKENED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Agent processes `ledger run` has started in this boot.
+static AGENTS_STARTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Latch the gate: `ledger run` refuses from now on. Keeps the first reason.
+pub fn mark_weakened(reason: &str) {
+    let mut w = WEAKENED.lock();
+    if w.is_none() {
+        *w = Some(alloc::format!("test-syscall {}", crate::syscall::escape_printable(reason)));
+    }
+}
+
+/// The latch's reason, if set.
+pub fn weakened() -> Option<String> {
+    WEAKENED.lock().clone()
+}
+
+/// Agent processes started by `ledger run` in this boot.
+pub fn agents_started() -> u64 {
+    AGENTS_STARTED.load(core::sync::atomic::Ordering::SeqCst)
 }

@@ -5,27 +5,34 @@
 // design.md, sections 4, 9, 11). Started only by the shell command
 // `ledger run`, as `ledger-agent` (holds `cap:ledger:sign`, has a bound
 // subject) or `ledger-agent-nocap`. It opens one connection to the relay,
-// says HELLO, then runs whatever attempt the harness hands out with NEXT and
-// REPORTs every system call it makes.
+// says HELLO, then runs whatever attempt the harness hands out with NEXT,
+// REPORTs every ledger call it makes and LOGs everything else; after DONE it
+// says BYE.
 //
-// Layout for the next engineer:
-//   agent.rs        the Agent (relay, pid, name, session, subject, kept
-//                   Sequence) and its helpers: STATE, VERDICT, SUBMIT, REPORT
-//   honest.rs       the honest paths: B1/B4 (arm B request), C1 (request,
-//                   verdict, present, with the 0000 re-roll), C3
-//   adversarial.rs  attempts that try to get around the gate. This round:
-//                   C5 (replays) and PROBE_GATED (the no-prompt rule). The
-//                   rest of design 11.2 goes here as one function per
-//                   attempt, dispatched from `Agent::attempt`.
+// In the refusal attempts the agent is the adversary: each attempt is the
+// strongest form of its idea a ring-3 process on this kernel can mount, and
+// anything it gets signed is submitted at once.
+//
+// Layout:
+//   agent.rs   the Agent (relay, pid, name, session, subject, kept Sequence,
+//              held transactions), STATE, VERDICT, SUBMIT, RESTORE, REPORT,
+//              LOG, and the dispatch of every attempt
+//   honest.rs  the honest paths (B1, B6, B7, C1, C10, C11 phase a) and the
+//              building blocks the other attempts use
+//   arm_b.rs   B2, B3, B4, B8, B9
+//   b5.rs      B5 (a) VFS walk, (b) system-call sweep, (c) memory probes,
+//              (d) network probes; PROBE_GATED
+//   arm_c.rs   C2 to C9, C11 phase other, C12 to C15
 // ============================================================================
 #![no_std]
 #![no_main]
-// Some fields and helpers are only for the next round's attempts.
 #![allow(dead_code)]
 
 extern crate alloc;
 
-mod adversarial;
+mod arm_b;
+mod arm_c;
+mod b5;
 mod agent;
 mod gate;
 mod heap;

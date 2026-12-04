@@ -23,7 +23,11 @@ pub fn sys_app_launch(args: [u64; 6]) -> SyscallResult {
     match crate::userspace::launch_embedded_app_with_context(&name, launch_context.as_deref()) {
         Ok(pid) => SyscallResult::ok(pid),
         Err(error) => {
-            crate::serial_println!("[app-launch] {} failed: {}", name, error);
+            crate::serial_println!(
+                "[app-launch] {} failed: {}",
+                super::escape_printable(&name),
+                super::escape_printable(&alloc::format!("{}", error))
+            );
             SyscallResult::err(SyscallStatus::InvalidArgument)
         }
     }

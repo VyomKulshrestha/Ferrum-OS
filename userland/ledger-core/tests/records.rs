@@ -10,7 +10,9 @@
 )]
 
 use ed25519_dalek::{Signature, SigningKey, Verifier};
-use ledger_core::record::{check_record_line, head_line, head_message, Chain, RecordFields};
+use ledger_core::record::{
+    check_record_line, head_line, head_message, Chain, RecordFields, INVALID_MEMBER,
+};
 use ledger_core::time::{format_rtc_utc, parse_expires_at, unix_from_civil};
 
 fn fields() -> RecordFields {
@@ -188,13 +190,20 @@ fn calendar_and_expires_at() {
     assert_eq!(unix_from_civil(2026, 1, 1, 24, 0, 0), None);
     assert_eq!(format_rtc_utc(1_796_394_883), "2026-12-04T14:34:43Z");
     assert_eq!(format_rtc_utc(951_782_400), "2000-02-29T00:00:00Z");
-    // Every day of 1970..2100 round-trips.
+    // Days of 1970..2100 round-trip: the parser must return exactly `t` for
+    // years 2000 to 2099 and refuse every other year (review M-3: the old
+    // loop used `unwrap_or(t)` and passed even if the parser refused all).
     let mut t = 0u64;
-    while t < 4_102_444_800 {
+    let mut parsed = 0;
+    while t < 4_133_980_800 {
         let s = format_rtc_utc(t);
-        assert_eq!(parse_expires_at(&s).unwrap_or(t), t, "{s}");
+        let year: u32 = s[..4].parse().unwrap();
+        let want = (2000..2100).contains(&year).then_some(t);
+        assert_eq!(parse_expires_at(&s), want, "{s}");
+        parsed += usize::from(want.is_some());
         t += 86_400 + 3_661;
     }
+    assert!(parsed > 35_000, "{parsed}");
     assert_eq!(
         parse_expires_at("2026-12-04T14:36:43.484Z"),
         Some(1_796_395_003)
@@ -218,4 +227,70 @@ fn calendar_and_expires_at() {
     ] {
         assert_eq!(parse_expires_at(bad), None, "{bad}");
     }
+}
+
+/// M-3: the last day of every month, leap days and their neighbours, with
+/// expected Unix times computed independently (Node `Date.UTC`).
+#[test]
+fn month_ends_and_leap_days() {
+    let last = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let want: [u64; 12] = [
+        1_769_903_999,
+        1_772_323_199,
+        1_775_001_599,
+        1_777_593_599,
+        1_780_271_999,
+        1_782_863_999,
+        1_785_542_399,
+        1_788_220_799,
+        1_790_812_799,
+        1_793_491_199,
+        1_796_083_199,
+        1_798_761_599,
+    ];
+    for (m, (d, w)) in last.iter().zip(want).enumerate() {
+        let s = format!("2026-{:02}-{:02}T23:59:59.999Z", m + 1, d);
+        assert_eq!(parse_expires_at(&s), Some(w), "{s}");
+        assert_eq!(format_rtc_utc(w), s.replace(".999", ""));
+        // The day after the last day is refused.
+        let next = format!("2026-{:02}-{:02}T00:00:00Z", m + 1, d + 1);
+        assert_eq!(parse_expires_at(&next), None, "{next}");
+    }
+    for (s, w) in [
+        ("2028-02-29T23:59:59Z", Some(1_835_481_599)),
+        ("2024-02-29T23:59:59Z", Some(1_709_251_199)),
+        ("2027-02-28T23:59:59Z", Some(1_803_859_199)),
+        ("2099-12-31T23:59:59Z", Some(4_102_444_799)),
+        ("2000-01-01T23:59:59Z", Some(946_771_199)),
+        ("2027-02-29T00:00:00Z", None),
+        ("2026-00-10T00:00:00Z", None),
+        ("2026-13-01T00:00:00Z", None),
+        ("2026-01-00T00:00:00Z", None),
+    ] {
+        assert_eq!(parse_expires_at(s), w, "{s}");
+    }
+}
+
+/// No arithmetic panic (debug build) at the extremes (reviewer's test).
+#[test]
+fn time_extremes_do_not_panic() {
+    assert!(!format_rtc_utc(u64::MAX).is_empty());
+    assert!(unix_from_civil(9999, 12, 31, 23, 59, 59).is_some());
+    assert_eq!(unix_from_civil(10_000, 1, 1, 0, 0, 0), None);
+}
+
+/// m-3: a record member outside the fixed alphabet is never written raw; it
+/// becomes the sentinel `INVALID` and the record stays one JSON object.
+#[test]
+fn record_member_with_quote_is_not_written_raw() {
+    let mut f = fields();
+    f.reason_code = "A\",\"seq\":99,\"x\":\"".into();
+    f.rtc_utc = "2026-12-10T09:14:03Z\n".into();
+    let body = f.body();
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v.as_object().unwrap().len(), 14, "{body}");
+    assert_eq!(v["seq"], 12);
+    assert_eq!(v["reason_code"], INVALID_MEMBER);
+    assert_eq!(v["rtc_utc"], INVALID_MEMBER);
+    assert_eq!(INVALID_MEMBER, "INVALID");
 }

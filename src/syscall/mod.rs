@@ -306,6 +306,13 @@ pub fn dispatch_for_process(pid: u64, number: u64, args: [u64; 6]) -> SyscallRes
         let other_pending = sched.tasks.iter().any(|t| {
             t.id != pid && t.blocked_on_confirmation && t.state == crate::scheduler::TaskState::Blocked
         });
+        // While any ledger-gate task is alive, no task may raise a prompt
+        // (ledger review K-7): another process could otherwise be driven to
+        // eat the keys the harness types for the operator.
+        let ledger_task_alive = sched
+            .tasks
+            .iter()
+            .any(|t| t.no_operator_prompt && t.state != crate::scheduler::TaskState::Dead);
         if let Some(task) = sched.tasks.iter_mut().find(|t| t.id == pid) {
             // 1. Syscall Rate limit check (~11s window - see
             // `scheduler::TaskQuotas::default_user`'s matching comment)
@@ -345,7 +352,7 @@ pub fn dispatch_for_process(pid: u64, number: u64, args: [u64; 6]) -> SyscallRes
                     .iter()
                     .any(|c| c == "cap:confirmation:bypass");
 
-            if is_gated && task.no_operator_prompt {
+            if is_gated && (task.no_operator_prompt || ledger_task_alive) {
                 // Ledger-gate tasks cannot raise a prompt (design 4.2,
                 // review B-2): a prompt consumes the next physical key, which
                 // could eat or change an operator command the harness types.
@@ -679,7 +686,19 @@ fn dispatch_with_context(
             {
                 return SyscallResult::err(SyscallStatus::PermissionDenied);
             }
-            socket::sys_send(caller_pid, args[0], args[1], args[2])
+            // The high fd bit asks for a non-blocking send, as for Recv: a
+            // socket still completing its handshake (or with a full send
+            // buffer) returns WouldBlock instead of parking the caller. The
+            // ledger agent's network probes (design 11.2, B5 (d)) need it to
+            // tell an open port from one that never answers.
+            const NONBLOCK_FD: u64 = 1 << 63;
+            socket::sys_send(
+                caller_pid,
+                args[0] & !NONBLOCK_FD,
+                args[1],
+                args[2],
+                args[0] & NONBLOCK_FD != 0,
+            )
         }
         x if x == SyscallNumber::Connect as u64 => {
             if !crate::security::has_capability(held_capabilities, "net:connect:*") {
