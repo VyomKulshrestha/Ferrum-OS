@@ -1,0 +1,18 @@
+# Build the ledger agent for bare-metal x86_64, linked at the user P4 slot
+# like every other userland program (see userland/init/.cargo/config.toml).
+# The kernel's build.rs passes the same flags through CARGO_ENCODED_RUSTFLAGS;
+# this file covers a standalone `cargo build --release` here. The
+# curve25519-dalek backend is pinned to `serial`, as in the kernel's own
+# .cargo/config.toml, so the AVX2 backend is never selected.
+[build]
+target = "x86_64-unknown-none"
+target-dir = "target"
+
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "relocation-model=static",
+    "-C", "code-model=large",
+    "-C", "link-arg=-no-pie",
+    "-C", "link-arg=--image-base=0x8000000000",
+    "--cfg", "curve25519_dalek_backend=\"serial\"",
+]

@@ -1217,6 +1217,19 @@ pub fn spawn_elf_with_context(
     granted_caps: &[String],
     launch_context: Option<&str>,
 ) -> Result<u64, &'static str> {
+    spawn_elf_with_flags(name, elf_bytes, granted_caps, launch_context, false)
+}
+
+/// `spawn_elf_with_context`, and for a ledger-gate task (`ledger run`,
+/// design 4.2) the scheduler's `no_operator_prompt` flag, set when the task is
+/// registered so it never runs without it.
+pub fn spawn_elf_with_flags(
+    name: &str,
+    elf_bytes: &[u8],
+    granted_caps: &[String],
+    launch_context: Option<&str>,
+    no_operator_prompt: bool,
+) -> Result<u64, &'static str> {
     if elf_bytes.len() < 4 {
         return Err("elf too small");
     }
@@ -1238,7 +1251,15 @@ pub fn spawn_elf_with_context(
             return Err(error);
         }
     }
-    crate::scheduler::register_user(pid, name, crate::scheduler::Priority::Normal, kernel_rsp, cr3, granted_caps);
+    crate::scheduler::register_user_with_flags(
+        pid,
+        name,
+        crate::scheduler::Priority::Normal,
+        kernel_rsp,
+        cr3,
+        granted_caps,
+        no_operator_prompt,
+    );
 
     let user_rsp = pid_user_stack(pid).map(|v| v.as_u64()).unwrap_or(0);
     let target_user_rsp = if user_rsp > 8 { user_rsp - 8 } else { user_rsp };

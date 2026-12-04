@@ -23,9 +23,12 @@ use super::{SyscallResult, SyscallStatus};
 ///           window has keyboard focus now; the desktop drops the key if
 ///           focus moves before it is processed.
 ///
-/// The key event is injected into both the input event queue (for
-/// syscall-based consumers) and the shell keyboard queue (so the
-/// interactive shell sees synthetic keystrokes from the agent).
+/// The key event goes into the input event queues (GUI windows and other
+/// syscall-based consumers). It never reaches the kernel shell: keys injected
+/// this way are kept out of the shell keyboard queue
+/// (`input::INJECTING_AGENT_KEY`, `src/input/mod.rs`), because the shell runs
+/// with the session's authority and is the operator channel of the ledger
+/// gate (design 1, boundary 3).
 pub fn sys_inject_key(args: [u64; 6]) -> SyscallResult {
     let ascii = args[0] as u8;
 

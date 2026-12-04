@@ -134,8 +134,20 @@ pub fn execute(input: &str) {
         "about" => cmd_about(),
         "disk" => cmd_disk(args),
         "dashboard" => super::dashboard::run_dashboard(),
+        "ledger" => cmd_ledger(args),
         _ => println!("FerrumOS: command not found: {}", command),
     }
+}
+
+/// Ledger gate operator commands (design 7.2). Every subcommand except
+/// `status` and `head` needs the root session; the state changes print their
+/// confirmation lines on the ledger serial port (COM2).
+fn cmd_ledger(args: &[&str]) {
+    let read_only = matches!(args, ["status"] | ["head"]);
+    if !read_only && require_token("cap:system:all").is_err() {
+        return;
+    }
+    crate::ledger::command(args);
 }
 
 fn cmd_help() {
@@ -172,6 +184,7 @@ fn cmd_help() {
     println!("             Manage signed packages (privileged install needs --confirm)");
     println!("  syscall <pid> <num> [arg0]  Dispatch a userspace syscall");
     println!("  agent      Control the agent runtime boundary");
+    println!("  ledger     Ledger gate: status|arm|signer|policy|run|head|export|close");
     println!("  heliox     Heliox-OS JSON-RPC bridge surface");
     println!("  elf        Inspect the embedded userspace init ELF");
     println!("  process    List per-process address spaces");
@@ -1800,6 +1813,7 @@ fn cmd_test_syscall(args: &[&str]) {
             if !super::selftest::run(other)
                 && !super::selftest_p1::run(other)
                 && !super::selftest_k6::run(other)
+                && !super::selftest_ledger::run(other)
             {
                 println!("test-syscall: unknown subcommand '{}'", other);
             }

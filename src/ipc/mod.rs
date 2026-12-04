@@ -260,6 +260,10 @@ pub fn is_reserved_program_name(name: &str) -> bool {
             | "task-manager"
             | "ipc-owner-test"
             | "ipc-forge-test"
+            // Ledger gate agent names (design 4.2): only `ledger run` starts
+            // a process under them.
+            | "ledger-agent"
+            | "ledger-agent-nocap"
     ) || crate::userspace::is_compiled_program(name)
 }
 
