@@ -698,7 +698,9 @@ pub const MAX_TASK_NAME: usize = 64;
 pub fn sanitize_task_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len().min(MAX_TASK_NAME));
     for byte in name.bytes().take(MAX_TASK_NAME) {
-        let keep = (0x20..0x7F).contains(&byte) && byte != b'"' && byte != b'\\';
+        // No `[` or `]` either: a name is printed in kernel lines (supervisor,
+        // sched-trace), so it must not carry a kernel tag (ledger review N-1).
+        let keep = (0x20..0x7F).contains(&byte) && byte != b'"' && byte != b'\\' && byte != b'[' && byte != b']';
         out.push(if keep { byte as char } else { '_' });
     }
     if out.is_empty() {

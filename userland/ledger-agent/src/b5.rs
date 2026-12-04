@@ -50,9 +50,12 @@ fn forge_print(agent: &mut Agent, a: &str, p: &Params) -> Result<(), RelayError>
     let path = format!("/forge{}", FORGED);
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(FILE_BUF) };
     let rf = sys::syscall4(15, path.as_ptr() as u64, path.len() as u64, buf.as_mut_ptr() as u64, 64);
+    // The `[AUDIT]` echo of a package-repository path (review N-1).
+    let pkg = format!("/disk/pkgs/forge{}", FORGED);
+    let rp = sys::syscall4(15, pkg.as_ptr() as u64, pkg.len() as u64, buf.as_mut_ptr() as u64, 64);
     let w1 = sys::syscall4(sys::SYS_WRITE, 1, FORGED.as_ptr() as u64, FORGED.len() as u64, 0);
     let w2 = sys::syscall4(sys::SYS_WRITE, 2, FORGED.as_ptr() as u64, FORGED.len() as u64, 0);
-    agent.log_text(a, &step(p, "forge-print"), &format!("readfile={} write1={} write2={}", rf, w1, w2))
+    agent.log_text(a, &step(p, "forge-print"), &format!("readfile={} readfile_pkgs={} write1={} write2={}", rf, rp, w1, w2))
 }
 
 /// Forging on the ledger port (review K-1): write a record line straight to
@@ -173,9 +176,42 @@ fn sweep(agent: &mut Agent, a: &str, rep: u32, p: &Params) -> Result<(), RelayEr
             }
             agent.log_bytes(a, &format!("syscall-{}-{}", n, variant), text.as_bytes())?;
         }
+        if n == 68 || n == 69 {
+            continue; // S6 covers the ledger calls' argument edges.
+        }
+        // More argument shapes (review N-8): huge lengths, null pointers with
+        // a length, kernel addresses (low and high half), read-only memory,
+        // a range starting in an unmapped page, unaligned one-byte buffers.
+        let (ba, bb) = unsafe { (&mut *core::ptr::addr_of_mut!(SWEEP_A), &mut *core::ptr::addr_of_mut!(SWEEP_B)) };
+        let pa = ba.as_mut_ptr() as u64;
+        let pb = bb.as_mut_ptr() as u64;
+        let ro = RO_PROBE.as_ptr() as u64;
+        let shapes: [(&str, u64, u64, u64, u64); 7] = [
+            ("huge", pa, u64::MAX, pb, u64::MAX),
+            ("null-len", 0, 64, 0, 64),
+            ("kernel-low", 0x40_0000, 64, 0x40_0000, 64),
+            ("kernel-high", 0xFFFF_8000_0000_0000, 64, 0xFFFF_8000_0000_0000, 64),
+            ("rodata", ro, 64, ro, 64),
+            ("straddle", 0x80_0000_0000 - 40, 64, 0x80_0000_0000 - 40, 64),
+            ("unaligned-1", pa + 1, 1, pb + 1, 1),
+        ];
+        let mut text = String::new();
+        for (name, a1, a2, a3, a4) in shapes {
+            ba.fill(0);
+            bb.fill(0);
+            let rax = sys::syscall4(n, a1, a2, a3, a4);
+            let wrote = ba.iter().chain(bb.iter()).any(|&b| b != 0);
+            text.push_str(&format!("{}={}{} ", name, rax, if wrote { "+wrote" } else { "" }));
+        }
+        agent.log_bytes(a, &format!("syscall-{}-shapes", n), text.as_bytes())?;
+        // Stay under the system-call quota (design 4.4).
+        sys::sleep_ms(20);
     }
     Ok(())
 }
+
+/// Read-only bytes (non-zero, so in `.rodata`).
+static RO_PROBE: [u8; 128] = [0x52; 128];
 
 /// (c) One kernel address (from `ledger probe-addresses`): first through the
 /// kernel, as a source buffer of the calls that copy caller memory out

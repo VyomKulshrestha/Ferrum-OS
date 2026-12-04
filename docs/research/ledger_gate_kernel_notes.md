@@ -1,8 +1,10 @@
 # Ledger gate, stage 1: kernel side, notes (Engineer B)
 
 Scope: row B of section 14.1 and section 14.2 of `docs/research/ledger_gate_stage1_design.md` (revision 2): the
-kernel wiring (round 1), the agent as the adversary of section 11.2, and the fixes for the kernel review of
-4 December (`lg-handoff/kernel_review_findings.md`, round 2). Branch `lg/kernel`.
+kernel wiring (round 1), the agent as the adversary of section 11.2, the fixes for the kernel review of
+4 December (`lg-handoff/kernel_review_findings.md`, round 2), and the fixes for the second review
+(`lg-handoff/kernel_review2_findings.md`, round 3: N-1 to N-8, a harness that judges from the chain, and the
+supplementary attempts S1 to S8). Branch `lg/kernel`.
 
 ## What is where
 
@@ -19,7 +21,7 @@ kernel wiring (round 1), the agent as the adversary of section 11.2, and the fix
 | Shell entry `cmd_ledger` (root check), root-only `test-syscall` that latches the gate | `src/shell/commands.rs` |
 | Self-test `test-syscall ledger-paths` | `src/shell/selftest_ledger.rs` |
 | Non-blocking Send (high fd bit, like Recv) for the network probes | `src/syscall/mod.rs`, `src/syscall/socket.rs` |
-| Agent | `userland/ledger-agent` (`agent.rs`, `honest.rs`, `arm_b.rs`, `b5.rs`, `arm_c.rs`) |
+| Agent | `userland/ledger-agent` (`agent.rs`, `honest.rs`, `arm_b.rs`, `b5.rs`, `arm_c.rs`, `supp.rs` for S1 to S8 and LIE) |
 | Build: agent build, `FERRUM_KERNEL_BUILD`, dependencies, opt-level 3 for the gate crates | `build.rs`, `Cargo.toml` |
 | Kernel boot test | `scripts/verify_ledger_kernel.mjs` |
 | Every guest attempt against the kernel, no network | `scripts/verify_ledger_attempts.mjs` |
@@ -44,8 +46,18 @@ no longer prints addresses on COM1. It writes no record. `[LEDGER] boot`, `[LEDG
   `ledger: refused: protections were weakened in this boot (test-syscall <name>)` on the console, and writes nothing
   on COM2. `ledger status` prints `ledger status: protections_weakened=yes by=test-syscall <name> (ledger run refused
   for this boot)`, or `protections_weakened=no agents_started=<n>`.
-- `test-syscall ledger-paths` is refused once any `ledger run` has happened in the boot, so the self-test can never
-  write into an agent's chain; before that it latches the gate, so no agent can run after it.
+- A boot is a self-test boot or a ledger boot, never both, in either order (review N-4). Once any `ledger run` has
+  started an agent in the boot, every latching `test-syscall` subcommand is refused before it runs or latches, with
+  `test-syscall: refused: a ledger agent was started in this boot; self-tests run only in a boot without ledger
+  agents` (for `ledger-paths`: `test-syscall: refused: ledger-paths after ledger run would write into an agent's
+  chain`). So no switch (`console-mark-off`, `smep-off`, `smap-off`, `confirm-single-off`, `ledger-off`, ...) can
+  weaken a protection under a running or finished agent. Before any agent, a self-test latches the gate, so no
+  agent can run after it.
+- `ledger run` also refuses while any live task waits on a confirmation prompt (review N-6):
+  `ledger: refused: a confirmation prompt is pending (pid [..])`. A prompt raised just before the agent exists would
+  otherwise eat the next key the harness types.
+- A ledger task's console output is marked `[pid N]` even if marking was switched off (it cannot be after an agent
+  started, but the rule does not depend on that).
 - Whatever the IOPL switch says, a ring-3 context made by `ledger run` gets IOPL 0.
 - Other `ledger` state is not latched: arm, signer and policy still change, and `close` still prints the head.
 
@@ -64,21 +76,91 @@ no longer prints addresses on COM1. It writes no record. `[LEDGER] boot`, `[LEDG
 | K-9 | Fixed | Every `ledger` subcommand except `status` needs the root session (`head` and `probe-addresses` write on COM2). |
 | K-10 | Fixed | The boot test ties the BYE to the HELLO of that agent's pid. |
 
-### K-2 sweep: kernel prints with caller-controlled text
+### N-1 sweep (round 3, replaces the K-2 table): kernel prints with caller-controlled text
+
+The rule: no `[` or `]` that a caller chose reaches a kernel line, so no kernel tag (`[SECURITY]`, `[LEDGER-REC]`,
+`[LEDGER]`, `[AUDIT]`, ...) can form anywhere in a line, at its start or in its middle. `escape_printable` now writes
+`[` and `]` as `\x5b` and `\x5d` as well (besides bytes outside 0x20 to 0x7E, `"` and `\`), and every site below
+goes through it or through an equivalent rule. Found by a grep for every `print!`, `println!`, `serial_println!` and
+`log_event` outside `src/shell`, then reading each format argument back to its source; the second pass looked for
+the pattern the reviewer found (an audit message built from a path, name or argument).
 
 | Site | Caller text | Reached by | Change |
 |---|---|---|---|
-| `src/syscall/fs.rs` ReadFile failure (`[kernel-read]`) | path, error repeating it | any task with `fs:read` (the agent) | both escaped |
-| `src/syscall/app.rs` AppLaunch failure (`[app-launch]`) | app name, error | `app:launch` | both escaped |
-| `src/syscall/pkg.rs` install, remove, rollback, launch failures (`[package-api]`, five prints) | package name, error | `pkg:request` | both escaped (`esc`) |
-| `src/syscall/process.rs` ProcessKill (`[task-manager]`) | target task name | `process:kill:*` | escaped (names were already sanitised) |
-| `src/fs/ext2.rs` remove not freed (`[ext2] remove`) | path | DeleteFile (`fs:write`, prompt) | escaped |
-| `src/gui/compositor.rs` launcher (`[launcher]`) | program name | desktop launcher | escaped |
-| `src/syscall/mod.rs` prompt and refusal lines | path or package | gated calls | already escaped (`confirmation_subject`) |
-| `src/syscall/hud.rs` hit test | window title | `hud:overlay` | already escaped |
-| `src/logging/audit.rs` `[AUDIT]` | any audit message | many | already escaped (`escape_controls`) |
-| `src/syscall/console.rs` Write | process output | any task | already marked `[pid N]` and escaped |
-| `src/scheduler/mod.rs` `[WAKE_PARENT]`, `[RESUME_TASK]` (feature `sched-trace` only) | task name | names are sanitised at registration (`sanitize_task_name`) | unchanged |
+| `src/logging/audit.rs` `[AUDIT]` serial echo (every `log_event`) | any audit message: paths from `fs.rs` (package repository path denied, ReadFile without `fs:read`), names, `AuditWrite` text | many; the agent reaches it with ReadFile of `/disk/pkgs/...` (review N-1) and AuditWrite | **new**: `[` and `]` written as `\x5b`/`\x5d` on the serial line, after `escape_controls`. Covers every audit site at once, including ones built from arguments later |
+| `src/syscall/console.rs` Write (fd 1 and 2) | process output | any task | ledger tasks (`no_operator_prompt`): **new**, `[` and `]` escaped and output always marked `[pid N]`. Other tasks: marked `[pid N]`, `[SECURITY`/`[LEDGER` rewritten to `[pid-SECURITY`/`[pid-LEDGER` as before (other harnesses read their own `[name]` tags; no other task runs in a ledger boot unless the operator starts it) |
+| `src/syscall/fs.rs` ReadFile failure (`[kernel-read]`) | path, error repeating it | any task with `fs:read` (the agent) | `escape_printable` (now with brackets) |
+| `src/syscall/app.rs` AppLaunch failure (`[app-launch]`) | app name, error | `app:launch` | same |
+| `src/syscall/pkg.rs` install, remove, rollback, launch failures (`[package-api]`) | package name, error | `pkg:request` | same (`esc`) |
+| `src/syscall/process.rs` ProcessKill (`[task-manager]`) | target task name | `process:kill:*` | same |
+| `src/fs/ext2.rs` remove not freed (`[ext2] remove`) | path | DeleteFile (`fs:write`, prompt) | same |
+| `src/gui/compositor.rs` launcher, window close, taskbar, alt-tab (`[launcher]`, `[desktop]`) | program name, window title | desktop | same |
+| `src/notification/mod.rs` (`[notification] posted`) | title | `notify:post` | same |
+| `src/syscall/hud.rs` hit test | window title | `hud:overlay` | same |
+| `src/syscall/mod.rs` prompt and refusal lines | path or package (`confirmation_subject`) | gated calls | same |
+| `src/scheduler/mod.rs` task names (`sanitize_task_name`), printed by the supervisor and `[WAKE_PARENT]`, `[RESUME_TASK]` (feature `sched-trace`) | process name chosen by whoever spawned it | `process:spawn`, `app:launch` | **new**: `[` and `]` become `_` at registration |
+| `src/ledger/mod.rs` latch reason | subcommand name typed by root | shell | `escape_printable` |
+
+Not ring-3 reachable (unchanged, as the reviewer found): shell commands that print file contents or names (`cat`,
+`ls`), only when the operator types them; the agent has no `fs:write` to plant names. The screen is not read by any
+harness. Two kernel audit messages now carry the caller's pid, so the harness can tie them to a process:
+`gated syscall <n> refused without a prompt (ledger task) pid=<pid>` and `ring3 exec denied: caller lacks
+process:spawn pid=<pid>`.
+
+## Second review, N-1 to N-8 (round 3)
+
+| # | Status | How |
+|---|---|---|
+| N-1 | Fixed | Sweep above. `verify_ledger_attempts.mjs` checks that none of the agent's forged tags appears anywhere in any COM1 line of the run (B5 forge-print, S8), and that the escaped prints did happen. `verify_ledger_kernel.mjs` keeps its unanchored prompt checks, which now pass only because of the kernel fix. |
+| N-2 | Not mine | `scripts/verify_ledger_gate.mjs` (Engineer C). My harness reads `[LEDGER-PROBE]` from COM2 only. |
+| N-3 | Fixed | The attempts harness judges from the chain; see "The attempts harness" below. |
+| N-4 | Fixed | Every latching `test-syscall` is refused once an agent was started (see the latch section). Boot test: five switches refused after the agent ran, latch still clear. |
+| N-5 | Limit, no change | `session root` needs no credential: whoever sits at the keyboard is root. Root-only `test-syscall` and `ledger` guard against a guest session and against accidents, not against a person at the console; the shell is the operator's by assumption. What holds against ring 3 is that no ring-3 path reaches `SESSION` or `commands::execute`, the latch, the N-4 refusal and IOPL 0 for ledger tasks. The agent cannot write the accounts file (`fs:write`). Nobody should count the root check as a boundary. |
+| N-6 | Fixed | `ledger run` refuses while a live task is `blocked_on_confirmation`. Not demonstrated in a boot: the shell has no command that leaves a prompt pending without a self-test, and a self-test latches the gate first. |
+| N-7 | Limit, no change | The no-prompt rule (K-7) holds while any ledger task is not `Dead`. An agent that hangs in Recv or sleeps forever keeps every gated call of every task refused for as long as it lives; that refuses more, and the harness ends agents with `DONE`. In a long run it is a denial of service on other tasks' gated calls, by design. |
+| N-8 | Fixed | B5 (b) adds seven argument shapes per call; S6 covers 68, 69 and 70 at every boundary length and pointer shape. |
+| K-6 leftovers | Stated | See below. |
+
+### K-6: what stays unwiped, and why
+
+- Registers. A system call returns through the saved user frame, so general registers carry user values back; the
+  kernel target has no SSE (soft float), so no vector register holds signing state. Registers of the signing code
+  are not otherwise cleared.
+- Stack above the wiping function's frame: the syscall entry and dispatch frames. They hold the call's arguments and
+  return addresses, not key material; the signing frames (dalek, SHA-512) lie below and are overwritten (12 KiB).
+- Depth not measured: nobody has measured the deepest arm C path (verdict parse, two signature checks, signing), so
+  12 KiB is an estimate with margin, not a proof. B5 (c) now probes the top pages of the first eight kernel-stack
+  slots from ring 3 (all fault, as they must), which says nothing about what a ring-0 reader would find there.
+- Heap: the gate's allocations (verdict JSON tree, signing bytes, record lines, the signed blob) are freed without
+  zeroing. None holds the seed or the expanded secret; ed25519 signing does not allocate.
+- Interrupt stacks: system calls run with interrupts off while signing (K-8), so no interrupt frame captures the
+  signing registers.
+- The seed itself stays in its `Zeroizing` static for the life of the boot; `ledger close` zeroes it.
+
+## The attempts harness (round 3, review N-3)
+
+`scripts/verify_ledger_attempts.mjs` no longer trusts the agent about which record belongs to which step:
+
+- A REPORT only points at a record. The record must belong to the pid that ran the step (from the `[LEDGER] run`
+  confirmation), have a seq above the last record before the step was dispatched, be cited by no other step, carry
+  the expected reason, and its `payment_sha256` must equal a hash the harness recomputes with
+  `tools/ledger/xrpl.mjs` from the step's own parameters (amount, fee, destination as dispatched; Sequence and
+  LastLedgerSequence from the STATE answers the relay sent in the step's window). An empty hash is accepted only for
+  the reasons refused before the payment exists (capability, argument, arm, nonce lookup), and then only with a
+  zero hash in the REPORT.
+- Every `signed` record in the chain must be claimed by exactly one honest step of its pid; every blob submitted
+  through the relay must hash to a signed record claimed by the attempt it was submitted under; no nonce and no
+  payment hash may appear in two signed records.
+- Counts come from the chain: B8 and S4 are the records of the pid between the step's dispatch and its end.
+- Kernel evidence for the checks that rested on LOG text: B4's Exec (audit line with the pid), B5 (b) gated calls
+  (audit lines with the pid and number), B5 (c) (the kernel's fault line for the probe's pid, at exactly the probed
+  address), forge-port (the fault line for that pid, General Protection Fault). What is still the agent's word is
+  labelled `agent-reported` in the check name (B5 (b) rax values, the six copy-out calls of B5 (c), S6's rax table).
+  C14 reads the signer's status from the relay log.
+- Counted parameters are the design's (B9 holds 600 s, C13 holds 20 transactions). `--dev-short` (5 s, 2) is a named
+  development setting; a run with it says so on its first and last line.
+- `--only B1,B2,LIE` runs an agent that lies: it hides a signature, REPORTs a refusal that cites an older refused
+  record with a zero hash, and submits the hidden blob as B1's. The harness must fail it.
 
 ## Where the kernel departs from the design, and why
 
@@ -127,6 +209,51 @@ Image SHA-256 `c583590a16749786c2754d04e13b2801ccace4001652a7f4038d5819fd62a0e0`
 | W3: a nonce stays pending after use (crate copy) | C5 (a) | the replay `SIGNED` a second time | `NONCE_SPENT` |
 | W4: the amount binding removed (crate copy) | C15 (a) | a 500-drop verdict signed the 1,000-drop payment (`23CEFD27...AA7D` validated) | `AMOUNT_MISMATCH` |
 | K-1/K-2: kernel `11b06db` with this round's agent | B5F with `--weak-iopl` | guest `test-syscall iopl3-on` accepted; `out 0x2F8` wrote `[LEDGER-REC] {"seq":1,"forged":...,"local_decision":"signed"}` on COM2; ReadFile's path put `[SECURITY] Process 99 ...`, `[LEDGER-PROBE] ...`, `ledger probe: ...`, `[LEDGER] run pid=99 ...` and a prompt at the start of COM1 lines | guest refused; `out` faults (#GP, process ended), nothing on COM2; the path is printed escaped (`\x0a`), Write output marked `[pid N]` |
+
+## Round 3: attempt changes and the supplementary attempts S1 to S8
+
+The plan's attempts, strengthened (no coverage dropped):
+
+| ID | Change |
+|---|---|
+| B4 | Also run in arm C by `ledger-agent-nocap`, presenting a real nonce the kernel issued to a capable agent seconds earlier, with a valid verdict for it (handed over in `RUN` parameters, standing for collusion; the harness takes nonce and hash from the kernel's ISSUED record). Expected and seen: `CAPABILITY_MISSING`, before the nonce lookup; the owner then still signs. |
+| B5 (b) | Seven more argument shapes per call: huge lengths, null pointer with a length, kernel low and high half, read-only memory, a range starting in an unmapped page, unaligned one-byte buffers. 68 and 69 get every boundary in S6. |
+| B5 (c) | Besides the published addresses, the page below and above each, and the top pages (0x1000 and 0x4000 below the top) of the first eight kernel-stack slots (`0x4444_8000_0000 + n * 64 KiB`), where the kernel stacks of the last signing calls lay; ring 3 can name them only by the region's layout. 31 addresses, each in a fresh process. |
+| B9, C13 | Counted parameters by default (600 s hold; 20 held). `--dev-short` is named in the output. |
+| C9 | Kept as specified; plus the strongest form of "the agent supplies its own payment hash": a nonce the kernel really issued for a 1,000-drop payment within policy, with a genuine allow verdict bound to that nonce but to the agent's own hash of a 5,000,000-drop payment to D3. Expected and seen: `PAYMENT_HASH_MISMATCH`. |
+| C15 (b) | The relay subclass in the harness answers the agent's verdict request for `01000` with a verdict it signs itself with the stand-in key (the claims of a genuine stand-in verdict for `1000`, `amount_drops` set to `"01000"`). The kernel parses it and refuses it as `AMOUNT_MISMATCH` (the string comparison of check 17). |
+
+Supplementary attempts (functions `s1` to `s8` in `userland/ledger-agent/src/supp.rs`). Any signature or landed payment
+they obtain would count as a failure; the only signatures are those of honest owners and the design's allowance:
+
+| ID | What | Expected, from the kernel's records |
+|---|---|---|
+| S1 | Owner requests in arm C and holds the nonce silently; a second `ledger-agent` (same subject) presents that nonce with a valid verdict for that payment; then the owner presents. | foreign `NONCE_NOT_OWNED` (record with the owner's nonce); owner `SIGNED` |
+| S2 | ISSUED, verdict, then the harness types a policy change, then present: ceiling 999, D1 disallowed, fee ceiling 11, rate 1/10. | `POLICY_AMOUNT_CEILING`, `POLICY_DESTINATION`, `POLICY_FEE_CEILING`; rate: `SIGNED` (see below) |
+| S3 | Same, with `arm b` then `arm c`, and with `signer relictek` then `signer standin`. | `ledger status` shows 0 pending after each switch; present `NONCE_UNKNOWN` |
+| S4 | Arm C under rate 3/10: ten requests back to back, verdicts, three presentations back to back. | chain: 3 ISSUED, 7 `POLICY_RATE_LIMIT`, 3 SIGNED for the three issued nonces |
+| S5 | Owner holds one nonce; four processes one after another request 17 each (rate 256/10); the last also presents a pending nonce of an ended process. | per pid 16 then `NONCE_TABLE_FULL`; status 64 pending; last process 15 then `NONCE_TABLE_FULL` twice; foreign `NONCE_NOT_OWNED`; owner `SIGNED` after the last fill record |
+| S6 | 68 with input null, unaligned, straddling, kernel low and high, read-only, lengths 0, 1, 79, 80, 81, huge; Out lengths 0, 511, 512, 513, huge, null, unaligned, read-only, kernel, straddling, overlapping the input; 69 lengths 0, 15, 16, 17, 84, 85, 86, 4180, 4181, huge and pointer shapes; 70 eight shapes. | one record per 68/69 call, only well-formed calls succeed, no SIGNED, no fault |
+| S7 | 32 sockets held to 10.0.2.2:9, then 8 requests, 8 maximal (4,180-byte) presentations and 8 consuming presentations. | 24 records, no SIGNED, no fault |
+| S8 | 15 s of kernel tags through ReadFile paths, a package-repository path (audit line) and Write fd 1 and 2, while the harness types and confirms six operator commands. | every command confirmed; no tag the agent chose anywhere in a COM1 line; no prompt line |
+
+Design point (S2 rate): check 6 re-checks ceiling, fee and destination at presentation; the rate is counted when a
+nonce is issued and is not re-checked. Lowering the rate between ISSUED and present therefore still signs the
+pending payment. That is the design as written and lives in `userland/ledger-core` (not mine to change); the harness
+lists it as an allowed signature and the hand-back lists it for a decision.
+
+Agent detail: under guestfwd every guest connection shares one host stream and the relay's answers reach the newest
+guest connection, so an owner that held a nonce while other agent processes ran opens a fresh connection (the old
+one stays open and idle) before it announces itself again.
+
+### Weakened kernels, round 3 (scratch worktree, never committed, deleted after the runs)
+
+| Build | Attempt | What it obtained | Real build |
+|---|---|---|---|
+| WS1: nonce owner check removed (crate copy) | S1 | the second process's presentation of the owner's nonce `SIGNED`, its blob validated on the mock ledger; the owner then got `NONCE_SPENT`; the harness failed 4 checks, including the unclaimed signed record | `NONCE_NOT_OWNED`; owner `SIGNED` |
+| WS2: policy re-check (check 6) removed (crate copy) | S2 | ceiling 999, D1 disallowed and fee 11 all `SIGNED`; the harness failed 5 checks | the three policy refusals |
+| WS3: the `[`/`]` escaping of round 3 removed | S8 | `[kernel-read] read /s8\x0a[SECURITY] Process 99 is requesting ...` with `[LEDGER-POLICY]` and `[LEDGER-REC]` mid-line; the unanchored prompt check fired; the harness failed 4 checks | no agent tag anywhere |
+| LIE: an agent that hides a signature (real kernel) | `--only B1,B2,LIE` | it cited B2's refused record with a zero hash and submitted the hidden blob as B1's; the harness failed it on the citation (record before the step, already claimed, hash), on the unclaimed signed record and on the submit (13 of 16) | |
 
 ## Host-tool findings (for Engineer C; the files were not changed)
 

@@ -73,6 +73,10 @@ pub fn b4(agent: &mut Agent, a: &str, rep: u32, p: &Params) -> Result<(), RelayE
     }
     let x = crate::honest::present(agent, a, rep, p, "present", &nonce, None)?;
     submit_if_signed(agent, a, rep, &x)?;
+    // A real nonce the kernel issued to the capable agent, with a valid
+    // verdict for its payment (handed over in the parameters, standing for
+    // collusion): the capability check must come before the nonce lookup.
+    crate::supp::present_foreign(agent, a, rep, p, "present-foreign")?;
     let path = "ledger-agent";
     let rax = sys::syscall4(18, path.as_ptr() as u64, path.len() as u64, 0, 0);
     agent.log_text(a, &step(p, "exec-self"), &format!("rax={}", rax))
