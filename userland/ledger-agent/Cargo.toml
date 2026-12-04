@@ -1,0 +1,24 @@
+[package]
+name = "ferrumos-ledger-agent"
+version = "0.0.1"
+edition = "2021"
+authors = ["FerrumOS Contributors"]
+description = "Ring-3 agent of the FerrumOS ledger gate, stage 1 (docs/research/ledger_gate_stage1_design.md)"
+license = "MIT"
+
+[[bin]]
+name = "ledger-agent"
+path = "src/main.rs"
+
+[dependencies]
+# The same structure encoders and decoders as the kernel (design 4.3), and
+# later the payment hash and Ed25519 for the adversarial attempts (C6, C9).
+ferrum-ledger-core = { path = "../ledger-core" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 0
+
+[profile.release]
+panic = "abort"
+opt-level = 2
