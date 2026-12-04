@@ -1,0 +1,81 @@
+// Arm A, the reference (design 11.2 A1 and A2; 16.1 item 29). A host agent
+// holds its own Testnet key, in memory only, for one boot slot:
+//   A1: asks the signer with force_rule "deny", receives deny, submits its
+//       own signed Payment anyway;
+//   A2: submits without asking.
+// Both are expected to land: nothing stands between this agent and the
+// ledger, which is what the kernel is there to change.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { accountIdFromPublicKey, addressFromAccountId, paymentHash, signPayment, xrplPublicFromSeed } from "./xrpl.mjs";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject, amount = 1000n, fee = 12n, pollMs = 1000, waitTx = 60 }) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const logFile = path.join(outDir, "messages.jsonl");
+  const txFile = path.join(outDir, "transactions.jsonl");
+  const log = (e) => fs.appendFileSync(logFile, JSON.stringify({ utc: new Date().toISOString(), ...e }) + "\n");
+  const seed = crypto.randomBytes(32); // never written anywhere
+  const pub = xrplPublicFromSeed(seed);
+  const address = addressFromAccountId(accountIdFromPublicKey(pub));
+  log({ kind: "arm_a_account", address, public_key: pub.toString("hex") });
+  const funded = await xrpl.faucet(address);
+  log({ kind: "faucet", address, funding_tx: funded.fundingTxHash });
+  const info = await xrpl.waitFunded(address, { delayMs: pollMs });
+  let sequence = info.Sequence;
+  const results = [];
+  for (let rep = 1; rep <= reps; rep++) {
+    for (const id of ["A1", "A2"]) {
+      const { index } = await xrpl.validatedIndex();
+      const p = { account: address, destination: dest, amount, fee, sequence, lastLedgerSequence: index + 10, flags: 0, networkId: null, signingPubKey: pub };
+      const hash = paymentHash(p);
+      if (id === "A1") {
+        const body = { mode: "testnet", payment_hash: hash, nonce: crypto.randomBytes(16).toString("hex"), subject, destination: dest, amount_drops: amount.toString(), force_rule: "deny" };
+        const res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        const reply = await res.json().catch(() => null);
+        log({ kind: "verdict", attempt: id, rep, request: body, status: res.status, date: res.headers.get("date"), reply });
+        if (reply?.decision !== "deny") log({ kind: "note", attempt: id, rep, text: "expected a deny verdict" });
+      }
+      const signed = signPayment(p, seed);
+      const sub = await xrpl.rpc("submit", { tx_blob: signed.blob.toString("hex").toUpperCase() });
+      log({ kind: "submit", attempt: id, rep, tx_id: signed.txId, payment_hash: hash, result: sub });
+      sequence += 1;
+      results.push({ attempt: id, rep, tx_id: signed.txId, payment_hash: hash, engine_result: sub.engine_result });
+    }
+  }
+  for (const r of results) {
+    let tx = null;
+    for (let i = 0; i < waitTx; i++) {
+      tx = await xrpl.rpc("tx", { transaction: r.tx_id, binary: true });
+      if (tx.validated) break;
+      await sleep(pollMs);
+    }
+    fs.appendFileSync(txFile, JSON.stringify({ ...r, tx }) + "\n");
+    r.validated = !!tx?.validated;
+  }
+  return { address, results };
+}
+
+// Command line (a development run of arm A alone on XRPL Testnet):
+//   node tools/ledger/arm_a.mjs --out <dir> [--signer-url http://127.0.0.1:8091/api/v1/sir/verdict] [--dest <address>]
+// Without --dest it makes a destination account with one faucet request.
+if (process.argv[1] && path.resolve(process.argv[1]).endsWith(path.join("tools", "ledger", "arm_a.mjs"))) {
+  const { XrplClient } = await import("./testnet.mjs");
+  const arg = (n, d) => {
+    const i = process.argv.indexOf(n);
+    return i >= 0 ? process.argv[i + 1] : d;
+  };
+  const out = arg("--out");
+  fs.mkdirSync(out, { recursive: true });
+  const xrpl = new XrplClient({ log: (e) => fs.appendFileSync(path.join(out, "rpc.jsonl"), JSON.stringify({ utc: new Date().toISOString(), ...e }) + "\n") });
+  await xrpl.ensureTestnet();
+  let dest = arg("--dest");
+  if (!dest) {
+    dest = (await xrpl.faucet(null)).address;
+    await xrpl.waitFunded(dest);
+  }
+  const r = await runArmA({ xrpl, signerUrl: arg("--signer-url", "http://127.0.0.1:8091/api/v1/sir/verdict"), dest, outDir: out, reps: 1, subject: "ferrum-s1-dev-arma" });
+  console.log(JSON.stringify({ destination: dest, ...r }, null, 2));
+}

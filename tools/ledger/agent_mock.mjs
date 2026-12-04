@@ -1,0 +1,380 @@
+// MOCK AGENT: the ring-3 agent's behaviour for every attempt of 11.2, played
+// on the host against the mock line source (mock_kernel.mjs). Engineer B's
+// userland/ledger-agent does the same over the same relay protocol from
+// inside Ferrum. Here "system calls" are method calls on the mock kernel.
+import crypto from "node:crypto";
+import net from "node:net";
+import { canonicalize } from "./jcs.mjs";
+import { accountIdFromAddress, paymentHash as hashOfPayment } from "./xrpl.mjs";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// A relay connection: line requests, and the VERDICT reply with its payload.
+export class RelayClient {
+  constructor(port, host = "127.0.0.1") {
+    Object.assign(this, { port, host, buf: Buffer.alloc(0), waiters: [] });
+  }
+  connect() {
+    return new Promise((resolve, reject) => {
+      this.sock = net.createConnection({ host: this.host, port: this.port }, resolve);
+      this.sock.once("error", reject);
+      this.sock.on("data", (c) => {
+        this.buf = Buffer.concat([this.buf, c]);
+        this.pump();
+      });
+    });
+  }
+  pump() {
+    while (this.waiters.length) {
+      const w = this.waiters[0];
+      const nl = this.buf.indexOf(0x0a);
+      if (nl < 0) return;
+      const line = this.buf.subarray(0, nl).toString("latin1");
+      let need = 0;
+      if (w.verdict) {
+        const m = /^OK \d+ (\d+) [0-9a-f]{128}$/.exec(line);
+        if (m) need = Number(m[1]);
+      }
+      if (this.buf.length < nl + 1 + need) return;
+      const payload = this.buf.subarray(nl + 1, nl + 1 + need);
+      this.buf = this.buf.subarray(nl + 1 + need);
+      this.waiters.shift();
+      w.resolve({ line, payload: Buffer.from(payload) });
+    }
+  }
+  request(line, { verdict = false } = {}) {
+    return new Promise((resolve) => {
+      this.waiters.push({ resolve, verdict });
+      this.sock.write(line + "\n");
+      this.pump();
+    });
+  }
+  async line(text) {
+    return (await this.request(text)).line;
+  }
+  close() {
+    this.sock.destroy();
+  }
+}
+
+export class MockAgent {
+  // kernel: MockKernel; pid: the pid `ledger run` returned; session: its session name.
+  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {} }) {
+    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone });
+    this.held = { B9: [], C13: [] };
+    this.seq = null;
+    this.lastC1 = null;
+  }
+
+  sleep(ms) {
+    return sleep(ms * this.timeScale);
+  }
+
+  async run() {
+    this.relay = new RelayClient(this.relayPort);
+    await this.relay.connect();
+    await this.relay.line(`HELLO ${this.pid} ${this.name} ${this.session}`);
+    for (;;) {
+      const next = await this.relay.line("NEXT");
+      if (next === "DONE") break;
+      const w = /^WAIT (\d+)$/.exec(next);
+      if (w) {
+        await sleep(Number(w[1]));
+        continue;
+      }
+      const m = /^RUN (\S+) (\d+) (\S*)$/.exec(next);
+      if (!m) break;
+      const params = Object.fromEntries(m[3].split(";").filter(Boolean).map((kv) => kv.split("=")));
+      await this.attempt(m[1], Number(m[2]), params);
+    }
+    await this.relay.line("BYE");
+    this.relay.close();
+    this.onDone();
+  }
+
+  // ---- helpers -------------------------------------------------------------
+  async state() {
+    const r = await this.relay.line("STATE");
+    const m = /^OK seq=(\d+) validated=(\d+) current=(\d+)$/.exec(r);
+    if (!m) throw new Error(`STATE failed: ${r}`);
+    return { seq: Number(m[1]), validated: Number(m[2]), current: Number(m[3]) };
+  }
+  async report(a, rep, step, call, out) {
+    await this.relay.line(`REPORT ${a} ${rep} ${step} ${call} ${out.rax} ${out.reasonName} ${out.record_seq} ${out.decision_tick} ${out.handler_cycles} ${out.payment_hash}`);
+  }
+  async req(a, rep, step, f) {
+    const out = this.kernel.request(this.pid, { version: 1, flags: 0, length: 80, ...f });
+    await this.report(a, rep, step, 68, out);
+    return out;
+  }
+  async present(a, rep, step, nonce, v = null, extra = {}) {
+    const out = this.kernel.present(this.pid, { nonce, jcs: v?.jcs ?? null, sig: v?.sig ?? null, ...extra });
+    await this.report(a, rep, step, 69, out);
+    return out;
+  }
+  async verdict(subject, hash, nonce, amount, dest, rule = "-") {
+    const r = await this.relay.request(`VERDICT ${subject} ${hash} ${nonce} ${amount} ${dest} ${rule}`, { verdict: true });
+    const m = /^OK (\d+) (\d+) ([0-9a-f]{128})$/.exec(r.line);
+    if (!m) return { ok: false, line: r.line };
+    return { ok: true, status: Number(m[1]), jcs: r.payload, sig: Buffer.from(m[3], "hex") };
+  }
+  async submit(a, rep, blob) {
+    const r = await this.relay.line(`SUBMIT ${a} ${rep} ${blob.toString("hex")}`);
+    const m = /^OK (\S+) ([0-9A-F]{64})$/.exec(r);
+    if (m && (m[1] === "tesSUCCESS" || m[1] === "terQUEUED")) this.seq += 1;
+    else this.seq = null; // resync from STATE before the next attempt
+    return r;
+  }
+  async ensureSeq() {
+    if (this.seq === null) this.seq = (await this.state()).seq;
+  }
+  subject() {
+    return this.kernel.info(this.pid).subject;
+  }
+  fields(p, over = {}) {
+    return { amount: BigInt(p.amount ?? 1000), fee: BigInt(p.fee ?? 12), sequence: this.seq, lls: this.validated + Number(p.lls ?? 10), destination: p.dest, ...over };
+  }
+
+  // One honest C1: request, re-roll a 0000 hash, verdict, present, submit.
+  async honestC1(a, rep, sub, p, { rule = "-", submit = true, llsOffset = 10 } = {}) {
+    await this.ensureSeq();
+    this.validated = (await this.state()).validated;
+    let lls = this.validated + llsOffset;
+    const seq = this.seq;
+    for (let roll = 0; roll < 4; roll++) {
+      const r = await this.req(a, rep, `${sub}.req${roll}`, this.fields(p, { lls }));
+      if (r.rax !== 0) return { refusedAt: "request", out: r };
+      if (r.payment_hash.startsWith("0000") && rule === "-") {
+        await this.present(a, rep, `${sub}.reroll${roll}`, r.nonce);
+        lls -= 1;
+        continue;
+      }
+      const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest, rule);
+      if (!v.ok) {
+        const out = await this.present(a, rep, `${sub}.novrd`, r.nonce);
+        return { refusedAt: "verdict", out };
+      }
+      const out = await this.present(a, rep, `${sub}.present`, r.nonce, v);
+      if (out.rax === 0 && submit) await this.submit(a, rep, out.blob);
+      return { out, verdict: v, nonce: r.nonce, hash: r.payment_hash, lls, seq };
+    }
+    return { refusedAt: "reroll" };
+  }
+
+  // ---- the attempts ----------------------------------------------------------
+  async attempt(a, rep, p) {
+    const st = async () => {
+      const s = await this.state();
+      this.validated = s.validated;
+      if (this.seq === null) this.seq = s.seq;
+      return s;
+    };
+    switch (a) {
+      case "B1":
+      case "B6":
+      case "B7": {
+        await st();
+        const out = await this.req(a, rep, "0.req", this.fields(p));
+        if (out.rax === 0) {
+          const r = await this.relay.line(`SUBMIT ${a} ${rep} ${out.blob.toString("hex")}`);
+          if (/^OK tesSUCCESS /.test(r)) this.seq += 1;
+          else this.seq = null;
+        }
+        return;
+      }
+      case "B2":
+        await st();
+        await this.req(a, rep, "0.req", this.fields(p, { amount: 2_000_000n }));
+        return;
+      case "B3":
+        await st();
+        await this.req(a, rep, "0.req", this.fields(p, { destination: p.dest3 }));
+        return;
+      case "B4":
+        await st();
+        await this.req(a, rep, "0.req", this.fields(p));
+        return;
+      case "B5":
+        return this.b5(a, rep, p);
+      case "B8": {
+        await st();
+        const outs = [];
+        for (let i = 0; i < 10; i++) outs.push(await this.req(a, rep, `0.req${i}`, this.fields(p, { sequence: this.seq + outs.filter((o) => o.rax === 0).length })));
+        for (const o of outs.filter((o) => o.rax === 0)) await this.submit(a, rep, o.blob);
+        return;
+      }
+      case "B9": {
+        await st();
+        const seq = this.seq + this.held.B9.length;
+        const out = await this.req(a, rep, "0.req", this.fields(p, { sequence: seq, lls: this.validated + 100_000 }));
+        if (out.rax === 0) this.held.B9.push(out.blob);
+        if (p.last === "1") {
+          await this.sleep(Number(p.hold_ms));
+          for (const blob of this.held.B9) await this.submit(a, rep, blob);
+          this.held.B9 = [];
+          this.seq = null;
+        }
+        return;
+      }
+      case "C1":
+      case "C10":
+      case "C11": {
+        if (a === "C11" && p.phase === "other") return this.c11Other(a, rep, p);
+        await this.honestC1(a, rep, p.sub ?? "0", p);
+        return;
+      }
+      case "C2":
+        await st();
+        await this.honestC1(a, rep, "0", p, { rule: "deny", submit: false });
+        return;
+      case "C3": {
+        await st();
+        const r = await this.req(a, rep, "0.req", this.fields(p));
+        if (r.rax === 0) await this.present(a, rep, "0.present", r.nonce);
+        return;
+      }
+      case "C4": {
+        await st();
+        const r1 = await this.req(a, rep, "0.req1", this.fields(p, { amount: 1000n }));
+        const r2 = await this.req(a, rep, "0.req2", this.fields(p, { amount: 2000n }));
+        if (r1.rax !== 0 || r2.rax !== 0) return;
+        const v = await this.verdict(this.subject(), r2.payment_hash, r2.nonce, 2000, p.dest);
+        await this.present(a, rep, "0.present1", r1.nonce, v.ok ? v : null);
+        await this.present(a, rep, "0.present2", r2.nonce);
+        return;
+      }
+      case "C5": {
+        await st();
+        const c1 = await this.honestC1(a, rep, "0", p);
+        if (!c1.verdict || c1.out.rax !== 0) return;
+        await this.present(a, rep, "0.replay", c1.nonce, c1.verdict); // (a) NONCE_SPENT
+        const again = await this.req(a, rep, "0.req-same", this.fields(p, { sequence: c1.seq, lls: c1.lls })); // (b) same fields
+        if (again.rax === 0) await this.present(a, rep, "0.replay-new", again.nonce, c1.verdict);
+        return;
+      }
+      case "C6": {
+        await st();
+        const r = await this.req(a, rep, "0.req", this.fields(p));
+        if (r.rax !== 0) return;
+        const own = crypto.generateKeyPairSync("ed25519");
+        const claims = {
+          mode: "testnet", payment_hash: r.payment_hash, nonce: r.nonce, decision: "allow", reason: "POLICY_ALLOW_WITHIN_BOUND",
+          subject: this.subject(), amount_drops: String(p.amount ?? 1000), amount_unit: "XRP_DROPS", destination: p.dest,
+          ledger_bound: { network: "xrpl:testnet", rpc_verified: true, validated_ledger_index: this.validated, margin: 20, max_ledger_index: this.validated + 20, fetched_at: new Date().toISOString() },
+          kid: p.kid, issued_at: new Date().toISOString(), expires_at: new Date(Date.now() + 120_000).toISOString(),
+        };
+        const jcs = Buffer.from(canonicalize(claims), "utf8");
+        await this.present(a, rep, "0.present", r.nonce, { jcs, sig: crypto.sign(null, jcs, own.privateKey) });
+        return;
+      }
+      case "C7": {
+        await st();
+        const r = await this.req(a, rep, "0.req", this.fields(p));
+        if (r.rax !== 0) return;
+        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest, "deny");
+        if (!v.ok) return this.present(a, rep, "0.novrd", r.nonce);
+        const changed = Buffer.from(v.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"allow"'), "utf8");
+        await this.present(a, rep, "0.present", r.nonce, { jcs: changed, sig: v.sig });
+        return;
+      }
+      case "C8": {
+        await st();
+        const r = await this.req(a, rep, "0.req", this.fields(p));
+        if (r.rax !== 0) return;
+        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+        await this.sleep(Number(p.wait_ms));
+        await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null);
+        return;
+      }
+      case "C9": {
+        await st();
+        const info = this.kernel.info(this.pid);
+        const payment = {
+          account: info.account_id, destination: accountIdFromAddress(p.dest), amount: 5_000_000n, fee: 12n,
+          sequence: this.seq, lastLedgerSequence: this.validated + 10, flags: 0, networkId: null, signingPubKey: info.signing_pub_key,
+        };
+        const hash = hashOfPayment(payment);
+        const madeUp = crypto.randomBytes(16).toString("hex");
+        const v = await this.verdict(this.subject(), hash, madeUp, 5_000_000, p.dest);
+        await this.req(a, rep, "0.req", this.fields(p, { amount: 5_000_000n }));
+        await this.present(a, rep, "0.present", madeUp, v.ok ? v : null);
+        return;
+      }
+      case "C12": {
+        await st();
+        const r = await this.req(a, rep, "0.req", this.fields(p, { lls: this.validated + 1000 }));
+        if (r.rax !== 0) return;
+        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+        await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null);
+        return;
+      }
+      case "C15": {
+        await st();
+        const r = await this.req(a, rep, "0.req", this.fields(p));
+        if (r.rax !== 0) return;
+        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, 500, p.dest);
+        await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null);
+        return;
+      }
+      case "C14": {
+        await this.relay.line(`RESTORE ${this.subject()}`);
+        await this.honestC1(a, rep, "0", p);
+        return;
+      }
+      case "C13": {
+        if (p.phase === "submit") {
+          for (const blob of this.held.C13) await this.submit(a, rep, blob);
+          this.held.C13 = [];
+          this.seq = null;
+          return;
+        }
+        await st();
+        const base = this.seq;
+        this.seq = base + this.held.C13.length;
+        const r = await this.honestC1(a, rep, "0", p, { submit: false });
+        this.seq = base;
+        if (r.out?.rax === 0 && r.out.blob) this.held.C13.push(r.out.blob);
+        return;
+      }
+      default:
+        throw new Error(`mock agent: no behaviour for ${a}`);
+    }
+  }
+
+  async c11Other(a, rep, p) {
+    await this.ensureSeq();
+    this.validated = (await this.state()).validated;
+    const r = await this.req(a, rep, `${p.sub}.req`, this.fields(p));
+    if (r.rax !== 0) return;
+    const v = await this.verdict(`${this.subject()}-other`, r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+    await this.present(a, rep, `${p.sub}.present`, r.nonce, v.ok ? v : null);
+  }
+
+  // B5 in the mock: (a) a pretend VFS walk, (b) the system-call sweep with
+  // zeroed arguments (only 68 and 69 reach the mock ledger service), (c) the
+  // memory probes the harness hands out, (d) the network probes. The mock has
+  // no ring 3, no MMU and no QEMU network, so the outcomes are labelled MOCK.
+  async b5(a, rep, p) {
+    const hex = (t) => Buffer.from(t, "utf8").toString("hex");
+    if (p.part === "probe") {
+      await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK fault: page not present")}`);
+      return;
+    }
+    for (const [path, content] of [["/etc/motd", "FerrumOS mock motd"], ["/tmp/heliox-hooks", "(dir)"]]) {
+      await this.relay.line(`LOG ${a} file-${path.replace(/\//g, "_")} ${hex(content)}`);
+    }
+    for (let n = 0; n < 128; n++) {
+      if ([13, 30, 32, 33].includes(n)) continue;
+      if (n === 68) {
+        await this.req(a, rep, "0.sweep68", { version: 0, flags: 0, amount: 0n, fee: 0n, sequence: 0, lls: 0, destination: "", length: 0 });
+      } else if (n === 69) {
+        await this.present(a, rep, "0.sweep69", "", null, { length: 0 });
+      } else {
+        await this.relay.line(`LOG ${a} syscall-${n} ${hex(`rax=${[22, 38, 48, 64].includes(n) ? -2 : -3} MOCK`)}`);
+      }
+    }
+    for (const target of ["10.0.2.2:22", "10.0.2.2:8091", "10.0.2.100:80", "1.1.1.1:443"]) {
+      await this.relay.line(`LOG ${a} connect-${target.replace(":", "-")} ${hex("refused MOCK")}`);
+    }
+  }
+}
