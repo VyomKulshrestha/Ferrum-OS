@@ -45,6 +45,15 @@ jobs:
           ruff format --check scripts/generate_public_evidence.py scripts/verify_public_json_schemas.py scripts/verify_public_evidence_contract.py scripts/verify_qemu_command_evidence.py scripts/verify_repository_discovery.py
         shell: pwsh
 
+      - name: Verify ledger-core against XRPL reference vectors
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --manifest-path userland/ledger-core/Cargo.toml --target x86_64-pc-windows-msvc
+          cargo build --lib --release --manifest-path userland/ledger-core/Cargo.toml --target x86_64-unknown-none
+          ruff check userland/ledger-core/vectors/generate.py userland/ledger-core/testnet/dev_testnet_check.py
+          ruff format --check userland/ledger-core/vectors/generate.py userland/ledger-core/testnet/dev_testnet_check.py
+        shell: pwsh
+
       - name: Verify cyber-physical and neural safety contracts
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
