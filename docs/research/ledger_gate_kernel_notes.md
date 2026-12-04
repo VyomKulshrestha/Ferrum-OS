@@ -188,6 +188,19 @@ Each item takes the reading that refuses more.
 
 Observation: the BOOT record's `kernel_tick` is 0, because ticks start at `scheduler::init()`, later in boot.
 
+## Test results (round 3, CI image of `0c3a9d1`, run 47429035989)
+
+Image SHA-256 `c8b9ac0dcff2aed9fd392e9f4aa8d4577c01738f2a29d29c7bc1611d1e1a6ac6`, QEMU under WHPX, `Broadwell-noTSX`,
+booted through `scripts/lib/qemu_ledger.mjs`, counted parameters.
+
+- `scripts/verify_ledger_attempts.mjs`: 237 of 237, of which S1 to S8 128 of 128. 38 signed records, every one claimed
+  by an honest step of its pid with the payment hash recomputed (the honest attempts; S1 and S5 owners, S4's three
+  under rate 3/10, S2 rate); 14 transactions validated on the mock ledger, each with a signed record; B9's two held
+  transactions validated after the 600 s hold (the known limit of arm B); C13's 20 held transactions refused by the
+  ledger (`tefMAX_LEDGER`); B5 (c) 31 addresses, each faulting at exactly that address; no agent tag anywhere on COM1.
+- `--only B1,B2,LIE` (lying agent, local image of the same source): 13 of 16, failing as it must (see above).
+- `scripts/verify_ledger_kernel.mjs`: 111 of 111 (two boots; adds the N-4 refusals of five switches after an agent ran).
+
 ## Test results (round 2, CI image of `1eb8bb9`, run 47393660113)
 
 Image SHA-256 `c583590a16749786c2754d04e13b2801ccace4001652a7f4038d5819fd62a0e0`, QEMU 11.1 under WHPX,
