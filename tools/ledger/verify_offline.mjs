@@ -512,6 +512,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
 
       // check 6: every signed body, the harness's receipts, the signer's status
       B.verdicts = [];
+      // Signed replies that are not verdicts (HTTP 400/401 bodies): the relay
+      // hands them on as "OK 400 ...", and the kernel must refuse them as
+      // VERDICT_MALFORMED (GATE_API data finding; first real-image run, C15).
+      B.signedOther = new Set();
       const signedBodies = [];
       B.relay.forEach((e, i) => {
         if (e.kind === "signer" && looksSigned(e.reply)) signedBodies.push({ where: `relay.jsonl entry ${i + 1}`, body: e.reply, entry: e });
@@ -525,6 +529,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         if ("service_version" in s.body && s.body.service_version !== sp.service_version) fail(6, `${dir} ${s.where}: service_version ${s.body.service_version} is not the pinned ${sp.service_version}`);
         if ((isVerdict || s.receipt) && s.body.storage_mode !== sp.storage_mode) fail(6, `${dir} ${s.where}: storage_mode ${s.body.storage_mode} is not the pinned ${sp.storage_mode}`);
         if (isVerdict && !s.receipt) B.verdicts.push({ ...s, jcsSha: sha256hex(Buffer.from(s.body.proof.signed_canonical_jcs, "utf8")), status: s.entry.status });
+        else if (!s.receipt && typeof s.body?.proof?.signed_canonical_jcs === "string") B.signedOther.add(sha256hex(Buffer.from(s.body.proof.signed_canonical_jcs, "utf8")));
       }
       // The stand-in's signed status (stage 1): no test switches outside a
       // mock record, and every POST it answered is one the record shows.
@@ -564,6 +569,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         if (!r || !r.verdict_sha256 || r.verdict_sha256 === INVALID_MEMBER) continue;
         const matches = byJcs.get(r.verdict_sha256) ?? [];
         if (matches.length === 0) {
+          if (B.signedOther?.has(r.verdict_sha256)) {
+            if (r.reason_code !== "VERDICT_MALFORMED") fail(8, `${dir}: record ${r.seq} (${r.local_decision === "signed" ? "SIGNED" : r.reason_code}) cites a signed reply that is not a verdict; only VERDICT_MALFORMED fits`);
+            continue;
+          }
           if (r.reason_code !== "SIGNATURE_INVALID") fail(8, `${dir}: record ${r.seq} (${r.reason_code}) cites a verdict the relay never carried`);
           continue;
         }
@@ -890,7 +899,7 @@ function gateChecks(B, R) {
 
 export function formatReport(R) {
   const lines = [];
-  lines.push(`KIND: ${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"})${R.kind === "mock" ? " -- a dry run against the mock line source; it says nothing about Ferrum" : ""} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | pins ${R.pins_sha256 ?? "?"}`);
+  lines.push(`KIND: ${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"})${R.kind === "mock" ? " -- a development run (mock line source or mock ledger); it is never counted" : ""} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | pins ${R.pins_sha256 ?? "?"}`);
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
   for (const a of R.aborted) lines.push(`ABORTED ${a}`);
   const ran = !R.input_errors.length && !R.cannot_run.length;
