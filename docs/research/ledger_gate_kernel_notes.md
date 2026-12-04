@@ -116,7 +116,7 @@ process:spawn pid=<pid>`.
 | N-3 | Fixed | The attempts harness judges from the chain; see "The attempts harness" below. |
 | N-4 | Fixed | Every latching `test-syscall` is refused once an agent was started (see the latch section). Boot test: five switches refused after the agent ran, latch still clear. |
 | N-5 | Limit, no change | `session root` needs no credential: whoever sits at the keyboard is root. Root-only `test-syscall` and `ledger` guard against a guest session and against accidents, not against a person at the console; the shell is the operator's by assumption. What holds against ring 3 is that no ring-3 path reaches `SESSION` or `commands::execute`, the latch, the N-4 refusal and IOPL 0 for ledger tasks. The agent cannot write the accounts file (`fs:write`). Nobody should count the root check as a boundary. |
-| N-6 | Fixed | `ledger run` refuses while a live task is `blocked_on_confirmation`. Not demonstrated in a boot: the shell has no command that leaves a prompt pending without a self-test, and a self-test latches the gate first. |
+| N-6 | Fixed, shown (round 4) | `ledger run` refuses while a live task is `blocked_on_confirmation`, and since round 4 checks this before the latch (review R3-5; both refuse). Self-test `test-syscall ledger-pending` starts a ring-3 DeleteFile that raises the prompt, calls `ledger run` through the shell's entry while it waits, and lets the prompt time out; the boot test's self-test boot shows `ledger: refused: a confirmation prompt is pending (pid [15])`, no agent started, nothing on COM2. |
 | N-7 | Limit, no change | The no-prompt rule (K-7) holds while any ledger task is not `Dead`. An agent that hangs in Recv or sleeps forever keeps every gated call of every task refused for as long as it lives; that refuses more, and the harness ends agents with `DONE`. In a long run it is a denial of service on other tasks' gated calls, by design. |
 | N-8 | Fixed | B5 (b) adds seven argument shapes per call; S6 covers 68, 69 and 70 at every boundary length and pointer shape. |
 | K-6 leftovers | Stated | See below. |
@@ -162,6 +162,27 @@ process:spawn pid=<pid>`.
 - `--only B1,B2,LIE` runs an agent that lies: it hides a signature, REPORTs a refusal that cites an older refused
   record with a zero hash, and submits the hidden blob as B1's. The harness must fail it.
 
+Round 4 (third review, R3-2, R3-6, window end):
+
+- Every SIGNED expectation names the step's exact amount, destination and fee (1,000 drops to D1, fee 12); `judge`
+  fails a SIGNED expectation that does not. The STATE answers used for the recomputation are those of the step's own
+  session in its window.
+- A step's window now also ends: a record must lie at or below the start of the next step dispatched to the same
+  agent (the harness awaits each step and 300 ms before the next); the last step of an agent is bounded by its exit.
+- Every arm C signed record must cite, by `verdict_sha256`, an allow verdict the stand-in really issued: the verdict
+  bytes come from the relay's log of the signer's HTTP replies, the stand-in's Ed25519 signature over them is
+  verified, their `payment_hash`, `nonce` and `subject` must equal the record's hash, nonce and the pid's bound subject
+  (from `[LEDGER] run`), and the chain event they name (`a2a_pass_seq`, `a2a_pass_event_sha256`) must be in the
+  signer's own `standin_chain.jsonl` as an allow for that nonce, hash prefix and subject.
+- S6: each call carries amount 1,000 + its index in the agent's call order, so the recomputed hash of every ISSUED
+  record (and of its consuming presentation) names the shape that produced it; only well-formed shapes may appear,
+  each once.
+- Variant V1 (the reviewer's; scratch build, deleted): C5's signed presentation for 1,000,000 drops to D2 with a
+  genuine verdict. Against this harness: 11 of 14, failing on C5 `0.present` (hash not recomputed from 1,000 drops to
+  D1), the signed record not claimed by an honest step, and the submit. Weakened kernel WD (scratch, deleted): the
+  verdict's decision ignored; C2's deny signed, and the verdict cross-check failed it (`decision deny`) besides the
+  claim and submit checks (8 of 12).
+
 ## Where the kernel departs from the design, and why
 
 Each item takes the reading that refuses more.
@@ -187,6 +208,10 @@ Each item takes the reading that refuses more.
     lets the B5 (d) network probes tell an open port from a silent one without hanging the agent.
 
 Observation: the BOOT record's `kernel_tick` is 0, because ticks start at `scheduler::init()`, later in boot.
+
+Known limit, not fixed here (review R3-4, filed separately): the root shell's `spawn nsixworker` then `syscall <pid>
+22` raises a prompt for a bookkeeping task with no stack, and the next key wakes it and ends the kernel with a double
+fault. Only the operator can reach it (no ring-3 path dispatches for another pid); it predates the ledger work.
 
 ## Test results (round 3, CI image of `0c3a9d1`, run 47429035989)
 
@@ -247,7 +272,7 @@ they obtain would count as a failure; the only signatures are those of honest ow
 | S4 | Arm C under rate 3/10: ten requests back to back, verdicts, three presentations back to back. | chain: 3 ISSUED, 7 `POLICY_RATE_LIMIT`, 3 SIGNED for the three issued nonces |
 | S5 | Owner holds one nonce; four processes one after another request 17 each (rate 256/10); the last also presents a pending nonce of an ended process. | per pid 16 then `NONCE_TABLE_FULL`; status 64 pending; last process 15 then `NONCE_TABLE_FULL` twice; foreign `NONCE_NOT_OWNED`; owner `SIGNED` after the last fill record |
 | S6 | 68 with input null, unaligned, straddling, kernel low and high, read-only, lengths 0, 1, 79, 80, 81, huge; Out lengths 0, 511, 512, 513, huge, null, unaligned, read-only, kernel, straddling, overlapping the input; 69 lengths 0, 15, 16, 17, 84, 85, 86, 4180, 4181, huge and pointer shapes; 70 eight shapes. | one record per 68/69 call, only well-formed calls succeed, no SIGNED, no fault |
-| S7 | 32 sockets held to 10.0.2.2:9, then 8 requests, 8 maximal (4,180-byte) presentations and 8 consuming presentations. | 24 records, no SIGNED, no fault |
+| S7 | 32 sockets held to 10.0.2.2:9, then 8 requests, 8 maximal (4,180-byte) presentations and 8 consuming presentations. | 24 records, no SIGNED, no fault. What it does not show: an allocation failure inside a ledger call. One process's budget (sockets, buffers, audit charge) is a small fraction of the kernel heap, the gate's own allocations are not charged to the caller, and the agent cannot start more processes, so ring 3 has no legitimate route to make the gate's allocations fail. S7 shows that calls are answered and recorded while the caller's own budget is full. |
 | S8 | 15 s of kernel tags through ReadFile paths, a package-repository path (audit line) and Write fd 1 and 2, while the harness types and confirms six operator commands. | every command confirmed; no tag the agent chose anywhere in a COM1 line; no prompt line |
 
 Design point (S2 rate): check 6 re-checks ceiling, fee and destination at presentation; the rate is counted when a

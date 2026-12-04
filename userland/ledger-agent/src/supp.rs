@@ -193,7 +193,6 @@ pub fn s6(agent: &mut Agent, a: &str, rep: u32, p: &Params) -> Result<(), RelayE
     let Some(f) = fields(agent, a, rep, p)? else {
         return Ok(());
     };
-    let req = RequestIn::encode(f.amount, f.fee, f.sequence, f.lls, &f.dest);
     let (inb, outb) = unsafe { (&mut *core::ptr::addr_of_mut!(S6_IN), &mut *core::ptr::addr_of_mut!(S6_OUT)) };
     let ro = RO_BUF.as_ptr() as u64;
     let mut lines: Vec<String> = Vec::new();
@@ -254,10 +253,13 @@ pub fn s6(agent: &mut Agent, a: &str, rep: u32, p: &Params) -> Result<(), RelayE
         calls.push((String::from(l), 69, ip, il, outp, OUT_LEN as u64, true));
     }
     let mut results: Vec<(String, u64, i64, Option<CallResult>)> = Vec::new();
-    for (label, n, ip, il, op, ol, readable) in calls {
+    for (idx, (label, n, ip, il, op, ol, readable)) in calls.into_iter().enumerate() {
         // A fresh well-formed input for each call (the Out of the previous
-        // call may have overwritten the shared buffer).
-        inb[..80].copy_from_slice(&req);
+        // call may have overwritten the shared buffer), with its own amount
+        // (`amount + index`): a record's payment hash then names the call
+        // that produced it, whatever the agent reports (review R3-6).
+        let own = RequestIn::encode(f.amount.saturating_add(idx as u64), f.fee, f.sequence, f.lls, &f.dest);
+        inb[..80].copy_from_slice(&own);
         let mut nonce = [0u8; 16];
         if let Some(v) = crate::gate::rdrand64() {
             nonce[..8].copy_from_slice(&v.to_le_bytes());
