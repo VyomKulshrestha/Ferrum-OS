@@ -141,6 +141,7 @@ impl Decision {
                 reason: Reason::ServiceDisabled,
                 record_seq: u64::MAX,
                 decision_tick: now_tick,
+                handler_cycles: 0,
                 payment_hash: [0; 32],
                 nonce: [0; 16],
                 signed: None,
@@ -322,10 +323,18 @@ impl Gate {
     }
 
     /// `[LEDGER-HEAD] ...` signed with the boot secret (`ledger head`).
-    /// `None` if the chain is empty or `secret` does not belong to the boot
-    /// key (review m-9), so a wrong secret never yields a head that fails to
-    /// verify later.
+    /// `None` after `ledger close` (the head was printed by `close`, and the
+    /// secret is gone), if the chain is empty, or if `secret` does not belong
+    /// to the boot key (review m-9), so a wrong secret never yields a head
+    /// that fails to verify later.
     pub fn head_line(&self, secret: &[u8; 32]) -> Option<String> {
+        if self.closed {
+            return None;
+        }
+        self.signed_head(secret)
+    }
+
+    fn signed_head(&self, secret: &[u8; 32]) -> Option<String> {
         if crate::ed25519_public_key_from_secret(secret) != self.cfg.signing_pub_key {
             return None;
         }
@@ -443,6 +452,7 @@ impl Gate {
                 reason: p.reason,
                 record_seq: record.fields.seq,
                 decision_tick: clock.now_tick,
+                handler_cycles: 0,
                 payment_hash: p.payment_hash.unwrap_or([0; 32]),
                 nonce: p.nonce.unwrap_or([0; 16]),
                 signed: p.signed,
@@ -457,6 +467,7 @@ impl Gate {
                 reason: Reason::ServiceClosed,
                 record_seq: u64::MAX,
                 decision_tick: clock.now_tick,
+                handler_cycles: 0,
                 payment_hash: [0; 32],
                 nonce: [0; 16],
                 signed: None,

@@ -273,6 +273,10 @@ pub struct OutRecord {
     pub record_seq: u64,
     /// The tick the decision was made.
     pub decision_tick: u64,
+    /// `handler_cycles` as decoded from an `Out` buffer. The gate cannot
+    /// measure it, so it is 0 in `Decision.out`; [`OutRecord::encode`] writes
+    /// its `handler_cycles` argument, not this field.
+    pub handler_cycles: u64,
     /// `payment_hash` raw, zero if not computed.
     pub payment_hash: [u8; 32],
     /// The nonce, zero if none.
@@ -351,6 +355,7 @@ impl OutRecord {
             reason,
             record_seq: read_u64(b, out_off::RECORD_SEQ)?,
             decision_tick: read_u64(b, out_off::DECISION_TICK)?,
+            handler_cycles: read_u64(b, out_off::HANDLER_CYCLES)?,
             payment_hash,
             nonce,
             signed,

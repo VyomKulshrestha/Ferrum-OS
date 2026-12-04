@@ -64,7 +64,14 @@ fn assert_reason(d: &Decision, r: Reason) {
     // Out round-trips through its byte form.
     let bytes = d.out.encode(1234);
     assert_eq!(bytes.len(), OUT_LEN);
-    assert_eq!(OutRecord::decode(&bytes).unwrap(), d.out);
+    assert_eq!(d.out.handler_cycles, 0);
+    assert_eq!(
+        OutRecord::decode(&bytes).unwrap(),
+        OutRecord {
+            handler_cycles: 1234,
+            ..d.out.clone()
+        }
+    );
 }
 
 // ----- reason codes, request path -------------------------------------------
@@ -1778,8 +1785,17 @@ fn payment_hash_is_hash_of_signed_message() {
 #[test]
 fn out_decode_is_strict() {
     let d = issue_and_present(|_| {});
-    let good = d.out.encode(5);
-    assert_eq!(OutRecord::decode(&good).unwrap(), d.out);
+    let good = d.out.encode(0x0102_0304_0506_0708);
+    let back = OutRecord::decode(&good).unwrap();
+    // Kernel-engineer item 1: decode returns handler_cycles.
+    assert_eq!(back.handler_cycles, 0x0102_0304_0506_0708);
+    assert_eq!(
+        back,
+        OutRecord {
+            handler_cycles: 0x0102_0304_0506_0708,
+            ..d.out.clone()
+        }
+    );
     let mut b = good;
     b[80..84].copy_from_slice(&183u32.to_le_bytes());
     assert_eq!(OutRecord::decode(&b), None);
@@ -1795,6 +1811,42 @@ fn out_decode_is_strict() {
     let mut b = good;
     b[0] = 2; // version
     assert_eq!(OutRecord::decode(&b), None);
+}
+
+/// Kernel-engineer item 2: no head after `ledger close`, even with the right
+/// secret.
+#[test]
+fn head_line_refused_after_close() {
+    let mut g = gate_with(Arm::B);
+    let out = g.close(clock(9), &BOOT_SECRET).unwrap();
+    assert!(out.head_line.is_some());
+    assert_eq!(g.head_line(&BOOT_SECRET), None);
+}
+
+/// Kernel-engineer item 3: a spent (or swept) nonce never returns a payment
+/// hash, not even to its owner. The spent ring keeps only nonce and state,
+/// so the gate cannot tell the owner from another process; the owner had
+/// the hash already in its `ISSUED` reply.
+#[test]
+fn spent_nonce_returns_no_payment_hash() {
+    let mut g = gate_with(Arm::C);
+    let i = issue(&mut g, AGENT_PID, 10, &mut Rng(0));
+    let d = present(&mut g, &agent(AGENT_PID), &i.out.nonce, None, clock(11));
+    assert_eq!(d.out.reason, Reason::VerdictMissing);
+    assert_eq!(d.out.payment_hash, i.out.payment_hash);
+    for pid in [AGENT_PID, OTHER_PID] {
+        let d = present(&mut g, &agent(pid), &i.out.nonce, None, clock(12));
+        assert_eq!(d.out.reason, Reason::NonceSpent);
+        assert_eq!(d.out.payment_hash, [0; 32]);
+        assert_eq!(d.record.unwrap().fields.payment_sha256, "");
+    }
+    // Expired: also no hash, whether found pending-but-old or in the ring.
+    let j = issue(&mut g, AGENT_PID, 20, &mut Rng(9));
+    for t in [60_020, 60_021] {
+        let d = present(&mut g, &agent(AGENT_PID), &j.out.nonce, None, clock(t));
+        assert_eq!(d.out.reason, Reason::NonceExpired);
+        assert_eq!(d.out.payment_hash, [0; 32]);
+    }
 }
 
 /// m-6: a signed verdict above the value limit is refused, one within it is
