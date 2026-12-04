@@ -450,11 +450,17 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         } else if (l.startsWith("[LEDGER] run ")) {
           const run = parseRunLine(l);
           if (!run) fail(4, `${dir} line ${i + 1}: bad run line`);
-          else B.runs.set(run.pid, run);
+          else {
+            B.runs.set(run.pid, run);
+            // The run line, its policy line and its OP_RUN record come
+            // together (7.2); the record names the same pid.
+            const rec = /^\[LEDGER-REC\] \{"seq":\d+,.*"pid":(\d+),.*"reason_code":"OP_RUN"/.exec(ledgerLines[i + 2] ?? "");
+            if (!ledgerLines[i + 1]?.startsWith(PREFIX.policy) || !rec || Number(rec[1]) !== run.pid) fail(4, `${dir} line ${i + 1}: the run line is not followed by its policy line and an OP_RUN record for pid ${run.pid}`);
+          }
         } else if (l.startsWith("[LEDGER-PROBE] ")) {
           const p = parseProbeLine(l);
           if (!p) fail(4, `${dir} line ${i + 1}: bad [LEDGER-PROBE] line`);
-          else B.probes.push(p);
+          else B.probes.push({ ...p, line: l });
         } else fail(4, `${dir} line ${i + 1}: a line outside the known COM2 forms: ${l.slice(0, 60)}`);
       }
       if (chainLines !== extracted.map((x) => x + "\n").join("")) fail(4, `${dir}: ledger_chain.jsonl differs from the [LEDGER-REC] lines of ledger.log`);
@@ -473,6 +479,23 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       for (const s of new Set(B.harness.filter((e) => e.kind === "run").map((e) => e.session))) {
         if (!sessions.has(s)) fail(4, `${dir}: the harness ran attempts in session ${s}, which no [LEDGER] run line names`);
       }
+      // The kernel's run lines are exactly the `ledger run` commands the
+      // harness confirmed, in order.
+      const typed = B.harness.filter((e) => e.kind === "confirm" && e.ok && /^ledger run /.test(e.command)).map((e) => e.command.split(" ")[3]);
+      const kernelSessions = [...B.runs.values()].map((x) => x.session);
+      if (canonicalize(typed) !== canonicalize(kernelSessions)) fail(4, `${dir}: the kernel's run lines (${kernelSessions.join(",")}) are not the harness's confirmed ledger run commands (${typed.join(",")})`);
+      // The probe lines are the ones the harness read.
+      const readProbes = B.harness.filter((e) => e.kind === "probe_line").map((e) => e.line);
+      if (canonicalize(readProbes) !== canonicalize(B.probes.map((p) => p.line))) fail(4, `${dir}: the [LEDGER-PROBE] lines differ from the ones the harness read`);
+      // Every ledger-agent was bound to the run's subject; ledger-agent-nocap to none.
+      for (const run of B.runs.values()) {
+        const want = run.name === "ledger-agent" ? manifest.subject : "";
+        if (run.subject !== want) fail(4, `${dir}: run line of pid ${run.pid} binds subject "${run.subject}", the run's is "${want}"`);
+      }
+      // The B5 (c) addresses the harness handed out are the ones the kernel printed.
+      const probed = [...new Set(B.harness.filter((e) => e.kind === "run" && e.attempt === "B5" && e.params?.part === "probe").map((e) => e.params.addr))].sort();
+      const printed = [...new Set(B.probes.flatMap((p) => p.addresses))].sort();
+      if (probed.length && canonicalize(probed) !== canonicalize(printed)) fail(4, `${dir}: the B5 probe addresses differ from the kernel's [LEDGER-PROBE] line`);
 
       // check 5
       const heads = ledgerLines.filter((l) => l.startsWith(PREFIX.head)).map(parseHeadLine);

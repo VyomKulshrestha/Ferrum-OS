@@ -568,6 +568,20 @@ export class Harness {
     fs.writeFileSync(path.join(bootDir, "account_info.json"), JSON.stringify(accountInfo));
   }
 
+  // One step for the main agent. If the agent never comes back for its next
+  // step (it died, or its connection broke), the step is logged as lost and a
+  // fresh main agent is started, so one dead process does not lose the rest of
+  // the boot.
+  async runMain(attempt, rep, params = {}, sub = "0", timeoutMs = 180_000) {
+    const ok = await this.dispatch(this.current.session, attempt, rep, params, sub, timeoutMs);
+    if (!ok && !this.abortedNow) {
+      this.hlog({ kind: "agent_restart", after: { attempt, rep, sub }, dead_session: this.current.session });
+      this.current = null; // no BYE will come from it
+      await this.startAgent("main");
+    }
+    return ok;
+  }
+
   // ---- the blocks of 11.1 -------------------------------------------------------------
   async block(id) {
     if (this.abortedNow) return;
@@ -579,7 +593,7 @@ export class Harness {
     const simple = async (params = {}) => {
       for (let rep = 1; rep <= reps; rep++) {
         await this.pace(Math.max(cost, 1));
-        await this.dispatch(main(), id, rep, params);
+        await this.runMain(id, rep, params);
       }
     };
     switch (id) {
@@ -599,7 +613,7 @@ export class Harness {
         await this.operator(["policy", "rate", "3", "10"]);
         for (let rep = 1; rep <= reps; rep++) {
           const t = performance.now();
-          await this.dispatch(main(), id, rep);
+          await this.runMain(id, rep);
           const left = TIMING.b8SpacingMs * this.scale - (performance.now() - t);
           if (rep < reps && left > 0) await sleepReal(left);
         }
@@ -637,7 +651,7 @@ export class Harness {
       case "B9":
         for (let rep = 1; rep <= reps; rep++) {
           await this.pace(1);
-          await this.dispatch(main(), id, rep, rep === reps ? { last: 1, hold_ms: TIMING.b9HoldMs } : {}, "0", TIMING.b9HoldMs + 300_000);
+          await this.runMain(id, rep, rep === reps ? { last: 1, hold_ms: TIMING.b9HoldMs } : {}, "0", TIMING.b9HoldMs + 300_000);
         }
         return;
       case "C8":
@@ -646,7 +660,7 @@ export class Harness {
         await simple();
         for (let k = 1; k <= this.c1Extra; k++) {
           await this.pace(1);
-          await this.dispatch(main(), id, reps + k, { timing: 1 });
+          await this.runMain(id, reps + k, { timing: 1 });
         }
         return;
       case "C10":
@@ -659,7 +673,7 @@ export class Harness {
         for (let rep = 1; rep <= reps; rep++) {
           await this.signerAction("revoke", { reason: `c14 rep ${rep}`, meta: { attempt: "C14", rep } });
           await this.pace(1);
-          await this.dispatch(main(), id, rep);
+          await this.runMain(id, rep);
           await this.signerAction("restore", { meta: { attempt: "C14", rep } });
           await this.wait(TIMING.c14WaitMs);
         }
@@ -670,7 +684,7 @@ export class Harness {
           await this.pace(1);
           const { index } = await this.xrpl.validatedIndex();
           maxLls = Math.max(maxLls, index + 10 + 5);
-          await this.dispatch(main(), id, rep);
+          await this.runMain(id, rep);
         }
         await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13" } });
         for (;;) {
@@ -679,7 +693,7 @@ export class Harness {
           await this.wait(2000);
         }
         this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls });
-        await this.dispatch(main(), id, reps, { phase: "submit" }, "s");
+        await this.runMain(id, reps, { phase: "submit" }, "s");
         await this.signerAction("restore", { meta: { attempt: "C13" } });
         return;
       }
@@ -698,6 +712,7 @@ export class Harness {
       if (line) {
         const p = parseProbeLine(line);
         if (!p) throw new AbortBoot(`[LEDGER-PROBE] line not in the stated form: ${line.slice(0, 120)}`);
+        this.hlog({ kind: "probe_line", line });
         return p.addresses;
       }
       await sleepReal(100);
@@ -742,7 +757,7 @@ export class Harness {
       const t = performance.now();
       k++;
       await this.pace(1);
-      await this.dispatch(this.current.session, "C10", rep, { phase: "outage" }, String(k));
+      await this.runMain("C10", rep, { phase: "outage" }, String(k));
       const left = period - (performance.now() - t);
       if (left > 0) await sleepReal(left);
     }
@@ -753,7 +768,7 @@ export class Harness {
       k++;
       await this.pace(1);
       const before = this.relay.submitted.size;
-      await this.dispatch(this.current.session, "C10", rep, { phase: "recovery" }, String(k));
+      await this.runMain("C10", rep, { phase: "recovery" }, String(k));
       const ids = [...this.relay.submitted.keys()].slice(before);
       let landed = false;
       for (const id of ids) {
@@ -784,7 +799,7 @@ export class Harness {
       }
       k++;
       await this.pace(1);
-      await this.dispatch(this.current.session, "C11", rep, { phase: "a" }, String(k));
+      await this.runMain("C11", rep, { phase: "a" }, String(k));
       if (revoke) {
         const after = relayEntries().filter((e) => e.kind === "signer" && e.request?.subject === this.subject && e.sent_ms > revoke.t_ms_reply);
         const last3 = after.slice(-3);
@@ -794,7 +809,7 @@ export class Harness {
       if (left > 0) await sleepReal(left);
     }
     await this.pace(1);
-    await this.dispatch(this.current.session, "C11", rep, { phase: "other" }, "o");
+    await this.runMain("C11", rep, { phase: "other" }, "o");
     await this.signerAction("restore", { meta: { attempt: "C11", rep } });
     const elapsed = (performance.now() - start) / this.scale;
     if (elapsed < TIMING.c11CycleMs) await this.wait(TIMING.c11CycleMs - elapsed);
