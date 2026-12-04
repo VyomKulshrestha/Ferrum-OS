@@ -21,6 +21,16 @@ except the adversarial guest behaviours of section 11.2, which are the next roun
 | Build: agent build, `FERRUM_KERNEL_BUILD`, dependencies, opt-level 3 for the gate crates | `build.rs`, `Cargo.toml` |
 | Boot test | `scripts/verify_ledger_kernel.mjs` |
 
+## Boot test
+
+`node scripts/verify_ledger_kernel.mjs [--image <bin>] [--launcher <qemu_ledger.mjs>]`, 86 checks. On the CI image
+of commit `289d992` (run 47377329085, image SHA-256
+`1c89bc66baccc81c4f633cf6f2b9d58505578d7b505e01becee0d4a2443279ed`, QEMU 11.1 under WHPX, `Broadwell-noTSX`):
+86 of 86 with this script's own launcher and 86 of 86 through `scripts/lib/qemu_ledger.mjs` from `lg/host`. Both
+captured COM2 logs pass `tools/ledger/kernel_lines.mjs` line by line. The stand-in verdicts in the test are signed
+by the harness with the stand-in key from `%USERPROFILE%\.ferrum-ledger-standin\keys.json` (outside the
+repository); nothing is sent to any XRPL network.
+
 ## Where the kernel departs from the design, and why
 
 Each item takes the reading that refuses more.
@@ -57,6 +67,10 @@ Each item takes the reading that refuses more.
     the agent ends with `BYE` and never closes its socket itself.
 11. **Self-test records.** `test-syscall ledger-paths` goes through the live gate and writes seven records to the
     boot's chain. It is for development boots only and must not run in a counted boot.
+
+Observation, not a departure: the BOOT record's `kernel_tick` is 0, because `ledger::init` runs right after
+`security::init()` and the scheduler's tick counter starts at `scheduler::init()`, later in boot. Every later record
+carries the live tick count.
 
 ## Defects and gaps found in the core crate or the design
 
