@@ -108,6 +108,7 @@ dependencies = [
 name = "ferrumos-ledger-agent"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek",
  "ferrum-ledger-core",
 ]
 

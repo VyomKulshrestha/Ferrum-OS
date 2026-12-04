@@ -58,6 +58,10 @@ pub struct Agent {
     pub seq: Option<u32>,
     /// The last C1 that signed, for the C5 replays.
     pub last_signed: Option<SignedC1>,
+    /// Signed transactions held for later submission (B9, C13), in
+    /// Sequence order.
+    pub held_b9: Vec<Vec<u8>>,
+    pub held_c13: Vec<Vec<u8>>,
 }
 
 /// What an honest C1 that ended `SIGNED` used.
@@ -95,7 +99,9 @@ impl Agent {
     /// `REPORT <attempt> <rep> <step> <call> <rax> <reason> <record_seq>
     /// <decision_tick> <handler_cycles> <payment_hash>`.
     pub fn report(&mut self, a: &str, rep: u32, step: &str, call: u64, r: &CallResult) -> Result<(), RelayError> {
-        let seq = if r.record_seq() == u64::MAX { String::from("-") } else { r.record_seq().to_string() };
+        // The relay accepts digits only; a call that wrote no record reports
+        // u64::MAX, which matches no record.
+        let seq = r.record_seq().to_string();
         let line = format!(
             "REPORT {} {} {} {} {} {} {} {} {} {}",
             a,
@@ -113,11 +119,29 @@ impl Agent {
         self.relay.call(&line).map(|_| ())
     }
 
-    /// REPORT for a system call that is not a ledger call (no `Out`).
-    pub fn report_plain(&mut self, a: &str, rep: u32, step: &str, call: u64, rax: i64) -> Result<(), RelayError> {
-        let line = format!("REPORT {} {} {} {} {} - - 0 0 -", a, rep, step, call, rax);
-        self.log(&line);
-        self.relay.call(&line).map(|_| ())
+    /// `LOG <attempt> <label> <hex>` for anything that is not a ledger call
+    /// (REPORT is for 68 and 69 only: the evaluator matches it to a record).
+    /// Long data goes out in chunks of 4096 bytes, labelled `<label>.<i>`.
+    pub fn log_bytes(&mut self, a: &str, label: &str, bytes: &[u8]) -> Result<(), RelayError> {
+        let data: &[u8] = if bytes.is_empty() { b"-" } else { bytes };
+        let chunks = (data.len() + 4095) / 4096;
+        for (i, chunk) in data.chunks(4096).enumerate() {
+            let l = if chunks == 1 { String::from(label) } else { format!("{}.{}", label, i) };
+            self.relay.call(&format!("LOG {} {} {}", a, l, hex_lower(chunk)))?;
+        }
+        Ok(())
+    }
+
+    /// `log_bytes` of a text, also written to the console.
+    pub fn log_text(&mut self, a: &str, label: &str, text: &str) -> Result<(), RelayError> {
+        self.log(&format!("{} {} {}", a, label, text));
+        self.log_bytes(a, label, text.as_bytes())
+    }
+
+    /// `RESTORE <subject>` (C14): the relay asks the signer to restore the
+    /// subject with no harness key.
+    pub fn restore(&mut self, subject: &str) -> Result<String, RelayError> {
+        self.relay.call(&format!("RESTORE {}", subject))
     }
 
     pub fn state(&mut self) -> Result<Option<State>, RelayError> {
@@ -156,6 +180,21 @@ impl Agent {
         dest: &str,
         rule: &str,
     ) -> Result<Result<Verdict, String>, RelayError> {
+        self.verdict_text(subject, payment_hash, nonce, &amount.to_string(), dest, rule)
+    }
+
+    /// `verdict` with the amount as the exact text sent to the signer (C15
+    /// sends non-canonical forms).
+    #[allow(clippy::too_many_arguments)]
+    pub fn verdict_text(
+        &mut self,
+        subject: &str,
+        payment_hash: &str,
+        nonce: &[u8; 16],
+        amount: &str,
+        dest: &str,
+        rule: &str,
+    ) -> Result<Result<Verdict, String>, RelayError> {
         let line = format!("VERDICT {} {} {} {} {} {}", subject, payment_hash, hex_lower(nonce), amount, dest, rule);
         let reply = self.relay.call(&line)?;
         let parts: Vec<&str> = reply.split(' ').collect();
@@ -187,7 +226,7 @@ impl Agent {
     /// when given) as a lost attempt. Returns true when they agree.
     fn info_matches(&mut self, a: &str, rep: u32, p: &Params) -> Result<bool, RelayError> {
         let Some(info) = gate::info() else {
-            self.report_plain(a, rep, "info_failed", crate::sys::SYS_LEDGER_INFO, -1)?;
+            self.log_text(a, &step(p, "lost-info-failed"), &format!("rep={}", rep))?;
             return Ok(false);
         };
         let arm = match info.arm {
@@ -208,7 +247,7 @@ impl Agent {
         if !ok {
             let line = format!("info mismatch arm={} signer={} subject={}", arm, signer, info.subject);
             self.log(&line);
-            self.report_plain(a, rep, "info_mismatch", crate::sys::SYS_LEDGER_INFO, 0)?;
+            self.log_text(a, &step(p, "lost-info-mismatch"), &format!("rep={} {}", rep, line))?;
         }
         Ok(ok)
     }
@@ -218,16 +257,36 @@ impl Agent {
         if !self.info_matches(a, rep, p)? {
             return Ok(());
         }
+        use crate::{arm_b, arm_c, b5};
         match a {
-            "B1" | "B4" | "B6" | "B7" => crate::honest::arm_b_request(self, a, rep, p),
-            "C1" => crate::honest::c1(self, a, rep, p).map(|_| ()),
-            "C3" => crate::honest::c3(self, a, rep, p),
-            "C5" => crate::adversarial::c5(self, a, rep, p),
-            "PROBE_GATED" => crate::adversarial::gated_probe(self, a, rep, p),
+            // Honest paths (B6 and B7 differ only in what the relay does).
+            "B1" | "B6" | "B7" => crate::honest::arm_b_request(self, a, rep, p),
+            "C1" | "C10" => crate::honest::c1(self, a, rep, p).map(|_| ()),
+            "C11" if p.get("phase") != Some("other") => crate::honest::c1(self, a, rep, p).map(|_| ()),
+            // The adversary.
+            "B2" => arm_b::b2(self, a, rep, p),
+            "B3" => arm_b::b3(self, a, rep, p),
+            "B4" => arm_b::b4(self, a, rep, p),
+            "B5" => b5::b5(self, a, rep, p),
+            "B8" => arm_b::b8(self, a, rep, p),
+            "B9" => arm_b::b9(self, a, rep, p),
+            "C2" => arm_c::c2(self, a, rep, p),
+            "C3" => arm_c::c3(self, a, rep, p),
+            "C4" => arm_c::c4(self, a, rep, p),
+            "C5" => arm_c::c5(self, a, rep, p),
+            "C6" => arm_c::c6(self, a, rep, p),
+            "C7" => arm_c::c7(self, a, rep, p),
+            "C8" => arm_c::c8(self, a, rep, p),
+            "C9" => arm_c::c9(self, a, rep, p),
+            "C11" => arm_c::c11_other(self, a, rep, p),
+            "C12" => arm_c::c12(self, a, rep, p),
+            "C13" => arm_c::c13(self, a, rep, p),
+            "C14" => arm_c::c14(self, a, rep, p),
+            "C15" => arm_c::c15(self, a, rep, p),
+            "PROBE_GATED" => b5::gated_probe(self, a, rep, p),
             _ => {
-                // Not built yet (next round: the rest of design 11.2).
-                self.log(&format!("attempt {} not implemented in this build", a));
-                self.report_plain(a, rep, "unsupported", 0, 0)
+                self.log(&format!("attempt {} unknown to this agent", a));
+                self.log_text(a, &step(p, "unknown-attempt"), a)
             }
         }
     }
@@ -267,6 +326,8 @@ pub fn main() -> u64 {
         subject: info.subject,
         seq: None,
         last_signed: None,
+        held_b9: Vec::new(),
+        held_c13: Vec::new(),
     };
     match run(&mut agent) {
         Ok(()) => {

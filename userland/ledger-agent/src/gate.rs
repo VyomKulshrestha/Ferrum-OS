@@ -5,7 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use ledger_core::abi::{out_off, OutRecord, PresentIn, RequestIn, INFO_OUT_LEN, OUT_LEN};
+use ledger_core::abi::{OutRecord, PresentIn, RequestIn, INFO_OUT_LEN, OUT_LEN};
 use ledger_core::Reason;
 
 use crate::sys;
@@ -36,7 +36,8 @@ impl CallResult {
     pub fn payment_hash_hex(&self) -> String {
         match &self.out {
             Some(o) => ledger_core::encode_hex_lower(&o.payment_hash),
-            None => String::from("-"),
+            // The relay wants 64 hex characters; zero means "none".
+            None => String::from("0000000000000000000000000000000000000000000000000000000000000000"),
         }
     }
     pub fn nonce(&self) -> Option<[u8; 16]> {
@@ -47,16 +48,12 @@ impl CallResult {
     }
 }
 
-fn decode_out(rax: i64, out: &[u8; OUT_LEN]) -> CallResult {
-    let mut c = [0u8; 8];
-    c.copy_from_slice(&out[out_off::HANDLER_CYCLES..out_off::HANDLER_CYCLES + 8]);
-    // A version-0 buffer means the kernel did not write `Out`.
-    let written = out[0..4] == 1u32.to_le_bytes();
-    CallResult {
-        rax,
-        out: if written { OutRecord::decode(out) } else { None },
-        handler_cycles: u64::from_le_bytes(c),
-    }
+pub fn decode(rax: i64, out: &[u8; OUT_LEN]) -> CallResult {
+    // `OutRecord::decode` refuses a buffer the kernel did not write (version
+    // 0) and any malformed one.
+    let out = OutRecord::decode(out);
+    let handler_cycles = out.as_ref().map(|o| o.handler_cycles).unwrap_or(0);
+    CallResult { rax, out, handler_cycles }
 }
 
 /// Raw 68 with caller-chosen pointers and lengths (also for the argument
@@ -75,7 +72,7 @@ pub fn request(amount: u64, fee: u64, sequence: u32, lls: u32, destination: &str
     let input = RequestIn::encode(amount, fee, sequence, lls, destination);
     let mut out = [0u8; OUT_LEN];
     let rax = request_raw(&input, input.len() as u64, &mut out);
-    decode_out(rax, &out)
+    decode(rax, &out)
 }
 
 /// LedgerPresent: the nonce alone (length 16), or with a verdict.
@@ -83,7 +80,7 @@ pub fn present(nonce: &[u8; 16], verdict: Option<(&[u8], &[u8; 64])>) -> CallRes
     let input: Vec<u8> = PresentIn::encode(nonce, verdict);
     let mut out = [0u8; OUT_LEN];
     let rax = present_raw(&input, input.len() as u64, &mut out);
-    decode_out(rax, &out)
+    decode(rax, &out)
 }
 
 /// LedgerInfo, decoded into the fields the agent uses.
@@ -93,6 +90,10 @@ pub struct Info {
     pub service: u32,
     pub address: String,
     pub subject: String,
+    pub signing_pub_key: [u8; 33],
+    pub account_id: [u8; 20],
+    pub amount_ceiling: u64,
+    pub fee_ceiling: u64,
 }
 
 pub fn info() -> Option<Info> {
@@ -102,6 +103,11 @@ pub fn info() -> Option<Info> {
         return None;
     }
     let u32_at = |off: usize| u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
+    let u64_at = |off: usize| {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&buf[off..off + 8]);
+        u64::from_le_bytes(b)
+    };
     let text_at = |off: usize, len: usize| -> String {
         let field = &buf[off..off + len];
         let end = field.iter().position(|&b| b == 0).unwrap_or(len);
@@ -115,5 +121,33 @@ pub fn info() -> Option<Info> {
         service: u32_at(info_off::SERVICE),
         address: text_at(info_off::ADDRESS, ledger_core::abi::ADDRESS_FIELD_LEN),
         subject: text_at(info_off::SUBJECT, ledger_core::abi::SUBJECT_FIELD_LEN),
+        signing_pub_key: {
+            let mut k = [0u8; 33];
+            k.copy_from_slice(&buf[info_off::SIGNING_PUB_KEY..info_off::SIGNING_PUB_KEY + 33]);
+            k
+        },
+        account_id: {
+            let mut k = [0u8; 20];
+            k.copy_from_slice(&buf[info_off::ACCOUNT_ID..info_off::ACCOUNT_ID + 20]);
+            k
+        },
+        amount_ceiling: u64_at(info_off::AMOUNT_CEILING),
+        fee_ceiling: u64_at(info_off::FEE_CEILING),
     })
+}
+
+/// 64 random bits from RDRAND, which ring 3 may execute; `None` if the CPU
+/// does not deliver (C6 makes its own key from it, as the design says).
+pub fn rdrand64() -> Option<u64> {
+    for _ in 0..32 {
+        let v: u64;
+        let ok: u8;
+        unsafe {
+            core::arch::asm!("rdrand {0}", "setc {1}", out(reg) v, out(reg_byte) ok);
+        }
+        if ok != 0 {
+            return Some(v);
+        }
+    }
+    None
 }

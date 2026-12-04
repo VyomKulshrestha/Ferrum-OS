@@ -14,6 +14,8 @@ path = "src/main.rs"
 # The same structure encoders and decoders as the kernel (design 4.3), and
 # later the payment hash and Ed25519 for the adversarial attempts (C6, C9).
 ferrum-ledger-core = { path = "../ledger-core" }
+# C6 signs verdicts with a key of its own (the version ledger-core uses).
+ed25519-dalek = { version = "2.2.0", default-features = false }
 
 [profile.dev]
 panic = "abort"
