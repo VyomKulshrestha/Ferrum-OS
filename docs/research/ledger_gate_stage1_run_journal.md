@@ -53,3 +53,21 @@ aborted, and a replacement boot gets the next number.
 - 2026-12-05T09:39:46Z / 15:09 IST: boot 1 starting; run counted-20261205; amendment 25ec2e5be7db8f23d5cec2d5c7d4a327c5139945; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a
 - 2026-12-05T11:39:34Z / 17:09 IST: boot 1 ended; chain head 54594ee35dbfb07181e8b737c465588da3a67ca15060732240714878f6c1cb9c; stand-in events 717; boot account rJiuo6ZSYmr9pbBnGe8xBAGxqiNFgdnku
 - 2026-12-05T11:39:39Z / 17:09 IST: boot 2 starting; run counted-20261205; amendment 25ec2e5be7db8f23d5cec2d5c7d4a327c5139945; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a; previous chain head 54594ee35dbfb07181e8b737c465588da3a67ca15060732240714878f6c1cb9c; stand-in events 717
+- 2026-12-05 (written after the restart at 21:01:51 IST): run counted-20261205 ended unfinished at 13:40Z / 19:10 IST
+  because the test machine shut down on a critical battery level. Windows System log: Kernel-Power 524 "Critical
+  Battery Trigger Met" at 19:10:00 IST; User32 1074, power off initiated by winlogon.exe, reason code 0x500ff, at
+  19:10:22 IST; Kernel-Power 109 shutdown transition at 19:10:27 IST; the operating system shut down at
+  13:40:30.98Z. Boot 1 is complete and collected. Boot 2 (boot account `rNLL3exdQvnTsfPKKR5KUZPkby3oQqyRwZ`) ran from
+  11:43:58Z to 13:40Z, about 1 h 56 min: every repetition of B1 to B9, C3 to C10, C2, C9, C12, C15 and C1 (20 plus
+  100) ended, and C11 repetition 1; it stopped after the harness's restore that closes C11 repetition 1 (13:39:55Z),
+  with no end-of-boot collection and no end status; C11 repetitions 2 to 20, C14, C13 and S1 to S8 did not run in
+  boot 2. Boot 3 did not start. The run has no manifest and no run-end status. Up to then boot 2 had logged 25
+  `rpc_try` entries (all s.altnet, each a 10 s timeout, on `ledger` or `account_info`, from 12:35:22Z on), 1
+  `state_error` (C2 repetition 1, 13:11:34.915Z, after three 10 s timeouts on `account_info`; the agent made no
+  request, so that repetition is lost, traced to s.altnet) and 1 `submit_error` (B9 repetition 20, submit step,
+  12:32:42.722Z, a 15 s timeout; the ledger views decide whether that transaction landed). Its kernel chain reached
+  seq 2697; the stand-in chain had 1,130 entries. Boot 1 had logged no `rpc_try`, `state_error` or `submit_error`.
+  The folder `target/ledger-runs/counted-20261205` is kept untouched and will be published with the result. A new
+  run, `counted-20261205b`, starts from boot 1 with the same pins (amendment `25ec2e5`, tools `da5ba45`, image
+  `d61b464d...139a`, pins.json `5cd61680...355483`).
+- Note to the development-boots entry above: "Engineer C" there is the host-tools engineer of the amendment.
