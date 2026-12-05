@@ -78,3 +78,4 @@ aborted, and a replacement boot gets the next number.
 - 2026-12-05T20:18:01Z / 01:48 IST: boot 3 starting; run counted-20261205b; amendment 25ec2e5be7db8f23d5cec2d5c7d4a327c5139945; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a; previous chain head 70494c63d46f4a3e9c41e974830fe198343f599ae617cb57d4760195bef4dae7; stand-in events 1423
 - 2026-12-05T22:21:57Z / 03:51 IST: boot 3 ended; chain head 3a51988443f4b836a0681f525a605b9da06e3aa7da9e31d26e67dbbd24d31414; stand-in events 2139; boot account rwCcW1seYGcEQzxvn6n3rz3qm3KiYXFqcH
 - 2026-12-05T22:26:22Z / 03:56 IST: run ended, boots started: 3
+- 2026-12-05T23:13:42Z / 04:43 IST: run counted-20261205b, final fetch 22:25:51Z (ledger 255683, past every LastLedgerSequence) and fetch before publication 22:50:07Z (ledger 256117) done; SHA-256 of the record's SHA256SUMS: 7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9
