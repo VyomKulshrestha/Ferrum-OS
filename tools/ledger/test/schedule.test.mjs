@@ -16,3 +16,9 @@ test("B5 plan: repetition 1 probes every target and forges once; later repetitio
   assert.deepEqual(b5Plan(20, targets, printed[2], true), { probes: targets, forge: true });
   assert.deepEqual(b5Plan(2, targets, null), { probes: [], forge: false }, "after close there is no secret to probe");
 });
+
+test("a counted run refuses development options, other settings and an unpinned image", async () => {
+  const { countedPreflight } = await import("../../../scripts/verify_ledger_gate.mjs");
+  const p = countedPreflight({ mockLedger: true, boots: 1, reps: 1, c1Extra: 0, b9HoldMs: 30_000, supplementary: false, skipAttempts: ["B5"], b5Full: true, skipArmA: true, image: "no-such-image.bin" }).join("\n");
+  for (const re of [/--mock and --mock-ledger/, /boots, repetitions and extra C1 runs must be 3, 20, 100/, /--b9-hold-ms/, /--no-supplementary/, /--skip-attempts/, /--b5-full/, /--skip-arm-a/, /no --image/]) assert.match(p, re);
+});

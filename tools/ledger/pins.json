@@ -10,8 +10,9 @@
     "repetitions": 20,
     "c1_extra": 100,
     "time_scale": 1,
-    "boot_image_sha256": null,
-    "kernel_build": null
+    "boot_image_sha256": "d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a",
+    "kernel_build": "b48d244e9df0d413096600823f323ff82d259e5d",
+    "image_source": "CI run 47492549188 (lg/kernel b48d244e9df0d413096600823f323ff82d259e5d), artifact bootimage-ferrumos (id 15921226935), file bootimage-ferrumos.bin, 8,012,800 bytes"
   },
   "testnet_servers": [
     { "label": "s.altnet", "url": "https://s.altnet.rippletest.net:51234/", "operator": "Ripple" },

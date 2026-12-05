@@ -107,7 +107,11 @@ export const TIMING = {
   // (guest clock) between its two calls while the operator types; S8 prints
   // tags this long (guest clock).
   s1HoldMs: 30_000,
-  s5HoldMs: 40_000,
+  // 30 s of guest time (about 44 s of host time at 0.68 ticks per ms, about
+  // 13 ledgers): inside the owners' LastLedgerSequence of validated + 18, so
+  // the owner's signed payment can still land (first real-Testnet boot: with
+  // 40 s and + 10 it always expired).
+  s5HoldMs: 30_000,
   s2WaitMs: 10_000,
   s8DurationMs: 15_000,
   c1ExtraTiming: 100,

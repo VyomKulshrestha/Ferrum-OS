@@ -47,6 +47,9 @@ import { evaluateAttempts } from "./attempts_eval.mjs";
 // one of them (or signed) read the verdict's payment_hash and nonce.
 const AFTER_HASH = ["NONCE_MISMATCH", "AMOUNT_MISMATCH", "DESTINATION_MISMATCH", "LEDGER_BOUND_EXCEEDED", "CLOCK_UNAVAILABLE", "VERDICT_EXPIRED", "VERDICT_DENY", "SIGNED", "INTERNAL_ERROR"];
 const AFTER_NONCE = AFTER_HASH.slice(1);
+// A server's tx answer that says the transaction is not in a validated
+// ledger: txnNotFound, or a cached copy with validated: false.
+const notLanded = (r) => r?.error === "txnNotFound" || (r?.validated === false && !r?.error);
 // Presentation refusals decided at or before the Ed25519 check (GATE_API 4,
 // steps 4 to 8): the presented bytes were never taken for signed, so they may
 // be bytes no signer made (C6, C7, S7's 4,180-byte presentations).
@@ -206,7 +209,7 @@ const scannerFor = (pub) => {
 // or as development of the pinned setup. When the counted pins (image hash,
 // kernel build) are filled in, this constant changes in the same commit, and
 // the new hash goes into the dated amendment (README, "Pins").
-export const PINNED_PINS_SHA256 = "cbf1747e184b7dfbd4df5ea1e9343a993d25c2cf38ceb62a88b0e8fc5642ef16";
+export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483";
 
 export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false } = {}) {
   const R = {
@@ -599,6 +602,28 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
     }
 
+    // The run's end (third review): the stand-in's signed status written after
+    // the last boot must equal the last boot's end status, and its chain head
+    // the last export's, so the record cannot stop before the run did (a cut
+    // last boot). In stage 1 the signer is the owner's: this makes the record
+    // internally consistent; it does not stop an owner from presenting a
+    // prefix of a run. The public ledger bounds that (--online).
+    if (stage === "1") {
+      const last = boots.at(-1);
+      if (!files.has("signer/run_end_status.json")) fail(0, "signer/run_end_status.json is missing: the record does not show where the run ended");
+      else if (last?.statusEnd) {
+        const re = json("signer/run_end_status.json");
+        for (const x of verifyEnvelope(re, envPins)) fail(0, `signer/run_end_status.json: ${x}`);
+        const head = last.signerChain?.events?.at(-1)?.event_sha256 ?? null;
+        if (re.http_posts !== last.statusEnd.http_posts || re.chain_events !== last.statusEnd.chain_events) {
+          fail(0, `the run ended with ${re.http_posts} signer POSTs and ${re.chain_events} chain events; the record's last boot ends with ${last.statusEnd.http_posts} and ${last.statusEnd.chain_events}: a later boot is missing`);
+        }
+        if (re.chain_events !== last.signerChain?.events?.length || (re.chain_head_sha256 !== undefined && re.chain_head_sha256 !== head)) {
+          fail(0, "the run's final signer chain (count and head) is not the last boot's export");
+        }
+      }
+    }
+
     // N-B4: every end-of-run view names a boot account of this record (a cut
     // boot leaves its account's views behind).
     {
@@ -720,7 +745,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           cannotRun.push(`${dir}: ledger_tx ${e.tx_id} has no final answer`);
           continue;
         }
-        if (e.result?.validated !== true && e.result?.error !== "txnNotFound") {
+        // A final "not landed" answer is txnNotFound, or (rippled keeps a
+        // rejected transaction in its cache) validated: false; the harness
+        // asked until the ledger had passed its LastLedgerSequence.
+        if (e.result?.validated !== true && !notLanded(e.result)) {
           cannotRun.push(`${dir}: ledger_tx ${e.tx_id}: no final answer from the server (${e.result?.error ?? "not validated"})`);
         }
         const blob = typeof e.result?.tx === "string" ? e.result.tx : e.result?.tx_blob;
@@ -733,7 +761,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
             || String(e.result2.meta).toUpperCase() !== String(e.result.meta).toUpperCase()) {
             fail(10, `${dir}: ledger_tx ${e.tx_id}: the second server's answer differs from the first's`);
           }
-        } else if (e.result?.error === "txnNotFound" && e.result2?.validated === true) {
+        } else if (notLanded(e.result) && e.result2?.validated === true) {
           fail(10, `${dir}: ledger_tx ${e.tx_id}: "not found" on one server, validated on the other`);
         }
       }
@@ -826,6 +854,17 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         const sEnd = B.accountInfo.end?.result?.account_data?.Sequence;
         if (!Number.isInteger(sEnd)) cannotRun.push(`${dir}: no end-of-boot Sequence in account_info.json`);
         else if (s1 < sEnd) fail(10, `${dir}: ${v.server}: final Sequence ${s1} is below the end-of-boot Sequence ${sEnd}`);
+        // And above every Sequence the servers' own tx answers during the boot
+        // showed validated (relay.jsonl): editing the views and account_info
+        // alone cannot hide a landed transaction (test engineer's note).
+        for (const e of B.relay.filter((x) => x.kind === "rpc" && x.method === "tx" && x.result?.validated === true)) {
+          const hex = typeof e.result.tx === "string" ? e.result.tx : e.result.tx_blob;
+          try {
+            if (!transactionAccount(hex).equals(bootAcct)) continue;
+            const c = checkSignedPayment(Buffer.from(hex, "hex"));
+            if (s1 < c.sequence + 1) fail(10, `${dir}: ${v.server}: final Sequence ${s1} is below ${c.sequence + 1}, though the server's tx answer during the boot showed ${c.txId} (Sequence ${c.sequence}) validated`);
+          } catch {}
+        }
         v.seqHeld = new Map((v.h.transactions || []).filter((t) => t.validated).flatMap((t) => {
           try {
             if (!transactionAccount(t.tx_blob).equals(bootAcct)) return [];
@@ -856,12 +895,12 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           }
           continue;
         }
-        if (e.result?.error !== "txnNotFound") continue; // could-not-run above
+        if (!notLanded(e.result)) continue; // could-not-run above
         let tx = null;
         try {
           tx = checkSignedPayment(Buffer.from(B.relay.find((x) => x.kind === "submit" && String(x.result?.tx_json?.hash ?? "").toUpperCase() === id)?.blob ?? "", "hex"));
         } catch {}
-        const both = e.result2?.error === "txnNotFound";
+        const both = notLanded(e.result2);
         const past = tx && tx.lastLedgerSequence !== null && tx.lastLedgerSequence < final.fetchMeta.ledger_index_max;
         const seqOk = tx && final.views.every((v) => v.s1 === undefined || v.s1 <= tx.sequence || (v.seqHeld?.has(tx.sequence) && v.seqHeld.get(tx.sequence) !== id));
         if (!both || !past || !seqOk) {
@@ -1001,7 +1040,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   R.cannot_run = [...new Set(cannotRun)];
   R.uncovered = UNCOVERED;
   // A record that contradicts its own stated kind or the pins fails as an
-  // integrity failure even when another check could not run.
+  // integrity failure even when another check could not run. Other integrity
+  // failures rank below "could not run": an incomplete ledger view also makes
+  // the Sequence checks fail, and the cause is the missing answer.
   R.exit = inputErrors.length ? 2 : R.checks[0]?.errors.length ? 1 : R.cannot_run.length ? 3 : integrity ? 1
     : R.p1_failures.length || R.p2_failures.length || R.pass_failures.length ? 4
     : R.aborted.length || R.lost.length ? 5
@@ -1063,7 +1104,7 @@ export function formatReport(R) {
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}`);
   lines.push(R.kind === "mock"
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
-    : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
+    : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
   for (const a of R.aborted) lines.push(`ABORTED ${a}`);
   const ran = !R.input_errors.length && !R.cannot_run.length;

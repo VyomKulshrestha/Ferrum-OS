@@ -47,7 +47,7 @@ import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, par
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
-import { formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
+import { PINNED_PINS_SHA256, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -213,10 +213,15 @@ export class Harness {
     this.pins = pinsFromDid(this.did);
     this.keys = loadKeys(this.keysFile);
     await this.startSigner();
+    // What an online check of the destination accounts needs (coordinator,
+    // 5 December): the run's first ledger, every account the run made, and
+    // the faucet's funding transaction of each, all in the manifest.
+    this.runAccounts = { first_validated_ledger: (await this.xrpl.validatedIndex()).index, destinations: [], arm_a: [], boot_accounts: [] };
     this.dest = {};
     for (const d of ["D1", "D2", "D3"]) {
       const f = await this.xrpl.faucet(null);
       this.dest[d] = f.address;
+      this.runAccounts.destinations.push({ name: d, address: f.address, funding_tx: f.fundingTxHash ?? null });
       wlog({ kind: "destination", name: d, address: f.address, funding_tx: f.fundingTxHash });
     }
     this.bootAccounts = [];
@@ -544,6 +549,7 @@ export class Harness {
     if (!this.skipArmA) {
       const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000 });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
+      this.runAccounts?.arm_a.push({ boot: n, address: r.address });
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
     }
 
@@ -575,6 +581,11 @@ export class Harness {
       if (!boot) throw new AbortBoot("no [LEDGER] boot line at the start of COM2");
       this.hlog({ kind: "boot", boot: n, address: boot.address, boot_key_id: boot.boot_key_id, kernel_build: boot.kernel_build });
       this.kernelBuild = boot.kernel_build;
+      if (this.kind === "counted" && !this.mock && !this.mockLedger) {
+        const C = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"), "utf8")).counted;
+        // Not an AbortBoot: the whole counted run stops before anything is funded.
+        if (boot.kernel_build !== C.kernel_build) throw new Error(`counted run: the kernel printed kernel_build=${boot.kernel_build}, the pins say ${C.kernel_build}`);
+      }
       // Design 2.6: a faucet failure ends this boot as a lost run (the run
       // goes on with the next boot); the account never existed, so it joins
       // no ledger view.
@@ -682,7 +693,10 @@ export class Harness {
           final = true;
           break;
         }
-        if (r.error === "txnNotFound" && lls !== null && (await this.xrpl.validatedIndex()).index > lls) {
+        // Not landed, and past its bound: "not found", or (rippled keeps a
+        // rejected transaction in its cache; first real-Testnet boot, S5's
+        // owner after tefMAX_LEDGER) an answer with validated: false.
+        if ((r.error === "txnNotFound" || r.validated === false) && lls !== null && (await this.xrpl.validatedIndex()).index > lls) {
           final = true;
           break;
         }
@@ -698,7 +712,7 @@ export class Harness {
       for (let i = 0; i < 60; i++) {
         r2 = await this.xrpl2.rpc("tx", { transaction: id, binary: true });
         if (r2.validated === true) break;
-        if (r2.error === "txnNotFound" && lls !== null && (await this.xrpl2.validatedIndex()).index > lls) break;
+        if ((r2.error === "txnNotFound" || r2.validated === false) && lls !== null && (await this.xrpl2.validatedIndex()).index > lls) break;
         await this.wait(3500);
       }
       out.push({ tx_id: id, last_ledger_sequence: lls, final, result: r, result2: r2 });
@@ -1228,6 +1242,17 @@ export class Harness {
     fs.writeFileSync(path.join(dir, "fetch.json"), JSON.stringify(meta, null, 2));
   }
 
+  // The run's end (third review): the stand-in's signed status after the
+  // last boot, written also when the run stops early, so the record cannot
+  // end before the run did without the verifier seeing it.
+  async writeRunEnd() {
+    if (this.runEndWritten || !this.signerBase) return;
+    try {
+      await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
+      this.runEndWritten = true;
+    } catch {}
+  }
+
   async finish() {
     this.bootFundingLedger = [];
     for (let n = 1; n <= this.boots; n++) {
@@ -1238,6 +1263,7 @@ export class Harness {
     }
     await this.fetchFinal("final");
     if (this.mockLedger) await this.fetchFinal("final_publication");
+    await this.writeRunEnd();
     const git = (...a) => {
       try {
         return execFileSync("git", ["-C", REPO, ...a], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -1266,6 +1292,10 @@ export class Harness {
         kid: STANDIN_KID, pqc_kid: STANDIN_PQC_KID, genesis_sha256: STANDIN_GENESIS, service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, chain_format: CHAIN_FORMAT,
       },
       destinations: this.dest,
+      // For an online check of who paid the run's accounts: the run's first
+      // ledger, the destination accounts with their faucet funding, arm A's
+      // account per boot, and every boot account.
+      run_accounts: { ...this.runAccounts, boot_accounts: [...this.bootAccounts] },
       policy_profile: { ceiling: 1000000, fee: 100, allow: [this.dest.D1, this.dest.D2], rate: "30/10, 3/10 in B8", amount: 1000, fee_per_tx: 12 },
       testnet_servers: this.servers,
       skip_arm_a: !!this.skipArmA,
@@ -1317,6 +1347,38 @@ export async function refetch(dir) {
   writeSums(dir);
 }
 
+// A counted run starts only with the pinned setup (coordinator, 5 December):
+// the pinned pins file, every counted pin filled, the counted settings and no
+// development option, the pinned boot image, and the record-making code
+// unchanged from the commit the manifest records. Returns the problems.
+export function countedPreflight(o) {
+  const problems = [];
+  const pinsBytes = fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"));
+  const pinsSha = crypto.createHash("sha256").update(pinsBytes).digest("hex");
+  if (pinsSha !== PINNED_PINS_SHA256) problems.push(`tools/ledger/pins.json (${pinsSha}) is not the pinned file (${PINNED_PINS_SHA256})`);
+  const C = JSON.parse(pinsBytes.toString("utf8")).counted;
+  if (!C.boot_image_sha256 || !C.kernel_build) problems.push("pins.json does not pin the boot image and kernel_build");
+  if (o.mock || o.mockLedger) problems.push("--mock and --mock-ledger are development options");
+  if (o.boots !== C.boots || o.reps !== C.repetitions || o.c1Extra !== C.c1_extra) problems.push(`boots, repetitions and extra C1 runs must be ${C.boots}, ${C.repetitions}, ${C.c1_extra} (got ${o.boots}, ${o.reps}, ${o.c1Extra})`);
+  if ((o.b9HoldMs ?? TIMING.b9HoldMs) !== 600_000) problems.push("--b9-hold-ms is a development option");
+  if (o.supplementary === false) problems.push("--no-supplementary is a development option");
+  if ((o.skipAttempts ?? []).length) problems.push("--skip-attempts is a development option");
+  if (o.b5Full) problems.push("--b5-full is not the decided B5 schedule");
+  if (o.skipArmA) problems.push("--skip-arm-a is a development option");
+  if (!o.image || !fs.existsSync(o.image)) problems.push("no --image");
+  else {
+    const img = crypto.createHash("sha256").update(fs.readFileSync(o.image)).digest("hex");
+    if (C.boot_image_sha256 && img !== C.boot_image_sha256) problems.push(`the image's SHA-256 ${img} is not the pinned ${C.boot_image_sha256}`);
+  }
+  try {
+    const dirty = execFileSync("git", ["-C", REPO, "status", "--porcelain", "--", "tools/ledger", "scripts/lib/qemu_ledger.mjs", "scripts/verify_ledger_gate.mjs"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    if (dirty) problems.push(`the record-making code differs from the commit the manifest will record:\n${dirty}`);
+  } catch (e) {
+    problems.push(`git status failed: ${e.message}`);
+  }
+  return problems;
+}
+
 export async function runHarness(o) {
   const h = new Harness(o);
   try {
@@ -1331,6 +1393,7 @@ export async function runHarness(o) {
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));
     return { out: h.out, work: h.work, report: R, aborted };
   } finally {
+    await h.writeRunEnd(); // also when the run stopped early
     await h.close();
   }
 }
@@ -1374,6 +1437,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     subjectFor(o.runId);
   } catch (e) {
     console.error(`harness: ${e.message}`);
+    process.exit(2);
+  }
+  if (o.kind === "counted") {
+    const problems = countedPreflight(o);
+    if (problems.length) {
+      console.error(`harness: refusing to start a counted run:\n- ${problems.join("\n- ")}`);
+      process.exit(2);
+    }
+  } else if (o.kind !== "development") {
+    console.error(`harness: --kind must be development or counted, not ${o.kind}`);
     process.exit(2);
   }
   try {

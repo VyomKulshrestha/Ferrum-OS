@@ -298,6 +298,12 @@ test("N-B3: another pins file is refused; with --unpinned the report says so and
     assert.notEqual(Rp.exit, 0);
   }
 });
+test("review 3: the LAST boot cut out (its views and journal entry removed too) is caught by the run's signed end status", () => {
+  const e = editor(loadDir(runs.base.out));
+  e.apply("drop-final-of", "boot-2");
+  e.apply("discard-boot", "boot-2");
+  caught(verify(e.files), [1], /a later boot is missing/);
+});
 test("N-B4: a boot cut out of the record (and the later one renumbered) is caught by the signer's signed counters", () => {
   const e = editor(loadDir(runs.faucet.out));
   e.apply("discard-boot", "boot-1");

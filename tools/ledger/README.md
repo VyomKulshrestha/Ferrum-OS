@@ -56,6 +56,13 @@ node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --mock-ledg
 #   --no-supplementary skips S1 to S8 (and B4's arm C form, which runs inside S1)
 #   --b9-hold-ms <n> shortens B9's host-timed hold for a development boot (the manifest records it; a counted
 #   record with anything but 600000 fails check 0)
+# THE COUNTED RUN, one command for all three boots. The harness refuses to start unless pins.json is the pinned
+# file with the image and kernel_build filled, the image's SHA-256 matches, no development option is given,
+# boots/repetitions/extra C1 runs are the pinned 3/20/100 (the defaults), and tools/ledger,
+# scripts/lib/qemu_ledger.mjs and scripts/verify_ledger_gate.mjs are unchanged from HEAD; it stops before any
+# funding if the kernel prints another kernel_build. First raise the faucet and submit limits in
+# %USERPROFILE%\.ferrum-ledger-standin\testnet_budget.json, and have the stand-in's keys there (--keygen, once).
+node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind counted --run-id counted-<yyyymmdd>
 # the fetch before publication (design 12): writes final_publication/ and rewrites the hash list
 node scripts/verify_ledger_gate.mjs --refetch <record dir>
 
@@ -286,7 +293,8 @@ Second review (5 December) additions:
   `KIND: COUNTED (stated counted) -- the counted run of the plan, with the pinned image, settings and servers`.
   Line 2 for a mock record: `ATTESTATION: a mock record; nothing in it can be checked against a public ledger.`;
   otherwise: `ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this
-  record is the owner's own attestation; its ledger views are unsigned server replies, and the public XRPL
+  record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner
+  could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL
   Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.`
 - **What landed (N-B1).** Each final Sequence is at least the end-of-boot Sequence, every Sequence below it is
   filled in both views, every SUBMIT the server accepted (tesSUCCESS, terQUEUED) is validated in both views or has
@@ -295,7 +303,15 @@ Second review (5 December) additions:
 - **Continuity (N-B4).** The signer's signed counters start fresh before boot 1 (no POST, the genesis event only)
   and each boot starts where the previous ended; every `final*/` file names a boot account of the record; the
   manifest's journal of started boots (`boots_started`) has one entry per boot; boot folders run 1 to N without a
-  gap, and a counted record's N is the pinned 3.
+  gap, and a counted record's N is the pinned 3. The harness writes the stand-in's signed status after the last
+  boot (also when the run stops early) as `signer/run_end_status.json`; it must equal the last boot's end status,
+  and its chain count and head the last boot's export, so a cut last boot is caught (third review). What this does
+  not prove: in stage 1 the signer is the owner's, so these signed counters make the record internally
+  consistent, and an owner could still present a prefix of what was run. The public ledger bounds that: the
+  manifest's `run_accounts` names the run's first validated ledger, the destination accounts with their faucet
+  funding transactions, arm A's account per boot and every boot account, so an online check can ask the public
+  servers whether every payment the destination accounts received in the run's ledger range came from an account
+  in the record. That check is not yet in `--online` (it will be added after the counted run and disclosed).
 - **Schedule (N-M5, N-M1).** A repetition outside the full schedule (S1 to S8 and B4's arm C form included, unless
   `--no-supplementary` is recorded), or dispatched twice, fails; every form of design revision 3 (`forms` in
   `schedule.mjs`) needs a REPORT naming a kernel record, or the repetition is lost; a missing supplementary
