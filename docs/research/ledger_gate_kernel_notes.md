@@ -213,6 +213,17 @@ Known limit, not fixed here (review R3-4, filed separately): the root shell's `s
 22` raises a prompt for a bookkeeping task with no stack, and the next key wakes it and ends the kernel with a double
 fault. Only the operator can reach it (no ring-3 path dispatches for another pid); it predates the ledger work.
 
+## Test results (round 4, CI image of `eb6e5a7`, run 47444562479)
+
+Image SHA-256 `1b6d33f182fc32b4b56f7eb7374893c97034d3596cfe224d6c820e6f8f83cd15`, counted parameters; the harness of
+`f84cad1` (only a fix for reading a half-written COM2 line on top of `eb6e5a7`).
+
+- `scripts/verify_ledger_attempts.mjs`: 239 of 239, of which S1 to S8 129 of 129. 38 signed records, all claimed with
+  the exact parameters; 30 arm C signatures, each tied to an allow verdict the stand-in signed and chained; S6's
+  ISSUED records name only well-formed shapes; 14 transactions validated, each with a signed record.
+- `scripts/verify_ledger_kernel.mjs`: 113 of 113 (adds the N-6 self-test boot checks).
+- `scripts/verify_kernel_k4.mjs`: 39 of 39 (local image of the same kernel source).
+
 ## Test results (round 3, CI image of `0c3a9d1`, run 47429035989)
 
 Image SHA-256 `c8b9ac0dcff2aed9fd392e9f4aa8d4577c01738f2a29d29c7bc1611d1e1a6ac6`, QEMU under WHPX, `Broadwell-noTSX`,
