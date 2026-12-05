@@ -71,3 +71,4 @@ aborted, and a replacement boot gets the next number.
   run, `counted-20261205b`, starts from boot 1 with the same pins (amendment `25ec2e5`, tools `da5ba45`, image
   `d61b464d...139a`, pins.json `5cd61680...355483`).
 - Note to the development-boots entry above: "Engineer C" there is the host-tools engineer of the amendment.
+- 2026-12-05T15:49:44Z / 21:19 IST: boot 1 starting; run counted-20261205b; amendment 25ec2e5be7db8f23d5cec2d5c7d4a327c5139945; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a
