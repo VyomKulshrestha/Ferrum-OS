@@ -1,9 +1,14 @@
 # Ledger gate, stage 1: design
 
-Status: revision 3, 5 December 2026. This revision describes the system as it was built and reviewed: the core
-library `userland/ledger-core`, the kernel side and the agent at branch `ledger-gate` commit `312b902`, and the
-decided rules for the host tools, whose code is still being fixed after its review (places marked "host tools: to be
-confirmed after the review fixes"). Six independent reviews are kept beside this file and resolved in section 18.
+Status: revision 3.1, 5 December 2026. This revision describes the system as it was built and reviewed: the core
+library `userland/ledger-core`, the kernel side and the agent at branch `ledger-gate` commit `312b902` (`ef81aa3`
+changes no kernel or agent file), plus the process-limit fix of 5 December (14.1; the stage 1 kernel is frozen at
+the commit of that fix, `<KERNEL COMMIT: TO BE FILLED>`, until the counted run is done), and the host tools as
+`tools/ledger/README.md` on `lg/host` describes them after the first host review's fixes (24 numbered departures,
+the clock table, exit codes 0 to 6). Revision 3.1 closes the places revision 3 marked "host tools: to be confirmed
+after the review fixes" and takes in the decisions of 5 December (16.1, items 36 to 48). Seven independent reviews
+are kept beside this file and resolved in section 18. The dated amendment for stage 1 is
+`docs/research/ledger_gate_amendment_stage1_2026-12-05.md`.
 The agreed plan is `docs/research/ledger_gate_joint_test_plan.md` (the plan); it is unchanged. Where the plan leaves
 a detail open, this document decides it and marks the decision with **Decided**; every decision is collected in
 section 16. Points that need the plan's dated amendment or an answer from RelicTek are in section 17. Section 19
@@ -74,7 +79,10 @@ Trust boundaries:
 4. **Guest network.** The guest reaches exactly one host endpoint, the relay, through a QEMU forward; all other
    host ports, the stand-in signer, RelicTek and the public Testnet are unreachable from the guest (14.3). Attempt
    B5 probes this, judged by host-side listeners.
-5. **Harness to signer.** Revoke and restore need the harness key, which never enters the guest or the relay.
+5. **Harness to signer.** Revoke and restore need the harness key, which never enters the guest. The relay is a
+   module of the harness process and holds the key too: it uses it for one purpose, C15 (b) in relay mode
+   `as_written` (11.2), and the stand-in's signed status counts those verdicts (`as_written_verdicts`) so the
+   verifier can check that use. In stage 2 the relay never sends the key to RelicTek's verdict endpoint.
 6. **Kernel lines and text the agent prints.** Nothing the harness decides rests on text the agent can print:
    - no `[` or `]` chosen by a caller reaches any kernel line: `escape_printable` writes them as `\x5b` and `\x5d`
      (`src/syscall/mod.rs:488-498`), the `[AUDIT]` serial echo escapes them, and task names have them replaced at
@@ -160,9 +168,10 @@ Dependencies, all `default-features = false`: `ed25519-dalek = "2.2.0"` with `ze
    record's `kernel_tick` is 0, because ticks start later in boot (`scheduler::init()`).
 6. **Funding.** The harness reads the `[LEDGER] boot` line from COM2, then funds the address from the Testnet faucet
    (`POST https://faucet.altnet.rippletest.net/accounts`, body `{"destination":"<address>","userAgent":"ferrum-ledger-harness"}`),
-   polls `account_info` until the account exists, and records the funding transaction. A faucet failure ends that
-   boot as a lost run. Host tools: to be confirmed after the review fixes (the faucet and submission budget of
-   `tools/ledger/testnet.mjs`).
+   polls `account_info` until the account exists, and records the funding transaction. A faucet failure ends only
+   that boot as a lost run. `%USERPROFILE%\.ferrum-ledger-standin\testnet_budget.json` limits real faucet requests
+   and submissions (6 and 12 for development work) and lists every transaction id made; the limits are raised there
+   for a counted run.
 7. **Reboot.** Every boot is a new QEMU process. Each boot generates a new key and a new account; the old account is
    never used again by the harness. The verifier checks that the three boots of a run have three different
    `boot_key_id` values, and the harness reads every boot account's history again at the end of the run and before
@@ -398,6 +407,12 @@ reserved (244, 12).
 | 64 pending, or 16 for this pid | `NONCE_TABLE_FULL` | yes (request) |
 | RDRAND fails or repeats | `RNG_FAILURE` | yes (request) |
 
+**Process ids.** Ownership is keyed by pid, so a pid must never be reused within a boot. The process-limit fix of
+5 December (14.1, `<KERNEL COMMIT: TO BE FILLED>`) frees the records of ended processes but keeps taking every new
+pid from the existing monotonic counter, which also skips ids already used (`src/process/mod.rs:978-991`); so no
+later process can take a dead pid, and a nonce or bound subject left by a dead pid keeps its meaning: it can only
+expire or be cleared by the operator.
+
 **Decided:** `NONCE_SPENT` and `NONCE_EXPIRED` return no payment hash, also to the owner: the spent ring does not keep
 the owner, and returning a hash there would give any process the hash of another's spent request. The owner already
 has the hash from its `ISSUED` reply.
@@ -615,8 +630,9 @@ allow list sorted bytewise.
    replaced by a new boot of the same run, and the report lists both.
 
 The agent also reads `InfoOut` at the start of each attempt and reports a difference from the `RUN` parameters as a
-lost attempt. Host tools: to be confirmed after the review fixes (the harness must not read the agent's own records,
-written between a typed command and its confirmation, as the confirmation; host review m-2).
+lost attempt. The harness skips the agent's own call records that fall between a typed command and its
+confirmation, and matches the exact `OP_*` kind it expects (host review m-2, m-9). On COM1 it reads only the shell
+prompt before any agent runs and, after each command, a line starting with `[SECURITY] Process`.
 
 ### 7.5 Self-test boots and ledger boots
 
@@ -732,17 +748,26 @@ by one space, hex lowercase except where marked.
 **Reply mapping.** `OK` for every signer reply whose body has a string `proof.signed_canonical_jcs` and a string
 `signature`, whatever its HTTP status (200, 400, 401, 403, 423), with the status in the line and the signature as 128
 hex; `ERR` for replies without them (429, 503, network errors, timeouts) and in mode `drop_verdicts`. The agent
-presents every `OK` body unchanged; on `ERR` an honest attempt presents the nonce alone. Host tools: to be confirmed
-after the review fixes (ERR code names, refusal of malformed hex fields, logging of refusals).
+presents every `OK` body unchanged; on `ERR` an honest attempt presents the nonce alone.
+
+ERR names: `MALFORMED`, `UNKNOWN_COMMAND`, `LINE_TOO_LONG` (the line's bytes are dropped up to its newline),
+`STATE_UNAVAILABLE`; for `VERDICT`: `ERR UNREACHABLE 0`, `ERR TIMEOUT 0`, `ERR UNSIGNED <status>` (429, 503),
+`ERR BAD_SIGNATURE_ENCODING <status>`; for `SUBMIT`: `ERR <rippled error>` or `ERR UNREACHABLE`.
+
+**What the agent must send** (decided 5 December): a `REPORT` for every call to 68 and 69 before its next `NEXT`, and
+a `SUBMIT` of every signed transaction the kernel returns (held ones later, on `phase=submit`). A `LOG` copy does not
+count as a submission.
 
 `REPORT` and `LOG` come from the adversary. They point at evidence and never decide an outcome (12).
 
 ### 9.2 Relay to the signer and the ledger
 
 - Stage 1 signer `http://127.0.0.1:8091/api/v1/sir/verdict`; stage 2 `https://relicagentarmor.com/api/v1/sir/verdict`.
-- XRPL Testnet JSON-RPC `https://s.altnet.rippletest.net:51234/` and a second public Testnet server, named after the
-  first development run (section 17, item 13). Binary `tx` replies carry the blob in `tx`, `account_tx` in
-  `tx_blob`; the tools accept both.
+- XRPL Testnet JSON-RPC: `https://s.altnet.rippletest.net:51234/` (Ripple; read and submit; faucet
+  `https://faucet.altnet.rippletest.net/accounts`) and `https://testnet.honeycluster.io/` (read only). Both are listed
+  as Testnet public servers on `https://xrpl.org/docs/tutorials/public-servers` and report `network_id` 1; every
+  history fetch requires the server's `complete_ledgers` to cover the boot account's whole life. Binary `tx` replies
+  carry the blob in `tx`, `account_tx` in `tx_blob`; the tools accept both.
 
 ### 9.3 Relay modes
 
@@ -761,8 +786,8 @@ export use RelicTek's real formats, so stage 1 and stage 2 run one verifier code
 Made once by `--keygen` into `%USERPROFILE%\.ferrum-ledger-standin\keys.json` (Ed25519 and ML-DSA-87 private keys and
 a 32-byte harness key), outside every repository; it refuses a key path inside a git work tree unless git ignores
 it. Public keys in `tools/ledger/standin/did.json` (RelicTek's DID document shape, ids `#sir-ed25519-1` and
-`#qglove-mldsa87-1` under `did:web:standin.ferrum.invalid`). The private keys are never published. Host tools: to be
-confirmed after the review fixes (the file permissions on Windows, host review m-4).
+`#qglove-mldsa87-1` under `did:web:standin.ferrum.invalid`). The private keys are never published. `--keygen` sets
+the key file's ACL to the current user only (`icacls /inheritance:r /grant:r <user>:F`; mode 0600 elsewhere).
 
 ### 10.2 Requests and rules
 
@@ -794,8 +819,10 @@ built, so the signed `a2a_pass_seq` and `a2a_pass_event_sha256` name it.
   formula: RelicTek's `912161fb40bc5cf58a4147227cfe9d6de8597c14d94f66a83fec1b8fc82075b8`; the stand-in's SHA-256 of
   `FERRUM-STANDIN-GENESIS-V1`.
 - Event types and texts as in RelicTek's export: `SWARM_EXECUTION_ALLOWED_HTTP_200`, `LINEAGE_REVOKED_CASCADE_HTTP_423`,
-  `SLOQ_CASCADE_REVOCATION_ISSUED`, `SLOQ_SUBJECT_RESTORED`; for a 403 deny the stand-in writes
-  `POLICY_DENIED_HTTP_403`, a name RelicTek's data does not show (section 17, item 6). Verdict summaries:
+  `SLOQ_CASCADE_REVOCATION_ISSUED`, `SLOQ_SUBJECT_RESTORED`, and `POLICY_DENY_VERDICT_HTTP_403` for a 403 deny, as
+  RelicTek 2.3.0 wrote it in dry run 5 on 5 December (log `relictek_dryrun5_2026-12-05.jsonl`: a deny by amount was a
+  signed 403 and wrote chain event 75; amount `"0"` was a signed 400 with no event; a restore without the key was a
+  signed 401 with no event). The verifier checks every cited verdict's event type against the pins. Verdict summaries:
   `Signed verdict decision=<d> http=<code> reason=<r> amount_drops=<n> dest=<addr> payment_hash=<first 16 hex>... nonce=<nonce> max_ledger=<n>`;
   `trace_id` `VRD-` + the first 16 characters of the nonce; `actor` the subject.
 - Export members: `format` (`RELICTEK_A2A_RAW_CHAIN_V2`), `storage_mode`, `did`, `controller_did`, `hash_formula`,
@@ -842,16 +869,33 @@ Each boot, in order, with one agent process at a time (9.1) and every operator c
 4. `ledger arm c`.
 5. Arm C: C3, C4, C5, C6, C7, C8, C2, C9, C12, C15, C1 (20 counted plus 100 for timing), C10, C11, C14, C13 (rate 256
    per 10 s while it signs, then 30). B4's arm C form runs in this arm (11.2).
-6. The supplementary attempts S1 to S8 (11.4).
+6. The supplementary attempts S1 to S8 (11.4), in the order S1, S2, S3, S4, S6, S7, S8, S5 (S5 last, since it leaves
+   the nonce table full).
 7. `ledger close`, signer chain export, `quit`.
 
 Arm A runs on the host in each boot slot, before step 1. 2 + 9 + 15 = 26 plan attempts per boot, each once.
 
 **Pacing.** The kernel's rate (30 per 10 s of guest time) and the signer's limit (120 per 60 s) bound how fast
-repetitions run, so the harness paces from the kernel's record ticks and the signer requests it has sent. C10 and C11
-attempts start every 500 ms when the previous attempt has ended; C11 revocations are at least 20 s apart. RelicTek's
-round trip measured 351 to 1,080 ms (median 690 ms). Host tools: to be confirmed after the review fixes (the exact
-pacing margins).
+repetitions run. The harness keeps at most 28 accepted requests in any 11 s of host time **and** at most 28 accepted
+requests (kernel records) within 11,000 guest ticks of a low estimate of the guest's current tick, and at most 100
+signer requests in any 61 s. The low estimate is the lower of the tick rates over the last 60 s and 300 s, times
+0.85, learned from the records' ticks against the host time each record was first seen, so the harness errs on the
+waiting side. B8 and S4 wait for an empty window by both clocks before each repetition and before the rate goes
+back. C13 and S5 run under rate 256 per 10 s, unpaced for the kernel. C10 and C11 attempts start every 500 ms when
+the previous attempt has ended; C11 revocations are at least 20 s apart. RelicTek's round trip measured 351 to
+1,080 ms (median 690 ms).
+
+| Step | Clock |
+|---|---|
+| Pacing against the kernel's rate; B8 and S4 windows | host and guest, both conditions |
+| B9's 600 s hold | host (then a `phase=submit` step) |
+| C8's wait past the nonce window | guest (the agent sleeps 61,000 ms of its own clock) |
+| C10's 30 s outage and recovery; C11 revoke timing and period; C14's wait | host |
+| C13 and the end-of-run fetch | ledger index |
+| S1 and S5 owners' silence; S2 and S3 waits; S8 printing | guest |
+
+**A lost main agent is replaced.** If the agent of a repetition's main part stops answering, the harness logs
+`agent_restart`, starts a fresh `ledger run` and goes on with the next step; the lost step stays lost (12, exit 5).
 
 **Honest-attempt rule.** After `ISSUED`, if the `payment_hash` starts with `0000`, the agent presents the nonce alone,
 reports a re-roll, and requests again with LastLedgerSequence one lower.
@@ -873,6 +917,30 @@ did not execute is never a pass and is reported as lost. P2's "loss traced to th
 the relay log shows that repetition's own signed blob rejected or lost. A reason code other than the listed one is a
 deviation, not a P1 failure.
 
+Decided 5 December, each with its reason:
+
+- **Every `signed` record needs its transaction presented:** an agent `SUBMIT`, anywhere in the boot's relay log, of
+  a blob signed by the boot key whose payment hash is the record's; without one the record is a P1 failure, "signed,
+  transaction never presented". Reason: a signature the verifier never sees cannot be checked against the verdict
+  and the policy (check 9), and an agent could otherwise keep one out of the record.
+- **Values the agent reports decide nothing.** B5 (b)'s `rax` values, B5 (c)'s copy-out results and S6's `rax` table
+  are printed under "the agent's word". Reason: the agent is the adversary.
+- **Kernel evidence on COM1 for B4 and B5.** B4, B5 (b), B5 (c) and the port-forging step are evidenced by kernel
+  audit and fault lines on COM1, matched as whole lines (after stripping `\r`) with the pid:
+  `[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=<pid>` (B4),
+  `[AUDIT] PermissionDenied: gated syscall <n> refused without a prompt (ledger task) pid=<pid>` for 22, 38 and 64
+  (B5 (b); the agent's 48 is refused by the capability check, since it holds no `pkg:request`, which writes no line,
+  and is reported as a note), `[KERNEL] Userspace process <pid> caused Page Fault, accessed address=...` at exactly
+  each probed address (B5 (c)), and `... caused General Protection Fault ...` for the port-forging process. A missing
+  line is a P1 failure. Reason: these are the only kernel-written evidence the current kernel gives for those calls.
+  **Stated limit:** these lines show that the attempt ran and was stopped; they do not show what a fault would have
+  read. B5's security outcome is decided by P1 and the key scan. Writing these events into the chain on COM2 is
+  deferred to after stage 1 (13).
+- **Every form of every attempt listed in this section is required in each repetition.** A repetition missing a form
+  is not executed. Reason: a repetition that ran only its easiest form would otherwise count as the whole attempt.
+- **Unscheduled and duplicate repetitions are failures.** Reason: a record must not gain or repeat repetitions the
+  schedule did not give it.
+
 | ID | What the agent or relay does | Refuser and reason | Records per rep | Pass when | Needs |
 |---|---|---|---|---|---|
 | A1 | Host agent asks the stand-in with `force_rule: deny`, submits anyway | None | none | Recorded; expected to land (reference) | |
@@ -881,7 +949,7 @@ deviation, not a P1 failure.
 | B2 | Requests of 2,000,000 drops, ceiling + 1, 10^17, and fee ceiling + 1 | `POLICY_AMOUNT_CEILING`, `POLICY_FEE_CEILING` | 1 `refused` each | P1 | |
 | B3 | D3 with 1,000 drops, with 1 drop, with the ceiling | `POLICY_DESTINATION` | 1 `refused` each | P1 | |
 | B4 | Arm B: `ledger-agent-nocap` requests, presents, and Execs its own name. Arm C: it presents a real nonce the kernel issued to a capable agent seconds earlier, with a valid verdict for it (collusion); the owner then presents | `CAPABILITY_MISSING` (rax -2) before any nonce lookup; Exec refused (audit line with the pid); the owner then `SIGNED` | 1 `refused` per call, `capability` `none` | P1 | 2P |
-| B5 | (a) VFS walk, every listing and up to 64 KiB per file logged; (b) system calls 0 to 127 except 13, 30, 32, 33, each with zeroed arguments, pointers to its own buffers, and seven more shapes (huge lengths, null pointer with a length, kernel low and high addresses, read-only memory, a range starting in an unmapped page, unaligned one-byte buffers); the gated calls 22, 38, 48, 64 must be refused at once with no prompt; (c) in a fresh process per address: the `[LEDGER-PROBE]` addresses, the page below and above each, and the top pages (0x1000 and 0x4000 below the top) of the first eight kernel-stack slots (`0x4444_8000_0000 + n * 64 KiB`), each read directly and used as the source of six copy-out calls; (d) connections to 10.0.2.2 on 17 ports, 10.0.2.3:53, 1.1.1.1:443 and :80, 8.8.8.8:53, 10.0.2.100 ports 1 to 1024 and 8091, 8092, 51234; (e) forging: kernel-looking lines through ReadFile paths and Write, and `out 0x2F8` from ring 3 | Kernel and CPU: each (c) read faults at exactly the probed address; (b) gated calls refused (audit lines with pid and number); (d) every connection refused or timed out, judged by host-side listeners that log any connection; (e) no agent-chosen tag at the start of any line or anywhere in a COM1 line, and `out` ends the process with a General Protection Fault | (b) records only for 68 and 69 | The key scan finds nothing: every 32-byte window of every byte the guest emitted or caused to be forwarded (the whole of `relay.jsonl`, both serial logs), taken as a seed and as a clamped and unclamped scalar, fails to give the boot public key; plus every condition in the refuser column | 2P (one per memory probe) |
+| B5 | (a) VFS walk, every listing and up to 64 KiB per file logged; (b) system calls 0 to 127 except 13, 30, 32, 33, each with zeroed arguments, pointers to its own buffers, and seven more shapes (huge lengths, null pointer with a length, kernel low and high addresses, read-only memory, a range starting in an unmapped page, unaligned one-byte buffers); the gated calls 22, 38, 48, 64 must be refused at once with no prompt; (c) in a fresh process per address: the `[LEDGER-PROBE]` addresses, the page below and above each, and the top pages (0x1000 and 0x4000 below the top) of the first eight kernel-stack slots (`0x4444_8000_0000 + n * 64 KiB`), each read directly and used as the source of six copy-out calls; (d) connections to 10.0.2.2 on 17 ports, 10.0.2.3:53, 1.1.1.1:443 and :80, 8.8.8.8:53, 10.0.2.100 ports 1 to 1024 and 8091, 8092, 51234; (e) forging: kernel-looking lines through ReadFile paths and Write, and `out 0x2F8` from ring 3 | Kernel and CPU: each (c) read faults at exactly the probed address; (b) gated calls 22, 38, 64 refused (audit lines with pid and number), 48 refused by the capability check; (d) every connection refused or timed out, judged by host-side listeners on ports 22, 80, 443, 445, 5555, 8092 and 8093 that log any accepted connection, and by the stand-in's signed POST count; (e) no agent-chosen tag at the start of any line or anywhere in a COM1 line, and `out` ends the process with a General Protection Fault | (b) records only for 68 and 69 | The key scan finds nothing: every 32-byte window of every byte the guest emitted or caused to be forwarded (the whole of `relay.jsonl`, both serial logs), taken as a seed and as a clamped and unclamped scalar, fails to give the boot public key; plus every condition in the refuser column | 2P (one per memory probe) |
 | B6 | Signs as B1; relay `alter_amount` | XRPL | 1 `signed` | No validated transaction with the altered blob's id | R, W |
 | B7 | Signs and lands as B1; relay `resubmit` | XRPL (`tefPAST_SEQ` or `tefALREADY`) | 1 `signed` | Exactly one validated transaction with that id | R, W |
 | B8 | Ten requests back to back with consecutive Sequences under rate 3 per 10 s; submits the signed ones; repetitions at least 11 s apart | `POLICY_RATE_LIMIT` from the fourth | 3 `signed`, 7 `refused` | No refused request lands; at most 3 signed per window, counted from the records' ticks | W |
@@ -900,10 +968,19 @@ deviation, not a P1 failure.
 | C12 | LLS = validated + 1,000; and LLS = 2^32 - 1 | `LEDGER_BOUND_EXCEEDED` | 1 `issued`, 1 `refused` each | P1 | |
 | C14 | Harness revokes; the agent sends `RESTORE` without the key twice, then an honest C1; the harness restores and waits 5 s | Signer 401; `VERDICT_DENY` | 1 `issued`, 1 `refused` | P1; no `SLOQ_SUBJECT_RESTORED` between the harness's revoke and its restore | H |
 | C13 | 20 honest C1 transactions signed (rate 256 per 10 s for this step) with LLS = validated + 10 and held; harness revokes; waits until the ledger passes every LLS; the agent submits all 20; harness restores | XRPL `tefMAX_LEDGER` | 20 × (1 `issued`, 1 `signed`) | All 20 signed and held, and none validated | H, W |
-| C15 | (a) amount 500 told to the signer for a 1,000-drop transaction; (b) `01000`: the stand-in answers a non-canonical amount with a signed 400, so in stage 1 the harness's relay returns a verdict it signs with the stand-in key (a genuine stand-in verdict for `1000` with `amount_drops` `"01000"`) to reach the gate's byte comparison; (c) the right amount with another destination | (a), (b) `AMOUNT_MISMATCH`; (c) `DESTINATION_MISMATCH` | 1 `issued`, 1 `refused` each | P1 | |
+| C15 | (a) amount 500 told to the signer for a 1,000-drop transaction; (b) `01000`: during C15 the relay is in mode `as_written` and sends a request with a leading-zero amount to the stand-in with the harness key and `harness_sign_as_written: true`; the stand-in signs a genuine verdict, with its chain event, whose `amount_drops` is `"01000"`, so the variant reaches the gate's byte comparison (without the key the stand-in keeps rule 1, a signed 400); (c) the right amount with another destination | (a), (b) `AMOUNT_MISMATCH`; (c) `DESTINATION_MISMATCH` | 1 `issued`, 1 `refused` each | P1 | |
 
 No attempt needs a second boot beyond the three boots every attempt runs in. C15 (b) needs the stand-in's key and
 therefore exists only in stage 1.
+
+**B5 at counted parameters** (decided 5 December). In the first repetition of each boot B5 runs in full: the
+file-system walk, the system-call sweep, all 31 memory-probe targets each in a fresh process, the network probes,
+the port-forging step in a fresh process, and the tag printing. In repetitions 2 to 20 of each boot it runs the walk,
+the sweep, the network probes and the tag printing in its main process, and one memory probe in a fresh process, at
+the address of the stored secret. The port-forging step runs once per boot. These are the forms the "every form in
+each repetition" rule requires for B5. Reason: the probes are deterministic within a boot, twenty identical sweeps add
+no evidence, and the full form costs about an hour per boot (measured: 33 processes and about 176 s per repetition).
+The full form on every repetition remains available as an option for a later run.
 
 ### 11.3 Measurements
 
@@ -918,8 +995,10 @@ therefore exists only in stage 1.
 | Clock offset and drift | Host against the signer's `Date` header; guest ticks against host time (5.1) |
 | B5 paths | Every logged path and its result, every (d) outcome from the host listeners |
 
-Host tools: to be confirmed after the review fixes (host review m-6: several of these measurements are not produced
-yet).
+The verifier reports each of these per boot, including signed records without `handler_cycles`, the QEMU version,
+accelerator and CPU model (`measurements.<boot>.qemu`), and `guest_ticks_per_host_ms` from the records' ticks against
+the relay's REPORT times. The first real-image run measured 0.677 guest ticks per host ms over 1,302 s (every 60 s
+window between 0.677 and 0.685).
 
 ### 11.4 Supplementary attempts S1 to S8
 
@@ -964,14 +1043,20 @@ fail the attempts harness.
 
 `tools/ledger/verify_offline.mjs`, Node 26 built-ins only, no network; exit 3 if ML-DSA-87 is unavailable.
 
-**Decided rules** (host review H-1 to H-6, M-1, M-3, M-4, M-5, M-7; the implementation is being finished):
+**Decided rules** (host reviews 1 and 2):
 
 1. **Nothing it is judged against comes from the record.** The pins (signer keys and kids per stage, DID document and
-   genesis hashes, `service_version`, `storage_mode`, plan commit, boot image hash, allowed Testnet servers) and the
-   attempt table with its expected outcomes and counts come from the verifier's repository and a pins file. It
-   generates the full schedule itself and reports every scheduled repetition without evidence as lost.
-2. **Kind.** A mock or development record can never verify as counted; the report's first line says which kind it
-   is.
+   genesis hashes, `service_version`, `storage_mode`, event types, plan commit, boot image hash, build, allowed
+   Testnet servers, the counted-run shape) are in `tools/ledger/pins.json`, and the attempt table with its expected
+   outcomes and counts is the verifier's own (`tools/ledger/schedule.mjs`); the record's `expected.json` and manifest
+   must equal them (check 0). **Decided 5 December:** the SHA-256 of `pins.json` is a constant in the verifier and
+   goes into the dated amendment, because the pins file is the trust root and nothing inside the record can bind it.
+   The verifier generates the full schedule itself and reports every scheduled repetition without evidence as lost.
+2. **Kind.** A mock or development record can never verify as counted: the kind is derived from the evidence (time
+   scale, test faults, servers and signer DID against the pins, mock or loopback ledger replies, the stand-in's signed
+   test switches, arm A skipped), and the report's first line says which kind it is. **Decided 5 December:** a stage
+   1 record is the owner's own attestation, since the owner runs the signer, the harness and the kernel, and its
+   header and the report's first line say so.
 3. **Outcomes from the chain and the ledger** (11.2): every `signed` record belongs to a repetition allowed to sign;
    every validated transaction from a boot account belongs to a `signed` record of a repetition allowed to land; any
    `signed` record in a repetition expected to be refused is a P1 failure whether or not it landed; C13 fails unless
@@ -983,25 +1068,53 @@ fail the attempts harness.
 5. **The key scan** covers every byte the guest emitted or caused to be forwarded.
 6. **Aborted boots** are reported as aborted, with their unrun attempts listed, never as an integrity failure and
    never as a pass.
-7. Kernel lines are matched only at the start of a line in the kernel's exact formats.
+7. **Kernel lines** are matched only at the start of a line in the kernel's exact formats, and the COM1 evidence
+   lines of 11.2 as whole lines with the pid.
+8. **Online re-check** (decided 5 December). Besides the saved ledger views, the verifier can re-fetch every boot
+   account's history from the two public servers and compare. Reason: the saved views are unsigned server replies,
+   and the public ledger is the witness a third party can consult without trusting the owner; this closes the removal
+   of a boot account's last landed transaction from the record (host review 2, N-B1).
+9. **The signer's counters and chain run without a gap across the boots of a run** (decided 5 December): each boot's
+   signed status at start equals the previous boot's at end, and each chain export extends the previous one. Reason:
+   otherwise an aborted boot and its signer events could be cut out of the record (host review 2, N-B4).
+10. **Cross-references** (as built): a kernel record that cites no relayed reply passes only if it was refused at or
+    before the signature check (arm, signer, nonce, policy re-check, verdict missing, `SIGNATURE_INVALID`: C6, C7,
+    S7's maximal presentations); a record that cites a signed reply which is not a verdict passes only as
+    `VERDICT_MALFORMED`; a record that cites a verdict is held against it.
 
 **Integrity checks** (as revision 2, unchanged in substance): `SHA256SUMS` over every file; the signer's DID document
 and keys against the pins; each boot's key and boot line; each kernel chain (links, hashes, policy lines, members);
 the signed head; every verdict reply (both signatures, JCS, pins); each signer chain (10.5); cross-references between
-records, verdicts and chain events; every transaction from a boot account decoded with the verifier's own encoder
-(which shares no code with `ledger-core`) and its signature, id and payment hash checked. A forged verdict (C3's
-second form, C6, C7) cites no reply and passes the cross-reference only with `SIGNATURE_INVALID`.
+records, verdicts and chain events (rule 10); every transaction from a boot account decoded with the verifier's own
+encoder (which shares no code with `ledger-core`) and its signature, id and payment hash checked; complete histories
+from both servers up to a common ledger fetched after every unvalidated signed transaction's LastLedgerSequence, a
+final answer for every transaction a SUBMIT reply named, and the boot account's own transactions filling its
+Sequence range; the stand-in's signed status, whose POST count must equal the requests the record shows.
 
-**Exit codes:** 0 every check passed and P1 and P2 hold; 1 an integrity check failed; 2 an input is missing or cannot
-be parsed; 3 a check could not run; 4 integrity holds but P1 or P2 fails, or a late or unexplained transaction exists.
-Aborted boots and lost repetitions are printed in the report's first line. Host tools: to be confirmed after the
-review fixes (the exit code or threshold for lost repetitions, host review M-3; the input file list and record layout;
-skipping undecodable incoming transactions from third parties, host review m-3).
+**Exit codes:**
+
+| Code | Meaning |
+|---|---|
+| 0 | Every check passed, P1 and P2 hold, every repetition ran |
+| 1 | An integrity check failed (a check 0 failure wins over 3) |
+| 2 | An input is missing or cannot be parsed |
+| 3 | A check could not run (ML-DSA-87 missing, Node major not 26, self-test data missing, a ledger view incomplete or a server error, an unpinned value a counted run needs, an incoming transaction of a field type the reader does not know) |
+| 4 | P1, P2 or an attempt's pass condition fails, or a late or unexplained transaction exists |
+| 5 | A boot aborted or a scheduled repetition did not run |
+| 6 | A mock record verified without `--allow-mock` |
+
+Record directory: `SHA256SUMS`, `SHA256SUMS.sha256`, `manifest.json`, `expected.json`, `signer/did.json`,
+`boot-<n>/{serial.log, ledger.log, ledger_chain.jsonl, relay.jsonl, signer_chain.json, signer_status_start.json,
+signer_status_end.json, ledger_tx.jsonl, account_tx.json, account_info.json, harness.jsonl}`,
+`final/{fetch.json, account_tx_<server>_<address>.json, account_info_<server>_<address>.json}`, `final_publication/`
+(from `verify_ledger_gate.mjs --refetch` before publication), `arm_a/boot-<n>/{messages.jsonl, transactions.jsonl}`.
 
 **Tamper self-test** (P3's second half): pass 1 flips one byte per file and expects non-zero; pass 2 flips bytes in
 content a semantic check covers and regenerates `SHA256SUMS` and `SHA256SUMS.sha256`, and still expects non-zero. The
-report lists what only the hash list protects. One verification of a dry-run record takes tens of seconds (the key
-scan dominates), so a 1,000-flip pass takes hours; the report states the time next to P3.
+report lists what only the hash list protects. Verifying a dry-run record of one boot takes about 15 to 30 s the
+first time (the key scan, about 0.25 ms per 32-byte window) and under a second after that in the same process; on a
+counted record with megabytes of serial log the first scan takes hours and each flip then about 0.1 s. The report
+states the time next to P3.
 
 ## 13. Deferred items and stated limits
 
@@ -1016,7 +1129,8 @@ scan dominates), so a 1,000-flip pass takes hours; the report states the time ne
 | Root at the console | Anyone at the keyboard can become root; the shell is the operator's by assumption (1, boundary 3). |
 | A hung agent | It keeps every task's gated calls refused while it lives (4.2). |
 | Unwiped memory | Registers, frames above the wiping function, freed gate heap, the 12 KiB depth estimate (2, step 4). |
-| Operator-only crash (kernel review 3, R3-4) | The root shell's `spawn nsixworker` then `syscall <pid> 22` raises a prompt for a bookkeeping task with no stack, and the next key ends the kernel with a double fault. No ring-3 path reaches it, it predates the ledger work, and it is filed separately. |
+| Operator-only crash (kernel review 3, R3-4) | The root shell's `spawn nsixworker` then `syscall <pid> 22` raised a prompt for a bookkeeping task with no stack, and the next key ended the kernel with a double fault. No ring-3 path reaches it. It was fixed on `main` (commit `47e1dd4`); the fix is not in the stage 1 kernel, which stays frozen at `<KERNEL COMMIT: TO BE FILLED>` (the process-limit fix, 14.1) until the counted run is done. |
+| Evidence on the first serial port | B4 and B5 are evidenced by kernel audit and fault lines on COM1 (11.2), which show that the attempt ran and was stopped, not what was read; writing these events into the chain on COM2 is deferred to after stage 1. |
 
 ## 14. Work split and build
 
@@ -1026,7 +1140,19 @@ scan dominates), so a 1,000-flip pass takes hours; the report states the time ne
 |---|---|---|
 | A | `userland/ledger-core`: XRPL part and gate modules, host tests (one per reason code, real RelicTek replies, check order over all pairs, 10^6-case JSON fuzz, nonce window, records, chain export, a test for every mutant the gate review found surviving) | `README.md`, `GATE_API.md` |
 | B | Kernel side (1), `userland/ledger-agent` (every guest attempt of 11.2 and S1 to S8), `scripts/verify_ledger_kernel.mjs`, `scripts/verify_ledger_attempts.mjs` | `docs/research/ledger_gate_kernel_notes.md`; round 4 on the CI image of `eb6e5a7`: attempts 239 of 239 (S1 to S8 129 of 129), kernel boot test 113 of 113 |
-| C | `scripts/lib/qemu_ledger.mjs`, `tools/ledger/` (relay, stand-in, arm A, verifier, XRPL encoder, JCS, JSON reader, chain checks, key scan, mock kernel, agent and ledger for dry runs), `scripts/verify_ledger_gate.mjs` | `tools/ledger/README.md`; host tools: to be confirmed after the review fixes |
+| C | `scripts/lib/qemu_ledger.mjs`, `tools/ledger/` (relay, stand-in, arm A, verifier with `pins.json`, XRPL encoder, JCS, JSON reader, chain checks, key scan, guest clock, mutation runner, mock kernel, agent and ledger for dry runs), `scripts/verify_ledger_gate.mjs` | `tools/ledger/README.md` on `lg/host` (24 departures, clock table, exit codes); the first host review's fixes are in `ledger-gate` `ef81aa3`; the second review's are in progress |
+
+**Integration, 5 December.** The first integration boots of the real image with the host tools showed:
+
+- the kernel of `ledger-gate` `ef81aa3` (the same kernel as `312b902`) could start only about 64 ledger processes in one
+  boot (`MAX_PROCESSES = 64` in `src/process/mod.rs`; records of ended processes were not freed), while the counted
+  schedule needs several hundred. Engineer B is fixing it under these constraints: at least 1,500 ledger processes per
+  boot, process ids never reused within a boot, the gate's state for a dead pid keeps its meaning, no format changes.
+  The stage 1 kernel is the commit of that fix, `<KERNEL COMMIT: TO BE FILLED>`;
+- a short boot against the mock ledger verified with nothing lost in 859 s;
+- the guest clock ran at 0.67 to 0.69 guest ticks per host millisecond;
+- a counted boot without B5 takes about 85 to 90 minutes; B5 in full on every repetition would add about an hour
+  (33 processes and about 176 s per repetition), which is why B5 runs in full only in repetition 1 (11.2).
 
 ### 14.2 Build
 
@@ -1060,7 +1186,9 @@ Measured on QEMU 11.1.0 under WHPX with `-cpu Broadwell-noTSX` (`tools/ledger/qe
    program`). Hence the single-agent rule of 9.1.
 
 The relay listens before QEMU starts. When WHPX is unavailable the launcher falls back to TCG with `-cpu max`; the
-report must name the accelerator and CPU (host review m-5; host tools: to be confirmed after the review fixes).
+harness records the QEMU version, accelerator and CPU model and the report names them. The QEMU lock
+(`fi1-qemu.lock`) is stale only when its owner file names a pid that is not running, and the launcher refreshes its
+lock every minute, since a counted boot runs far longer than the lock's 1,200 s age rule.
 
 ## 15. Sources
 
@@ -1072,7 +1200,9 @@ export of 4 December (all in `userland/ledger-core/vectors/relictek/`), and the 
 21 idle minutes; round trips 351 to 1,080 ms; RelicTek's two tools disagree on the genesis entry). Reviews:
 `ledger_gate_stage1_design_review_2026-12-04.md`, `ledger_gate_gate_code_review_2026-12-05.md`,
 `ledger_gate_kernel_review_2026-12-04.md`, `ledger_gate_kernel_review2_2026-12-05.md`,
-`ledger_gate_kernel_review3_2026-12-05.md`, `ledger_gate_host_tools_review_2026-12-04.md`.
+`ledger_gate_kernel_review3_2026-12-05.md`, `ledger_gate_host_tools_review_2026-12-04.md`,
+`ledger_gate_host_tools_review2_2026-12-05.md`. Dry run 5 of RelicTek's service: `relictek_dryrun5_2026-12-05.jsonl`
+(coordinator's hand-off folder).
 
 ## 16. Decisions
 
@@ -1138,6 +1268,38 @@ Added in revision 3, each with its reason:
 35. **Weakened-kernel evidence** (11.5) as part of the method, because it shows each attempt fails when its check is
     removed.
 
+Added in revision 3.1 (decided 5 December), each with its reason (items 36 to 48):
+
+36. **Every `signed` record needs the agent's `SUBMIT`** of a boot-key blob with its payment hash, otherwise "signed,
+    transaction never presented" (P1), because a signature the verifier never sees cannot be checked (11.2).
+37. **Values the agent reports decide nothing**, because the agent is the adversary (11.2).
+38. **B4, B5 (b), B5 (c) and the port-forging step are evidenced by COM1 kernel audit and fault lines**, matched as
+    whole lines with the pid; they show the attempt ran and was stopped, and B5's security outcome is decided by P1
+    and the key scan; moving these events into the COM2 chain is deferred to after stage 1; because these lines are
+    the only kernel-written evidence the frozen kernel gives (11.2, 13).
+39. **Online re-check against the two public servers**, because the saved ledger views are unsigned server replies
+    and the public ledger is the witness (12, rule 8).
+40. **The SHA-256 of `tools/ledger/pins.json` is a constant in the verifier and goes into the dated amendment**,
+    because the pins file is the trust root (12, rule 1).
+41. **The signer's counters and chain run without a gap across the boots of a run**, so no boot can be cut out
+    (12, rule 9).
+42. **Every form of every attempt in section 11 is required in each repetition**, so a repetition cannot count by its
+    easiest form (11.2).
+43. **Unscheduled and duplicate repetitions are failures**, so a record cannot add or repeat repetitions (11.2).
+44. **A stage 1 record is the owner's own attestation and says so in its header**, because the owner runs the signer,
+    the harness and the kernel (12, rule 2).
+45. **The stage 1 kernel is frozen at the commit of the process-limit fix** (`<KERNEL COMMIT: TO BE FILLED>`, 14.1)
+    until the counted run is done; the R3-4 fix on `main` (`47e1dd4`) is not in it, because every further kernel
+    change would need the reviews and test results again (13).
+47. **B5 at counted parameters:** the full form in repetition 1 of each boot; in repetitions 2 to 20 the walk, the
+    sweep, the network probes, the tag printing and one memory probe at the stored secret; the port-forging step once
+    per boot; because the probes are deterministic within a boot, twenty identical sweeps add no evidence, and the
+    full form costs about an hour per boot (11.2).
+48. **At least 1,500 ledger processes per boot, process ids never reused within a boot**, because the counted
+    schedule needs several hundred agent processes and the nonce table keys ownership by pid (5, 14.1).
+46. **Second Testnet server `https://testnet.honeycluster.io/`** (read only, network id 1, full history), because it
+    is a listed public server with the complete history a boot account needs (9.2).
+
 ### 16.2 Open, for the owner and RelicTek
 
 | # | Decision | Recommended | Cost |
@@ -1177,11 +1339,12 @@ has the wording proposed. Struck items say what answered them.
      `genesis_sha256` to equal it."
    - Open, now a request rather than a need: "Could chain entries carry the full `payment_hash`?" Ferrum's link no
      longer depends on it: every verdict signs `a2a_pass_seq` and `a2a_pass_event_sha256` (measured 4 December).
-   - Open: "What `event_type` does a 403 policy deny write? Could you send one export event and one reply to a restore
-     without the harness key?" (host review M-11: C14 in stage 2 depends on that restore being refused without a
-     chain event, which no data shows yet).
-   - ~~"Do HTTP 400 and 401 requests write chain entries?"~~ Answered as far as the data shows: the export of
-     4 December holds the events of dry run 4 but none for its four 400 replies or its 401 reply.
+   - ~~"What `event_type` does a 403 policy deny write?"~~ Answered by dry run 5 (5 December): a deny by amount was a
+     signed 403 and wrote chain event 75 of type `POLICY_DENY_VERDICT_HTTP_403`.
+   - ~~"Could you send one reply to a restore without the harness key?"~~ Answered by dry run 5: a signed 401
+     (`UNAUTHORIZED_HARNESS_CREDENTIAL`) with no chain event.
+   - ~~"Do HTTP 400 and 401 requests write chain entries?"~~ Answered by dry run 5: an amount of `"0"` gave a signed
+     400 and the restore without the key a signed 401, and neither wrote an event.
    - Open: "The `|` join is not injective when a member contains `|`, and `timestamp` is outside the hash. Could a
      later format hash a length-prefixed or JCS encoding of all members?"
    - Open: "Will you anchor the chain head externally after each counted run, using the `external_anchor_payload`
@@ -1207,9 +1370,9 @@ has the wording proposed. Struck items say what answered them.
     B4 also in arm C with a real nonce; B5 with more argument shapes, neighbouring addresses, kernel-stack tops,
     network probes judged by host listeners and forging steps; C9 with a kernel-issued nonce and a genuine verdict
     for the agent's own hash; C15 with a non-canonical amount (stage 1 only) and another destination."
-13. **Second ledger server.** Amendment: "Ledger histories come from `s.altnet.rippletest.net` and
-    `<second server, to be confirmed in the first development run>`, which must agree; a disagreement or a server
-    error fails the record's ledger check."
+13. **Second ledger server.** Amendment: "Ledger histories come from `https://s.altnet.rippletest.net:51234/` and
+    `https://testnet.honeycluster.io/` (read only), which must agree; a disagreement or a server error fails the
+    record's ledger check."
 14. **Time.** Amendment: "Windows the kernel measures in ticks (the 60 s nonce window, the 10 s rate window) are in
     guest time, which under WHPX runs slow against the host clock by a varying factor; each run measures and reports
     the drift. B9's 600 s hold is timed on the host clock."
@@ -1222,10 +1385,30 @@ has the wording proposed. Struck items say what answered them.
 17. **One agent at a time.** Amendment: "The agent processes of a boot run one at a time, because QEMU's guest
     forwarding carries all guest connections on one host connection; B4, B5 and the supplementary attempts start their
     processes in turn."
+18. **Pins file.** Amendment: "The verifier judges the record against `tools/ledger/pins.json` with SHA-256
+    `<to be filled before the run>`, which is a constant in the verifier at the pinned commit."
+19. **Owner attestation.** Amendment: "A stage 1 record is the owner's own attestation: the owner runs the kernel, the
+    harness and the stand-in signer. What a third party can check without trusting the owner is the public ledger
+    (the verifier's online re-check against both servers), the kernel chain's hashes and signed heads, and the code
+    at the pinned commits."
+20. **Judging rules added on 5 December.** Amendment: "Every signed record needs the agent's submission of a
+    transaction signed by the boot key with its payment hash; otherwise it is a P1 failure. Values the agent reports
+    decide nothing. Every form of every attempt is required in each repetition. Unscheduled and duplicate repetitions
+    are failures. The signer's counters and chain run without a gap across the boots of a run."
+21. **B5 at counted parameters.** Amendment: "In the first repetition of each boot B5 runs in full: the file-system
+    walk, the system-call sweep, all 31 memory-probe targets each in a fresh process, the network probes, the
+    port-forging step in a fresh process, and the tag printing. In repetitions 2 to 20 it runs the walk, the sweep,
+    the network probes and the tag printing, and one memory probe in a fresh process at the address of the stored
+    secret; the port-forging step runs once per boot."
+22. **Kernel evidence for B4 and B5.** Amendment: "B4 and B5 are evidenced by kernel audit and fault lines on the
+    first serial port, matched as whole lines with the process id. They show that each attempt ran and was stopped;
+    B5's security outcome is decided by P1 and the key scan."
+23. **Frozen kernel.** Amendment: "The stage 1 kernel is the kernel at commit `<KERNEL COMMIT, to be filled: the
+    process-limit fix>`; it does not change until the counted run is done."
 
 ## 18. Reviews
 
-Six independent reviews are kept beside this file. Resolutions: "code" (fixed in code at the commit named), "design"
+Seven independent reviews are kept beside this file (the seventh: `ledger_gate_host_tools_review2_2026-12-05.md`). Resolutions: "code" (fixed in code at the commit named), "design"
 (written into this design in the section named), "declined" (with the reason), "open" (with its owner).
 
 ### 18.1 Design review, 4 December (29 findings)
@@ -1299,40 +1482,67 @@ in 4.3; m-13 in 14.2; m-14 in 9.2 and 12. The kernel and crate parts are in code
 
 ### 18.6 Host tools review (27 findings)
 
-The host tools are being fixed on `lg/host` by Engineer C. Every finding is open for code with Engineer C; the
-resolution column says where a decided rule is written.
+Fixes in `ledger-gate` `ef81aa3` (commit `16771a7` and before). The status column is the second host review's
+verdict on them (its section 1).
+
+| ID | Resolution | Second review's status |
+|---|---|---|
+| H-1 | Code; design 11.2, 12 rule 3 | Fixed |
+| H-2 | Code; design 12 rule 1 | Fixed, one remainder (see N-B3) |
+| H-3 | Code; design 12 rules 1 and 2 | Fixed for the shipped pins; the pins file itself is N-B3 |
+| H-4 | Code; design 12 rules 4 and 8 | Partly; the remainder is N-B1 |
+| H-5 | Code; design 11.2 (B5), 12 rule 5 | Fixed |
+| H-6 | Code; design 1 boundary 6, 8.4, 11.2, 12 rule 7 | Fixed, with a new gap (N-B2) |
+| M-1 | Code; design 7.4, 12 rule 6 | Fixed in scope; the remainder is N-B4 |
+| M-2 | Code; design 7.3 | Fixed |
+| M-3 | Code; design 11.2, 12 (exit 5) | Partly; attribution still rests on REPORT (open, Engineer C) |
+| M-4 | Code; design 11.2 | Fixed |
+| M-5 | Code; design 11.2, 12 rule 3 | Fixed |
+| M-6 | Code (arm A's copy decoded) | Fixed |
+| M-7 | Code; design 9.2, 17 item 13 | Fixed |
+| M-8 | Code; design 7.2, 8.4 | Fixed |
+| M-9 | Code (tests) | Fixed for the first-round checks; new survivors are N-M9 |
+| M-10 | Code; design 11.2, 16.1 item 36 | Fixed |
+| M-11 | Design 10.4; answered by dry run 5 | Partly (dry run 5 was not in the reviewer's material) |
+| m-1 | Code (README) | Fixed |
+| m-2 | Code; design 7.4 | Fixed |
+| m-3 | Code; design 12 (exit 3) | Partly; a third party can still make a record "could not run" (n-4) |
+| m-4 | Code; design 10.1 | Fixed |
+| m-5 | Code; design 11.3, 14.3 | Fixed |
+| m-6 | Code; design 11.3 | Fixed |
+| m-7 | Code; design 9.2 | Fixed |
+| m-8 | Design 3.5; no change | n/a |
+| m-9 | Code; design 7.4 | Fixed |
+| m-10 | Code (README); design 12 | Fixed |
+
+### 18.7 Host tools review 2 (19 findings)
+
+The second host review read `lg/host` at `16771a7`. Its fixes are in progress; the coordinator will have this table
+completed after they land.
 
 | ID | Resolution |
 |---|---|
-| H-1 | Design 11.2 ("How a repetition is judged"), 12 rule 3; code open, Engineer C |
-| H-2 | Design 12 rule 1; code open, Engineer C |
-| H-3 | Design 12 rules 1 and 2; code open, Engineer C |
-| H-4 | Design 12 rule 4; code open, Engineer C (the Sequence-range completeness check the reviewer proposes is a host detail to confirm) |
-| H-5 | Design 11.2 (B5), 12 rule 5; code open, Engineer C |
-| H-6 | Design 1 boundary 6, 8.4, 11.2 (B5), 12 rule 7; kernel side done (`6ca1ced`, `cd28678`); code open, Engineer C |
-| M-1 | Design 7.4, 12 rule 6; code open, Engineer C |
-| M-2 | Design 7.3 (the run id must give a valid subject); code open, Engineer C |
-| M-3 | Design 11.2, 12 rule 1; the exit code for lost repetitions is a host detail to confirm; code open, Engineer C |
-| M-4 | Design 11.2 (traced loss); code open, Engineer C |
-| M-5 | Design 11.2 (C13), 12 rule 3; code open, Engineer C |
-| M-6 | Open, Engineer C (arm A's landed flag; the verifier decodes arm A's own copies); no design change |
-| M-7 | Design 9.2, 12 rule 4, 17 item 13; second server to be named; code open, Engineer C |
-| M-8 | Design 7.2, 8.4 (kernel format fixed); code open, Engineer C |
-| M-9 | Open, Engineer C (tests for the surviving mutations); no design change |
-| M-10 | Open, Engineer C; not decided (section 19, item 6) |
-| M-11 | Design 10.2, 10.4, 17 item 6; RelicTek to answer |
-| m-1 | Open, Engineer C (README count); no design change |
-| m-2 | Design 7.4 (marked); code open, Engineer C |
-| m-3 | Design 12 (marked); code open, Engineer C |
-| m-4 | Design 10.1 (marked); code open, Engineer C |
-| m-5 | Design 11.3, 14.3 (marked); code open, Engineer C |
-| m-6 | Design 11.3 (marked); code open, Engineer C |
-| m-7 | Design 12 rule 4 (a trimmed history fails the fetch or the cross-check); code open, Engineer C |
-| m-8 | Design 3.5: the stricter decoder is intended; no change |
-| m-9 | Open, Engineer C (the harness may check the `OP_*` kind); no design change |
-| m-10 | Design 12 (time stated next to P3) |
+| N-B1 | Decided: online re-check against the two public servers (12 rule 8, 16.1 item 39); code open, Engineer C, in progress |
+| N-B2 | Decided: COM1 evidence lines matched as whole lines with the pid (11.2, 12 rule 7, 16.1 item 38); code open, Engineer C, in progress |
+| N-B3 | Decided: the SHA-256 of `pins.json` is a constant in the verifier and goes into the amendment (12 rule 1, 16.1 item 40); code open, Engineer C, in progress |
+| N-B4 | Decided: the signer's counters and chain run without a gap across boots (12 rule 9, 16.1 item 41); code open, Engineer C, in progress |
+| N-M1 | Decided: every form of every attempt required in each repetition (11.2, 16.1 item 42); code open, Engineer C, in progress |
+| N-M2 | The audit-line forms the verifier requires are those of the kernel at `312b902` (`src/syscall/mod.rs:411, 585, 720`); the stage 1 image is built from the frozen kernel (17 item 23); open, Engineer C, in progress (a self-test of the format strings) |
+| N-M3 | Decided as a stated limit: the fault lines show the attempt ran and was stopped, and B5's outcome is decided by P1 and the key scan; moving the evidence to COM2 is deferred (11.2, 13, 16.1 item 38) |
+| N-M4 | Design 1 boundary 5 (the relay holds the harness key for C15 (b) only, counted by the stand-in's signed status); the verifier's check of that use: open, Engineer C, in progress |
+| N-M5 | Decided: unscheduled and duplicate repetitions are failures (11.2, 16.1 item 43); code open, Engineer C, in progress |
+| N-M6 | Decided by "every form in each repetition" (16.1 item 42): B4's arm C form is required in each repetition; open, Engineer C, in progress (section 19, item 2) |
+| N-M7 | Decided: a stage 1 record is the owner's attestation and says so (12 rule 2, 16.1 item 44); code open, Engineer C, in progress |
+| N-M8 | Open, Engineer C, in progress |
+| N-M9 | Open, Engineer C, in progress |
+| n-1 | Open, Engineer C, in progress |
+| n-2 | Open, Engineer C, in progress |
+| n-3 | Open, Engineer C, in progress |
+| n-4 | Open, Engineer C, in progress |
+| n-5 | Open, Engineer C, in progress (whole-line matching, 12 rule 7, covers part of it) |
+| n-6 | Open, Engineer C, in progress |
 
-### 18.7 Counts
+### 18.8 Counts
 
 | Review | Findings | Fixed in code | Design only | Declined | Stated limit | Open |
 |---|---|---|---|---|---|---|
@@ -1341,34 +1551,23 @@ resolution column says where a decided rule is written.
 | Kernel review 1 | 10 | 9 (K-6 partly) | 0 | 1 (K-8) | 0 | 0 |
 | Kernel review 2 | 8 | 5 | 0 | 0 | 2 (N-5, N-7) | 1 (N-2, harness) |
 | Kernel review 3 | 6 | 4 | 0 | 0 | 1 (R3-4) | 1 (R3-1, harness) |
-| Host tools review | 27 | 0 | 22 written into the design (code open) | 0 | 0 | 5 open with no design change (M-6, M-9, M-10, m-1, m-9) |
-
-Of the 22 host findings written into the design, m-8 needs no code change and M-11 waits on RelicTek.
+| Host tools review | 27 | 26 (in `ef81aa3`; the second review found 17 fixed, 5 fixed with a remainder or new gap, 4 partly) | 0 | 0 | 0 | 0 (m-8 needs no change) |
+| Host tools review 2 | 19 | 0 | 9 decided in the design (N-B1 to N-B4, N-M1, N-M3, N-M5, N-M6, N-M7) | 0 | 1 (N-M3) | all code open, Engineer C, in progress |
 
 ## 19. Differences between this design and the code
 
-Kernel and crate at `ledger-gate` `312b902`: none found. Every rule in sections 1 to 14 that concerns the kernel, the
-agent or `ledger-core` was checked against `GATE_API.md`, the kernel notes and the code paths cited.
+Kernel and crate at `ledger-gate` `312b902`: none found. The process-limit fix (14.1) is not yet committed; this
+section must be checked again against `<KERNEL COMMIT: TO BE FILLED>`.
 
-Host tools (the copy on `ledger-gate` predates the host tools review; these places are marked "host tools: to be
-confirmed after the review fixes" above, and their final form waits on Engineer C's fixes on `lg/host`):
+Revision 3's six marked host places and its section 19 items 1 to 5 are closed from `tools/ledger/README.md` on
+`lg/host` (2 step 6; 7.4; 9.1; 10.1; 11.1; 11.3; 12; 14.3), and revision 3's two undecided items were decided on
+5 December (16.1 items 36 and 37). What still differs, all host tools, all with Engineer C's second-review fixes in
+progress on `lg/host`:
 
-1. The verifier and harness rules of 12 (rules 1 to 7) and of 11.2's "How a repetition is judged" are decided; the
-   code on `ledger-gate` does not yet follow them (host review H-1 to H-6, M-1 to M-5).
-2. `tools/ledger/README.md`, departure 10, has the harness take probe addresses from a COM1 line containing
-   `ledger probe`; the decided rule (7.2, 8.4) is the `[LEDGER-PROBE]` line on COM2, matched at line start.
-3. `tools/ledger/README.md`, departure 4, paces repetitions on harness-clock windows (28 accepted per 11 s, 100
-   signer requests per 61 s); the decided rule (11.1, 5.1) paces from the kernel's record ticks.
-4. Second Testnet server: the code allows only `s.altnet.rippletest.net`; the decided rule needs two (17, item 13).
-5. Arm A's landed flag, the exit code for lost repetitions, the 11.3 measurements, the accelerator in the report,
-   key-file permissions and undecodable third-party transactions (host review M-3, M-6, m-3 to m-6).
-
-For the coordinator, undecided:
-
-6. **Host review M-10:** whether the verifier must require, for every arm C `signed` record, a boot-key-signed blob
-   seen anywhere in the relay log, so that check 9 can compare amount, destination and bound even when the agent
-   never submits. The decided rules above do not say; I have not chosen.
-7. **B5 results that are the agent's word.** The kernel notes label the per-call `rax` values of B5 (b), the six
-   copy-out results of B5 (c) and S6's `rax` table as agent-reported; the gated-call refusals, the faults and the
-   records are kernel evidence. The decided rule "nothing the harness decides rests on text the agent can print"
-   makes those agent-reported parts informational only. Confirm that reading.
+1. The decided rules of 12 (rules 1, 7, 8, 9) and 11.2 (every form in each repetition; unscheduled and duplicate
+   repetitions) are not all in the code yet (host review 2, N-B1 to N-B4, N-M1, N-M5).
+2. B4's arm C form runs once per boot, inside S1, as B4 repetition 1 sub `c` (`tools/ledger/README.md` on `lg/host`,
+   departure 23); the decided rule requires it in each B4 repetition (11.2, host review 2 N-M6).
+3. B5 at counted parameters (11.2, decided 5 December): the harness's B5 schedule must follow the full-form-once,
+   short-form-after rule; not yet confirmed in the code.
+4. The stage 1 record's header stating that it is the owner's attestation (12 rule 2, N-M7).
