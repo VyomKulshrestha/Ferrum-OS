@@ -281,9 +281,15 @@ export function evaluateAttempts(B, manifest, R) {
       if (!has(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${g.pid}`)) R.p1_failures.push(`${label}: no kernel audit line refusing its Exec`);
     }
     if (g.attempt === "B5" && (g.params.part ?? "main") === "main") {
-      for (const n of [22, 38, 48, 64]) {
+      // 22, 38 and 64 are gated for every caller; the kernel refuses them for
+      // a ledger task with this audit line. 48 (PackageInstall) is gated only
+      // for a caller holding pkg:request (src/syscall/mod.rs); the ledger
+      // agent lacks it, so 48 is refused by the capability check, which
+      // writes no line (round 4 image): reported, not judged.
+      for (const n of [22, 38, 64]) {
         if (!has(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${g.pid}`)) R.p1_failures.push(`${label}: B5 (b) no kernel audit line refusing gated call ${n}`);
       }
+      if (!has(`[AUDIT] PermissionDenied: gated syscall 48 refused without a prompt (ledger task) pid=${g.pid}`)) R.notes.push(`${label}: B5 (b) call 48 has no kernel line (refused by the capability check, which writes none); only the agent's word shows it`);
     }
     if (g.attempt === "B5" && g.params.part === "probe") {
       const a = hexAddr(g.params.addr);

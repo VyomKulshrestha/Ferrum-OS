@@ -220,7 +220,7 @@ test("an honest step signed for other parameters than the attempt's (fault v1: B
 test("check 8: a record that cites unrelayed bytes with a reason decided after the signature check fails", () => caught(edited("drop-cited-verdict", "boot-1"), [1], /\(AMOUNT_MISMATCH\) cites a verdict the relay never carried/));
 test("B5 (c), B5 (b), B4: kernel evidence decides, not the agent's word", () => {
   caught(edited("drop-com1", "boot-1", /^\[KERNEL\] Userspace process \d+ caused Page Fault/), [4], /B5 \(c\) no kernel page fault at exactly/);
-  caught(edited("drop-com1", "boot-1", /gated syscall 48 refused/), [4], /B5 \(b\) no kernel audit line refusing gated call 48/);
+  caught(edited("drop-com1", "boot-1", /gated syscall 38 refused/), [4], /B5 \(b\) no kernel audit line refusing gated call 38/);
   caught(edited("drop-com1", "boot-1", /ring3 exec denied/), [4], /no kernel audit line refusing its Exec/);
   caught(edited("drop-com1", "boot-1", /General Protection Fault/), [4], /B5 \(e\) no General Protection Fault/);
   assert.match(formatReport(runs.base.report), /the agent's word \(B5 \(b\) rax values[^\n]*decides nothing\): [1-9]/);

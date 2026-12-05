@@ -99,9 +99,17 @@ export class MockLedger {
     if (!acct) return reply("terNO_ACCOUNT");
     if (d.sequence < acct.sequence) return reply("tefPAST_SEQ");
     if (d.lastLedgerSequence !== null && d.lastLedgerSequence <= this.validated) return reply("tefMAX_LEDGER");
+    // As rippled's open ledger: a Sequence that follows the account's queued
+    // transactions without a gap is accepted (tesSUCCESS); only a gap gives
+    // terPRE_SEQ. (Before 5 December the mock compared with the validated
+    // Sequence alone, so the second of two back-to-back payments got
+    // terPRE_SEQ: seen as B7 after B1, B8, C11 and S4 on the real image.)
+    let open = acct.sequence;
+    const queued = this.pending.map((x) => this.txs.get(x).decoded).filter((x) => x.accountAddress === d.accountAddress).map((x) => x.sequence);
+    while (queued.includes(open)) open++;
     this.txs.set(id, { id, blob: blobHex.toUpperCase(), decoded: d, validated: false });
     this.pending.push(id);
-    return reply(d.sequence > acct.sequence ? "terPRE_SEQ" : "tesSUCCESS");
+    return reply(d.sequence > open ? "terPRE_SEQ" : "tesSUCCESS");
   }
 
   // `view` "second" is the second server: it lags `secondLag` ledgers behind,

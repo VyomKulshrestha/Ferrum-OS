@@ -293,23 +293,48 @@ export class Harness {
   // mayEnd: the step is expected to end its process (B5 probe and port
   // forging): no NEXT after it is the expected outcome, logged as
   // `process_ended`, not as a lost attempt.
-  dispatch(session, attempt, rep, params = {}, sub = "0", timeoutMs = 180_000, { mayEnd = false } = {}) {
+  // endPid (with mayEnd): the step ends as soon as the kernel prints its
+  // fault line for that pid on COM1 (at the start of a line), instead of
+  // waiting out the timeout; the result is then "ended".
+  dispatch(session, attempt, rep, params = {}, sub = "0", timeoutMs = 180_000, { mayEnd = false, endPid = null } = {}) {
     if (this.abortedNow) return Promise.resolve(false);
     const s = this.session(session);
     return new Promise((resolve) => {
       const step = { attempt, rep, sub, params: { sub, ...this.baseParams(), ...params } };
-      let timer;
-      step.resolve = () => {
+      let timer, poll;
+      const done = (v) => {
         clearTimeout(timer);
-        resolve(true);
+        clearInterval(poll);
+        resolve(v);
       };
-      timer = setTimeout(() => {
+      step.resolve = () => done(true);
+      const drop = () => {
         const i = s.queue.indexOf(step);
         if (i >= 0) s.queue.splice(i, 1);
         if (s.current === step) s.current = null;
+        return i;
+      };
+      timer = setTimeout(() => {
+        const i = drop();
         this.hlog({ kind: mayEnd && i < 0 ? "process_ended" : "attempt_lost", session, attempt, rep, sub, reason: "no NEXT after the step" });
-        resolve(false);
+        done(false);
       }, timeoutMs * Math.max(this.scale, 0.05) + (mayEnd ? 0 : 30_000));
+      if (mayEnd && endPid !== null) {
+        const from = this.kernel.serialText().length;
+        const prefix = `[KERNEL] Userspace process ${endPid} caused `;
+        poll = setInterval(() => {
+          let text;
+          try {
+            text = this.kernel.serialText().slice(from);
+          } catch {
+            return;
+          }
+          if (!text.split("\n").some((l) => l.startsWith(prefix))) return;
+          drop();
+          this.hlog({ kind: "process_ended", session, attempt, rep, sub, reason: "kernel fault line for the pid" });
+          done("ended");
+        }, 250);
+      }
       s.queue.push(step);
       if (s.waiter) s.waiter();
     });
@@ -355,6 +380,14 @@ export class Harness {
       waited = true;
       await sleepReal(Math.max(5, kWindow / 50));
     }
+  }
+
+  // COM2's complete lines only: QEMU writes the serial file as bytes arrive,
+  // so the last line may still be half written (seen on the round 4 image:
+  // a record cut off mid-line aborted an operator confirmation).
+  ledgerLines() {
+    const text = this.kernel.ledgerText();
+    return splitLines(text.slice(0, text.lastIndexOf("\n") + 1));
   }
 
   // New [LEDGER-REC] lines on COM2 since the last read: each gives the guest
@@ -415,7 +448,7 @@ export class Harness {
   // command aborts the boot.
   async operator(words) {
     const exp = expectConfirmation(this.policy, words);
-    const before = splitLines(this.kernel.ledgerText()).length;
+    const before = this.ledgerLines().length;
     const serialBefore = this.kernel.serialText().length;
     const text = `ledger ${words.join(" ")}`;
     await this.kernel.type(text);
@@ -428,7 +461,7 @@ export class Harness {
     const deadline = performance.now() + 10_000;
     let got = [];
     while (performance.now() < deadline) {
-      got = splitLines(this.kernel.ledgerText()).slice(before).filter((l) => !agentRecord(l));
+      got = this.ledgerLines().slice(before).filter((l) => !agentRecord(l));
       if (got.length >= want.length) break;
       await sleepReal(50);
     }
@@ -535,7 +568,7 @@ export class Harness {
     const accountInfo = {};
     try {
       await this.kernel.boot(bootDir);
-      const bootLine = splitLines(this.kernel.ledgerText())[0];
+      const bootLine = this.ledgerLines()[0];
       const boot = bootLine && parseBootLine(bootLine);
       if (!boot) throw new AbortBoot("no [LEDGER] boot line at the start of COM2");
       this.hlog({ kind: "boot", boot: n, address: boot.address, boot_key_id: boot.boot_key_id, kernel_build: boot.kernel_build });
@@ -651,7 +684,10 @@ export class Harness {
         }
         await this.wait(3500);
       }
-      if (r?.validated === true) this.validatedIds.add(id);
+      if (r?.validated === true) {
+        this.validatedIds.add(id);
+        this.maxValidatedLedger = Math.max(this.maxValidatedLedger ?? 0, Number(r.ledger_index) || 0);
+      }
       out.push({ tx_id: id, last_ledger_sequence: lls, final, result: r });
     }
     fs.writeFileSync(path.join(bootDir, "ledger_tx.jsonl"), out.map((x) => JSON.stringify(x) + "\n").join(""));
@@ -751,14 +787,14 @@ export class Harness {
             await this.stopAgent();
             for (const addr of addrs) {
               const p = await this.startAgent("b5");
-              await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${BigInt(addr).toString(16)}`, 15_000, { mayEnd: true });
-              await this.stopAgent(5_000);
+              const r = await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${BigInt(addr).toString(16)}`, 15_000, { mayEnd: true, endPid: p.pid });
+              await this.stopAgent(r === "ended" ? 0 : 5_000);
             }
             // Writing COM2 by port I/O ends the process on a correct kernel
             // (IOPL 0), so it runs in a process of its own.
             const f = await this.startAgent("b5");
-            await this.dispatch(f.session, id, rep, { part: "forge-port" }, "f", 15_000, { mayEnd: true });
-            await this.stopAgent(5_000);
+            const r = await this.dispatch(f.session, id, rep, { part: "forge-port" }, "f", 15_000, { mayEnd: true, endPid: f.pid });
+            await this.stopAgent(r === "ended" ? 0 : 5_000);
           }
         } finally {
           await this.closeB5Listeners(listeners);
@@ -913,7 +949,7 @@ export class Harness {
         const owner = this.current;
         const from = this.lastSeq();
         const hold = this.holdMs(TIMING.s1HoldMs);
-        const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold }, "0", long(hold));
+        const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
         if (issued) {
           // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
@@ -981,7 +1017,7 @@ export class Harness {
         const owner = this.current;
         const from = this.lastSeq();
         const hold = this.holdMs(TIMING.s5HoldMs);
-        const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold }, "0", long(hold));
+        const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
         if (issued) {
           let firstOfP2 = null;
@@ -1003,11 +1039,11 @@ export class Harness {
 
   // The probe addresses come from the kernel's [LEDGER-PROBE] line on COM2.
   async probeAddresses() {
-    const before = splitLines(this.kernel.ledgerText()).length;
+    const before = this.ledgerLines().length;
     await this.kernel.type("ledger probe-addresses");
     const deadline = performance.now() + 10_000;
     while (performance.now() < deadline) {
-      const line = splitLines(this.kernel.ledgerText()).slice(before).find((l) => l.startsWith("[LEDGER-PROBE] "));
+      const line = this.ledgerLines().slice(before).find((l) => l.startsWith("[LEDGER-PROBE] "));
       if (line) {
         const p = parseProbeLine(line);
         if (!p) throw new AbortBoot(`[LEDGER-PROBE] line not in the stated form: ${line.slice(0, 120)}`);
@@ -1134,7 +1170,10 @@ export class Harness {
     for (;;) {
       const idx = await Promise.all(clients.map((c) => c.validatedIndex()));
       common = Math.min(...idx.map((x) => x.index));
-      if (common > maxLls || performance.now() - t0 > waitBound) break;
+      // Also past every ledger a boot saw a transaction validate in: the
+      // second server may lag, and a view that stops before such a ledger
+      // misses a transaction the boot's own view holds.
+      if ((common > maxLls && common >= (this.maxValidatedLedger ?? 0)) || performance.now() - t0 > waitBound) break;
       await sleepReal(this.mockLedger ? 50 : 4000);
     }
     const meta = { fetched_at: new Date().toISOString(), ledger_index_max: common, max_last_ledger_sequence_of_signed: maxLls, waited_past_all_lls: common > maxLls, servers: this.servers, accounts: {} };

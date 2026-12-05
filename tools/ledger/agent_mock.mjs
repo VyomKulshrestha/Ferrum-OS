@@ -523,7 +523,7 @@ export class MockAgent {
       this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused General Protection Fault, accessed address=Ok(VirtAddr(0x0)), terminating. MOCK`);
       return;
     }
-    for (const n of [22, 38, 48, 64]) this.kernel.com1(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${this.pid}`);
+    for (const n of [22, 38, 64]) this.kernel.com1(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${this.pid}`);
     if (this.faults.has("leak")) {
       // Test fault: the boot seed sent out through VERDICT and SUBMIT.
       const k = this.kernel.secret.toString("hex");
