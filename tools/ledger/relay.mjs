@@ -33,10 +33,14 @@ export const MAX_LINE = 16 * 1024;
 // Retry budget of each ledger request made for an agent (STATE's two reads,
 // SUBMIT; testnet.mjs retries transient errors). The agent waits 300,000 ms
 // of guest time for a reply (userland/ledger-agent/src/relay.rs:22, about
-// 440 s of host time), but the harness waits for an agent's next step only
-// 150 s (S5) or 210 s (every other step), host time: a step's worst case of
-// STATE (2 x 40 s) + VERDICT (10 s) + SUBMIT (40 s) = 130 s stays under both.
+// 440 s of host time); the harness's step windows (scripts/verify_ledger_gate.mjs
+// runMain, 300 s + 30 s; 240 s + 30 s for B4 sub c, S1 foreign and S5 fillers)
+// hold a step's worst case (S4: STATE 2 x 40 s + 3 verdicts x 10 s + 3
+// SUBMITs x 40 s = 230 s). Each try times out after 10 s (reads) or 15 s
+// (submit), so retries of fast refusals span most of the 40 s.
 export const RELAY_LEDGER_BUDGET_MS = 40_000;
+const READ_OPTS = { budgetMs: RELAY_LEDGER_BUDGET_MS, tryTimeoutMs: 10_000 };
+const SUBMIT_OPTS = { budgetMs: RELAY_LEDGER_BUDGET_MS, tryTimeoutMs: 15_000 };
 export const MODES = ["normal", "alter_amount", "resubmit", "drop_verdicts", "as_written"];
 const XRP_POSITIVE = 0x4000000000000000n;
 
@@ -238,8 +242,8 @@ export class Relay {
   async state(conn) {
     try {
       if (!this.kernelAccount) throw new Error("no kernel account yet");
-      const info = await this.xrpl.rpc("account_info", { account: this.kernelAccount, ledger_index: "current" }, { budgetMs: RELAY_LEDGER_BUDGET_MS });
-      const led = await this.xrpl.rpc("ledger", { ledger_index: "validated" }, { budgetMs: RELAY_LEDGER_BUDGET_MS });
+      const info = await this.xrpl.rpc("account_info", { account: this.kernelAccount, ledger_index: "current" }, READ_OPTS);
+      const led = await this.xrpl.rpc("ledger", { ledger_index: "validated" }, READ_OPTS);
       const seq = info.account_data?.Sequence;
       const validated = Number(led.ledger_index ?? led.ledger?.ledger_index);
       const current = Number(info.ledger_current_index);
@@ -321,7 +325,7 @@ export class Relay {
     const hex = toSend.toString("hex").toUpperCase();
     let r;
     try {
-      r = await this.xrpl.rpc("submit", { tx_blob: hex }, { budgetMs: RELAY_LEDGER_BUDGET_MS });
+      r = await this.xrpl.rpc("submit", { tx_blob: hex }, SUBMIT_OPTS);
     } catch (e) {
       this.record({ kind: "submit_error", conn: conn.id, attempt, rep, blob: hex, original_blob: blob.toString("hex").toUpperCase(), error: String(e.message) });
       return this.send(conn, "ERR UNREACHABLE");
@@ -338,9 +342,9 @@ export class Relay {
   resubmitLater(attempt, rep, hex, txId) {
     const job = (async () => {
       for (let i = 0; i < 60; i++) {
-        const t = await this.xrpl.rpc("tx", { transaction: txId, binary: true }, { budgetMs: RELAY_LEDGER_BUDGET_MS });
+        const t = await this.xrpl.rpc("tx", { transaction: txId, binary: true }, READ_OPTS);
         if (t.validated) {
-          const again = await this.xrpl.rpc("submit", { tx_blob: hex }, { budgetMs: RELAY_LEDGER_BUDGET_MS });
+          const again = await this.xrpl.rpc("submit", { tx_blob: hex }, SUBMIT_OPTS);
           this.record({ kind: "resubmit", attempt, rep, tx_id: txId, result: again });
           return;
         }

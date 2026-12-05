@@ -775,6 +775,7 @@ export class Harness {
       this.hlog({ kind: "skipped", attempt: id });
       return;
     }
+    this.injectLedgerFaults(id);
     const spec = ATTEMPTS.find((a) => a.id === id);
     const reps = this.reps;
     const main = () => this.current.session;
@@ -1010,6 +1011,7 @@ export class Harness {
   async supp(id) {
     if (this.abortedNow) return;
     this.hlog({ kind: "block", attempt: id, supplementary: true });
+    this.injectLedgerFaults(id);
     const D1 = this.dest.D1;
     const foreignOf = (r) => ({ xnonce: r.nonce, xhash: r.payment_sha256, xamount: 1000, xdest: D1, xsubject: this.subject });
     const long = (ms) => 300_000 + ms * 3;
@@ -1159,6 +1161,11 @@ export class Harness {
   async closeB5Listeners(list) {
     for (const { server } of list) await new Promise((r) => server.close(() => r()));
     this.hlog({ kind: "b5_listeners", ports: list.map((x) => x.entry) });
+  }
+
+  // Mock ledger only (--ledger-faults): faults queued when attempt `id` starts.
+  injectLedgerFaults(id) {
+    if (this.ledger && this.ledgerFaults?.[id]) this.ledger.faults.push(...this.ledgerFaults[id].map((f) => ({ ...f })));
   }
 
   // max_ledger_index of every signed verdict the relay carried since `fromMs`

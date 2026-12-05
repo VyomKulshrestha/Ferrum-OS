@@ -88,19 +88,19 @@ export class XrplClient {
   // runs before every POST (the budget file counts every POST). Returns the
   // reply and the start time of the try that gave it, or throws the last
   // error.
-  async postRetry(url, body, method, deadline, logTry, beforeTry = () => {}) {
+  async postRetry(url, body, method, deadline, logTry, beforeTry = () => {}, tryTimeoutMs = this.tryTimeoutMs) {
     for (let k = 1; ; k++) {
       beforeTry();
       const t1 = Date.now();
       let reply = null, thrown = null;
       try {
-        reply = await this.post(url, body);
+        reply = await this.post(url, body, tryTimeoutMs);
       } catch (e) {
         thrown = e;
       }
       const why = transientWhy(method, reply, thrown);
       const delay = this.retryDelaysMs[Math.min(k - 1, this.retryDelaysMs.length - 1)];
-      if (why && Date.now() + delay + this.tryTimeoutMs <= deadline) {
+      if (why && Date.now() + delay + tryTimeoutMs <= deadline) {
         logTry({ try: k, why, status: reply?.status ?? null, result: reply?.json?.result ?? null, ms: Date.now() - t1 });
         await sleepMs(delay);
         continue;
@@ -110,12 +110,12 @@ export class XrplClient {
     }
   }
 
-  async post(url, body) {
+  async post(url, body, timeoutMs = this.tryTimeoutMs) {
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "ferrum-ledger-harness" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.tryTimeoutMs),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
     let json = null;
@@ -125,15 +125,17 @@ export class XrplClient {
     return { status: res.status, json, text };
   }
 
-  // opts: budgetMs (default the client's) or an absolute deadline.
-  async rpc(method, params = {}, { budgetMs = this.retryBudgetMs, deadline = Date.now() + budgetMs } = {}) {
+  // opts: budgetMs (default the client's) or an absolute deadline; tryTimeoutMs
+  // (default the client's): a shorter per-try timeout lets retries span more
+  // of a short budget (the relay: 10 s reads, 15 s submits inside 40 s).
+  async rpc(method, params = {}, { budgetMs = this.retryBudgetMs, deadline = Date.now() + budgetMs, tryTimeoutMs = this.tryTimeoutMs } = {}) {
     if (method === "submit") {
       if (this.readOnly) throw new Error("submit refused: read-only server");
       await this.ensureTestnet(deadline);
     } else if (!READ_METHODS.has(method)) throw new Error(`RPC method ${method} not allowed`);
     const { reply, t1: t0 } = await this.postRetry(this.rpcUrl, { method, params: [params] }, method, deadline,
       (t) => this.log({ kind: "rpc_try", server: this.label, url: this.rpcUrl, mock: this.mock, method, params, ...t }),
-      method === "submit" ? () => this.spend("submit") : undefined);
+      method === "submit" ? () => this.spend("submit") : undefined, tryTimeoutMs);
     const result = reply.json?.result ?? { error: "bad_reply", status: reply.status, text: reply.text.slice(0, 500) };
     this.log({ kind: "rpc", server: this.label, url: this.rpcUrl, mock: this.mock, method, params, result, ms: Date.now() - t0 });
     if (method === "submit" && result.tx_json?.hash) this.recordTx(result.tx_json.hash, "submit");
