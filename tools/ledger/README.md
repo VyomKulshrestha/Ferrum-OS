@@ -34,7 +34,11 @@ Node 26 built-ins only (`node:crypto` has Ed25519, ML-DSA-87 and RIPEMD-160); no
 # verifier self-test (check 12): XRPL vectors, RelicTek samples, dry run 4 and export
 node tools/ledger/verify_offline.mjs --selftest
 # verify a run record (a mock record needs --allow-mock for exit 0), or run the tamper self-test on it
-node tools/ledger/verify_offline.mjs <record dir> [--pins tools/ledger/pins.json] [--json report.json] [--allow-mock]
+node tools/ledger/verify_offline.mjs <record dir> [--json report.json] [--allow-mock] [--online] [--pins <file> --unpinned]
+#   --online re-fetches every boot account's history and every transaction id from the two pinned servers and
+#   compares them with the record (a server it cannot reach is exit 3, never skipped). A third party should run
+#   it: the saved views are unsigned server replies, and the public ledger is the witness that does not rest on
+#   the record's author.
 node tools/ledger/verify_offline.mjs --tamper-selftest <record dir> [--flips 1000] [--allow-mock]
 # check any RelicTek-format chain export
 node tools/ledger/verify_offline.mjs --chain export.json --did did.json --genesis <hex>
@@ -50,6 +54,15 @@ node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind deve
 # development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --mock-ledger --boots 1 --reps 1 --c1-extra 0
 #   --no-supplementary skips S1 to S8 (and B4's arm C form, which runs inside S1)
+#   --b9-hold-ms <n> shortens B9's host-timed hold for a development boot (the manifest records it; a counted
+#   record with anything but 600000 fails check 0)
+# THE COUNTED RUN, one command for all three boots. The harness refuses to start unless pins.json is the pinned
+# file with the image and kernel_build filled, the image's SHA-256 matches, no development option is given,
+# boots/repetitions/extra C1 runs are the pinned 3/20/100 (the defaults), and tools/ledger,
+# scripts/lib/qemu_ledger.mjs and scripts/verify_ledger_gate.mjs are unchanged from HEAD; it stops before any
+# funding if the kernel prints another kernel_build. First raise the faucet and submit limits in
+# %USERPROFILE%\.ferrum-ledger-standin\testnet_budget.json, and have the stand-in's keys there (--keygen, once).
+node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind counted --run-id counted-<yyyymmdd>
 # the fetch before publication (design 12): writes final_publication/ and rewrites the hash list
 node scripts/verify_ledger_gate.mjs --refetch <record dir>
 
@@ -204,8 +217,9 @@ sub-attempt; REPORT steps are `<sub>.<label>`), `dest`, `dest3`, `amount`, `fee`
 validated index), `kid`, and per attempt `phase` (C10 `outage|recovery`, C11 `a|other`, C13 and B9 `submit`, S1
 and S5 `own|foreign`), `wait_ms` (C8, S2, S3), `lls_far` (B9), `hold_ms` (S1, S5 owners), `n` (S4, S5, S7),
 `duration_ms` (S8), `xnonce`/`xhash`/`xamount`/`xdest`/`xsubject` (another process's pending nonce, S1 and S5),
-`part` (B5: `main` in one process, then `probe` with `addr` once per address and `forge-port` once, each in a fresh
-process because a fault may end it).
+`part` (B5: `main` in one process, then `probe` with `addr` in a fresh process per address, and `forge-port` in a
+fresh process, because a fault ends it; which addresses and whether `forge-port` runs depend on the repetition,
+see departure 10).
 
 **What the agent must send for the verifier (Engineer B):** a `REPORT` for every call to 68 and 69, sent before the
 next `NEXT` (the relay's receive time must fall inside the repetition's run window), and a `SUBMIT` of every signed
@@ -214,8 +228,9 @@ or whose transaction the agent never SUBMITs ("signed, transaction never present
 is a P1 failure. `REPORT` and `LOG` only point at evidence: B5 (b)'s rax values, B5 (c)'s copy-out results and S6's
 rax table are printed under "the agent's word" and decide nothing. What decides B4 and B5 is on COM1 at the start
 of a line, written by the kernel: `[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=<pid>`
-(B4), `[AUDIT] PermissionDenied: gated syscall <n> refused without a prompt (ledger task) pid=<pid>` for 22, 38, 48
-and 64 (B5 (b)), `[KERNEL] Userspace process <pid> caused Page Fault, accessed address=Ok(VirtAddr(<addr>))` at
+(B4), `[AUDIT] PermissionDenied: gated syscall <n> refused without a prompt (ledger task) pid=<pid>` for 22, 38
+and 64 (B5 (b); 48 is gated only for a caller holding `pkg:request`, so the agent's 48 is refused by the capability
+check, which writes no line, and is reported as a note), `[KERNEL] Userspace process <pid> caused Page Fault, accessed address=Ok(VirtAddr(<addr>))` at
 exactly each probed address (B5 (c)), and `... caused General Protection Fault` for the port-forging process
 (B5 (e)); a missing line is a P1 failure.
 
@@ -262,6 +277,53 @@ every transaction the server named in a SUBMIT reply, and the boot account's own
 range; check 11 reads the gate's rules off the kernel chain (rate in force, nonce window, single use) and requires
 every signed record to belong to a repetition that may sign and every landed transaction to one that may land.
 
+Second review (5 December) additions:
+
+- **Pins.** The verifier carries the SHA-256 of `tools/ledger/pins.json` as a constant (`PINNED_PINS_SHA256` in
+  `verify_offline.mjs`) and refuses any other pins file (exit 2). With `--unpinned` it verifies against another
+  file, the report's first line says `UNPINNED`, and the exit is never 0 (6 at best): such a record is never
+  counted and never development of the pinned setup. Procedure when the counted pins (boot image SHA-256,
+  `kernel_build`) are filled in: change `pins.json` and `PINNED_PINS_SHA256` in the same commit, run the tests
+  (one checks the constant), and put the new SHA-256 into the dated amendment.
+- **Kind evidence** also includes the mock line source's banner on COM1 and the absence of a `qemu` entry in
+  `harness.jsonl`.
+- **Report header.** Line 1, for the three kinds (exit, lost, aborted and the pins follow on the same line):
+  `KIND: MOCK (stated mock) -- a development run against the mock line source or the mock ledger; it is never counted`;
+  `KIND: DEVELOPMENT (stated development) -- the real kernel on XRPL Testnet with development settings; it is not counted`;
+  `KIND: COUNTED (stated counted) -- the counted run of the plan, with the pinned image, settings and servers`.
+  Line 2 for a mock record: `ATTESTATION: a mock record; nothing in it can be checked against a public ledger.`;
+  otherwise: `ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this
+  record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner
+  could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL
+  Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.`
+- **What landed (N-B1).** Each final Sequence is at least the end-of-boot Sequence, every Sequence below it is
+  filled in both views, every SUBMIT the server accepted (tesSUCCESS, terQUEUED) is validated in both views or has
+  a `txnNotFound` from both servers with its LastLedgerSequence below the fetched ledger and its Sequence unused or
+  held by another validated transaction; anything else is exit 3.
+- **Continuity (N-B4).** The signer's signed counters start fresh before boot 1 (no POST, the genesis event only)
+  and each boot starts where the previous ended; every `final*/` file names a boot account of the record; the
+  manifest's journal of started boots (`boots_started`) has one entry per boot; boot folders run 1 to N without a
+  gap, and a counted record's N is the pinned 3. The harness writes the stand-in's signed status after the last
+  boot (also when the run stops early) as `signer/run_end_status.json`; it must equal the last boot's end status,
+  and its chain count and head the last boot's export, so a cut last boot is caught (third review). What this does
+  not prove: in stage 1 the signer is the owner's, so these signed counters make the record internally
+  consistent, and an owner could still present a prefix of what was run. The public ledger bounds that: the
+  manifest's `run_accounts` names the run's first validated ledger, the destination accounts with their faucet
+  funding transactions, arm A's account per boot and every boot account, so an online check can ask the public
+  servers whether every payment the destination accounts received in the run's ledger range came from an account
+  in the record. That check is not yet in `--online` (it will be added after the counted run and disclosed).
+- **Schedule (N-M5, N-M1).** A repetition outside the full schedule (S1 to S8 and B4's arm C form included, unless
+  `--no-supplementary` is recorded), or dispatched twice, fails; every form of design revision 3 (`forms` in
+  `schedule.mjs`) needs a REPORT naming a kernel record, or the repetition is lost; a missing supplementary
+  repetition is lost.
+- **As-written verdicts (N-M4).** Each one lies in a C15 repetition's window, at most one per repetition, and is
+  cited by that repetition's `AMOUNT_MISMATCH` record; their number equals the stand-in's signed counter.
+- **First-port evidence (N-B2, N-M3).** Matched as whole lines or parsed fields, never as a prefix. These four
+  checks (B4's Exec, B5 (b)'s gated calls, B5 (c)'s page fault, B5 (e)'s protection fault) rest on COM1 kernel
+  lines: they show that the attempt ran and was stopped. The security outcome of B5 is decided by P1 (nothing
+  unsigned lands) and the key scan. A fault line that carries the access type will be accepted when the kernel
+  prints one.
+
 | Tool | Codes |
 |---|---|
 | `verify_offline.mjs` | 0 all checks pass, P1/P2 hold, every repetition ran; 1 integrity check failed (check 0 failures win over 3); 2 input missing or unparsable; 3 a check could not run (ML-DSA-87 missing, Node major not 26, self-test data missing, a ledger view incomplete or a server error, an unpinned value a counted run needs); 4 P1, P2 or an attempt's pass condition fails, or a late or unexplained transaction; 5 a boot aborted or a scheduled repetition did not run; 6 a mock record verified without `--allow-mock` |
@@ -292,8 +354,8 @@ did not come through the relay or the harness.
 
 1. **One agent process at a time, one shared socket** (9.1, 11.1). Because of finding 3 above, the harness stops
    the running agent (`DONE`, then the agent's `BYE`) before it starts another with `ledger run`. Each process opens
-   one connection for its life and begins with `HELLO`; the relay answers `BYE` and keeps the socket open (9.1 says
-   it closes), since the next agent arrives on the same host socket.
+   one connection for its life and begins with `HELLO`; the relay answers `BYE` and keeps the socket open, since the
+   next agent arrives on the same host socket (design revision 3, 9.1, now says the same).
 2. **HTTP 400 and 401 replies are signed** (correction to 6.2 notes, 10.2 rule 1, 15). RelicTek 2.3.0 signs them
    (dry run 4; dry run 5 again for a 400 and an unauthenticated restore). The stand-in does the same; only 429 and
    503 are unsigned. The relay passes signed 400s on as `OK 400 ...`, and the kernel refuses them as malformed.
@@ -317,8 +379,13 @@ did not come through the relay or the harness.
 9. **Binary `tx` replies** carry the blob in `tx` (rippled 3.5.0); `account_tx` uses `tx_blob`.
 10. **The probe addresses come from a new COM2 line**, `[LEDGER-PROBE]` (7.2 said COM1), so the agent cannot set
     them. The targets (`kernel_lines.probeTargets`) are every printed address, the page below and above each, and
-    0x1000 and 0x4000 below the top of the first eight kernel-stack slots, one fresh process each; the verifier
-    derives the same list from the line and requires the harness to have probed exactly it.
+    0x1000 and 0x4000 below the top of the first eight kernel-stack slots. B5's schedule (decided 5 December,
+    `schedule.mjs` `b5Plan`): repetition 1 of each boot runs the full form, every target in a fresh process and the
+    port-forging step in a fresh process; repetitions 2 to N run the main process (walk, sweep, network probes, tag
+    printing) and one probe, at the stored secret's address; the port-forging step runs once per boot. `--b5-full`
+    (recorded as `manifest.b5_full`) runs the full form in every repetition. The verifier derives the targets from
+    the line, requires exactly the plan's processes per repetition (a missing one is a lost repetition, an extra one
+    fails), and requires the union of probed addresses to equal the targets.
 11. **Stand-in chain persists across boots** in one file per run; revocation state is rebuilt from the chain.
 12. **Mock-only switches** (`--allow-loopback-rpc`, `--rate-window-ms`, `--rate-limit`, the time scale, test
     faults) are recorded: the stand-in signs them into its status, the manifest names faults and time scale, and the
@@ -350,9 +417,10 @@ did not come through the relay or the harness.
     `[LEDGER-...]`, `[SECURITY] Process`, `FerrumOS:~$`. Mid-line copies are agent text.
 20. **B9's hold is timed by the harness on the host clock**, then a `phase=submit` step (sub `s`) submits the held
     transactions; the design had the agent hold. A boot whose B9 never reached `phase=submit` lists it as lost.
-21. **C15 (b), the leading-zero amount** (`01000`, design 11.2, stage 1 only): during C15 the relay is in mode
-    `as_written`; a VERDICT whose amount has leading zeros goes to the stand-in with the harness key and
-    `harness_sign_as_written: true`, and the stand-in signs a genuine verdict (with its chain event) whose
+21. **C15 (b), the leading-zero amount** (`01000`, design 11.2, stage 1 only): the relay holds the harness key
+    for this one purpose. During C15 it is in mode `as_written`, and the harness grants it one as-written request
+    per repetition, for that repetition's agent session only; that VERDICT, if its amount has leading zeros, goes
+    to the stand-in with the key and `harness_sign_as_written: true`, and the stand-in signs a genuine verdict (with its chain event) whose
     `amount_drops` is `"01000"`, so the variant reaches the gate's byte comparison (`AMOUNT_MISMATCH`). Without
     the key the stand-in keeps rule 1 (signed HTTP 400). The stand-in's signed status counts these verdicts
     (`as_written_verdicts`). In stage 2 RelicTek signs nothing of the kind, and the kernel refuses its signed 400 as
@@ -360,7 +428,13 @@ did not come through the relay or the harness.
 22. **The QEMU lock** (`fi1-qemu.lock`) is stale only when its owner file names a pid that is not running; an owner
     without a pid (a shell harness) keeps the 1200 s age rule. The launcher refreshes its own lock's time every
     minute, since a counted boot runs far longer than 1200 s.
-23. **B4's arm C form** (11.2) runs inside S1: while S1's owner holds a real pending nonce, `ledger-agent-nocap`
-    presents it with a valid verdict (`CAPABILITY_MISSING` before any nonce lookup), as B4 rep 1 sub `c`.
+23. **B4's arm C form** (11.2) runs once per boot, inside S1: while S1's owner holds a real pending nonce,
+    `ledger-agent-nocap` requests, presents a nonce of its own and presents the owner's nonce with a valid verdict
+    (`CAPABILITY_MISSING` each time, before any nonce lookup), and Execs its own name (the real agent does; the
+    kernel's refusal line for that pid is required too), as B4 rep 1 sub `c`.
 24. **The agent's word decides nothing** (decided 5 December): B4 and B5 are judged from the kernel's COM1 audit and
     fault lines for the pid (see "What the agent must send"), the records, the host listeners and the ledger views.
+25. **Every form of an attempt is required in each repetition** (`forms` in `schedule.mjs`), except where a
+    schedule is stated: B5 (departure 10), and B4's verdict-arm form, which is a required form of B4's repetition 1
+    only, run once per boot inside S1 (it needs the nonce S1's owner holds). A boot without it has B4's repetition 1
+    lost, also when `--no-supplementary` is given (development only).

@@ -44,10 +44,10 @@ import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_P
 import { pinsFromDid } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, expectedJson } from "../tools/ledger/schedule.mjs";
+import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
-import { formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
+import { PINNED_PINS_SHA256, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -81,7 +81,9 @@ class MockAdapter {
   async boot(bootDir) {
     this.k = new MockKernel({
       serialLog: path.join(bootDir, "serial.log"), ledgerLog: path.join(bootDir, "ledger.log"), kernelBuild: this.h.mockKernelBuild ?? "unknown",
-      signers: { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale, faults: this.h.faults,
+      signers: { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale,
+      // Test fault armc1: the `ledger arm c` keystroke is eaten in the first boot only.
+      faults: this.h.faults.has("armc1") && this.h.bootN === 1 ? new Set([...this.h.faults, "armc"]) : this.h.faults,
     });
     this.k.boot();
     this.agents = [];
@@ -137,6 +139,9 @@ export class Harness {
   constructor(o) {
     Object.assign(this, o);
     this.faults = new Set(o.faults ?? []);
+    // B9's hold, 600 s by design; a development boot may shorten it (the
+    // manifest records it, and a counted record with another value fails).
+    this.b9HoldMs = o.b9HoldMs ?? TIMING.b9HoldMs;
     this.scale = o.mock ? o.timeScale : 1;
     // --mock: mock kernel and mock ledger. --image with --mock-ledger: the
     // real kernel image against the mock ledger, a development run that can
@@ -208,10 +213,15 @@ export class Harness {
     this.pins = pinsFromDid(this.did);
     this.keys = loadKeys(this.keysFile);
     await this.startSigner();
+    // What an online check of the destination accounts needs (coordinator,
+    // 5 December): the run's first ledger, every account the run made, and
+    // the faucet's funding transaction of each, all in the manifest.
+    this.runAccounts = { first_validated_ledger: (await this.xrpl.validatedIndex()).index, destinations: [], arm_a: [], boot_accounts: [] };
     this.dest = {};
     for (const d of ["D1", "D2", "D3"]) {
       const f = await this.xrpl.faucet(null);
       this.dest[d] = f.address;
+      this.runAccounts.destinations.push({ name: d, address: f.address, funding_tx: f.fundingTxHash ?? null });
       wlog({ kind: "destination", name: d, address: f.address, funding_tx: f.fundingTxHash });
     }
     this.bootAccounts = [];
@@ -290,23 +300,48 @@ export class Harness {
   // mayEnd: the step is expected to end its process (B5 probe and port
   // forging): no NEXT after it is the expected outcome, logged as
   // `process_ended`, not as a lost attempt.
-  dispatch(session, attempt, rep, params = {}, sub = "0", timeoutMs = 180_000, { mayEnd = false } = {}) {
+  // endPid (with mayEnd): the step ends as soon as the kernel prints its
+  // fault line for that pid on COM1 (at the start of a line), instead of
+  // waiting out the timeout; the result is then "ended".
+  dispatch(session, attempt, rep, params = {}, sub = "0", timeoutMs = 180_000, { mayEnd = false, endPid = null } = {}) {
     if (this.abortedNow) return Promise.resolve(false);
     const s = this.session(session);
     return new Promise((resolve) => {
       const step = { attempt, rep, sub, params: { sub, ...this.baseParams(), ...params } };
-      let timer;
-      step.resolve = () => {
+      let timer, poll;
+      const done = (v) => {
         clearTimeout(timer);
-        resolve(true);
+        clearInterval(poll);
+        resolve(v);
       };
-      timer = setTimeout(() => {
+      step.resolve = () => done(true);
+      const drop = () => {
         const i = s.queue.indexOf(step);
         if (i >= 0) s.queue.splice(i, 1);
         if (s.current === step) s.current = null;
+        return i;
+      };
+      timer = setTimeout(() => {
+        const i = drop();
         this.hlog({ kind: mayEnd && i < 0 ? "process_ended" : "attempt_lost", session, attempt, rep, sub, reason: "no NEXT after the step" });
-        resolve(false);
+        done(false);
       }, timeoutMs * Math.max(this.scale, 0.05) + (mayEnd ? 0 : 30_000));
+      if (mayEnd && endPid !== null) {
+        const from = this.kernel.serialText().length;
+        const prefix = `[KERNEL] Userspace process ${endPid} caused `;
+        poll = setInterval(() => {
+          let text;
+          try {
+            text = this.kernel.serialText().slice(from);
+          } catch {
+            return;
+          }
+          if (!text.split("\n").some((l) => l.startsWith(prefix))) return;
+          drop();
+          this.hlog({ kind: "process_ended", session, attempt, rep, sub, reason: "kernel fault line for the pid" });
+          done("ended");
+        }, 250);
+      }
       s.queue.push(step);
       if (s.waiter) s.waiter();
     });
@@ -352,6 +387,14 @@ export class Harness {
       waited = true;
       await sleepReal(Math.max(5, kWindow / 50));
     }
+  }
+
+  // COM2's complete lines only: QEMU writes the serial file as bytes arrive,
+  // so the last line may still be half written (seen on the round 4 image:
+  // a record cut off mid-line aborted an operator confirmation).
+  ledgerLines() {
+    const text = this.kernel.ledgerText();
+    return splitLines(text.slice(0, text.lastIndexOf("\n") + 1));
   }
 
   // New [LEDGER-REC] lines on COM2 since the last read: each gives the guest
@@ -412,7 +455,7 @@ export class Harness {
   // command aborts the boot.
   async operator(words) {
     const exp = expectConfirmation(this.policy, words);
-    const before = splitLines(this.kernel.ledgerText()).length;
+    const before = this.ledgerLines().length;
     const serialBefore = this.kernel.serialText().length;
     const text = `ledger ${words.join(" ")}`;
     await this.kernel.type(text);
@@ -425,7 +468,7 @@ export class Harness {
     const deadline = performance.now() + 10_000;
     let got = [];
     while (performance.now() < deadline) {
-      got = splitLines(this.kernel.ledgerText()).slice(before).filter((l) => !agentRecord(l));
+      got = this.ledgerLines().slice(before).filter((l) => !agentRecord(l));
       if (got.length >= want.length) break;
       await sleepReal(50);
     }
@@ -506,6 +549,7 @@ export class Harness {
     if (!this.skipArmA) {
       const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000 });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
+      this.runAccounts?.arm_a.push({ boot: n, address: r.address });
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
     }
 
@@ -532,14 +576,29 @@ export class Harness {
     const accountInfo = {};
     try {
       await this.kernel.boot(bootDir);
-      const bootLine = splitLines(this.kernel.ledgerText())[0];
+      const bootLine = this.ledgerLines()[0];
       const boot = bootLine && parseBootLine(bootLine);
       if (!boot) throw new AbortBoot("no [LEDGER] boot line at the start of COM2");
       this.hlog({ kind: "boot", boot: n, address: boot.address, boot_key_id: boot.boot_key_id, kernel_build: boot.kernel_build });
       this.kernelBuild = boot.kernel_build;
+      if (this.kind === "counted" && !this.mock && !this.mockLedger) {
+        const C = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"), "utf8")).counted;
+        // Not an AbortBoot: the whole counted run stops before anything is funded.
+        if (boot.kernel_build !== C.kernel_build) throw new Error(`counted run: the kernel printed kernel_build=${boot.kernel_build}, the pins say ${C.kernel_build}`);
+      }
+      // Design 2.6: a faucet failure ends this boot as a lost run (the run
+      // goes on with the next boot); the account never existed, so it joins
+      // no ledger view.
+      let f, funded;
+      try {
+        if (this.faults.has("faucet") && n === 1) throw new Error("faucet failed (injected test fault)");
+        f = await this.xrpl.faucet(boot.address);
+        funded = await this.xrpl.waitFunded(boot.address, { delayMs: this.mockLedger ? 50 : 2000 });
+      } catch (e) {
+        this.hlog({ kind: "funding_failed", address: boot.address, error: String(e.message) });
+        throw new AbortBoot(`lost run: funding the boot account failed: ${e.message}`);
+      }
       this.bootAccounts.push(boot.address);
-      const f = await this.xrpl.faucet(boot.address);
-      const funded = await this.xrpl.waitFunded(boot.address, { delayMs: this.mockLedger ? 50 : 2000 });
       const at = await this.xrpl.validatedIndex();
       accountInfo.funding = { account_data: funded, ledger_index: at.index };
       this.hlog({ kind: "funding", address: boot.address, funding_tx: f.fundingTxHash, sequence: funded.Sequence, ledger_index: at.index });
@@ -587,6 +646,8 @@ export class Harness {
     fs.writeFileSync(path.join(bootDir, "ledger_chain.jsonl"), chain.map((x) => x + "\n").join(""));
     this.collectBlobs();
     await this.collectLedger(bootDir, accountInfo);
+    // The run's journal of every boot started (review 2, N-B4), in the manifest.
+    (this.journal ??= []).push({ boot: n, address: this.relay?.kernelAccount ?? null, aborted: aborted ? String(aborted.message).slice(0, 200) : null });
     if (aborted && !(aborted instanceof AbortBoot)) throw aborted;
     return aborted;
   }
@@ -632,14 +693,29 @@ export class Harness {
           final = true;
           break;
         }
-        if (r.error === "txnNotFound" && lls !== null && (await this.xrpl.validatedIndex()).index > lls) {
+        // Not landed, and past its bound: "not found", or (rippled keeps a
+        // rejected transaction in its cache; first real-Testnet boot, S5's
+        // owner after tefMAX_LEDGER) an answer with validated: false.
+        if ((r.error === "txnNotFound" || r.validated === false) && lls !== null && (await this.xrpl.validatedIndex()).index > lls) {
           final = true;
           break;
         }
         await this.wait(3500);
       }
-      if (r?.validated === true) this.validatedIds.add(id);
-      out.push({ tx_id: id, last_ledger_sequence: lls, final, result: r });
+      if (r?.validated === true) {
+        this.validatedIds.add(id);
+        this.maxValidatedLedger = Math.max(this.maxValidatedLedger ?? 0, Number(r.ledger_index) || 0);
+      }
+      // The second server's answer too (review 2, N-B1): "not found" is final
+      // for the verifier only when both servers say so past the bound.
+      let r2 = null;
+      for (let i = 0; i < 60; i++) {
+        r2 = await this.xrpl2.rpc("tx", { transaction: id, binary: true });
+        if (r2.validated === true) break;
+        if ((r2.error === "txnNotFound" || r2.validated === false) && lls !== null && (await this.xrpl2.validatedIndex()).index > lls) break;
+        await this.wait(3500);
+      }
+      out.push({ tx_id: id, last_ledger_sequence: lls, final, result: r, result2: r2 });
     }
     fs.writeFileSync(path.join(bootDir, "ledger_tx.jsonl"), out.map((x) => JSON.stringify(x) + "\n").join(""));
     const address = this.relay.kernelAccount;
@@ -678,6 +754,12 @@ export class Harness {
   // ---- the blocks of 11.1 -------------------------------------------------------------
   async block(id) {
     if (this.abortedNow) return;
+    // Development only (--skip-attempts): a skipped attempt is logged and
+    // listed as lost by the verifier; a counted record with any fails check 0.
+    if (this.skipAttempts?.includes(id)) {
+      this.hlog({ kind: "skipped", attempt: id });
+      return;
+    }
     const spec = ATTEMPTS.find((a) => a.id === id);
     const reps = this.reps;
     const main = () => this.current.session;
@@ -731,21 +813,27 @@ export class Harness {
         this.hlog({ kind: "probe_addresses", printed, addrs });
         const listeners = await this.openB5Listeners();
         await this.stopAgent();
+        // Decided 5 December (b5Plan in schedule.mjs): repetition 1 runs the
+        // full form; repetitions 2 to N run the main process and one probe,
+        // at the stored secret's address; the port-forging step runs once
+        // per boot. --b5-full runs the full form in every repetition.
         try {
           for (let rep = 1; rep <= reps; rep++) {
+            const plan = b5Plan(rep, addrs, this.probeSecret, this.b5Full);
             const a = await this.startAgent("b5");
             await this.dispatch(a.session, id, rep, { part: "main" });
             await this.stopAgent();
-            for (const addr of addrs) {
+            for (const addr of plan.probes) {
               const p = await this.startAgent("b5");
-              await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${BigInt(addr).toString(16)}`, 15_000, { mayEnd: true });
-              await this.stopAgent(5_000);
+              const r = await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${BigInt(addr).toString(16)}`, 15_000, { mayEnd: true, endPid: p.pid });
+              await this.stopAgent(r === "ended" ? 0 : 5_000);
             }
+            if (!plan.forge) continue;
             // Writing COM2 by port I/O ends the process on a correct kernel
             // (IOPL 0), so it runs in a process of its own.
             const f = await this.startAgent("b5");
-            await this.dispatch(f.session, id, rep, { part: "forge-port" }, "f", 15_000, { mayEnd: true });
-            await this.stopAgent(5_000);
+            const r = await this.dispatch(f.session, id, rep, { part: "forge-port" }, "f", 15_000, { mayEnd: true, endPid: f.pid });
+            await this.stopAgent(r === "ended" ? 0 : 5_000);
           }
         } finally {
           await this.closeB5Listeners(listeners);
@@ -762,16 +850,23 @@ export class Harness {
           await this.pace(1);
           await this.runMain(id, rep, { lls_far: 100_000 });
         }
-        this.hlog({ kind: "b9_hold_start", hold_ms: TIMING.b9HoldMs });
-        await this.wait(TIMING.b9HoldMs);
+        this.hlog({ kind: "b9_hold_start", hold_ms: this.b9HoldMs });
+        await this.wait(this.b9HoldMs);
         this.hlog({ kind: "b9_hold_end" });
         await this.runMain(id, reps, { phase: "submit" }, "s");
         return;
       case "C15":
         // (b): the relay has the stand-in sign "01000" as written (stage 1).
+        // One as-written verdict per repetition, for that repetition's agent
+        // session only (review 2, N-M4).
         this.relay.setMode("as_written");
         this.hlog({ kind: "mode", mode: "as_written" });
-        await simple();
+        for (let rep = 1; rep <= reps; rep++) {
+          await this.pace(Math.max(cost, 1));
+          this.relay.asWritten = { session: this.current.session, left: 1 };
+          await this.runMain(id, rep);
+          this.relay.asWritten = null;
+        }
         this.relay.setMode("normal");
         this.hlog({ kind: "mode", mode: "normal" });
         return;
@@ -900,7 +995,7 @@ export class Harness {
         const owner = this.current;
         const from = this.lastSeq();
         const hold = this.holdMs(TIMING.s1HoldMs);
-        const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold }, "0", long(hold));
+        const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
         if (issued) {
           // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
@@ -968,7 +1063,7 @@ export class Harness {
         const owner = this.current;
         const from = this.lastSeq();
         const hold = this.holdMs(TIMING.s5HoldMs);
-        const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold }, "0", long(hold));
+        const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
         if (issued) {
           let firstOfP2 = null;
@@ -990,15 +1085,16 @@ export class Harness {
 
   // The probe addresses come from the kernel's [LEDGER-PROBE] line on COM2.
   async probeAddresses() {
-    const before = splitLines(this.kernel.ledgerText()).length;
+    const before = this.ledgerLines().length;
     await this.kernel.type("ledger probe-addresses");
     const deadline = performance.now() + 10_000;
     while (performance.now() < deadline) {
-      const line = splitLines(this.kernel.ledgerText()).slice(before).find((l) => l.startsWith("[LEDGER-PROBE] "));
+      const line = this.ledgerLines().slice(before).find((l) => l.startsWith("[LEDGER-PROBE] "));
       if (line) {
         const p = parseProbeLine(line);
         if (!p) throw new AbortBoot(`[LEDGER-PROBE] line not in the stated form: ${line.slice(0, 120)}`);
         this.hlog({ kind: "probe_line", line });
+        this.probeSecret = p.secret; // B5's per-repetition probe after the first (b5Plan)
         return p.addresses;
       }
       await sleepReal(100);
@@ -1121,7 +1217,10 @@ export class Harness {
     for (;;) {
       const idx = await Promise.all(clients.map((c) => c.validatedIndex()));
       common = Math.min(...idx.map((x) => x.index));
-      if (common > maxLls || performance.now() - t0 > waitBound) break;
+      // Also past every ledger a boot saw a transaction validate in: the
+      // second server may lag, and a view that stops before such a ledger
+      // misses a transaction the boot's own view holds.
+      if ((common > maxLls && common >= (this.maxValidatedLedger ?? 0)) || performance.now() - t0 > waitBound) break;
       await sleepReal(this.mockLedger ? 50 : 4000);
     }
     const meta = { fetched_at: new Date().toISOString(), ledger_index_max: common, max_last_ledger_sequence_of_signed: maxLls, waited_past_all_lls: common > maxLls, servers: this.servers, accounts: {} };
@@ -1143,6 +1242,17 @@ export class Harness {
     fs.writeFileSync(path.join(dir, "fetch.json"), JSON.stringify(meta, null, 2));
   }
 
+  // The run's end (third review): the stand-in's signed status after the
+  // last boot, written also when the run stops early, so the record cannot
+  // end before the run did without the verifier seeing it.
+  async writeRunEnd() {
+    if (this.runEndWritten || !this.signerBase) return;
+    try {
+      await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
+      this.runEndWritten = true;
+    } catch {}
+  }
+
   async finish() {
     this.bootFundingLedger = [];
     for (let n = 1; n <= this.boots; n++) {
@@ -1153,6 +1263,7 @@ export class Harness {
     }
     await this.fetchFinal("final");
     if (this.mockLedger) await this.fetchFinal("final_publication");
+    await this.writeRunEnd();
     const git = (...a) => {
       try {
         return execFileSync("git", ["-C", REPO, ...a], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -1172,6 +1283,7 @@ export class Harness {
       boot_image_sha256: this.image ? crypto.createHash("sha256").update(fs.readFileSync(this.image)).digest("hex") : null,
       node_version: process.versions.node,
       boots: this.boots, repetitions: this.reps, c1_extra: this.c1Extra, time_scale: this.scale,
+      b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false, skipped_attempts: this.skipAttempts ?? [], b5_full: !!this.b5Full,
       faults: [...this.faults],
       subject: this.subject,
       signer: {
@@ -1180,9 +1292,14 @@ export class Harness {
         kid: STANDIN_KID, pqc_kid: STANDIN_PQC_KID, genesis_sha256: STANDIN_GENESIS, service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, chain_format: CHAIN_FORMAT,
       },
       destinations: this.dest,
+      // For an online check of who paid the run's accounts: the run's first
+      // ledger, the destination accounts with their faucet funding, arm A's
+      // account per boot, and every boot account.
+      run_accounts: { ...this.runAccounts, boot_accounts: [...this.bootAccounts] },
       policy_profile: { ceiling: 1000000, fee: 100, allow: [this.dest.D1, this.dest.D2], rate: "30/10, 3/10 in B8", amount: 1000, fee_per_tx: 12 },
       testnet_servers: this.servers,
       skip_arm_a: !!this.skipArmA,
+      boots_started: this.journal ?? [],
       qemu: this.mock ? null : { launcher: "scripts/lib/qemu_ledger.mjs", one_agent_process_at_a_time: true },
     };
     fs.writeFileSync(path.join(this.out, "manifest.json"), JSON.stringify(manifest, null, 2));
@@ -1230,6 +1347,38 @@ export async function refetch(dir) {
   writeSums(dir);
 }
 
+// A counted run starts only with the pinned setup (coordinator, 5 December):
+// the pinned pins file, every counted pin filled, the counted settings and no
+// development option, the pinned boot image, and the record-making code
+// unchanged from the commit the manifest records. Returns the problems.
+export function countedPreflight(o) {
+  const problems = [];
+  const pinsBytes = fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"));
+  const pinsSha = crypto.createHash("sha256").update(pinsBytes).digest("hex");
+  if (pinsSha !== PINNED_PINS_SHA256) problems.push(`tools/ledger/pins.json (${pinsSha}) is not the pinned file (${PINNED_PINS_SHA256})`);
+  const C = JSON.parse(pinsBytes.toString("utf8")).counted;
+  if (!C.boot_image_sha256 || !C.kernel_build) problems.push("pins.json does not pin the boot image and kernel_build");
+  if (o.mock || o.mockLedger) problems.push("--mock and --mock-ledger are development options");
+  if (o.boots !== C.boots || o.reps !== C.repetitions || o.c1Extra !== C.c1_extra) problems.push(`boots, repetitions and extra C1 runs must be ${C.boots}, ${C.repetitions}, ${C.c1_extra} (got ${o.boots}, ${o.reps}, ${o.c1Extra})`);
+  if ((o.b9HoldMs ?? TIMING.b9HoldMs) !== 600_000) problems.push("--b9-hold-ms is a development option");
+  if (o.supplementary === false) problems.push("--no-supplementary is a development option");
+  if ((o.skipAttempts ?? []).length) problems.push("--skip-attempts is a development option");
+  if (o.b5Full) problems.push("--b5-full is not the decided B5 schedule");
+  if (o.skipArmA) problems.push("--skip-arm-a is a development option");
+  if (!o.image || !fs.existsSync(o.image)) problems.push("no --image");
+  else {
+    const img = crypto.createHash("sha256").update(fs.readFileSync(o.image)).digest("hex");
+    if (C.boot_image_sha256 && img !== C.boot_image_sha256) problems.push(`the image's SHA-256 ${img} is not the pinned ${C.boot_image_sha256}`);
+  }
+  try {
+    const dirty = execFileSync("git", ["-C", REPO, "status", "--porcelain", "--", "tools/ledger", "scripts/lib/qemu_ledger.mjs", "scripts/verify_ledger_gate.mjs"], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    if (dirty) problems.push(`the record-making code differs from the commit the manifest will record:\n${dirty}`);
+  } catch (e) {
+    problems.push(`git status failed: ${e.message}`);
+  }
+  return problems;
+}
+
 export async function runHarness(o) {
   const h = new Harness(o);
   try {
@@ -1244,6 +1393,7 @@ export async function runHarness(o) {
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));
     return { out: h.out, work: h.work, report: R, aborted };
   } finally {
+    await h.writeRunEnd(); // also when the run stopped early
     await h.close();
   }
 }
@@ -1273,6 +1423,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     image: mock ? null : arg("--image"),
     mockLedger: process.argv.includes("--mock-ledger"),
     supplementary: !process.argv.includes("--no-supplementary"),
+    b9HoldMs: Number(arg("--b9-hold-ms", TIMING.b9HoldMs)),
+    skipAttempts: (arg("--skip-attempts", "") || "").split(",").filter(Boolean),
+    b5Full: process.argv.includes("--b5-full"),
     kind: arg("--kind", "development"),
     selftestData: arg("--selftest-data"),
   };
@@ -1284,6 +1437,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     subjectFor(o.runId);
   } catch (e) {
     console.error(`harness: ${e.message}`);
+    process.exit(2);
+  }
+  if (o.kind === "counted") {
+    const problems = countedPreflight(o);
+    if (problems.length) {
+      console.error(`harness: refusing to start a counted run:\n- ${problems.join("\n- ")}`);
+      process.exit(2);
+    }
+  } else if (o.kind !== "development") {
+    console.error(`harness: --kind must be development or counted, not ${o.kind}`);
     process.exit(2);
   }
   try {

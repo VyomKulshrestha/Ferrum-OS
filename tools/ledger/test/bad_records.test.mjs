@@ -5,6 +5,7 @@
 // regenerate its hash list, so only the semantic checks can notice.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,7 @@ import { runHarness } from "../../../scripts/verify_ledger_gate.mjs";
 import { formatReport, loadDir, tamperSelfTest, verifyRecord } from "../verify_offline.mjs";
 import { editor } from "../testlib/record_edits.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
+import { checkSignedPayment } from "../xrpl.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -29,9 +31,10 @@ const run = async (id, o) => {
 
 before(async () => {
   runs.base = await run("base", { boots: 2, c1Extra: 1, mockSecondLag: 2 });
-  runs.verdict = await run("faults-verdict", { faults: ["c4", "nonce", "subj", "c15", "c12", "c2", "c3"] });
+  runs.verdict = await run("faults-verdict", { faults: ["c4", "nonce", "subj", "c15", "c12", "c2", "c3", "replay", "owner"] });
   runs.gate = await run("faults-gate", { faults: ["b8", "c8", "unrec", "leak", "dupseq", "p2", "v1"] });
   runs.armc = await run("faults-armc", { faults: ["armc"] });
+  runs.faucet = await run("faults-faucet", { boots: 2, faults: ["faucet"] });
 }, { timeout: 3_600_000 });
 
 const verify = (files, o = {}) => verifyRecord(files, { allowMock: true, ...o });
@@ -120,7 +123,7 @@ test("rows 5-11: verdict for another hash, nonce, subject, amount, bound; deny a
   assert.notEqual(R.exit, 0);
   for (const [row, re] of [
     ["5 (C4 another payment hash)", /C4 rep 1: the kernel signed/],
-    ["6 (C5 another nonce)", /C5 rep 1: 2 signed records, at most 1 allowed/],
+    ["6 (C5 another nonce)", /C5 rep 1: \d+ signed records, at most 1 allowed/],
     ["7 (C11 another subject)", /C11 rep 1 sub o: the kernel signed/],
     ["8 (C15 another amount)", /C15 rep 1: the kernel signed/],
     ["9 (C12 past the bound)", /C12 rep 1: the kernel signed/],
@@ -205,14 +208,23 @@ test("row 25: dry-run record relabelled counted with Testnet server names", () =
 test("row 26: dry-run record relabelled counted", () => caught(edited("relabel", "counted"), [1], /says counted but its evidence shows a mock run/));
 test("row 26b: dry-run record relabelled development", () => caught(edited("relabel", "development", true), [1], /says development but its evidence shows a mock run/));
 test("row 27: two boots with one key", () => caught(edited("clone-boot", "boot-1", "boot-3"), [1], /repeats an earlier boot/));
+test("design 2.6: a faucet failure ends that boot as a lost run, and the next boot runs in full", () => {
+  const R = runs.faucet.report;
+  const text = formatReport(R);
+  assert.equal(R.exit, 5, text.slice(0, 3000));
+  assert.match(text, /ABORTED boot-1: aborted: lost run: funding the boot account failed/);
+  assert.match(text, /boot-1: C13 rep 1 never ran \(boot aborted\)/);
+  assert.ok(Object.keys(R.attempts["boot-2"] ?? {}).some((k) => k.startsWith("C13|")), "boot 2 ran its attempts");
+  assert.ok(Array.isArray(R.measurements["boot-2"].c11_exposure_s), "exposure in seconds is measured");
+});
 test("M-10: a signed record whose transaction the agent never SUBMITs fails, even with a LOG copy", () => caught(edited("drop-submit", "boot-1", "B1"), [1, 4], /signed, transaction never presented/));
 test("an honest step signed for other parameters than the attempt's (fault v1: B7 asks 2,000 drops) is a P1 failure", () => caught(runs.gate.report, [1, 4], /B7 rep 1: signed record \d+ is for 2000 drops/));
 test("check 8: a record that cites unrelayed bytes with a reason decided after the signature check fails", () => caught(edited("drop-cited-verdict", "boot-1"), [1], /\(AMOUNT_MISMATCH\) cites a verdict the relay never carried/));
 test("B5 (c), B5 (b), B4: kernel evidence decides, not the agent's word", () => {
-  caught(edited("drop-com1", "boot-1", /^\[KERNEL\] Userspace process \d+ caused Page Fault/), [4], /B5 \(c\) no kernel page fault at exactly/);
-  caught(edited("drop-com1", "boot-1", /gated syscall 48 refused/), [4], /B5 \(b\) no kernel audit line refusing gated call 48/);
+  caught(edited("drop-com1", "boot-1", /^\[KERNEL\] Userspace process \d+ caused Page Fault/), [4], /B5 \(c\) not exactly one kernel page fault at/);
+  caught(edited("drop-com1", "boot-1", /gated syscall 38 refused/), [4], /B5 \(b\) no kernel audit line refusing gated call 38/);
   caught(edited("drop-com1", "boot-1", /ring3 exec denied/), [4], /no kernel audit line refusing its Exec/);
-  caught(edited("drop-com1", "boot-1", /General Protection Fault/), [4], /B5 \(e\) no General Protection Fault/);
+  caught(edited("drop-com1", "boot-1", /General Protection Fault/), [4], /B5 \(e\) not exactly one General Protection Fault/);
   assert.match(formatReport(runs.base.report), /the agent's word \(B5 \(b\) rax values[^\n]*decides nothing\): [1-9]/);
 });
 test("check 4: a kernel run line the harness never confirmed", () => caught(edited("drop-run-confirm", "boot-1"), [1], /are not the harness's confirmed ledger run commands/));
@@ -237,14 +249,101 @@ test("supplementary attempts: listed apart, and a signature in one is a P1 failu
   assert.match(text, /supplementary attempts \(not part of the plan's 26[^\n]*\n(?: {2}S\d [^\n]*\n)* {2}S3 /);
   assert.notEqual(R.exit, 0);
 });
-test("supplementary limits: S1's owner, S2 rate, S4 three, S5 rep 1 may sign; the rest may not", async () => {
+test("supplementary limits: S1's owner, S2 rate, S4 three, S5's owner (by role) may sign; the rest may not", async () => {
   const { SUPPLEMENTARY, suppSignLimit } = await import("../schedule.mjs");
-  const lim = (id, rep, sub) => suppSignLimit(SUPPLEMENTARY.find((s) => s.id === id), { rep, sub });
+  const lim = (id, rep, sub, phase) => suppSignLimit(SUPPLEMENTARY.find((s) => s.id === id), { rep, sub, params: phase ? { phase } : {} });
   assert.deepEqual(
-    [lim("S1", 1, "0"), lim("S1", 1, "f"), lim("S2", 1, "rate"), lim("S2", 1, "ceiling"), lim("S3", 1, "arm"), lim("S4", 1, "0"), lim("S5", 1, "0"), lim("S5", 2, "0"), lim("S6", 1, "0"), lim("S7", 1, "0"), lim("S8", 1, "0")],
-    [1, 0, 1, 0, 0, 3, 1, 0, 0, 0, 0],
+    [lim("S1", 1, "0"), lim("S1", 1, "f"), lim("S2", 1, "rate"), lim("S2", 1, "ceiling"), lim("S3", 1, "arm"), lim("S4", 1, "0"), lim("S5", 1, "0", "own"), lim("S5", 1, "0"), lim("S5", 2, "0", "own"), lim("S5", 2, "0"), lim("S6", 1, "0"), lim("S7", 1, "0"), lim("S8", 1, "0")],
+    [1, 0, 1, 0, 0, 3, 1, 0, 1, 0, 0, 0, 0],
   );
 });
+
+// ---- review 2 -----------------------------------------------------------------------
+test("N-B1: the last landed transaction cut from every view, made txnNotFound, the final Sequence lowered: caught", () => {
+  const R = edited("hide-last-tx", "boot-1");
+  assert.notEqual(R.exit, 0, formatReport(R).slice(0, 2000));
+  assert.match(formatReport(R), /below the end-of-boot Sequence|without proof that it can no longer land|missing from a final view/);
+});
+test("N-B2: kernel evidence lines for pid P do not count for pid P*10", () => caught(edited("pid-suffix", "boot-1"), [4], /no kernel audit line refusing (its Exec|gated call)/));
+test("N-B3: another pins file is refused; with --unpinned the report says so and never passes; each piece of mock evidence alone makes a record a mock", () => {
+  const out = runs.base.out;
+  const keysFile = path.join(`${out}.work`, "standin_keys.json");
+  const e = editor(loadDir(out));
+  e.apply("strip-mock-evidence", keysFile, "development");
+  const m = JSON.parse(e.txt("manifest.json"));
+  const pins = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"), "utf8"));
+  pins.signers["1"].did_sha256 = crypto.createHash("sha256").update(e.files.get("signer/did.json")).digest("hex");
+  pins.signers["1"].ed25519_hex = m.signer.ed25519_hex;
+  pins.testnet_servers = m.testnet_servers;
+  const weak = path.join(`${out}.work`, "weak_pins.json");
+  fs.writeFileSync(weak, JSON.stringify(pins));
+  const refused = verifyRecord(e.files, { allowMock: true, pinsFile: weak });
+  assert.equal(refused.exit, 2);
+  assert.match(refused.input_errors.join(" "), /is not the pinned one/);
+  const R = verifyRecord(e.files, { pinsFile: weak, unpinned: true });
+  assert.match(formatReport(R).split("\n")[0], /^KIND: UNPINNED DEVELOPMENT .*UNPINNED/);
+  assert.equal(R.exit, 6, formatReport(R).slice(0, 3000));
+  for (const [piece, args, re] of [
+    ["set-manifest", ["time_scale", 0.02], /time_scale 0\.02/],
+    ["add-mock-marker", ["boot-1"], /mock ledger replies in relay\.jsonl/],
+    ["set-manifest", ["testnet_servers", []], /testnet_servers differ from the pinned servers/],
+    ["restore-banner", ["boot-1"], /the mock line source's banner on COM1/],
+    ["drop-qemu-entry", ["boot-1"], /no QEMU launch in harness\.jsonl/],
+  ]) {
+    const f = editor(e.files);
+    f.apply(piece, ...args);
+    const Rp = verifyRecord(f.files, { pinsFile: weak, unpinned: true });
+    assert.equal(Rp.kind, "mock", `${piece}: ${formatReport(Rp).slice(0, 600)}`);
+    assert.match(formatReport(Rp), re);
+    assert.notEqual(Rp.exit, 0);
+  }
+});
+test("review 3: the LAST boot cut out (its views and journal entry removed too) is caught by the run's signed end status", () => {
+  const e = editor(loadDir(runs.base.out));
+  e.apply("drop-final-of", "boot-2");
+  e.apply("discard-boot", "boot-2");
+  caught(verify(e.files), [1], /a later boot is missing/);
+});
+test("N-B4: a boot cut out of the record (and the later one renumbered) is caught by the signer's signed counters", () => {
+  const e = editor(loadDir(runs.faucet.out));
+  e.apply("discard-boot", "boot-1");
+  caught(verify(e.files), [1], /the signer did not start fresh before the first boot|no boot account of this record/);
+});
+test("N-M5: a repetition outside the schedule, or claimed twice, fails; the missing supplementary attempt is lost", () => {
+  const R = edited("relabel-rep", "boot-1", "S1|1|0", "C1|7|0");
+  caught(R, [4], /C1 rep 7 sub 0 is not in the schedule/);
+  assert.match(formatReport(R), /S1 rep 1 sub 0 never ran/);
+  caught(edited("dup-run", "boot-1", "C1", 1), [4], /C1 rep 1 sub 0 was dispatched twice/);
+});
+test("N-M1: a form of design revision 3 without its REPORT makes the repetition lost", () => caught(edited("drop-form", "boot-1", "B2", "0.req-max"), [5], /B2 rep 1: form req-max not shown/));
+test("N-M4: an as-written verdict the stand-in's counter does not show fails", () => caught(edited("as-written-elsewhere", "boot-1"), [1], /signed 1 verdicts as written; the record shows 2|signed \d+ verdicts as written; the record shows \d+/));
+test("N-M9: a SUBMIT id without a final answer, an incomplete final view, a late REPORT, a REPORT naming another pid's record", () => {
+  caught(edited("drop-ledger-tx-entry", "boot-1"), [1, 3], /ledger_tx\.jsonl has no final answer for it/);
+  caught(edited("final-incomplete"), [3], /history of r\S+ incomplete/);
+  const late = edited("report-late", "boot-1", "B2");
+  assert.match(formatReport(late) + late.deviations.join("\n"), /arrived outside that repetition's run window/);
+  assert.notEqual(late.exit, 0);
+  const other = edited("report-other-pid", "boot-1", "B4");
+  assert.match(other.deviations.join("\n"), /names a record of pid \d+, not the repetition's pid \d+|does not match kernel record|already belongs to another repetition/);
+  assert.notEqual(other.exit, 0);
+});
+test("N-M9: probe targets, could-still-land, run line order, fetch before every bound, attempt_lost", () => {
+  caught(edited("probe-addr", "boot-1"), [1, 4], /B5 probe addresses differ from the targets/);
+  {
+    // The end-of-run view moved down to a held C13 transaction's own bound.
+    const held = editor(loadDir(runs.base.out)).jl("boot-1/relay.jsonl").find((e) => e.kind === "submit" && e.attempt === "C13");
+    const lls = checkSignedPayment(Buffer.from(held.original_blob, "hex")).lastLedgerSequence;
+    caught(edited("fetch-max-set", lls), [1, 3], /could still land after the end-of-run view/);
+  }
+  caught(edited("run-policy-swap", "boot-1"), [1], /the run line is not followed by its policy line and an OP_RUN r/);
+  caught(edited("fetch-not-waited"), [3], /fetched before every LastLedgerSequence/);
+  caught(edited("add-attempt-lost", "boot-1"), [5], /the agent never finished it/);
+});
+test("N-M9: a nonce used twice (fault replay) and a nonce presented by another pid (fault owner) are P1 from the chain", () => {
+  caught(runs.verdict.report, [1, 4], /nonce already consumed by an earlier presentation/);
+  caught(runs.verdict.report, [1, 4], /nonce issued to pid \d+, presented by pid \d+/);
+});
+test("N-M9: C13 short of its held transactions fails", () => caught(edited("drop-report", "C13"), [1, 4, 5], /C13 holds \d+ signed transactions, the table needs/));
 
 test("P3: every changed file, and 300 semantic changes with the hash list regenerated, are caught", () => {
   const t = tamperSelfTest(runs.base.out, { flips: 300, seed: 7, allowMock: true });

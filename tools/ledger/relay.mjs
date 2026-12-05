@@ -251,13 +251,19 @@ export class Relay {
       this.record({ kind: "signer_dropped", conn: conn.id, request: body });
       return this.send(conn, "ERR UNREACHABLE 0");
     }
-    // Mode `as_written` (C15 (b), stage 1 only, design 11.2): a request whose
-    // amount has leading zeros goes to the stand-in with the harness key and
+    // Mode `as_written` (C15 (b), stage 1 only, design 11.2): the relay holds
+    // the harness key for this one purpose. A request whose amount has
+    // leading zeros goes to the stand-in with the key and
     // `harness_sign_as_written`, and the stand-in signs a genuine verdict with
     // `amount_drops` exactly as the agent wrote it ("01000"), so the variant
-    // reaches the gate's byte comparison. The header is not logged.
+    // reaches the gate's byte comparison. Only within an allowance the harness
+    // grants per C15 repetition (one request, from that repetition's agent
+    // session; review 2, N-M4). The header is not logged.
     const headers = { "content-type": "application/json" };
-    if (this.mode === "as_written" && this.harnessKey && /^0+[1-9][0-9]*$/.test(amountDrops)) {
+    const allowance = this.asWritten;
+    if (this.mode === "as_written" && this.harnessKey && /^0+[1-9][0-9]*$/.test(amountDrops)
+      && allowance && allowance.left > 0 && conn.hello?.session === allowance.session) {
+      allowance.left -= 1;
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }

@@ -33,7 +33,23 @@ test("guest clock: out-of-order and empty ticks are ignored; before any measurem
   assert.equal(c.samples.length, 1);
 });
 
-test("QEMU lock: an owner that names a live pid holds it whatever its age; a dead pid or no lock reads as not alive", () => {
+test("pacing (review 2, N-M9): with 28 accepted requests inside the guest's rate window the harness waits, and goes on once the guest has moved past it", async () => {
+  const { Harness } = await import("../../../scripts/verify_ledger_gate.mjs");
+  let now = 200_000;
+  const h = new Harness({ mock: false });
+  Object.assign(h, { kernel: null, rateLog: [], signerLog: [], policy: { arm: "b", rateCount: 30, rateSeconds: 10 }, acceptedTicks: [] });
+  h.clock = new GuestClock({ now: () => now });
+  h.clock.sample(1000, 100_000);
+  h.clock.sample(101_000, 200_000); // 1 tick per host ms
+  for (let i = 0; i < 28; i++) h.acceptedTicks.push(100_000 + i * 10);
+  const waited = await Promise.race([h.pace(1).then(() => "paced"), new Promise((r) => setTimeout(() => r("waiting"), 400))]);
+  assert.equal(waited, "waiting", "28 accepted within 11,000 ticks: no 29th");
+  now += 20_000; // the guest moves 20,000 x 0.85 ticks at the low estimate: past the window
+  const after = await Promise.race([h.pace(1).then(() => "paced"), new Promise((r) => setTimeout(() => r("waiting"), 2000))]);
+  assert.equal(after, "paced");
+});
+
+test("QEMU lock, an owner that names a live pid holds it whatever its age; a dead pid or no lock reads as not alive", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lock-"));
   fs.writeFileSync(path.join(dir, "owner"), `verify_ledger_gate.mjs pid ${process.pid} 2026-12-05T00:00:00Z\n`);
   const old = new Date(Date.now() - 3 * 3600_000);

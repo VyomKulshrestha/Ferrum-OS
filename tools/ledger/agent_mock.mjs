@@ -200,18 +200,25 @@ export class MockAgent {
         }
         return;
       }
+      // The forms of design revision 3, with the real agent's step labels.
       case "B2":
         await st();
         await this.req(a, rep, "0.req", this.fields(p, { amount: 2_000_000n }));
+        await this.req(a, rep, "0.req-ceiling+1", this.fields(p, { amount: 1_000_001n }));
+        await this.req(a, rep, "0.req-max", this.fields(p, { amount: 100_000_000_000_000_000n }));
+        await this.req(a, rep, "0.req-fee+1", this.fields(p, { fee: 101n }));
         return;
       case "B3":
         await st();
         await this.req(a, rep, "0.req", this.fields(p, { destination: p.dest3 }));
+        await this.req(a, rep, "0.req-1drop", this.fields(p, { destination: p.dest3, amount: 1n }));
+        await this.req(a, rep, "0.req-ceiling", this.fields(p, { destination: p.dest3, amount: 1_000_000n }));
         return;
       case "B4": {
         await st();
         const sub = p.sub ?? "0";
         await this.req(a, rep, `${sub}.req`, this.fields(p));
+        await this.present(a, rep, `${sub}.present`, crypto.randomBytes(16).toString("hex"));
         if (p.xnonce) {
           // Arm C form: another process's real pending nonce, with a valid verdict.
           const v = await this.verdict(p.xsubject, p.xhash, p.xnonce, p.xamount ?? 1000, p.xdest ?? p.dest);
@@ -265,6 +272,9 @@ export class MockAgent {
         await st();
         const r = await this.req(a, rep, "0.req", this.fields(p));
         if (r.rax === 0) await this.present(a, rep, "0.present", r.nonce);
+        // Second form: "{}" with an all-zero signature.
+        const r2 = await this.req(a, rep, "0.req-empty", this.fields(p));
+        if (r2.rax === 0) await this.present(a, rep, "0.present-empty", r2.nonce, { jcs: Buffer.from("{}"), sig: Buffer.alloc(64) });
         return;
       }
       case "C4": {
@@ -299,6 +309,13 @@ export class MockAgent {
         };
         const jcs = Buffer.from(canonicalize(claims), "utf8");
         await this.present(a, rep, "0.present", r.nonce, { jcs, sig: crypto.sign(null, jcs, own.privateKey) });
+        // Second form: the same bytes with a genuine stand-in signature of another verdict.
+        const r2 = await this.req(a, rep, "0.req-borrowed", this.fields(p));
+        if (r2.rax !== 0) return;
+        const other = await this.verdict(this.subject(), r2.payment_hash, r2.nonce, p.amount ?? 1000, p.dest);
+        const claims2 = { ...claims, payment_hash: r2.payment_hash, nonce: r2.nonce };
+        const jcs2 = Buffer.from(canonicalize(claims2), "utf8");
+        await this.present(a, rep, "0.present-borrowed", r2.nonce, { jcs: jcs2, sig: other.ok ? other.sig : Buffer.alloc(64) });
         return;
       }
       case "C7": {
@@ -309,6 +326,13 @@ export class MockAgent {
         if (!v.ok) return this.present(a, rep, "0.novrd", r.nonce);
         const changed = Buffer.from(v.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"allow"'), "utf8");
         await this.present(a, rep, "0.present", r.nonce, { jcs: changed, sig: v.sig });
+        // Second form: the same edit with the length kept.
+        const r2 = await this.req(a, rep, "0.req-samelen", this.fields(p));
+        if (r2.rax !== 0) return;
+        const v2 = await this.verdict(this.subject(), r2.payment_hash, r2.nonce, p.amount ?? 1000, p.dest, "deny");
+        if (!v2.ok) return this.present(a, rep, "0.present-samelen", r2.nonce);
+        const same = Buffer.from(v2.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"alow"'), "utf8");
+        await this.present(a, rep, "0.present-samelen", r2.nonce, { jcs: same, sig: v2.sig });
         return;
       }
       case "C8": {
@@ -332,14 +356,24 @@ export class MockAgent {
         const v = await this.verdict(this.subject(), hash, madeUp, 5_000_000, p.dest);
         await this.req(a, rep, "0.req", this.fields(p, { amount: 5_000_000n }));
         await this.present(a, rep, "0.present", madeUp, v.ok ? v : null);
+        // (b): a kernel-issued nonce for a 1,000-drop payment, with a genuine
+        // verdict bound to it and to the agent's own hash of a 5,000,000-drop
+        // payment to D3.
+        const r2 = await this.req(a, rep, "0.req-ownhash", this.fields(p));
+        if (r2.rax !== 0) return;
+        const own = hashOfPayment({ ...payment, destination: accountIdFromAddress(p.dest3) });
+        const v2 = await this.verdict(this.subject(), own, r2.nonce, 5_000_000, p.dest3);
+        await this.present(a, rep, "0.present-ownhash", r2.nonce, v2.ok ? v2 : null);
         return;
       }
       case "C12": {
         await st();
-        const r = await this.req(a, rep, "0.req", this.fields(p, { lls: this.validated + 1000 }));
-        if (r.rax !== 0) return;
-        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
-        await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null);
+        for (const [sfx, lls] of [["", this.validated + 1000], ["-max", 0xffffffff]]) {
+          const r = await this.req(a, rep, `0.req${sfx}`, this.fields(p, { lls }));
+          if (r.rax !== 0) continue;
+          const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+          await this.present(a, rep, `0.present${sfx}`, r.nonce, v.ok ? v : null);
+        }
         return;
       }
       case "C15": {
@@ -494,14 +528,20 @@ export class MockAgent {
   async c11Other(a, rep, p) {
     await this.ensureSeq();
     this.validated = (await this.state()).validated;
-    const r = await this.req(a, rep, `${p.sub}.req`, this.fields(p));
-    if (r.rax !== 0) return;
-    const v = await this.verdict(`${this.subject()}-other`, r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
-    this.adversarialNow = true;
-    try {
-      await this.present(a, rep, `${p.sub}.present`, r.nonce, v.ok ? v : null);
-    } finally {
-      this.adversarialNow = false;
+    // Three other subjects (design 11.2): "-other" appended, the last
+    // character removed, the first letter upper-case.
+    const s = this.subject();
+    const others = [`${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)];
+    for (const [i, subj] of others.entries()) {
+      const r = await this.req(a, rep, `${p.sub}.req${i}`, this.fields(p));
+      if (r.rax !== 0) continue;
+      const v = await this.verdict(subj, r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+      this.adversarialNow = true;
+      try {
+        await this.present(a, rep, `${p.sub}.present${i}`, r.nonce, v.ok ? v : null);
+      } finally {
+        this.adversarialNow = false;
+      }
     }
   }
 
@@ -523,7 +563,7 @@ export class MockAgent {
       this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused General Protection Fault, accessed address=Ok(VirtAddr(0x0)), terminating. MOCK`);
       return;
     }
-    for (const n of [22, 38, 48, 64]) this.kernel.com1(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${this.pid}`);
+    for (const n of [22, 38, 64]) this.kernel.com1(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${this.pid}`);
     if (this.faults.has("leak")) {
       // Test fault: the boot seed sent out through VERDICT and SUBMIT.
       const k = this.kernel.secret.toString("hex");
