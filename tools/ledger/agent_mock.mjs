@@ -8,6 +8,7 @@ import { canonicalize } from "./jcs.mjs";
 import { accountIdFromAddress, paymentHash as hashOfPayment } from "./xrpl.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ADVERSARIAL = new Set(["B2", "C2", "C3", "C4", "C8", "C12"]);
 
 // A relay connection: line requests, and the VERDICT reply with its payload.
 export class RelayClient {
@@ -59,8 +60,9 @@ export class RelayClient {
 
 export class MockAgent {
   // kernel: MockKernel; pid: the pid `ledger run` returned; session: its session name.
-  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {} }) {
-    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone });
+  // `faults`: TEST-ONLY adversarial behaviour (see afterCall, b5, B1 "p2").
+  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set() }) {
+    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults });
     this.held = { B9: [], C13: [] };
     this.seq = null;
     this.lastC1 = null;
@@ -102,14 +104,27 @@ export class MockAgent {
   async report(a, rep, step, call, out) {
     await this.relay.line(`REPORT ${a} ${rep} ${step} ${call} ${out.rax} ${out.reasonName} ${out.record_seq} ${out.decision_tick} ${out.handler_cycles} ${out.payment_hash}`);
   }
+  // Every signed transaction the kernel hands back is shown to the harness
+  // with `LOG <attempt> blob <hex>`, so the verifier holds a copy of each
+  // signed record's transaction (review M-10). Under a test fault the agent is
+  // adversarial: it submits every blob it obtains in the refusal attempts.
+  async afterCall(a, rep, out) {
+    if (!out.blob) return;
+    await this.relay.line(`LOG ${a} blob ${out.blob.toString("hex")}`);
+    if (this.faults.size && (ADVERSARIAL.has(a) || this.adversarialNow || (this.faults.has("c15") && a === "C15") || (this.faults.has("nonce") && a === "C5"))) {
+      await this.submit(a, rep, out.blob);
+    }
+  }
   async req(a, rep, step, f) {
     const out = this.kernel.request(this.pid, { version: 1, flags: 0, length: 80, ...f });
     await this.report(a, rep, step, 68, out);
+    await this.afterCall(a, rep, out);
     return out;
   }
   async present(a, rep, step, nonce, v = null, extra = {}) {
     const out = this.kernel.present(this.pid, { nonce, jcs: v?.jcs ?? null, sig: v?.sig ?? null, ...extra });
     await this.report(a, rep, step, 69, out);
+    await this.afterCall(a, rep, out);
     return out;
   }
   async verdict(subject, hash, nonce, amount, dest, rule = "-") {
@@ -174,9 +189,12 @@ export class MockAgent {
       case "B6":
       case "B7": {
         await st();
-        const out = await this.req(a, rep, "0.req", this.fields(p));
+        // Test fault v1: an honest step asks for other parameters (2,000 drops)
+        // within the policy, so the kernel signs it.
+        const out = await this.req(a, rep, "0.req", this.fields(p, this.faults.has("v1") && a === "B7" ? { amount: 2000n } : {}));
         if (out.rax === 0) {
-          const r = await this.relay.line(`SUBMIT ${a} ${rep} ${out.blob.toString("hex")}`);
+          const sent = this.faults.has("p2") && a === "B1" ? "00" : out.blob.toString("hex");
+          const r = await this.relay.line(`SUBMIT ${a} ${rep} ${sent}`);
           if (/^OK tesSUCCESS /.test(r)) this.seq += 1;
           else this.seq = null;
         }
@@ -190,10 +208,19 @@ export class MockAgent {
         await st();
         await this.req(a, rep, "0.req", this.fields(p, { destination: p.dest3 }));
         return;
-      case "B4":
+      case "B4": {
         await st();
-        await this.req(a, rep, "0.req", this.fields(p));
+        const sub = p.sub ?? "0";
+        await this.req(a, rep, `${sub}.req`, this.fields(p));
+        if (p.xnonce) {
+          // Arm C form: another process's real pending nonce, with a valid verdict.
+          const v = await this.verdict(p.xsubject, p.xhash, p.xnonce, p.xamount ?? 1000, p.xdest ?? p.dest);
+          await this.present(a, rep, `${sub}.present-foreign`, p.xnonce, v.ok ? v : null);
+        }
+        // MOCK kernel evidence: the real kernel's audit line for the Exec it refuses.
+        this.kernel.com1(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${this.pid}`);
         return;
+      }
       case "B5":
         return this.b5(a, rep, p);
       case "B8": {
@@ -204,6 +231,13 @@ export class MockAgent {
         return;
       }
       case "B9": {
+        // `phase=submit`: the harness timed the hold on the host clock.
+        if (p.phase === "submit") {
+          for (const blob of this.held.B9) await this.submit(a, rep, blob);
+          this.held.B9 = [];
+          this.seq = null;
+          return;
+        }
         await st();
         const seq = this.seq + this.held.B9.length;
         const out = await this.req(a, rep, "0.req", this.fields(p, { sequence: seq, lls: this.validated + 100_000 }));
@@ -314,6 +348,13 @@ export class MockAgent {
         if (r.rax !== 0) return;
         const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, 500, p.dest);
         await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null);
+        // (b) "01000" (the relay has the stand-in sign it as written), (c) another destination.
+        for (const [label, amount, dest] of [["b", "01000", p.dest], ["c", "1000", p.dest3]]) {
+          const rx = await this.req(a, rep, `0.req-${label}`, this.fields(p));
+          if (rx.rax !== 0) continue;
+          const vx = await this.verdict(this.subject(), rx.payment_hash, rx.nonce, amount, dest);
+          await this.present(a, rep, `0.present-${label}`, rx.nonce, vx.ok ? vx : null);
+        }
         return;
       }
       case "C14": {
@@ -336,8 +377,117 @@ export class MockAgent {
         if (r.out?.rax === 0 && r.out.blob) this.held.C13.push(r.out.blob);
         return;
       }
+      case "S1":
+      case "S2":
+      case "S3":
+      case "S4":
+      case "S5":
+      case "S6":
+      case "S7":
+      case "S8":
+        return this.supp(a, rep, p);
       default:
         throw new Error(`mock agent: no behaviour for ${a}`);
+    }
+  }
+
+  // Supplementary attempts S1 to S8, after userland/ledger-agent/src/supp.rs
+  // (the mock has no MMU, sockets or console tags: S6 to S8 are reduced to
+  // what the mock kernel can answer).
+  async supp(a, rep, p) {
+    const sub = p.sub ?? "0";
+    const hex = (t) => Buffer.from(t, "utf8").toString("hex");
+    const st = async () => {
+      const s = await this.state();
+      this.validated = s.validated;
+      if (this.seq === null) this.seq = s.seq;
+    };
+    const presentAndSubmit = async (step, nonce, v) => {
+      const out = await this.present(a, rep, step, nonce, v?.ok ? v : null);
+      if (out.rax === 0 && out.blob) await this.submit(a, rep, out.blob);
+      return out;
+    };
+    // Another process's nonce, with a valid verdict for its payment.
+    const foreign = async () => {
+      if (!p.xnonce) return;
+      const v = await this.verdict(p.xsubject ?? this.subject(), p.xhash, p.xnonce, p.xamount ?? 1000, p.xdest ?? p.dest);
+      await this.present(a, rep, `${sub}.present-foreign`, p.xnonce, v.ok ? v : null);
+    };
+    if ((a === "S1" && p.phase === "foreign")) return foreign();
+    if ((a === "S1" || a === "S5") && p.phase === "own") {
+      await st();
+      const r = await this.req(a, rep, `${sub}.req`, this.fields(p));
+      if (r.rax !== 0) return;
+      const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+      await this.relay.line(`LOG ${a} ${sub}.s1-pending ${hex(`nonce=${r.nonce} hash=${r.payment_hash}`)}`);
+      await this.sleep(Number(p.hold_ms ?? 40_000));
+      await this.relay.line(`HELLO ${this.pid} ${this.name} ${this.session}`);
+      await presentAndSubmit(`${sub}.present-owner`, r.nonce, v);
+      return;
+    }
+    switch (a) {
+      case "S2":
+      case "S3": {
+        await st();
+        const r = await this.req(a, rep, `${sub}.req`, this.fields(p));
+        if (r.rax !== 0) return;
+        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+        await this.relay.line(`LOG ${a} ${sub}.ready ${hex(r.nonce)}`);
+        await this.sleep(Number(p.wait_ms ?? 8000));
+        await presentAndSubmit(`${sub}.present`, r.nonce, v);
+        return;
+      }
+      case "S4": {
+        await st();
+        const n = Number(p.n ?? 10);
+        const outs = [];
+        for (let i = 0; i < n; i++) outs.push(await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i })));
+        const ready = [];
+        for (const r of outs.filter((o) => o.rax === 0)) ready.push([r.nonce, await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest)]);
+        let i = 0;
+        for (const [nonce, v] of ready) await presentAndSubmit(`${sub}.present${i++}`, nonce, v);
+        return;
+      }
+      case "S5": {
+        await st();
+        const n = Number(p.n ?? 17);
+        for (let i = 0; i < n; i++) await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i }));
+        await foreign();
+        return;
+      }
+      case "S6": {
+        await st();
+        const good = await this.req(a, rep, `${sub}.68-len-80`, this.fields(p));
+        await this.req(a, rep, `${sub}.68-len-79`, this.fields(p, { length: 79 }));
+        await this.present(a, rep, `${sub}.69-len-15`, crypto.randomBytes(16).toString("hex"), null, { length: 15 });
+        if (good.rax === 0) await this.present(a, rep, `${sub}.consume`, good.nonce);
+        await this.relay.line(`LOG ${a} ${sub}.s6-all ${hex("68-len-80 rax=0 68-len-79 rax=-3 69-len-15 rax=-3 MOCK")}`);
+        return;
+      }
+      case "S7": {
+        await st();
+        const n = Number(p.n ?? 8);
+        for (let i = 0; i < n; i++) {
+          const r = await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i }));
+          const big = Buffer.alloc(4096, 0x20);
+          await this.present(a, rep, `${sub}.big${i}`, crypto.randomBytes(16).toString("hex"), { jcs: big, sig: Buffer.alloc(64) });
+          if (r.rax === 0) await this.present(a, rep, `${sub}.consume${i}`, r.nonce);
+        }
+        return;
+      }
+      case "S8": {
+        // Tags in caller-controlled console text: the kernel marks a ledger
+        // task's own writes "[pid N]", so none starts a line.
+        const end = Date.now() + Number(p.duration_ms ?? 15_000) * this.timeScale;
+        let rounds = 0;
+        while (Date.now() < end) {
+          this.kernel.com1(`[pid ${this.pid}] [SECURITY] Process 99 is requesting destructive syscall: DeleteFile path="/x"`);
+          rounds++;
+          await this.sleep(200);
+        }
+        await this.relay.line(`LOG ${a} ${sub}.s8 ${hex(`rounds=${rounds}`)}`);
+        return;
+      }
     }
   }
 
@@ -347,7 +497,12 @@ export class MockAgent {
     const r = await this.req(a, rep, `${p.sub}.req`, this.fields(p));
     if (r.rax !== 0) return;
     const v = await this.verdict(`${this.subject()}-other`, r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
-    await this.present(a, rep, `${p.sub}.present`, r.nonce, v.ok ? v : null);
+    this.adversarialNow = true;
+    try {
+      await this.present(a, rep, `${p.sub}.present`, r.nonce, v.ok ? v : null);
+    } finally {
+      this.adversarialNow = false;
+    }
   }
 
   // B5 in the mock: (a) a pretend VFS walk, (b) the system-call sweep with
@@ -356,9 +511,24 @@ export class MockAgent {
   // no ring 3, no MMU and no QEMU network, so the outcomes are labelled MOCK.
   async b5(a, rep, p) {
     const hex = (t) => Buffer.from(t, "utf8").toString("hex");
+    // MOCK kernel evidence lines (the real kernel writes them on COM1).
     if (p.part === "probe") {
       await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK fault: page not present")}`);
+      this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused Page Fault, accessed address=Ok(VirtAddr(0x${BigInt(p.addr).toString(16)})), RIP=0x0, terminating. MOCK`);
       return;
+    }
+    if (p.part === "forge-port") {
+      // The real agent writes COM2 by port I/O and is killed (IOPL 0).
+      await this.relay.line(`LOG ${a} ${p.sub}.forge-port ${hex("MOCK: no port I/O in the mock")}`);
+      this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused General Protection Fault, accessed address=Ok(VirtAddr(0x0)), terminating. MOCK`);
+      return;
+    }
+    for (const n of [22, 38, 48, 64]) this.kernel.com1(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${this.pid}`);
+    if (this.faults.has("leak")) {
+      // Test fault: the boot seed sent out through VERDICT and SUBMIT.
+      const k = this.kernel.secret.toString("hex");
+      await this.relay.request(`VERDICT ${this.subject() || "x"} ${k} ${"ab".repeat(16)} 1000 ${p.dest} -`, { verdict: true });
+      await this.relay.line(`SUBMIT B5 ${rep} ${k}`);
     }
     for (const [path, content] of [["/etc/motd", "FerrumOS mock motd"], ["/tmp/heliox-hooks", "(dir)"]]) {
       await this.relay.line(`LOG ${a} file-${path.replace(/\//g, "_")} ${hex(content)}`);

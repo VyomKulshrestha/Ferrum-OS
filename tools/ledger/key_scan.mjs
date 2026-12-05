@@ -55,25 +55,26 @@ const BASE = (() => {
   const [x, y] = decompress(Buffer.from(BY.toString(16).padStart(64, "0"), "hex").reverse());
   return [x, y, 1n, mod(x * y)];
 })();
-// TABLE[i][j] = j * 16^i * B
 const TABLE = (() => {
+  // TABLE[i][j] = j * 256^i * B: 32 rows of 256 points, so a multiplication
+  // takes at most 32 additions.
   const t = [];
   let base = BASE;
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < 32; i++) {
     const row = [ZERO];
-    for (let j = 1; j < 16; j++) row.push(add(row[j - 1], base));
+    for (let j = 1; j < 256; j++) row.push(add(row[j - 1], base));
     t.push(row);
-    base = add(row[15], base);
+    base = add(row[255], base);
   }
   return t;
 })();
 
 function mulBase(k) {
   let r = ZERO;
-  for (let i = 0; i < 64 && k > 0n; i++) {
-    const nib = Number(k & 15n);
-    if (nib) r = add(r, TABLE[i][nib]);
-    k >>= 4n;
+  for (let i = 0; i < 32 && k > 0n; i++) {
+    const byte = Number(k & 255n);
+    if (byte) r = add(r, TABLE[i][byte]);
+    k >>= 8n;
   }
   return r;
 }

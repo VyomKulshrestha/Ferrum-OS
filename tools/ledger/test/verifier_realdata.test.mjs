@@ -1,8 +1,7 @@
 // Offline verifier against real data: the 42 XRPL vectors, every real signed
-// RelicTek reply in the hand-off data, RelicTek's chain export and broken
-// copies of it. The RelicTek files are not in the repository; set
-// LEDGER_SELFTEST_DATA to the folder that holds them (default: the
-// coordinator's hand-off folder). Tests that need them skip without them.
+// RelicTek reply (userland/ledger-core/vectors/relictek, committed), RelicTek's
+// chain export and broken copies of it, step 7 of 10.5 on real data, and the
+// JSON value limit against the gate crate's boundary vectors.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -11,18 +10,17 @@ import { fileURLToPath } from "node:url";
 import { parseJsonBig, sha256hex } from "../lib/codec.mjs";
 import { checkSignedPayment, serializePayment, signingBytes, txIdOfBlob, isClassicAddress } from "../xrpl.mjs";
 import { pinsFromDid, verifyEnvelope } from "../envelope.mjs";
-import { CHAIN_FORMAT, RELICTEK_GENESIS, verifySignerChain } from "../chain.mjs";
+import { CHAIN_FORMAT, RELICTEK_GENESIS, parseVerdictSummary, verifySignerChain } from "../chain.mjs";
 import { parseSubset } from "../json_subset.mjs";
 import { canonicalize } from "../jcs.mjs";
-import { parseRecordLine, recordBody, recordHash, recordLine } from "../kernel_lines.mjs";
+import { checkLedgerLog, parseProbeLine, parseRecordLine, probeLine, recordBody, recordHash, recordLine } from "../kernel_lines.mjs";
 import { DEFAULT_SELFTEST_DATA } from "../verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
 const DATA = DEFAULT_SELFTEST_DATA;
-const DRY4 = [path.join(DATA, "relictek_dryrun4_2026-12-04.jsonl"), path.join(process.env.USERPROFILE || "", "Downloads", "relictek_dryrun4_2026-12-04.jsonl")].find((f) => fs.existsSync(f));
-const have = fs.existsSync(path.join(DATA, "relictek_did.json"));
-const skip = have ? false : `RelicTek hand-off data not found in ${DATA}`;
+const DRY4 = path.join(DATA, "relictek_dryrun4_2026-12-04.jsonl");
+const skip = false; // the data is in the repository; a missing file fails the test
 const load = (f) => JSON.parse(fs.readFileSync(path.join(DATA, f), "utf8"));
 const pins = () => pinsFromDid(load("relictek_did.json"));
 
@@ -160,6 +158,62 @@ test("JSON subset reader: the rules of 6.3", () => {
   assert.throws(() => parseSubset(Buffer.alloc(4097, 0x20)));
 });
 
-test("SHA-256 sanity of the stand-in genesis constant", () => {
-  assert.equal(sha256hex(Buffer.from("FERRUM-STANDIN-GENESIS-V1")).length, 64);
+test("the stand-in genesis constant is the pinned one", () => {
+  const pinsFile = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"), "utf8"));
+  assert.equal(sha256hex(Buffer.from("FERRUM-STANDIN-GENESIS-V1")), pinsFile.signers["1"].genesis_sha256);
+  assert.equal(sha256hex(fs.readFileSync(path.join(REPO, "tools", "ledger", "standin", "did.json"))), pinsFile.signers["1"].did_sha256);
+  assert.equal(sha256hex(fs.readFileSync(path.join(DATA, "relictek_did.json"))), pinsFile.signers["2"].did_sha256);
+});
+
+// The kernel's portable value limit: at most 1,024 JSON values.
+const LIMIT_DIRS = [path.join(REPO, "userland", "ledger-core", "vectors", "json_limits"), path.resolve(REPO, "..", "cursor-os-base-lg-gate", "userland", "ledger-core", "vectors", "json_limits")];
+test("JSON value limit: 1,023 and 1,024 values accepted, 1,025 refused (gate crate vectors)", { skip: LIMIT_DIRS.some((d) => fs.existsSync(d)) ? false : "json_limits vectors not merged yet" }, () => {
+  const dir = LIMIT_DIRS.find((d) => fs.existsSync(d));
+  assert.doesNotThrow(() => parseSubset(fs.readFileSync(path.join(dir, "values_1023.json"))));
+  assert.doesNotThrow(() => parseSubset(fs.readFileSync(path.join(dir, "values_1024.json"))));
+  assert.throws(() => parseSubset(fs.readFileSync(path.join(dir, "values_1025.json"))), /more than 1024 JSON values/);
+});
+test("JSON value limit on self-made documents: top object counts, member names do not", () => {
+  // {"a":[16 arrays of zeros]}: 1 object + 1 outer array + k inner arrays + zeros.
+  const doc = (n) => {
+    const rest = n - 2 - 16;
+    const arrays = Array.from({ length: 16 }, (_, i) => Array(Math.floor(rest / 16) + (i < rest % 16 ? 1 : 0)).fill(0));
+    return Buffer.from(JSON.stringify({ a: arrays }));
+  };
+  assert.doesNotThrow(() => parseSubset(doc(1024)));
+  assert.throws(() => parseSubset(doc(1025)), /more than 1024/);
+  const names = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`k${i}`, 0]));
+  assert.doesNotThrow(() => parseSubset(Buffer.from(JSON.stringify(names)))); // 65 values, 64 names
+});
+
+test("10.5 step 7 on real data: every verdict of dry run 4 agrees with its event in RelicTek's export", () => {
+  const exp = load("relictek_chain_export_2026-12-04.json");
+  const bySeq = new Map(exp.events.map((e) => [e.seq, e]));
+  const types = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"), "utf8")).verdict_event_types;
+  let ok = 0;
+  for (const r of fs.readFileSync(DRY4, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))) {
+    const v = r.response;
+    if (!("payment_hash" in v && "decision" in v)) continue;
+    const ev = bySeq.get(v.a2a_pass_seq);
+    assert.ok(ev, r.label);
+    assert.equal(ev.event_sha256, v.a2a_pass_event_sha256);
+    assert.equal(ev.actor, v.subject);
+    assert.equal(ev.trace_id, `VRD-${v.nonce.slice(0, 16)}`);
+    assert.equal(ev.event_type, types[String(r.status)]);
+    const s = parseVerdictSummary(ev.summary);
+    assert.deepEqual([s.decision, s.http, s.reason, s.amount_drops, s.dest, s.nonce, s.max_ledger, s.payment_hash_prefix],
+      [v.decision, r.status, v.reason, v.amount_drops, v.destination, v.nonce, v.ledger_bound.max_ledger_index, v.payment_hash.slice(0, 16)]);
+    ok++;
+  }
+  assert.equal(ok, 45);
+});
+
+test("[LEDGER-PROBE]: the stated form, and nothing else, is accepted", () => {
+  const l = probeLine({ state: 0xa00000n, stateBytes: 4096, heap: 0x444444440000n, heapBytes: 104857600, secret: 0xa00100n, secretAlias: 0x40000a00100n, stateAliases: [0x40000a00000n, null] });
+  assert.equal(l, "[LEDGER-PROBE] state=0x0000000000a00000 state_bytes=4096 heap=0x0000444444440000 heap_bytes=104857600 secret=0x0000000000a00100 secret_alias=0x0000040000a00100 state_alias=0x0000040000a00000 state_alias=unmapped");
+  assert.deepEqual(parseProbeLine(l).addresses, ["0x0000000000a00000", "0x0000444444440000", "0x0000000000a00100", "0x0000040000a00100", "0x0000040000a00000"]);
+  for (const bad of [`[pid 4] ${l}`, `${l} `, l.replace("0x0000000000a00000", "0xA00000"), l.replace(" heap_bytes", "  heap_bytes"), "[LEDGER-PROBE] state=0x0000000000000000", l.replace(/ state_alias=.*$/, "")]) {
+    assert.equal(parseProbeLine(bad), null, bad);
+  }
+  assert.deepEqual(checkLedgerLog(`${l}\n[LEDGER-PROBE] ledger probe 0x0\n`), ["line 2: [LEDGER-PROBE] ledger probe 0x0"]);
 });

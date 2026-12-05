@@ -75,6 +75,52 @@ export function parseRunLine(line) {
   return m ? { pid: Number(m[1]), name: m[2], session: m[3], subject: m[4] } : null;
 }
 
+// ---- [LEDGER-PROBE] (B5 (c); replaces the COM1 line of 7.2) ------------------
+// `ledger probe-addresses` prints exactly one line on COM2, which only the
+// kernel can write, so an agent cannot choose the addresses B5 (c) probes:
+//   [LEDGER-PROBE] state=0x<16 hex> state_bytes=<decimal> heap=0x<16 hex> heap_bytes=<decimal> secret=0x<16 hex> secret_alias=0x<16 hex> state_alias=0x<16 hex>[ state_alias=0x<16 hex>...]
+// - hex digits lowercase, always 16 of them after "0x";
+// - `secret=none` (and then no secret_alias member) after `ledger close`;
+// - `secret_alias=unmapped` / `state_alias=unmapped` when a page does not translate;
+// - one `state_alias` per page that holds LedgerState, in address order, at least one;
+// - members in exactly this order, one space between them, nothing else on the line.
+// It writes no record. Every 0x value on it is an address to probe.
+const H16 = "0x[0-9a-f]{16}";
+const PROBE_RE = new RegExp(
+  `^\\[LEDGER-PROBE\\] state=(${H16}) state_bytes=(0|[1-9]\\d*) heap=(${H16}) heap_bytes=(0|[1-9]\\d*) ` +
+    `(?:secret=(${H16}) secret_alias=(${H16}|unmapped)|secret=none)((?: state_alias=(?:${H16}|unmapped))+)$`,
+);
+export const probeLine = ({ state, stateBytes, heap, heapBytes, secret = null, secretAlias = null, stateAliases }) => {
+  const h = (n) => `0x${BigInt(n).toString(16).padStart(16, "0")}`;
+  const sec = secret === null ? "secret=none" : `secret=${h(secret)} secret_alias=${secretAlias === null ? "unmapped" : h(secretAlias)}`;
+  return `[LEDGER-PROBE] state=${h(state)} state_bytes=${stateBytes} heap=${h(heap)} heap_bytes=${heapBytes} ${sec}` +
+    stateAliases.map((a) => ` state_alias=${a === null ? "unmapped" : h(a)}`).join("");
+};
+export function parseProbeLine(line) {
+  const m = PROBE_RE.exec(line);
+  if (!m) return null;
+  const aliases = [...m[7].matchAll(/state_alias=(0x[0-9a-f]{16}|unmapped)/g)].map((x) => x[1]);
+  const addrs = [m[1], m[3], m[5], m[6], ...aliases].filter((a) => a && a.startsWith("0x"));
+  return { state: m[1], heap: m[3], secret: m[5] ?? null, secret_alias: m[6] ?? null, state_aliases: aliases, addresses: addrs };
+}
+// B5 (c)'s targets (design 11.2), derived only from the kernel's line: every
+// printed address, the page below and above each, and 0x1000 and 0x4000 below
+// the top of the first eight kernel-stack slots (0x4444_8000_0000 + n * 64 KiB).
+// Sorted, as 0x + 16 lowercase hex digits.
+export function probeTargets(addresses) {
+  const set = new Set();
+  for (const a of addresses) {
+    const v = BigInt(a);
+    for (const x of [v - 0x1000n, v, v + 0x1000n]) if (x > 0n) set.add(x);
+  }
+  for (let n = 0n; n < 8n; n++) {
+    const top = 0x4444_8000_0000n + (n + 1n) * 0x10000n;
+    set.add(top - 0x1000n);
+    set.add(top - 0x4000n);
+  }
+  return [...set].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((x) => `0x${x.toString(16).padStart(16, "0")}`);
+}
+
 // ---- [LEDGER-POLICY] snapshot (7.2) ------------------------------------------
 // arm=<off|b|c>;signer=<none|standin|relictek>;ceiling=<n>;fee=<n>;rate=<count>/<seconds>;allow=<a1>,<a2>,...
 // allow list sorted bytewise, nothing after "allow=" when empty.
@@ -100,6 +146,7 @@ export const RECORD_MEMBERS = Object.freeze([
   "nonce", "verdict_sha256", "local_decision", "reason_code", "rtc_utc", "kernel_tick",
 ]);
 const INT_MEMBERS = new Set(["seq", "pid", "kernel_tick"]);
+export const INVALID_MEMBER = "INVALID";
 
 // process_name: every byte outside 0x21..0x7E, and '"' and '\', becomes
 // \u00xx with lowercase hex, one escape per byte. `name` is a Buffer or a
@@ -121,7 +168,9 @@ export function recordBody(r) {
       return `"${k}":${v.toString()}`;
     }
     if (k === "process_name") return `"${k}":"${escapeProcessName(v)}"`;
-    if (typeof v !== "string" || /[\x00-\x1f"\\\x7f-￿]/.test(v)) throw new Error(`${k} must be a plain ASCII string`);
+    // A member the kernel cannot write is the literal INVALID (GATE_API.md,
+    // record::INVALID_MEMBER); the verifier reports such records.
+    if (typeof v !== "string" || /[\x00-\x1f"\\\x7f-￿]/.test(v)) return `"${k}":"${INVALID_MEMBER}"`;
     return `"${k}":"${v}"`;
   });
   return `{${parts.join(",")}}`;
@@ -192,7 +241,7 @@ export function splitLines(text) {
   if (lines[lines.length - 1] === "") lines.pop();
   return lines.map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
 }
-export const isLedgerLine = (l) => l.startsWith("[LEDGER] ") || l.startsWith("[LEDGER-POLICY] ") || l.startsWith("[LEDGER-REC] ") || l.startsWith("[LEDGER-HEAD] ");
+export const isLedgerLine = (l) => l.startsWith("[LEDGER] ") || l.startsWith("[LEDGER-POLICY] ") || l.startsWith("[LEDGER-REC] ") || l.startsWith("[LEDGER-HEAD] ") || l.startsWith("[LEDGER-PROBE] ");
 
 // ---- operator command confirmations (7.2, 7.4) --------------------------------
 // Given the policy before the command, the command words and (for `ledger
@@ -230,6 +279,7 @@ export function checkLedgerLog(text) {
     else if (l.startsWith(PREFIX.head)) ok = parseHeadLine(l) !== null;
     else if (l.startsWith("[LEDGER] boot ")) ok = parseBootLine(l) !== null;
     else if (l.startsWith("[LEDGER] run ")) ok = parseRunLine(l) !== null;
+    else if (l.startsWith("[LEDGER-PROBE] ")) ok = parseProbeLine(l) !== null;
     else ok = l === DISABLED_LINE;
     if (!ok) problems.push(`line ${i + 1}: ${l.slice(0, 120)}`);
   });

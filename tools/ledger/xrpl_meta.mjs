@@ -46,6 +46,17 @@ function walk(b, pos, { top, out }) {
       const l = readVlLength(b, pos);
       if (top && f.type === 8 && f.field === 1) out.account = b.subarray(l.pos, l.pos + l.len);
       pos = l.pos + l.len;
+    } else if (f.type === 18) {
+      // PathSet (review m-3): steps of a type byte (0x01 account, 0x10
+      // currency, 0x20 issuer, 20 bytes each), 0xFF between paths, 0x00 at end.
+      for (;;) {
+        if (pos >= b.length) throw new Error("unterminated PathSet");
+        const t = b[pos++];
+        if (t === 0x00) break;
+        if (t === 0xff) continue;
+        if (t & ~0x31) throw new Error("bad PathSet step");
+        pos += 20 * ((t & 0x01 ? 1 : 0) + (t & 0x10 ? 1 : 0) + (t & 0x20 ? 1 : 0));
+      }
     } else if (f.type === 14) {
       pos = walk(b, pos, { top: false, out });
     } else if (f.type === 15) {

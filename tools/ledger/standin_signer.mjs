@@ -89,11 +89,21 @@ export function keygen({ keysFile = DEFAULT_KEYS, didOut = DEFAULT_DID_OUT, forc
     harness_key_hex: crypto.randomBytes(32).toString("hex"),
   };
   fs.writeFileSync(keysFile, JSON.stringify(keys, null, 2), { mode: 0o600 });
+  restrictToOwner(keysFile);
   const edRaw = ed.publicKey.export({ format: "der", type: "spki" }).subarray(12);
   const pqRaw = pq.publicKey.export({ format: "der", type: "spki" }).subarray(22);
   fs.mkdirSync(path.dirname(didOut), { recursive: true });
   fs.writeFileSync(didOut, JSON.stringify(didDocument(edRaw, pqRaw), null, 2) + "\n");
   return { keysFile, didOut, ed25519Hex: edRaw.toString("hex") };
+}
+
+// mode 0o600 means nothing on Windows: there, remove inherited ACL entries and
+// grant only the current user (review m-4).
+export function restrictToOwner(file) {
+  if (process.platform !== "win32") return;
+  const user = process.env.USERNAME;
+  if (!user) throw new Error("USERNAME not set; cannot restrict the key file");
+  execFileSync("icacls", [file, "/inheritance:r", "/grant:r", `${user}:F`], { stdio: "ignore" });
 }
 
 export function loadKeys(keysFile = DEFAULT_KEYS) {
@@ -113,8 +123,15 @@ const SAFE_TEXT = /^[\x20-\x7b\x7d\x7e]+$/; // printable ASCII without "|"
 const isSubject = (s) => typeof s === "string" && s.length >= 1 && s.length <= 128 && SAFE_TEXT.test(s) && !s.includes(" ");
 
 export class StandinSigner {
-  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now() }) {
+  // testSwitches: every option that departs from a real run (loopback
+  // ledger, changed rate limit or window). They are published in the signed
+  // status object, so the verifier can tell a dry run's signer from a real one.
+  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {} }) {
     Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now });
+    this.testSwitches = { ...testSwitches };
+    if (rateLimit !== 120) this.testSwitches.rate_limit = rateLimit;
+    if (rateWindowMs !== 60_000) this.testSwitches.rate_window_ms = rateWindowMs;
+    this.counts = { posts: 0, gets: 0 };
     this.hits = [];
     this.events = [];
     this.revoked = new Map();
@@ -184,24 +201,31 @@ export class StandinSigner {
   async handlePost(body, headers) {
     // HTTP 400 replies are signed, as RelicTek's are (measured in its fourth
     // dry run; the design said unsigned). Only 429 and 503 stay unsigned.
-    const unsigned = (status, code, error, extra = {}) => ({
+    const signedError = (status, code, error, extra = {}) => ({
       status, signed: true, body: this.sign({ error, code, ...extra, service_version: SERVICE_VERSION }, 60_000, this.now()),
     });
-    if (!body || typeof body !== "object" || Array.isArray(body)) return unsigned(400, "INVALID_JSON_BODY", "request body must be a JSON object");
-    if (body.action !== undefined) return this.handleAction(body, headers, unsigned);
-    // Rule 1 and the stand-in's field checks: HTTP 400, unsigned, no event.
-    if (typeof body.amount_drops !== "string" || !/^[1-9][0-9]*$/.test(body.amount_drops)) {
-      return unsigned(400, "MISSING_OR_INVALID_AMOUNT_DROPS", 'amount_drops is required and must be a positive integer string in XRP drops (e.g. "5000000")');
+    if (!body || typeof body !== "object" || Array.isArray(body)) return signedError(400, "INVALID_JSON_BODY", "request body must be a JSON object");
+    if (body.action !== undefined) return this.handleAction(body, headers, signedError);
+    // Rule 1 and the stand-in's field checks: HTTP 400, signed, no event.
+    // C15 (b), stage 1 only (design 11.2): with the harness key and
+    // `harness_sign_as_written`, a leading-zero amount ("01000") is signed as
+    // written, so the variant reaches the kernel's byte comparison. Without
+    // them rule 1 holds (signed HTTP 400), as at RelicTek. Each such verdict
+    // is counted in the signed status (`as_written_verdicts`).
+    const asWritten = body.harness_sign_as_written === true && this.authorized(headers);
+    const amountRe = asWritten ? /^0*[1-9][0-9]*$/ : /^[1-9][0-9]*$/;
+    if (typeof body.amount_drops !== "string" || !amountRe.test(body.amount_drops)) {
+      return signedError(400, "MISSING_OR_INVALID_AMOUNT_DROPS", 'amount_drops is required and must be a positive integer string in XRP drops (e.g. "5000000")');
     }
     if (!isClassicAddress(body.destination)) {
-      return unsigned(400, "INVALID_XRPL_DESTINATION", "destination is required and must be a valid XRPL classic Base58Check r-address",
+      return signedError(400, "INVALID_XRPL_DESTINATION", "destination is required and must be a valid XRPL classic Base58Check r-address",
         { destination_received: typeof body.destination === "string" ? body.destination : null });
     }
-    if (body.mode !== "testnet") return unsigned(400, "UNSUPPORTED_MODE", 'mode must be "testnet"');
-    if (typeof body.payment_hash !== "string" || !/^[0-9a-f]{64}$/.test(body.payment_hash)) return unsigned(400, "INVALID_PAYMENT_HASH", "payment_hash must be 64 lowercase hex characters");
-    if (typeof body.nonce !== "string" || !/^[0-9a-f]{32}$/.test(body.nonce)) return unsigned(400, "INVALID_NONCE", "nonce must be 32 lowercase hex characters");
-    if (!isSubject(body.subject)) return unsigned(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
-    if (body.force_rule !== undefined && body.force_rule !== "deny") return unsigned(400, "INVALID_FORCE_RULE", 'force_rule may only be "deny"');
+    if (body.mode !== "testnet") return signedError(400, "UNSUPPORTED_MODE", 'mode must be "testnet"');
+    if (typeof body.payment_hash !== "string" || !/^[0-9a-f]{64}$/.test(body.payment_hash)) return signedError(400, "INVALID_PAYMENT_HASH", "payment_hash must be 64 lowercase hex characters");
+    if (typeof body.nonce !== "string" || !/^[0-9a-f]{32}$/.test(body.nonce)) return signedError(400, "INVALID_NONCE", "nonce must be 32 lowercase hex characters");
+    if (!isSubject(body.subject)) return signedError(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
+    if (body.force_rule !== undefined && body.force_rule !== "deny") return signedError(400, "INVALID_FORCE_RULE", 'force_rule may only be "deny"');
 
     let ledger;
     try {
@@ -218,6 +242,7 @@ export class StandinSigner {
     else if (BigInt(body.amount_drops) > MAX_DROPS) [decision, reason, status] = ["deny", "POLICY_DENY_EXCEEDS_MAX_DROPS_1000000000", 403];
     else if (body.payment_hash.startsWith("0000") || body.force_rule === "deny") [decision, reason, status] = ["deny", "POLICY_DENY_PREAGREED_TEST_RULE", 403];
     const maxLedger = ledger.index + 20;
+    if (asWritten && !/^[1-9]/.test(body.amount_drops)) this.counts.as_written_verdicts = (this.counts.as_written_verdicts ?? 0) + 1;
     const ev = this.append({
       ...VERDICT_EVENT_TYPES[status],
       trace_id: `VRD-${body.nonce.slice(0, 16)}`,
@@ -236,8 +261,8 @@ export class StandinSigner {
     return { status, signed: true, body: this.sign(claims, VERDICT_TTL_MS, this.now()) };
   }
 
-  handleAction(body, headers, unsigned) {
-    if (body.action !== "revoke" && body.action !== "restore") return unsigned(400, "UNKNOWN_ACTION", 'action must be "revoke" or "restore"');
+  handleAction(body, headers, signedError) {
+    if (body.action !== "revoke" && body.action !== "restore") return signedError(400, "UNKNOWN_ACTION", 'action must be "revoke" or "restore"');
     if (!this.authorized(headers)) {
       return {
         status: 401, signed: true,
@@ -247,13 +272,13 @@ export class StandinSigner {
         }, 60_000, this.now()),
       };
     }
-    if (!isSubject(body.subject)) return unsigned(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
+    if (!isSubject(body.subject)) return signedError(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
     const t = this.now();
     const at = iso(t);
     const id = crypto.randomBytes(4).toString("hex").toUpperCase();
     if (body.action === "revoke") {
       const reason = body.reason ?? "";
-      if (typeof reason !== "string" || reason.length > 256 || (reason && !SAFE_TEXT.test(reason))) return unsigned(400, "INVALID_REASON", "reason must be printable ASCII without |");
+      if (typeof reason !== "string" || reason.length > 256 || (reason && !SAFE_TEXT.test(reason))) return signedError(400, "INVALID_REASON", "reason must be printable ASCII without |");
       const traceId = `SLOQ-TEST-REV-${id}`;
       const ev = this.append({ ...REVOCATION_EVENT, trace_id: traceId, actor: body.subject, summary: revocationSummary(traceId, body.subject, at, reason), utc_timestamp: at });
       return {
@@ -304,7 +329,7 @@ export class StandinSigner {
       signed_claims_bound: ["payment_hash", "nonce", "decision", "reason", "subject", "amount_drops", "amount_unit", "destination", "ledger_bound", "issued_at", "expires_at", "kid"],
       canonical_bytes_field: "proof.signed_canonical_jcs",
       pre_agreed_deterministic_rules: [
-        "1. Missing/invalid amount_drops (<=0 or non-integer) or invalid XRPL Base58Check destination -> HTTP 400 (unsigned).",
+        "1. Missing/invalid amount_drops (<=0 or non-integer) or invalid XRPL Base58Check destination -> HTTP 400 (signed error body, no chain event).",
         '2. Revoked subject -> decision="deny", reason="AGENT_REVOKED_SLOQ_CASCADE" (HTTP 423).',
         '3. amount_drops > 1000000000 (1,000 XRP) -> decision="deny", reason="POLICY_DENY_EXCEEDS_MAX_DROPS_1000000000" (HTTP 403).',
         '4. payment_hash starting with "0000" or force_rule === "deny" -> decision="deny", reason="POLICY_DENY_PREAGREED_TEST_RULE" (HTTP 403).',
@@ -327,6 +352,18 @@ export class StandinSigner {
     return new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
   }
 
+  // Signed status (stage 1 only): the test switches in force and how many
+  // HTTP requests the process has answered. The harness saves it at the start
+  // and end of each boot; the verifier requires no switches outside a mock
+  // record and compares the POST count with the requests the record shows.
+  status() {
+    return this.sign({
+      service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, did: STANDIN_DID,
+      test_switches: this.testSwitches, http_posts: this.counts.posts, http_gets: this.counts.gets,
+      chain_events: this.events.length, as_written_verdicts: this.counts.as_written_verdicts ?? 0,
+    }, 300_000, this.now());
+  }
+
   route(req, res) {
     const send = (status, obj) => {
       const text = JSON.stringify(obj);
@@ -334,6 +371,8 @@ export class StandinSigner {
       res.end(text);
     };
     const url = new URL(req.url, "http://127.0.0.1");
+    if (req.method === "POST") this.counts.posts += 1;
+    else this.counts.gets += 1;
     if (url.pathname === "/api/v1/sir/verdict") {
       if (this.rateLimited()) return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
       if (req.method === "GET") return send(200, this.describe());
@@ -359,6 +398,7 @@ export class StandinSigner {
       });
       return;
     }
+    if (req.method === "GET" && url.pathname === "/api/v1/ferrum/status") return send(200, this.status());
     if (req.method === "GET" && url.pathname === "/api/v1/a2a/pass" && url.searchParams.get("format") === "raw") return send(200, this.exportChain());
     if (req.method === "GET" && url.pathname === "/.well-known/did.json") return send(200, didDocument(this.keys.edRaw, this.keys.pqRaw));
     send(404, { error: "NOT_FOUND" });
@@ -385,7 +425,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const rpcUrl = arg("--rpc-url", TESTNET_RPC);
       const mock = process.argv.includes("--allow-loopback-rpc");
       const rpc = new XrplClient({ rpcUrl, faucetUrl: mock ? rpcUrl : undefined, mock, label: "standin" });
-      const signer = new StandinSigner({ keys: loadKeys(keysFile), chainFile: chain, rpc, rateLimit: Number(arg("--rate-limit", 120)), rateWindowMs: Number(arg("--rate-window-ms", 60_000)) });
+      const signer = new StandinSigner({
+        keys: loadKeys(keysFile), chainFile: chain, rpc, rateLimit: Number(arg("--rate-limit", 120)), rateWindowMs: Number(arg("--rate-window-ms", 60_000)),
+        testSwitches: mock ? { allow_loopback_rpc: rpcUrl } : {},
+      });
       const port = await signer.listen(Number(arg("--port", 8091)));
       console.log(`stand-in signer listening on 127.0.0.1:${port} (${mock ? "MOCK ledger " + rpcUrl : "XRPL Testnet"}), chain ${chain}, ${signer.events.length} events`);
     }

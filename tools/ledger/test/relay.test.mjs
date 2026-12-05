@@ -145,11 +145,72 @@ test("malformed lines", async () => {
   assert.equal(await client.line("BYE"), "OK");
 });
 
-test("a line over 16 KiB gets ERR LINE_TOO_LONG and the connection is closed", async () => {
+test("a line over 16 KiB gets ERR LINE_TOO_LONG, its bytes are dropped, and the connection stays usable", async () => {
   const c = new RelayClient(relay.server.address().port);
   await c.connect();
-  const closed = new Promise((r) => c.sock.on("close", r));
-  const reply = c.request("LOG B5 x " + "ab".repeat(MAX_LINE));
-  assert.equal((await reply).line, "ERR LINE_TOO_LONG");
-  await closed;
+  let closed = false;
+  c.sock.on("close", () => (closed = true));
+  assert.equal((await c.request("LOG B5 x " + "ab".repeat(MAX_LINE))).line, "ERR LINE_TOO_LONG");
+  assert.equal(await c.line("HELLO 77 ledger-agent s9-after-long"), "OK");
+  assert.equal(closed, false);
+  c.close();
+});
+
+test("two agents one after another on one socket (guestfwd shares one host socket): BYE keeps it open, HELLO starts the next", async () => {
+  const sessions = [];
+  const byes = [];
+  const r2 = new Relay({
+    port: 0, signerUrl, xrpl: relay.xrpl, log: () => {},
+    onNext: async (conn) => {
+      sessions.push(conn.hello?.session);
+      return "DONE";
+    },
+    onBye: (conn, session) => byes.push(session),
+  });
+  const c = new RelayClient(await r2.start());
+  await c.connect();
+  let closed = false;
+  c.sock.on("close", () => (closed = true));
+  for (const [pid, s] of [[50, "s1-nocap2"], [51, "s1-main3"]]) {
+    assert.equal(await c.line(`HELLO ${pid} ledger-agent ${s}`), "OK");
+    assert.equal(await c.line("NEXT"), "DONE");
+    assert.equal(await c.line("BYE"), "OK");
+  }
+  assert.equal(closed, false, "the relay must not close the shared socket");
+  assert.deepEqual(sessions, ["s1-nocap2", "s1-main3"]);
+  assert.deepEqual(byes, ["s1-nocap2", "s1-main3"]);
+  // After BYE and before the next HELLO, a NEXT names no agent.
+  c.close();
+  await r2.stop();
+});
+
+test("an agent that sat silent announces itself again: a new HELLO from a known pid, with no BYE between, continues its own conversation", async () => {
+  const seen = [];
+  const entries = [];
+  const r2 = new Relay({
+    port: 0, signerUrl, xrpl: relay.xrpl, log: (e) => entries.push(e),
+    onNext: async (conn) => {
+      seen.push(conn.hello?.session);
+      return conn.hello?.session === "s1-owner1" ? "RUN S1 1 phase=own" : "DONE";
+    },
+  });
+  const c = new RelayClient(await r2.start());
+  await c.connect();
+  assert.equal(await c.line("HELLO 60 ledger-agent s1-owner1"), "OK");
+  assert.equal(await c.line("NEXT"), "RUN S1 1 phase=own");
+  // The owner goes silent; a second process runs on the same host stream.
+  assert.equal(await c.line("HELLO 61 ledger-agent s1-foreign2"), "OK");
+  assert.equal(await c.line("REPORT S1 1 f.present-foreign 69 -8 NONCE_NOT_OWNED 9 100 200 " + "ab".repeat(32)), "OK");
+  assert.equal(await c.line("NEXT"), "DONE");
+  assert.equal(await c.line("BYE"), "OK");
+  // The owner comes back: same pid, same session, and it is answered as itself.
+  assert.equal(await c.line("HELLO 60 ledger-agent s1-owner1"), "OK");
+  assert.equal(await c.line("REPORT S1 1 0.present-owner 69 0 SIGNED 10 101 200 " + "cd".repeat(32)), "OK");
+  assert.equal(await c.line("NEXT"), "RUN S1 1 phase=own");
+  assert.deepEqual(seen, ["s1-owner1", "s1-foreign2", "s1-owner1"]);
+  const reports = entries.filter((e) => e.kind === "report").map((e) => e.session);
+  assert.deepEqual(reports, ["s1-foreign2", "s1-owner1"]);
+  assert.equal(entries.filter((e) => e.kind === "hello" && e.replaces).length, 1, "the foreign HELLO replaces the silent owner's; the owner's return follows a BYE");
+  c.close();
+  await r2.stop();
 });

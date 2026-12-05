@@ -35,6 +35,30 @@ export function defaultImage(repo) {
   return process.env.FERRUMOS_LEDGER_IMAGE || path.join(repo, "target", "x86_64-unknown-none", "debug", "bootimage-ferrumos.bin");
 }
 
+// The lock's owner: the pid named in LOCK_DIR/owner ("... pid <n> ...") and
+// whether that process is running, and the lock's age in seconds.
+export function lockState(dir = LOCK_DIR) {
+  let age = Infinity;
+  try {
+    age = (Date.now() - fs.statSync(dir).mtimeMs) / 1000;
+  } catch {}
+  let pid = null;
+  try {
+    const m = /\bpid (\d+)\b/.exec(fs.readFileSync(path.join(dir, "owner"), "utf8"));
+    if (m) pid = Number(m[1]);
+  } catch {}
+  let alive = false;
+  if (pid !== null) {
+    try {
+      process.kill(pid, 0);
+      alive = true;
+    } catch (e) {
+      alive = e.code === "EPERM"; // exists, owned by someone else
+    }
+  }
+  return { age, pid, alive };
+}
+
 // mkdir-based lock shared with the shell harness scripts (h.sh).
 export async function acquireLock({ waitSeconds = 3600, log = console.log } = {}) {
   const deadline = Date.now() + waitSeconds * 1000;
@@ -42,16 +66,32 @@ export async function acquireLock({ waitSeconds = 3600, log = console.log } = {}
     try {
       fs.mkdirSync(LOCK_DIR);
       fs.writeFileSync(path.join(LOCK_DIR, "owner"), `qemu_ledger.mjs pid ${process.pid} ${new Date().toISOString()}\n`);
+      // A counted boot runs far longer than 1200 s: refresh the lock's time
+      // every minute so a reader that judges staleness by age alone (the
+      // shell harnesses) does not take it away while this process lives.
+      const beat = setInterval(() => {
+        try {
+          const now = new Date();
+          fs.utimesSync(path.join(LOCK_DIR, "owner"), now, now);
+          fs.utimesSync(LOCK_DIR, now, now);
+        } catch {}
+      }, 60_000);
+      beat.unref();
       return () => {
+        clearInterval(beat);
         try {
           fs.rmSync(LOCK_DIR, { recursive: true, force: true });
         } catch {}
       };
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
-      const age = (Date.now() - fs.statSync(LOCK_DIR).mtimeMs) / 1000;
-      if (age > 1200) {
-        log(`removing stale QEMU lock (${Math.round(age)} s)`);
+      const st = lockState();
+      // An owner that names a live process holds the lock whatever its age;
+      // an owner that names a dead process has left it; an owner this code
+      // cannot read (another harness) keeps the old 1200 s rule.
+      const stale = st.pid !== null ? !st.alive : st.age > 1200;
+      if (stale) {
+        log(`removing stale QEMU lock (${Math.round(st.age)} s, owner ${st.pid === null ? "unknown" : `pid ${st.pid}, not running`})`);
         fs.rmSync(LOCK_DIR, { recursive: true, force: true });
         continue;
       }
@@ -80,7 +120,7 @@ export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, relayPort = 
 // Boot the image and return a handle. `outDir` receives serial.log (COM1)
 // and ledger.log (COM2). The handle drives the monitor over stdio.
 export async function bootLedger({ repo, image = defaultImage(repo), outDir, relayPort = 8090, guestFwd = null, cpu = process.env.FERRUMOS_QEMU_CPU || "Broadwell-noTSX",
-  bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), waitPrompt = "FerrumOS:~$", lock = true, log = () => {} } = {}) {
+  bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), waitPrompt = /(?:^|\n)FerrumOS:~\$/, lock = true, log = () => {} } = {}) {
   if (!fs.existsSync(image)) throw new Error(`boot image not found: ${image}`);
   const qemu = findQemu();
   if (!fs.existsSync(qemu)) throw new Error(`qemu not found: ${qemu}`);

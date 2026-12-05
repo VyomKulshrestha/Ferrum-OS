@@ -52,8 +52,10 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
       if (tx.validated) break;
       await sleep(pollMs);
     }
+    // validated is known before the line is written (review M-6); the
+    // verifier also decodes tx.tx itself rather than trusting the flag.
+    r.validated = tx?.validated === true;
     fs.appendFileSync(txFile, JSON.stringify({ ...r, tx }) + "\n");
-    r.validated = !!tx?.validated;
   }
   return { address, results };
 }

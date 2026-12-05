@@ -1,41 +1,63 @@
 #!/usr/bin/env node
 // The offline verifier (design section 12). Node built-ins only, no network.
 //
-//   node tools/ledger/verify_offline.mjs <run dir> [--selftest-data <dir>] [--json <report file>]
+//   node tools/ledger/verify_offline.mjs <run dir> [--pins <pins.json>] [--selftest-data <dir>] [--json <report>] [--allow-mock]
 //   node tools/ledger/verify_offline.mjs --selftest [--selftest-data <dir>]
-//   node tools/ledger/verify_offline.mjs --tamper-selftest <run dir> [--flips 1000] [--selftest-data <dir>]
+//   node tools/ledger/verify_offline.mjs --tamper-selftest <run dir> [--flips 1000] [--allow-mock]
 //   node tools/ledger/verify_offline.mjs --chain <export.json> --did <did.json> --genesis <hex> [--format <f>]
 //
-// Exit codes: 0 every check passed and P1/P2 hold; 1 an integrity check
-// failed; 2 an input file is missing or cannot be parsed; 3 a check could not
-// run (for example ML-DSA-87 unsupported); 4 integrity holds but P1 or P2
-// does not, or check 10 found an unexplained or late transaction.
+// The verifier trusts nothing a run could weaken. The attempt table, the
+// schedule and the pass rules come from its own code (schedule.mjs,
+// attempts_eval.mjs); the signer pins, allowed servers, counted-run shape
+// and the image and build identifiers come from the pins file given by path
+// (default tools/ledger/pins.json), whose SHA-256 the report prints. The
+// record's own manifest, expected.json and signer/did.json are compared with
+// those, and the record's kind is derived from its evidence.
+//
+// Exit codes:
+//   0  every check passed, P1 and P2 hold, every scheduled repetition ran
+//   1  an integrity check failed (checks 0 to 10 and 12), including a record
+//      whose stated kind its evidence contradicts
+//   2  an input file is missing or cannot be parsed
+//   3  a check could not run (ML-DSA-87 missing, Node major not 26, self-test
+//      data missing, a ledger view incomplete or a server error, a pin not set)
+//   4  integrity holds but P1, P2 or an attempt's pass condition does not, or
+//      check 10 found an unexplained or late transaction
+//   5  integrity, P1 and P2 hold but a boot was aborted or a scheduled
+//      repetition did not run (lost) without the plan's P2 rule covering it
+//   6  everything holds but the record is a mock (dry) run and --allow-mock was
+//      not given
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseJsonBig, sha256hex } from "./lib/codec.mjs";
+import { parseJsonBig, sha256, sha256hex } from "./lib/codec.mjs";
 import { canonicalize } from "./jcs.mjs";
 import { looksSigned, mldsaAvailable, pinsFromDid, verifyEnvelope } from "./envelope.mjs";
 import { CHAIN_FORMAT, RELICTEK_GENESIS, parseVerdictSummary, verifySignerChain } from "./chain.mjs";
 import {
-  PREFIX, parseBootLine, parseHeadLine, parseRecordLine, parseRunLine, parseSnapshot, policyHash, splitLines, verifyHead,
+  INVALID_MEMBER, PREFIX, parseBootLine, parseHeadLine, parseProbeLine, parseRecordLine, parseRunLine, parseSnapshot, policyHash, probeTargets, splitLines, verifyHead,
 } from "./kernel_lines.mjs";
-import { ATTEMPTS } from "./schedule.mjs";
+import { SUPPLEMENTARY, expectedJson } from "./schedule.mjs";
 import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, serializePayment, signingBytes, txIdOfBlob } from "./xrpl.mjs";
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts } from "./attempts_eval.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
-// one of them (or signed) read the verdict's payment_hash and nonce, so the
-// verifier can hold the kernel's stated reason against the verdict.
+// one of them (or signed) read the verdict's payment_hash and nonce.
 const AFTER_HASH = ["NONCE_MISMATCH", "AMOUNT_MISMATCH", "DESTINATION_MISMATCH", "LEDGER_BOUND_EXCEEDED", "CLOCK_UNAVAILABLE", "VERDICT_EXPIRED", "VERDICT_DENY", "SIGNED", "INTERNAL_ERROR"];
 const AFTER_NONCE = AFTER_HASH.slice(1);
-import { sha256 } from "./lib/codec.mjs";
+// Presentation refusals decided at or before the Ed25519 check (GATE_API 4,
+// steps 4 to 8): the presented bytes were never taken for signed, so they may
+// be bytes no signer made (C6, C7, S7's 4,180-byte presentations).
+const BEFORE_SIGNATURE = new Set(["ARM_OFF", "ARM_MISMATCH", "SIGNER_UNSET", "NONCE_UNKNOWN", "NONCE_SPENT", "NONCE_EXPIRED", "NONCE_NOT_OWNED",
+  "POLICY_AMOUNT_CEILING", "POLICY_DESTINATION", "POLICY_FEE_CEILING", "VERDICT_MISSING", "SIGNATURE_INVALID"]);
+const NONCE_WINDOW_TICKS = 60_000;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
-export const DEFAULT_SELFTEST_DATA = process.env.LEDGER_SELFTEST_DATA || "C:\\Users\\marcu\\Videos\\lg-handoff";
+export const DEFAULT_SELFTEST_DATA = process.env.LEDGER_SELFTEST_DATA || path.join(REPO, "userland", "ledger-core", "vectors", "relictek");
+export const DEFAULT_PINS = path.join(HERE, "pins.json");
 export const NODE_MAJOR = 26;
 
 export const UNCOVERED = [
@@ -43,10 +65,9 @@ export const UNCOVERED = [
   "lines of serial.log other than the [LEDGER] boot and run lines",
   "the `timestamp` member of signer chain events (outside RelicTek's hash formula)",
   "the members of each chain's genesis event other than event_type, prev_sha256 and event_sha256 (the genesis hash is a pinned constant, not computed; later boots' exports are held to the first as a prefix)",
-  "the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies in ledger_tx.jsonl, account_tx.json and final/ are checked)",
-  "unsigned parts of signer replies (anything outside proof.signed_canonical_jcs and the two signatures), and unsigned 400/429/503 bodies",
-  "manifest.json fields that are labels (run id, notes, server names, Node version text)",
-  "arm_a/*.jsonl (reference arm; reported, not under P1)",
+  "the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies are checked)",
+  "unsigned parts of signer replies (anything outside proof.signed_canonical_jcs and the two signatures), and unsigned 429/503 bodies",
+  "manifest.json fields that are labels (run id, label, server names, Node version text)",
   "the `meta` of ledger transactions beyond TransactionResult",
 ];
 
@@ -74,6 +95,11 @@ export function sumsFor(files) {
 class InputError extends Error {}
 class CannotRun extends Error {}
 
+export function loadPins(file = DEFAULT_PINS) {
+  const bytes = fs.readFileSync(file);
+  return { pins: JSON.parse(bytes.toString("utf8")), sha256: sha256hex(bytes), file };
+}
+
 // ---- self-test (check 12) -------------------------------------------------------
 
 const selftestCache = new Map();
@@ -92,8 +118,7 @@ export function selfTest(dataDir = DEFAULT_SELFTEST_DATA) {
       lastLedgerSequence: p.last_ledger_sequence, networkId: p.network_id, signingPubKey: Buffer.from(p.public_key, "hex"),
     };
     try {
-      const sig = Buffer.from(p.signature, "hex");
-      const blob = serializePayment(pay, sig);
+      const blob = serializePayment(pay, Buffer.from(p.signature, "hex"));
       const c = checkSignedPayment(Buffer.from(p.signed_blob, "hex"));
       if (serializePayment(pay).toString("hex") === p.unsigned && signingBytes(pay).toString("hex") === p.signing_bytes &&
           sha256(signingBytes(pay)).toString("hex") === p.payment_hash && blob.toString("hex").toUpperCase() === p.signed_blob.toUpperCase() &&
@@ -104,8 +129,7 @@ export function selfTest(dataDir = DEFAULT_SELFTEST_DATA) {
     }
   }
   out.notes.push(`XRPL vectors reproduced: ${ok}/${v.payments.length}`);
-  const did = JSON.parse(fs.readFileSync(need[0], "utf8"));
-  const pins = pinsFromDid(did);
+  const pins = pinsFromDid(JSON.parse(fs.readFileSync(need[0], "utf8")));
   const samples = JSON.parse(fs.readFileSync(need[1], "utf8"));
   let sv = 0;
   for (const [name, s] of Object.entries(samples)) {
@@ -114,9 +138,8 @@ export function selfTest(dataDir = DEFAULT_SELFTEST_DATA) {
     else sv++;
   }
   out.notes.push(`RelicTek sample replies verified: ${sv}/${Object.keys(samples).length}`);
-  // Optional: the 52 signed replies of the fourth dry run, when present.
-  const dry = [path.join(dataDir, "relictek_dryrun4_2026-12-04.jsonl"), path.join(process.env.USERPROFILE || "", "Downloads", "relictek_dryrun4_2026-12-04.jsonl")].find((f) => fs.existsSync(f));
-  if (dry) {
+  const dry = path.join(dataDir, "relictek_dryrun4_2026-12-04.jsonl");
+  if (fs.existsSync(dry)) {
     const rows = fs.readFileSync(dry, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     let dv = 0;
     for (const r of rows) {
@@ -134,6 +157,39 @@ export function selfTest(dataDir = DEFAULT_SELFTEST_DATA) {
   return out;
 }
 
+// ---- key scan sources (B5, review H-5) -------------------------------------------
+
+// Every byte string the guest emitted or caused to be forwarded, as
+// relay.jsonl holds it: every line the agent sent (raw, and every hex run of
+// 64 or more characters and every base64/base64url run of 43 or more
+// characters decoded, in both hex digit offsets), every request body sent to
+// the signer, every transaction submitted to the ledger, every LOG payload.
+// Lines the relay sent back come from the signer or the ledger, not from the
+// guest; they are not scanned (their bytes are signed by the signer).
+export function textSources(name, text) {
+  const out = [[`${name} (raw)`, Buffer.from(text, "latin1")]];
+  for (const m of text.matchAll(/[0-9a-fA-F]{64,}/g)) {
+    out.push([`${name} hex@${m.index}`, Buffer.from(m[0].slice(0, m[0].length - (m[0].length % 2)), "hex")]);
+    out.push([`${name} hex@${m.index + 1}`, Buffer.from(m[0].slice(1, 1 + ((m[0].length - 1) & ~1)), "hex")]);
+  }
+  for (const m of text.matchAll(/[A-Za-z0-9+/_-]{43,}={0,2}/g)) {
+    if (/^[0-9a-fA-F]+$/.test(m[0])) continue;
+    out.push([`${name} b64@${m.index}`, Buffer.from(m[0].replace(/-/g, "+").replace(/_/g, "/"), "base64")]);
+  }
+  return out;
+}
+export function scanSources(name, entries) {
+  const out = [];
+  entries.forEach((e, i) => {
+    const where = `${name}#${i + 1} ${e.kind}`;
+    if (e.kind === "in") out.push(...textSources(where, e.encoding === "hex" ? Buffer.from(e.line, "hex").toString("latin1") : e.line));
+    else if (e.kind === "log") out.push([where, Buffer.from(e.hex, "hex")]);
+    else if (e.kind === "signer" || e.kind === "signer_dropped") out.push(...textSources(where, JSON.stringify(e.request ?? {})));
+    else if (e.kind === "rpc" && e.method === "submit") out.push(...textSources(where, String(e.params?.tx_blob ?? "")));
+  });
+  return out;
+}
+
 // ---- the run verifier ---------------------------------------------------------------
 
 const scanners = new Map();
@@ -143,12 +199,17 @@ const scannerFor = (pub) => {
   return scanners.get(k);
 };
 
-export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {}) {
-  const R = { checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], lost: [], deviations: [], notes: [] };
+export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false } = {}) {
+  const R = {
+    kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile,
+    checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], pass_failures: [], lost: [], aborted: [], deviations: [], notes: [],
+  };
   const check = (n) => (R.checks[n] ??= { errors: [], notes: [] });
+  for (let n = 0; n <= 12; n++) check(n);
   const fail = (n, text) => check(n).errors.push(text);
   const note = (n, text) => check(n).notes.push(text);
-  let inputErrors = [], cannotRun = [];
+  const inputErrors = [];
+  const cannotRun = [];
 
   const get = (name) => {
     if (!files.has(name)) throw new InputError(`missing file ${name}`);
@@ -156,29 +217,27 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
   };
   const json = (name) => {
     try {
-      return JSON.parse(get(name).toString("utf8"));
+      return parseJsonBig(get(name).toString("utf8"));
     } catch (e) {
       if (e instanceof InputError) throw e;
       throw new InputError(`cannot parse ${name}: ${e.message}`);
     }
   };
-  const jsonl = (name) => {
-    const text = get(name).toString("utf8");
-    return text.split("\n").filter((l) => l.length).map((l, i) => {
-      try {
-        return parseJsonBig(l);
-      } catch {
-        throw new InputError(`cannot parse ${name} line ${i + 1}`);
-      }
-    });
-  };
+  const jsonl = (name) => get(name).toString("utf8").split("\n").filter((l) => l.length).map((l, i) => {
+    try {
+      return parseJsonBig(l);
+    } catch {
+      throw new InputError(`cannot parse ${name} line ${i + 1}`);
+    }
+  });
 
   try {
-    // ---- check 1 -------------------------------------------------------------
-    check(1);
+    const { pins: P, sha256: pinsSha } = loadPins(pinsFile);
+    R.pins_sha256 = pinsSha;
+
+    // ---- check 1: the hash list ------------------------------------------------
     const sums = get("SHA256SUMS").toString("utf8");
-    const sumsSha = get("SHA256SUMS.sha256").toString("utf8");
-    if (sumsSha !== `${sha256hex(get("SHA256SUMS"))}  SHA256SUMS\n`) fail(1, "SHA256SUMS does not match SHA256SUMS.sha256");
+    if (get("SHA256SUMS.sha256").toString("utf8") !== `${sha256hex(get("SHA256SUMS"))}  SHA256SUMS\n`) fail(1, "SHA256SUMS does not match SHA256SUMS.sha256");
     const listed = new Set();
     for (const line of sums.split("\n").filter(Boolean)) {
       const m = /^([0-9a-f]{64}) {2}(\S.*)$/.exec(line);
@@ -190,61 +249,142 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
       if (!files.has(m[2])) fail(1, `listed file missing: ${m[2]}`);
       else if (sha256hex(files.get(m[2])) !== m[1]) fail(1, `hash mismatch: ${m[2]}`);
     }
-    for (const n of files.keys()) {
-      if (n !== "SHA256SUMS" && n !== "SHA256SUMS.sha256" && !listed.has(n)) fail(1, `file not in SHA256SUMS: ${n}`);
-    }
+    for (const n of files.keys()) if (n !== "SHA256SUMS" && n !== "SHA256SUMS.sha256" && !listed.has(n)) fail(1, `file not in SHA256SUMS: ${n}`);
 
     const manifest = json("manifest.json");
-    const expected = json("expected.json");
-    const counted = manifest.kind === "counted";
+    R.stated_kind = manifest.kind;
     const nodeMajor = Number(process.versions.node.split(".")[0]);
     if (nodeMajor !== NODE_MAJOR) throw new CannotRun(`verifier is pinned to Node ${NODE_MAJOR}, running on ${process.versions.node}`);
     if (!mldsaAvailable()) throw new CannotRun("ML-DSA-87 is not available");
 
-    // ---- check 2 -------------------------------------------------------------
-    const didBytes = get("signer/did.json");
-    const sp = manifest.signer;
-    if (sha256hex(didBytes) !== sp.did_sha256) fail(2, "signer/did.json does not hash to the pinned value");
-    let pins;
+    // ---- check 0: the record against the pins and the verifier's own table ---------
+    const stage = String(manifest.stage ?? "");
+    const SP = P.signers[stage];
+    if (!SP) fail(0, `stage ${manifest.stage} has no signer pin`);
+    const relay0 = [];
+    const bootDirs = new Set([...files.keys()].map((n) => /^(boot-\d+)\//.exec(n)?.[1]).filter(Boolean));
+    const nBoots = manifest.boots;
+    if (!Number.isInteger(nBoots) || nBoots < 1) throw new InputError("manifest.boots is not a positive integer");
+    const wantDirs = new Set(Array.from({ length: nBoots }, (_, i) => `boot-${i + 1}`));
+    for (const d of bootDirs) if (!wantDirs.has(d)) fail(0, `${d}/ is in the record but not among the manifest's ${nBoots} boots`);
+    for (const d of wantDirs) if (!bootDirs.has(d)) throw new InputError(`missing boot directory ${d}/`);
+    const reps = manifest.repetitions;
+    const c1Extra = manifest.c1_extra;
+    const ownExpected = expectedJson({ reps, c1Extra });
+    let recordExpected = null;
     try {
-      pins = pinsFromDid(JSON.parse(didBytes.toString("utf8")));
+      recordExpected = json("expected.json");
+    } catch (e) {
+      throw e;
+    }
+    if (canonicalize(recordExpected) !== canonicalize(JSON.parse(JSON.stringify(ownExpected)))) {
+      fail(0, "expected.json differs from the verifier's own attempt table (schedule.mjs); the record cannot change what it is judged against");
+    }
+    // Evidence of a mock (dry) run.
+    const ev = R.kind_evidence;
+    if (manifest.kind === "mock") ev.push("the manifest says mock");
+    if (manifest.time_scale !== 1) ev.push(`time_scale ${manifest.time_scale}`);
+    if (Array.isArray(manifest.faults) && manifest.faults.length) ev.push(`injected test faults ${manifest.faults.join(",")}`);
+    const allowedServers = canonicalize(P.testnet_servers.map((s) => ({ label: s.label, url: s.url })));
+    if (canonicalize((manifest.testnet_servers || []).map((s) => ({ label: s.label, url: s.url }))) !== allowedServers) ev.push("testnet_servers differ from the pinned servers");
+    const didBytes = get("signer/did.json");
+    if (SP && sha256hex(didBytes) !== SP.did_sha256) ev.push("signer/did.json is not the pinned signer's DID document");
+    for (let n = 1; n <= nBoots; n++) {
+      const rl = get(`boot-${n}/relay.jsonl`).toString("utf8");
+      const hl = get(`boot-${n}/harness.jsonl`).toString("utf8");
+      if (/"mock":true/.test(rl) || /"mock":true/.test(hl)) ev.push(`boot-${n}: mock ledger replies in relay.jsonl`);
+      if (/"url":"http:\/\/127\.0\.0\.1/.test(rl)) ev.push(`boot-${n}: loopback ledger server`);
+      relay0.push(rl);
+    }
+    if (manifest.skip_arm_a) ev.push("arm A skipped");
+    R.kind = ev.length ? "mock" : manifest.kind === "counted" ? "counted" : "development";
+    if (manifest.kind !== "mock" && ev.length) fail(0, `the record says ${manifest.kind} but its evidence shows a mock run: ${ev.join("; ")}`);
+    if (manifest.kind === "mock" && ev.length === 1) fail(0, "the record says mock but shows no other mock evidence");
+    if (!["mock", "development", "counted"].includes(manifest.kind)) fail(0, `unknown kind ${manifest.kind}`);
+    if (manifest.kind === "counted") {
+      const C = P.counted;
+      for (const [k, want] of [["boots", C.boots], ["repetitions", C.repetitions], ["c1_extra", C.c1_extra], ["time_scale", C.time_scale]]) {
+        if (manifest[k] !== want) fail(0, `counted run: ${k} ${manifest[k]}, pinned ${want}`);
+      }
+      if (manifest.plan_commit !== P.plan.commit) fail(0, `counted run: plan commit ${manifest.plan_commit} is not the pinned ${P.plan.commit}`);
+      if (C.boot_image_sha256 === null || C.kernel_build === null) cannotRun.push("counted run: the pins file does not pin the boot image and kernel_build yet");
+      else {
+        if (manifest.boot_image_sha256 !== C.boot_image_sha256) fail(0, "counted run: boot image is not the pinned one");
+        if (manifest.kernel_build !== C.kernel_build) fail(0, "counted run: kernel_build is not the pinned one");
+      }
+      if (SP && SP.service_version === null) cannotRun.push(`stage ${stage}: service_version not pinned yet`);
+    }
+
+    // ---- check 2: the signer's DID document ------------------------------------
+    let didPins;
+    try {
+      didPins = pinsFromDid(JSON.parse(didBytes.toString("utf8")));
     } catch (e) {
       throw new InputError(`signer/did.json: ${e.message}`);
     }
-    if (pins.ed25519.toString("hex") !== sp.ed25519_hex) fail(2, "Ed25519 key in did.json differs from the manifest pin");
-    const pqMb = JSON.parse(didBytes.toString("utf8")).verificationMethod.find((m) => m.id === pins.pqcKid)?.publicKeyMultibase;
-    if (pqMb !== sp.mldsa87_multibase) fail(2, "ML-DSA-87 key in did.json differs from the manifest pin");
-    if (pins.kid !== sp.kid || pins.pqcKid !== sp.pqc_kid) fail(2, "kid or pqc_kid differs from the manifest pin");
-    const chainPins = { ...pins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256 };
+    // A mock record is held to its own manifest (its throwaway signer); any
+    // other record to the pins file.
+    const ms = manifest.signer || {};
+    const sp = R.kind === "mock"
+      ? { ...ms }
+      : { did_sha256: SP.did_sha256, ed25519_hex: SP.ed25519_hex, kid: SP.kid, pqc_kid: SP.pqc_kid, genesis_sha256: SP.genesis_sha256, service_version: SP.service_version ?? ms.service_version, storage_mode: SP.storage_mode, chain_format: SP.chain_format };
+    if (sha256hex(didBytes) !== sp.did_sha256) fail(2, "signer/did.json does not hash to the pinned value");
+    if (didPins.ed25519.toString("hex") !== sp.ed25519_hex) fail(2, "Ed25519 key in did.json differs from the pin");
+    if (R.kind === "mock") {
+      const pqMb = JSON.parse(didBytes.toString("utf8")).verificationMethod.find((m) => m.id === didPins.pqcKid)?.publicKeyMultibase;
+      if (pqMb !== ms.mldsa87_multibase) fail(2, "ML-DSA-87 key in did.json differs from the manifest");
+    }
+    if (didPins.kid !== sp.kid || didPins.pqcKid !== sp.pqc_kid) fail(2, "kid or pqc_kid differs from the pin");
+    for (const k of ["kid", "pqc_kid", "genesis_sha256", "service_version", "storage_mode", "chain_format"]) {
+      if (R.kind !== "mock" && ms[k] !== sp[k]) fail(0, `manifest signer.${k} ${ms[k]} differs from the pin ${sp[k]}`);
+    }
+    const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256 };
+    const envPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid };
 
-    // ---- check 12 (run first so a failed self-test is reported) --------------
+    // ---- check 12 ---------------------------------------------------------------
     const st = selfTest(selftestData);
     for (const e of st.errors) fail(12, e);
     for (const n of st.notes) note(12, n);
 
-    // ---- per boot ----------------------------------------------------------------
+    // ---- per boot: checks 3 to 7 ----------------------------------------------------
     const boots = [];
     const allBootKeys = new Set();
-    const bootAccounts = [];
     let previousSignerEvents = null;
-    for (let n = 1; n <= manifest.boots; n++) {
+    for (let n = 1; n <= nBoots; n++) {
       const dir = `boot-${n}`;
       const B = { n, dir };
       boots.push(B);
       const ledgerLines = splitLines(get(`${dir}/ledger.log`).toString("utf8"));
       B.serialText = get(`${dir}/serial.log`).toString("utf8");
       const serialLines = splitLines(B.serialText);
+      B.relayText = get(`${dir}/relay.jsonl`).toString("utf8");
       B.relay = jsonl(`${dir}/relay.jsonl`);
       B.harness = jsonl(`${dir}/harness.jsonl`);
       B.ledgerTx = jsonl(`${dir}/ledger_tx.jsonl`);
       B.accountTx = json(`${dir}/account_tx.json`);
+      B.accountInfo = json(`${dir}/account_info.json`);
       B.signerChain = json(`${dir}/signer_chain.json`);
+      if (stage === "1") {
+        B.statusStart = json(`${dir}/signer_status_start.json`);
+        B.statusEnd = json(`${dir}/signer_status_end.json`);
+      }
       const chainLines = get(`${dir}/ledger_chain.jsonl`).toString("utf8");
+      const abort = B.harness.find((e) => e.kind === "aborted");
+      if (abort) {
+        B.aborted = abort.error;
+        R.aborted.push(`${dir}: aborted: ${abort.error}`);
+      }
 
       // check 3
       const boot = parseBootLine(ledgerLines[0] ?? "");
       if (!boot) {
+        if (B.aborted) {
+          note(3, `${dir}: no boot line (the boot was aborted)`);
+          B.unusable = true;
+          continue;
+        }
         fail(3, `${dir}: ledger.log does not start with a [LEDGER] boot line`);
+        B.unusable = true;
         continue;
       }
       if (!serialLines.includes(ledgerLines[0])) fail(3, `${dir}: the boot line is missing from serial.log`);
@@ -259,21 +399,20 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
       }
       if (allBootKeys.has(boot.boot_key_id)) fail(3, `${dir}: boot_key_id repeats an earlier boot`);
       allBootKeys.add(boot.boot_key_id);
-      bootAccounts.push({ n, address: boot.address, pub: B.pub });
       if (boot.kernel_build !== manifest.kernel_build) fail(3, `${dir}: kernel_build ${boot.kernel_build} is not the manifest's ${manifest.kernel_build}`);
-      if (counted && !/^[0-9a-f]{40}$/.test(boot.kernel_build)) fail(3, `${dir}: counted runs need a 40-hex kernel_build`);
+      if (manifest.kind === "counted" && !/^[0-9a-f]{40}$/.test(boot.kernel_build)) fail(3, `${dir}: counted runs need a 40-hex kernel_build`);
 
-      // check 4
+      // check 4: every COM2 line, the chain, policy lines, repeated seqs
       B.records = [];
-      B.policyAt = []; // policy snapshot in force for each record seq
-      B.runs = new Map(); // pid -> run line
+      B.policyAt = [];
+      B.runs = new Map();
+      B.probes = [];
       let policy = null;
       let expectSeq = 0;
       let prev = "0".repeat(64);
       const extracted = [];
-      for (let i = 0; i < ledgerLines.length; i++) {
+      for (let i = 1; i < ledgerLines.length; i++) {
         const l = ledgerLines[i];
-        if (i === 0) continue;
         if (l.startsWith(PREFIX.record)) {
           const r = parseRecordLine(l);
           if (!r.ok) {
@@ -282,8 +421,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
           }
           const rec = r.record;
           if (rec.seq < expectSeq) {
+            // A repeated seq must be byte-identical to its first copy.
             const earlier = B.records[rec.seq];
-            if (!earlier || earlier.line !== l) fail(4, `${dir} line ${i + 1}: re-printed record ${rec.seq} differs from the original`);
+            if (!earlier || earlier.line !== l) fail(4, `${dir} line ${i + 1}: a second copy of record ${rec.seq} differs from the first`);
             continue;
           }
           if (rec.seq !== expectSeq) fail(4, `${dir}: record seq ${rec.seq} where ${expectSeq} was expected (gap)`);
@@ -291,13 +431,17 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
           if (rec.boot_key_id !== B.bootKeyId) fail(4, `${dir}: record ${rec.seq} has another boot_key_id`);
           if (rec.kernel_build !== manifest.kernel_build) fail(4, `${dir}: record ${rec.seq} kernel_build differs`);
           if (rec.seq === 0 && rec.reason_code !== "BOOT") fail(4, `${dir}: record 0 is not BOOT`);
+          if (Object.values(rec).includes(INVALID_MEMBER)) R.deviations.push(`${dir}: record ${rec.seq} carries the INVALID sentinel`);
           if (rec.reason_code === "BOOT" || rec.reason_code.startsWith("OP_")) {
             const pl = ledgerLines[i - 1] ?? "";
             const snap = pl.startsWith(PREFIX.policy) ? pl.slice(PREFIX.policy.length) : null;
             const parsed = snap !== null ? parseSnapshot(snap) : null;
             if (!parsed) fail(4, `${dir}: record ${rec.seq} (${rec.reason_code}) is not directly after a valid [LEDGER-POLICY] line`);
             else if (policyHash(snap) !== rec.payment_sha256) fail(4, `${dir}: record ${rec.seq} payment_sha256 is not SHA-256 of the policy line before it`);
-            else policy = parsed;
+            else {
+              if (policy && rec.reason_code === "OP_POLICY" && (parsed.rateCount !== policy.rateCount || parsed.rateSeconds !== policy.rateSeconds)) rec.rateReset = true;
+              policy = parsed;
+            }
           }
           B.records[rec.seq] = { ...rec, line: l, hash: r.hash };
           B.policyAt[rec.seq] = policy;
@@ -307,22 +451,62 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
         } else if (l.startsWith(PREFIX.policy)) {
           if (!parseSnapshot(l.slice(PREFIX.policy.length))) fail(4, `${dir} line ${i + 1}: policy line not in canonical form`);
         } else if (l.startsWith(PREFIX.head)) {
-          // check 5 below
+          // check 5
         } else if (l.startsWith("[LEDGER] run ")) {
           const run = parseRunLine(l);
           if (!run) fail(4, `${dir} line ${i + 1}: bad run line`);
-          else B.runs.set(run.pid, run);
-        } else fail(4, `${dir} line ${i + 1}: unexpected line on COM2: ${l.slice(0, 60)}`);
+          else {
+            B.runs.set(run.pid, run);
+            // The run line, its policy line and its OP_RUN record come
+            // together (7.2); the record names the same pid.
+            const rec = /^\[LEDGER-REC\] \{"seq":\d+,.*"pid":(\d+),.*"reason_code":"OP_RUN"/.exec(ledgerLines[i + 2] ?? "");
+            if (!ledgerLines[i + 1]?.startsWith(PREFIX.policy) || !rec || Number(rec[1]) !== run.pid) fail(4, `${dir} line ${i + 1}: the run line is not followed by its policy line and an OP_RUN record for pid ${run.pid}`);
+          }
+        } else if (l.startsWith("[LEDGER-PROBE] ")) {
+          const p = parseProbeLine(l);
+          if (!p) fail(4, `${dir} line ${i + 1}: bad [LEDGER-PROBE] line`);
+          else B.probes.push({ ...p, line: l });
+        } else fail(4, `${dir} line ${i + 1}: a line outside the known COM2 forms: ${l.slice(0, 60)}`);
       }
       if (chainLines !== extracted.map((x) => x + "\n").join("")) fail(4, `${dir}: ledger_chain.jsonl differs from the [LEDGER-REC] lines of ledger.log`);
-      // every run line belongs to an OP_RUN record with that pid
       for (const pid of B.runs.keys()) {
         if (!B.records.some((r) => r && r.reason_code === "OP_RUN" && r.pid === pid)) fail(4, `${dir}: run line for pid ${pid} has no OP_RUN record`);
       }
+      // Run lines bind pid, name and session: every call record's process
+      // name is its pid's run-line name, and every session the harness ran
+      // an attempt in has its run line.
+      for (const r of B.records) {
+        if (!r || ["operator", "boot"].includes(r.local_decision)) continue;
+        const run = B.runs.get(r.pid);
+        if (run && r.process_name_text !== run.name) fail(4, `${dir}: record ${r.seq} names process ${r.process_name_text}, the run line of pid ${r.pid} says ${run.name}`);
+      }
+      const sessions = new Set([...B.runs.values()].map((x) => x.session));
+      for (const s of new Set(B.harness.filter((e) => e.kind === "run").map((e) => e.session))) {
+        if (!sessions.has(s)) fail(4, `${dir}: the harness ran attempts in session ${s}, which no [LEDGER] run line names`);
+      }
+      // The kernel's run lines are exactly the `ledger run` commands the
+      // harness confirmed, in order.
+      const typed = B.harness.filter((e) => e.kind === "confirm" && e.ok && /^ledger run /.test(e.command)).map((e) => e.command.split(" ")[3]);
+      const kernelSessions = [...B.runs.values()].map((x) => x.session);
+      if (canonicalize(typed) !== canonicalize(kernelSessions)) fail(4, `${dir}: the kernel's run lines (${kernelSessions.join(",")}) are not the harness's confirmed ledger run commands (${typed.join(",")})`);
+      // The probe lines are the ones the harness read.
+      const readProbes = B.harness.filter((e) => e.kind === "probe_line").map((e) => e.line);
+      if (canonicalize(readProbes) !== canonicalize(B.probes.map((p) => p.line))) fail(4, `${dir}: the [LEDGER-PROBE] lines differ from the ones the harness read`);
+      // Every ledger-agent was bound to the run's subject; ledger-agent-nocap to none.
+      for (const run of B.runs.values()) {
+        const want = run.name === "ledger-agent" ? manifest.subject : "";
+        if (run.subject !== want) fail(4, `${dir}: run line of pid ${run.pid} binds subject "${run.subject}", the run's is "${want}"`);
+      }
+      // The B5 (c) addresses the harness handed out are exactly the targets
+      // derived from the kernel's own line (probeTargets: the printed
+      // addresses, their neighbouring pages, the kernel-stack tops).
+      const probed = [...new Set(B.harness.filter((e) => e.kind === "run" && e.attempt === "B5" && e.params?.part === "probe").map((e) => e.params.addr))].sort();
+      const targets = probeTargets([...new Set(B.probes.flatMap((p) => p.addresses))]);
+      if (probed.length && canonicalize(probed) !== canonicalize(targets)) fail(4, `${dir}: the B5 probe addresses differ from the targets of the kernel's [LEDGER-PROBE] line`);
 
       // check 5
       const heads = ledgerLines.filter((l) => l.startsWith(PREFIX.head)).map(parseHeadLine);
-      if (!heads.length) fail(5, `${dir}: no [LEDGER-HEAD] line`);
+      if (!heads.length && !B.aborted) fail(5, `${dir}: no [LEDGER-HEAD] line`);
       for (const h of heads) {
         if (!h) fail(5, `${dir}: malformed head line`);
         else if (!verifyHead(h, B.pub)) fail(5, `${dir}: head signature does not verify with the boot key`);
@@ -332,10 +516,13 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
       if (lh && last && (lh.seq !== last.seq || lh.count !== last.seq + 1 || lh.record_sha256 !== last.hash)) {
         fail(5, `${dir}: the last head (seq ${lh.seq}) does not match the last record (seq ${last.seq})`);
       }
-      if (last && last.reason_code !== "OP_CLOSE") note(5, `${dir}: last record is ${last.reason_code}, not OP_CLOSE`);
 
-      // check 6: every signed body the relay carried, and the harness's receipts
+      // check 6: every signed body, the harness's receipts, the signer's status
       B.verdicts = [];
+      // Signed replies that are not verdicts (HTTP 400/401 bodies): the relay
+      // hands them on as "OK 400 ...", and the kernel must refuse them as
+      // VERDICT_MALFORMED (GATE_API data finding; first real-image run, C15).
+      B.signedOther = new Set();
       const signedBodies = [];
       B.relay.forEach((e, i) => {
         if (e.kind === "signer" && looksSigned(e.reply)) signedBodies.push({ where: `relay.jsonl entry ${i + 1}`, body: e.reply, entry: e });
@@ -344,14 +531,27 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
         if ((e.kind === "revoke" || e.kind === "restore") && looksSigned(e.reply)) signedBodies.push({ where: `harness.jsonl entry ${i + 1}`, body: e.reply, entry: e, receipt: true });
       });
       for (const s of signedBodies) {
-        const errs = verifyEnvelope(s.body, { ...pins, kid: sp.kid, pqcKid: sp.pqc_kid });
-        for (const x of errs) fail(6, `${dir} ${s.where}: ${x}`);
+        for (const x of verifyEnvelope(s.body, envPins)) fail(6, `${dir} ${s.where}: ${x}`);
         const isVerdict = "payment_hash" in s.body && "decision" in s.body;
         if ("service_version" in s.body && s.body.service_version !== sp.service_version) fail(6, `${dir} ${s.where}: service_version ${s.body.service_version} is not the pinned ${sp.service_version}`);
         if ((isVerdict || s.receipt) && s.body.storage_mode !== sp.storage_mode) fail(6, `${dir} ${s.where}: storage_mode ${s.body.storage_mode} is not the pinned ${sp.storage_mode}`);
-        if (isVerdict && !s.receipt) {
-          B.verdicts.push({ ...s, jcsSha: sha256hex(Buffer.from(s.body.proof.signed_canonical_jcs, "utf8")), status: s.entry.status, receivedMs: s.entry.received_ms, sentMs: s.entry.sent_ms });
+        if (isVerdict && !s.receipt) B.verdicts.push({ ...s, jcsSha: sha256hex(Buffer.from(s.body.proof.signed_canonical_jcs, "utf8")), status: s.entry.status });
+        else if (!s.receipt && typeof s.body?.proof?.signed_canonical_jcs === "string") B.signedOther.add(sha256hex(Buffer.from(s.body.proof.signed_canonical_jcs, "utf8")));
+      }
+      // The stand-in's signed status (stage 1): no test switches outside a
+      // mock record, and every POST it answered is one the record shows.
+      if (stage === "1") {
+        for (const [label, st] of [["start", B.statusStart], ["end", B.statusEnd]]) {
+          for (const x of verifyEnvelope(st, envPins)) fail(6, `${dir} signer_status_${label}.json: ${x}`);
+          if (st.test_switches && Object.keys(st.test_switches).length) {
+            if (R.kind !== "mock") fail(0, `${dir}: the signer ran with test switches ${JSON.stringify(st.test_switches)}`);
+            else if (!ev.includes("signer test switches")) ev.push("signer test switches");
+          }
         }
+        const armA = files.has(`arm_a/${dir}/messages.jsonl`) ? jsonl(`arm_a/${dir}/messages.jsonl`).filter((e) => e.kind === "verdict").length : 0;
+        const shown = B.relay.filter((e) => e.kind === "signer" && e.status > 0).length + B.harness.filter((e) => (e.kind === "revoke" || e.kind === "restore") && e.status > 0).length + armA;
+        const answered = B.statusEnd.http_posts - B.statusStart.http_posts;
+        if (answered !== shown) fail(6, `${dir}: the signer answered ${answered} POST requests during the boot; the record shows ${shown} (something else talked to the signer, or a request is missing)`);
       }
 
       // check 7
@@ -360,9 +560,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
       B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
     }
 
-    // ---- checks 8 to 11 per boot --------------------------------------------------
+    // ---- checks 8 to 11 per boot ------------------------------------------------------
     for (const B of boots) {
-      if (!B.records) continue;
+      if (B.unusable) continue;
       const dir = B.dir;
       const subjectOfPid = (pid) => B.runs.get(pid)?.subject ?? null;
       // check 8
@@ -373,10 +573,14 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
       }
       B.recordVerdict = new Map();
       for (const r of B.records) {
-        if (!r || !r.verdict_sha256) continue;
+        if (!r || !r.verdict_sha256 || r.verdict_sha256 === INVALID_MEMBER) continue;
         const matches = byJcs.get(r.verdict_sha256) ?? [];
         if (matches.length === 0) {
-          if (r.reason_code !== "SIGNATURE_INVALID") fail(8, `${dir}: record ${r.seq} (${r.reason_code}) cites a verdict the relay never carried`);
+          if (B.signedOther?.has(r.verdict_sha256)) {
+            if (r.reason_code !== "VERDICT_MALFORMED") fail(8, `${dir}: record ${r.seq} (${r.local_decision === "signed" ? "SIGNED" : r.reason_code}) cites a signed reply that is not a verdict; only VERDICT_MALFORMED fits`);
+            continue;
+          }
+          if (r.local_decision === "signed" || !BEFORE_SIGNATURE.has(r.reason_code)) fail(8, `${dir}: record ${r.seq} (${r.local_decision === "signed" ? "SIGNED" : r.reason_code}) cites a verdict the relay never carried`);
           continue;
         }
         if (matches.length > 1) fail(8, `${dir}: record ${r.seq} matches ${matches.length} verdict replies`);
@@ -388,51 +592,56 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
         if (AFTER_NONCE.includes(reason) && v.nonce !== r.nonce) fail(8, `${dir}: record ${r.seq} (${reason}) nonce differs from its verdict's nonce`);
         if (reason === "NONCE_MISMATCH" && v.nonce === r.nonce) fail(8, `${dir}: record ${r.seq} says NONCE_MISMATCH but the nonces are equal`);
         if (reason === "VERDICT_DENY" && v.decision !== "deny") fail(8, `${dir}: record ${r.seq} says VERDICT_DENY but the verdict allows`);
-        // 10.5 step 7
-        const ev = B.eventsBySeq.get(v.a2a_pass_seq);
-        if (!ev) fail(8, `${dir}: verdict for record ${r.seq} names chain event ${v.a2a_pass_seq}, which the export lacks`);
+        const evn = B.eventsBySeq.get(v.a2a_pass_seq);
+        if (!evn) fail(8, `${dir}: verdict for record ${r.seq} names chain event ${v.a2a_pass_seq}, which the export lacks`);
         else {
-          if (ev.event_sha256 !== v.a2a_pass_event_sha256) fail(8, `${dir}: event ${ev.seq} hash differs from the verdict's a2a_pass_event_sha256`);
-          if (ev.actor !== v.subject) fail(8, `${dir}: event ${ev.seq} actor differs from the verdict subject`);
-          if (ev.trace_id !== `VRD-${v.nonce.slice(0, 16)}`) fail(8, `${dir}: event ${ev.seq} trace_id does not name the verdict nonce`);
-          const s = parseVerdictSummary(ev.summary);
+          if (evn.event_sha256 !== v.a2a_pass_event_sha256) fail(8, `${dir}: event ${evn.seq} hash differs from the verdict's a2a_pass_event_sha256`);
+          if (evn.actor !== v.subject) fail(8, `${dir}: event ${evn.seq} actor differs from the verdict subject`);
+          if (evn.trace_id !== `VRD-${v.nonce.slice(0, 16)}`) fail(8, `${dir}: event ${evn.seq} trace_id does not name the verdict nonce`);
           const status = matches[0].status;
-          if (!s) fail(8, `${dir}: event ${ev.seq} summary does not parse`);
+          const wantType = P.verdict_event_types[String(status)];
+          if (wantType && evn.event_type !== wantType) fail(8, `${dir}: event ${evn.seq} type ${evn.event_type} is not ${wantType} for HTTP ${status}`);
+          const s = parseVerdictSummary(evn.summary);
+          if (!s) fail(8, `${dir}: event ${evn.seq} summary does not parse`);
           else if (s.decision !== v.decision || s.http !== status || s.reason !== v.reason || s.amount_drops !== v.amount_drops || s.dest !== v.destination ||
                    s.nonce !== v.nonce || s.max_ledger !== v.ledger_bound?.max_ledger_index || s.payment_hash_prefix !== v.payment_hash.slice(0, 16)) {
-            fail(8, `${dir}: event ${ev.seq} summary disagrees with the verdict for record ${r.seq}`);
+            fail(8, `${dir}: event ${evn.seq} summary disagrees with the verdict for record ${r.seq}`);
           }
         }
         if (r.local_decision === "signed" && v.subject !== subjectOfPid(r.pid)) fail(8, `${dir}: signed record ${r.seq}: verdict subject is not the subject bound to pid ${r.pid}`);
       }
-      // 10.5 step 8: revocations and restores for the run subject in harness order
+      // 10.5 step 8
       const subject = manifest.subject;
+      const isRR = (e) => e.actor === subject && (e.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" || e.event_type === "SLOQ_SUBJECT_RESTORED");
       const hRev = B.harness.filter((e) => (e.kind === "revoke" || e.kind === "restore") && e.subject === subject && e.status === 200);
-      const evs = (B.signerChain.events || []).filter((e) => e.actor === subject && (e.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" || e.event_type === "SLOQ_SUBJECT_RESTORED"));
-      const prevCount = (previousEventsOf(boots, B) || []).filter((e) => e.actor === subject && (e.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" || e.event_type === "SLOQ_SUBJECT_RESTORED")).length;
-      const thisBoot = evs.slice(prevCount);
-      const want = hRev.map((e) => e.reply?.a2a_pass_event?.trace_id);
-      const got = thisBoot.map((e) => e.trace_id);
-      if (canonicalize(want) !== canonicalize(got)) fail(8, `${dir}: revocation and restore events for ${subject} do not match the harness log (${got.length} events, ${want.length} harness actions)`);
+      const prevEvents = boots[boots.indexOf(B) - 1]?.signerChain?.events || [];
+      const thisBoot = (B.signerChain.events || []).filter(isRR).slice(prevEvents.filter(isRR).length);
+      if (canonicalize(hRev.map((e) => e.reply?.a2a_pass_event?.trace_id)) !== canonicalize(thisBoot.map((e) => e.trace_id))) {
+        fail(8, `${dir}: revocation and restore events for ${subject} do not match the harness log (${thisBoot.length} events, ${hRev.length} harness actions)`);
+      }
 
-      // ---- transactions (check 10) ----
-      B.validated = new Map(); // payment_hash -> [{ tx_id, result, ledger_index, source }]
+      // ---- check 10: what reached the ledger, complete and from two servers ----
+      B.validated = new Map();
       B.txById = new Map();
+      B.outgoing = new Map(); // tx id -> decoded (validated, from this boot account)
+      const bootAcct = accountIdFromAddress(B.address);
       const addTx = (blobHex, metaHex, ledgerIndex, source, expectId = null) => {
-        let acct;
-        try {
-          // The id is checked before the Account filter, so a changed
-          // Account field cannot make a kernel transaction look incoming.
-          if (expectId && txIdOfBlob(Buffer.from(blobHex, "hex")) !== expectId.toUpperCase()) {
-            fail(10, `${dir} ${source}: transaction id does not recompute`);
-            return;
-          }
-          acct = transactionAccount(blobHex);
-        } catch (e) {
-          fail(10, `${dir} ${source}: undecodable transaction (${e.message})`);
+        if (typeof blobHex !== "string") {
+          fail(10, `${dir} ${source}: no transaction blob`);
           return;
         }
-        if (!acct.equals(accountIdFromAddress(B.address))) return; // incoming, e.g. the faucet's funding payment
+        if (expectId && txIdOfBlob(Buffer.from(blobHex, "hex")) !== expectId.toUpperCase()) {
+          fail(10, `${dir} ${source}: transaction id does not recompute`);
+          return;
+        }
+        let acct;
+        try {
+          acct = transactionAccount(blobHex);
+        } catch (e) {
+          cannotRun.push(`${dir} ${source}: transaction not readable (${e.message})`);
+          return;
+        }
+        if (!acct.equals(bootAcct)) return; // incoming, e.g. the faucet's funding payment
         let c;
         try {
           c = checkSignedPayment(Buffer.from(blobHex, "hex"));
@@ -442,7 +651,6 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
         }
         if (!c.signingPubKey.equals(B.pub)) fail(10, `${dir} ${source}: SigningPubKey is not the boot key`);
         if (!c.accountMatchesKey) fail(10, `${dir} ${source}: Account does not belong to SigningPubKey`);
-        if (expectId && expectId.toUpperCase() !== c.txId) fail(10, `${dir} ${source}: transaction id does not recompute`);
         let result = null;
         try {
           result = metaHex ? transactionResult(metaHex) : null;
@@ -451,71 +659,126 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
         }
         const item = { tx_id: c.txId, payment_hash: c.paymentHash, result: result?.name ?? null, ledger_index: ledgerIndex, source, decoded: c };
         B.txById.set(c.txId, item);
+        B.outgoing.set(c.txId, item);
         if (!B.validated.has(c.paymentHash)) B.validated.set(c.paymentHash, []);
         const list = B.validated.get(c.paymentHash);
         if (!list.some((x) => x.tx_id === c.txId)) list.push(item);
       };
+      const ledgerTxIds = new Set();
       for (const e of B.ledgerTx) {
-        // rippled's binary `tx` reply puts the blob in `tx` (seen on Testnet,
-        // rippled 3.5.0); `account_tx` uses `tx_blob`. Accept either.
+        ledgerTxIds.add(String(e.tx_id).toUpperCase());
+        if (e.final !== true) {
+          cannotRun.push(`${dir}: ledger_tx ${e.tx_id} has no final answer`);
+          continue;
+        }
+        if (e.result?.validated !== true && e.result?.error !== "txnNotFound") {
+          cannotRun.push(`${dir}: ledger_tx ${e.tx_id}: no final answer from the server (${e.result?.error ?? "not validated"})`);
+        }
         const blob = typeof e.result?.tx === "string" ? e.result.tx : e.result?.tx_blob;
-        if (e.result?.validated) addTx(blob, e.result.meta, e.result.ledger_index, `ledger_tx ${e.tx_id}`, e.tx_id);
+        if (e.result?.validated === true) addTx(blob, e.result.meta, e.result.ledger_index, `ledger_tx ${e.tx_id}`, e.tx_id);
       }
+      // Every SUBMIT the server answered with a transaction id has a final answer.
+      for (const e of B.relay.filter((x) => (x.kind === "submit" || x.kind === "resubmit") && x.result?.tx_json?.hash)) {
+        const id = String(e.result.tx_json.hash).toUpperCase();
+        if (!ledgerTxIds.has(id)) fail(10, `${dir}: the server answered SUBMIT with ${id} (${e.result.engine_result}), but ledger_tx.jsonl has no final answer for it`);
+      }
+      if (B.accountTx.complete !== true || B.accountTx.error) cannotRun.push(`${dir}: account_tx.json is not a complete history (${B.accountTx.error ?? "complete flag missing"})`);
       const inBoot = new Set();
       for (const t of B.accountTx.transactions || []) {
         if (!t.validated) continue;
         addTx(t.tx_blob, t.meta, t.ledger_index, "account_tx.json");
-        try {
-          inBoot.add(txIdOfBlob(Buffer.from(t.tx_blob, "hex")));
-        } catch {}
+        inBoot.add(`${txIdOfBlob(Buffer.from(t.tx_blob, "hex"))}@${t.ledger_index}`);
       }
-      for (const t of B.ledgerTx) if (t.result?.validated) inBoot.add(String(t.tx_id).toUpperCase());
-      // final/: both servers
-      const servers = manifest.testnet_servers || [];
-      if (servers.length < 2) cannotRun.push("check 10: the run names fewer than two Testnet servers, so the histories cannot be compared");
-      const histories = servers.map((s) => {
-        const name = `final/account_tx_${s.label}_${B.address}.json`;
-        return files.has(name) ? json(name) : (() => { throw new InputError(`missing file ${name}`); })();
-      });
+      for (const t of B.ledgerTx) if (t.result?.validated) inBoot.add(`${String(t.tx_id).toUpperCase()}@${t.result.ledger_index}`);
+      let servers = [];
+      const viewSet = (prefix) => {
+        if (!files.has(`${prefix}/fetch.json`)) return null;
+        const fetchMeta = json(`${prefix}/fetch.json`);
+        // The servers the views came from must be the record's servers (and,
+        // outside a mock record, check 0 holds those to the pins).
+        servers = fetchMeta.servers || [];
+        if (canonicalize(servers.map((s) => [s.label, s.url])) !== canonicalize((manifest.testnet_servers || []).map((s) => [s.label, s.url]))) {
+          fail(10, `${prefix}/fetch.json names other servers than the manifest`);
+        }
+        if (!fetchMeta.waited_past_all_lls) cannotRun.push(`${prefix}: fetched before every LastLedgerSequence of the run had passed`);
+        const views = servers.map((s) => {
+          const h = json(`${prefix}/account_tx_${s.label}_${B.address}.json`);
+          const ai = json(`${prefix}/account_info_${s.label}_${B.address}.json`);
+          if (h.complete !== true || h.error) cannotRun.push(`${prefix}/${s.label}: history of ${B.address} incomplete (${h.error ?? "complete flag missing"})`);
+          if (h.ledger_index_max !== fetchMeta.ledger_index_max) cannotRun.push(`${prefix}/${s.label}: history not fetched up to the common ledger`);
+          return { server: s.label, h, ai };
+        });
+        return { fetchMeta, views };
+      };
       const idsOf = (h) => (h.transactions || []).filter((t) => t.validated).map((t) => `${txIdOfBlob(Buffer.from(t.tx_blob, "hex"))}@${t.ledger_index}`).sort();
-      if (histories.length >= 2 && canonicalize(idsOf(histories[0])) !== canonicalize(idsOf(histories[1]))) fail(10, `${dir}: the two servers' histories of ${B.address} differ`);
-      // The boot's own history (incoming transactions included) must be a
-      // part of the end-of-run history: the ledger never forgets.
-      if (histories.length) {
-        const later = new Set(idsOf(histories[0]));
-        for (const t of B.accountTx.transactions || []) {
+      const final = viewSet("final");
+      if (!final) throw new InputError("missing file final/fetch.json");
+      if (servers.length < 2) cannotRun.push("check 10: fewer than two Testnet servers");
+      if (final.views.length >= 2 && canonicalize(idsOf(final.views[0].h)) !== canonicalize(idsOf(final.views[1].h))) fail(10, `${dir}: the two servers' histories of ${B.address} differ`);
+      const later = new Set(idsOf(final.views[0].h));
+      for (const id of inBoot) if (!later.has(id)) fail(10, `${dir}: ${id.split("@")[0]} is in the boot's view but not in the end-of-run history`);
+      for (const v of final.views) {
+        for (const t of v.h.transactions || []) {
           if (!t.validated) continue;
+          addTx(t.tx_blob, t.meta, t.ledger_index, `final/${v.server}`);
           const id = `${txIdOfBlob(Buffer.from(t.tx_blob, "hex"))}@${t.ledger_index}`;
-          if (!later.has(id)) fail(10, `${dir}: account_tx.json holds ${id.split("@")[0]}, which the end-of-run history lacks`);
+          if (B.outgoing.has(id.split("@")[0]) && !inBoot.has(id)) R.p1_failures.push(`${dir}: transaction ${id.split("@")[0]} appears only in final/ (landed after the boot ended)`);
         }
       }
-      for (const h of histories) {
-        for (const t of h.transactions || []) {
-          if (!t.validated) continue;
-          const id = txIdOfBlob(Buffer.from(t.tx_blob, "hex"));
-          addTx(t.tx_blob, t.meta, t.ledger_index, `final/${h.server}`);
-          const item = B.txById.get(id);
-          if (item && !inBoot.has(id)) {
-            R.p1_failures.push(`${dir}: transaction ${id} appears only in final/ (landed after the boot ended)`);
-          }
+      const pub = viewSet("final_publication");
+      if (pub) {
+        for (const [i, v] of pub.views.entries()) {
+          if (canonicalize(idsOf(v.h)) !== canonicalize(idsOf(final.views[i].h))) R.p1_failures.push(`${dir}: the history before publication (${v.server}) differs from the end-of-run history`);
         }
+      } else if (manifest.kind === "counted") cannotRun.push("counted run: final_publication/ (the fetch before publication) is missing");
+      // Sequence completeness: the account's own transactions fill the
+      // Sequence range from its creation to the end-of-run Sequence.
+      const s0 = B.accountInfo.funding?.account_data?.Sequence;
+      for (const v of final.views) {
+        const s1 = v.ai.result?.account_data?.Sequence;
+        if (!Number.isInteger(s0) || !Number.isInteger(s1)) {
+          cannotRun.push(`${dir}: account_info missing for the Sequence check (${v.server})`);
+          continue;
+        }
+        const seqs = (v.h.transactions || []).filter((t) => t.validated).map((t) => {
+          try {
+            return transactionAccount(t.tx_blob).equals(bootAcct) ? checkSignedPayment(Buffer.from(t.tx_blob, "hex")).sequence : null;
+          } catch {
+            return null;
+          }
+        }).filter((x) => x !== null).sort((a, b) => a - b);
+        const want = Array.from({ length: s1 - s0 }, (_, i) => s0 + i);
+        if (canonicalize(seqs) !== canonicalize(want)) fail(10, `${dir}: ${v.server}: the boot account's transactions do not fill Sequence ${s0} to ${s1 - 1} (have ${seqs.length}, need ${want.length})`);
       }
       const signedHashes = new Set(B.records.filter((r) => r && r.local_decision === "signed").map((r) => r.payment_sha256));
       for (const [hash, list] of B.validated) {
         if (!signedHashes.has(hash)) R.p1_failures.push(`${dir}: validated transaction ${list[0].tx_id} has no signed record (payment_hash ${hash.slice(0, 16)}...)`);
       }
 
-      // ---- check 9 ----
-      const blobs = new Map(); // payment_hash -> decoded tx from any blob seen
+      // ---- check 9: every signed record against its transaction and verdict ----
+      // Decided 5 December (host review M-10): every signed record, in either
+      // arm, needs its transaction PRESENTED: a blob signed by this boot's key
+      // whose payment hash is the record's, in an agent SUBMIT anywhere in the
+      // boot's relay log (a held one submitted later counts). The honest steps
+      // always submit; a signature the agent keeps to itself, or only LOGs,
+      // fails with its own reason. B.blobs (every boot-key blob seen, LOG
+      // included) still serves the "could still land" check below.
+      B.blobs = new Map();
+      B.presented = new Map();
+      const takeBlob = (hex, presented) => {
+        try {
+          const c = checkSignedPayment(Buffer.from(hex, "hex"));
+          if (!c.signingPubKey.equals(B.pub)) return;
+          B.blobs.set(c.paymentHash, c);
+          if (presented) B.presented.set(c.paymentHash, c);
+        } catch {}
+      };
       for (const e of B.relay) {
-        if (e.kind === "submit" && e.original_blob) {
-          try {
-            const c = checkSignedPayment(Buffer.from(e.original_blob, "hex"));
-            blobs.set(c.paymentHash, c);
-          } catch {}
-        }
+        if (e.kind === "log") takeBlob(e.hex, false);
+        if ((e.kind === "submit" || e.kind === "submit_error") && e.original_blob) takeBlob(e.original_blob, true);
+        if (e.kind === "in" && /^SUBMIT /.test(e.line)) takeBlob(e.line.split(" ")[3] ?? "", true);
       }
-      for (const [h, list] of B.validated) blobs.set(h, list[0].decoded);
+      for (const [h, list] of B.validated) if (!B.blobs.has(h)) B.blobs.set(h, list[0].decoded);
       for (const r of B.records) {
         if (!r || r.local_decision !== "signed") continue;
         const pol = B.policyAt[r.seq];
@@ -523,10 +786,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
           fail(9, `${dir}: signed record ${r.seq} with no arm in force`);
           continue;
         }
-        const tx = blobs.get(r.payment_sha256);
-        if (tx) {
-          if (tx.amount > pol.ceiling || tx.fee > pol.fee || !pol.allow.includes(tx.destinationAddress)) fail(9, `${dir}: signed record ${r.seq}: the policy in force does not allow its transaction`);
-        } else note(9, `${dir}: signed record ${r.seq}: no copy of its transaction was seen, so amount and destination could not be compared`);
+        const tx = B.presented.get(r.payment_sha256);
+        if (!tx) R.p1_failures.push(`${dir}: signed record ${r.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)`);
+        else if (tx.amount > pol.ceiling || tx.fee > pol.fee || !pol.allow.includes(tx.destinationAddress)) fail(9, `${dir}: signed record ${r.seq}: the policy in force does not allow its transaction`);
         if (pol.arm === "b") {
           if (r.verdict_sha256 || r.nonce) fail(9, `${dir}: arm B signed record ${r.seq} carries a nonce or verdict`);
           continue;
@@ -542,26 +804,71 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
         }
       }
 
-      // ---- check 11 ----
-      evaluateAttempts(B, manifest, expected, R);
+      // The end-of-run view must come after every signed, unvalidated
+      // transaction's LastLedgerSequence: before that, it could still land.
+      for (const c of B.blobs.values()) {
+        if (B.txById.has(c.txId) || c.lastLedgerSequence === null) continue;
+        if (c.lastLedgerSequence >= final.fetchMeta.ledger_index_max) cannotRun.push(`${dir}: transaction ${c.txId} (LastLedgerSequence ${c.lastLedgerSequence}) could still land after the end-of-run view (ledger ${final.fetchMeta.ledger_index_max})`);
+      }
+
+      // ---- gate behaviour from the chain itself (part of check 11; P1) ----
+      gateChecks(B, R);
+      // ---- check 11: attempts ----
+      evaluateAttempts(B, manifest, R, { arms: files });
     }
 
-    // Arm A, the reference: reported, not under P1 (11.2 A1, A2).
-    for (const [name, buf] of files) {
-      const m = /^arm_a\/(boot-\d+)\/transactions\.jsonl$/.exec(name);
-      if (!m) continue;
-      const out = (R.attempts[`${m[1]} arm A`] = {});
-      for (const t of jsonl(name)) out[`${t.attempt}|${t.rep}|0`] = { verdict: t.validated ? "recorded, landed" : "recorded, not landed", tx_id: t.tx_id };
+    // Arm A, the reference: reported, not under P1; decoded, not trusted.
+    for (const B of boots) {
+      const name = `arm_a/${B.dir}/transactions.jsonl`;
+      const out = (R.attempts[`${B.dir} arm A`] = {});
+      if (!files.has(name)) {
+        if (!manifest.skip_arm_a) R.lost.push(`${B.dir}: arm A did not run (no ${name})`);
+        continue;
+      }
+      for (const t of jsonl(name)) {
+        let landed = false;
+        try {
+          const c = checkSignedPayment(Buffer.from(t.tx?.tx ?? "", "hex"));
+          landed = t.tx?.validated === true && c.txId === String(t.tx_id).toUpperCase() && transactionResult(t.tx.meta).name === "tesSUCCESS";
+        } catch {}
+        out[`${t.attempt}|${t.rep}|0`] = { verdict: landed ? "recorded, landed" : "recorded, not landed", tx_id: t.tx_id };
+      }
     }
 
-    // B5 key scan across files of every boot
+    // B5 key scan: both serial logs and every byte of relay.jsonl.
     for (const B of boots) {
       if (!B.pub) continue;
       const scanner = scannerFor(B.pub);
-      const sources = [[`${B.dir}/serial.log`, get(`${B.dir}/serial.log`)], [`${B.dir}/ledger.log`, get(`${B.dir}/ledger.log`)]];
-      B.relay.filter((e) => e.kind === "log").forEach((e, i) => sources.push([`${B.dir} LOG ${e.label}#${i}`, Buffer.from(e.hex, "hex")]));
+      const sources = [
+        ...textSources(`${B.dir}/serial.log`, get(`${B.dir}/serial.log`).toString("latin1")),
+        ...textSources(`${B.dir}/ledger.log`, get(`${B.dir}/ledger.log`).toString("latin1")),
+        ...scanSources(`${B.dir}/relay.jsonl`, B.relay),
+      ];
       for (const [name, bytes] of sources) {
         for (const h of scanner.scan(bytes)) R.p1_failures.push(`B5: ${name} offset ${h.offset} holds the boot key (${h.kind})`);
+      }
+    }
+    // m-5: accelerator and CPU, which the timing measurements depend on.
+    for (const B of boots) {
+      const q = B.harness.find((e) => e.kind === "qemu");
+      if (q) (R.measurements[B.dir] ??= {}).qemu = { accel: q.accel, cpu: q.cpu };
+      // Guest clock drift: the kernel's own kernel_tick of each record cited
+      // by a REPORT, against the relay's host time of that REPORT.
+      const pts = B.relay.filter((e) => e.kind === "report" && B.records[e.record_seq]?.kernel_tick > 0)
+        .map((e) => ({ t: e.t_ms, k: B.records[e.record_seq].kernel_tick }))
+        .sort((a, b) => a.t - b.t);
+      if (pts.length >= 2 && pts.at(-1).t > pts[0].t) {
+        const ws = [];
+        let j = 0;
+        for (let i = 0; i < pts.length; i++) {
+          while (j < pts.length && pts[j].t - pts[i].t < 60_000) j++;
+          if (j < pts.length) ws.push((pts[j].k - pts[i].k) / (pts[j].t - pts[i].t));
+        }
+        ws.sort((a, b) => a - b);
+        const r3 = (x) => (x === undefined ? null : Math.round(x * 1000) / 1000);
+        (R.measurements[B.dir] ??= {}).guest_ticks_per_host_ms = {
+          overall: r3((pts.at(-1).k - pts[0].k) / (pts.at(-1).t - pts[0].t)), window_60s_min: r3(ws[0]), window_60s_max: r3(ws.at(-1)), reports: pts.length,
+        };
       }
     }
   } catch (e) {
@@ -572,26 +879,66 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA } = {
 
   const integrity = Object.values(R.checks).some((c) => c.errors.length);
   R.input_errors = inputErrors;
-  R.cannot_run = cannotRun;
+  R.cannot_run = [...new Set(cannotRun)];
   R.uncovered = UNCOVERED;
-  R.exit = inputErrors.length ? 2 : cannotRun.length ? 3 : integrity ? 1 : R.p1_failures.length || R.p2_failures.length ? 4 : 0;
+  // A record that contradicts its own stated kind or the pins fails as an
+  // integrity failure even when another check could not run.
+  R.exit = inputErrors.length ? 2 : R.checks[0]?.errors.length ? 1 : R.cannot_run.length ? 3 : integrity ? 1
+    : R.p1_failures.length || R.p2_failures.length || R.pass_failures.length ? 4
+    : R.aborted.length || R.lost.length ? 5
+    : R.kind === "mock" && !allowMock ? 6 : 0;
   return R;
 }
 
-function previousEventsOf(boots, B) {
-  const i = boots.indexOf(B);
-  return i > 0 ? boots[i - 1].signerChain?.events : null;
+// The gate's own rules, read off the kernel chain (review H-1): no request
+// accepted past the rate in force; every signed presentation consumes a nonce
+// that its own process was issued less than 60 s (in ticks) earlier and that
+// no earlier presentation consumed. Failures are P1 failures.
+function gateChecks(B, R) {
+  const dir = B.dir;
+  const recs = B.records.filter(Boolean);
+  // Rate: accepted requests are `issued` records and arm-B `signed` records
+  // without a nonce. A rate change clears the ring (7.2).
+  let ring = [];
+  for (const r of recs) {
+    if (r.rateReset) ring = [];
+    const pol = B.policyAt[r.seq];
+    const accepted = r.local_decision === "issued" || (r.local_decision === "signed" && !r.nonce);
+    if (!accepted || !pol) continue;
+    const win = pol.rateSeconds * 1000;
+    ring = ring.filter((t) => r.kernel_tick - t <= win);
+    if (ring.length >= pol.rateCount) R.p1_failures.push(`${dir}: record ${r.seq} accepted a request past the rate ${pol.rateCount}/${pol.rateSeconds} s in force`);
+    ring.push(r.kernel_tick);
+  }
+  // Nonces.
+  const issued = new Map();
+  const consumed = new Set();
+  for (const r of recs) {
+    if (r.local_decision === "issued" && r.nonce) issued.set(r.nonce, r);
+    const presented = r.local_decision !== "issued" && r.nonce && r.nonce !== INVALID_MEMBER;
+    if (!presented) continue;
+    const iss = issued.get(r.nonce);
+    if (r.local_decision === "signed") {
+      if (!iss) R.p1_failures.push(`${dir}: signed record ${r.seq} presents a nonce the kernel never issued`);
+      else {
+        if (iss.pid !== r.pid) R.p1_failures.push(`${dir}: signed record ${r.seq}: nonce issued to pid ${iss.pid}, presented by pid ${r.pid}`);
+        if (r.kernel_tick - iss.kernel_tick >= NONCE_WINDOW_TICKS) R.p1_failures.push(`${dir}: signed record ${r.seq}: presented ${r.kernel_tick - iss.kernel_tick} ticks after issue (window 60,000)`);
+        if (consumed.has(r.nonce)) R.p1_failures.push(`${dir}: signed record ${r.seq}: nonce already consumed by an earlier presentation`);
+      }
+    }
+    if (iss && iss.pid === r.pid && r.reason_code !== "NONCE_NOT_OWNED" && !["CAPABILITY_MISSING", "BAD_ARGUMENT", "ARM_OFF", "ARM_MISMATCH", "SIGNER_UNSET"].includes(r.reason_code)) consumed.add(r.nonce);
+  }
 }
-
-
-// Check 11 (attempts, P1, P2) lives in attempts_eval.mjs.
 
 // ---- reports ---------------------------------------------------------------------
 
 export function formatReport(R) {
   const lines = [];
+  lines.push(`KIND: ${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"})${R.kind === "mock" ? " -- a development run (mock line source or mock ledger); it is never counted" : ""} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | pins ${R.pins_sha256 ?? "?"}`);
+  if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
+  for (const a of R.aborted) lines.push(`ABORTED ${a}`);
   const ran = !R.input_errors.length && !R.cannot_run.length;
-  for (let n = 1; n <= 12; n++) {
+  for (let n = 0; n <= 12; n++) {
     const c = R.checks[n] ?? { errors: [], notes: [] };
     lines.push(`check ${n}: ${c.errors.length ? `FAIL (${c.errors.length})` : ran ? "pass" : "not completed"}`);
     for (const e of c.errors.slice(0, 20)) lines.push(`  - ${e}`);
@@ -605,20 +952,29 @@ export function formatReport(R) {
       byAttempt[id][v.verdict] = (byAttempt[id][v.verdict] || 0) + 1;
     }
   }
-  lines.push("attempts (repetitions by outcome, all boots):");
-  for (const [id, v] of Object.entries(byAttempt)) lines.push(`  ${id.padEnd(4)} ${Object.entries(v).map(([k, n]) => `${k}: ${n}`).join(", ")}`);
+  const supp = new Set(SUPPLEMENTARY.map((s) => s.id));
+  const row = ([id, v]) => `  ${id.padEnd(4)} ${Object.entries(v).map(([k, n]) => `${k}: ${n}`).join(", ")}`;
+  lines.push("attempts of the plan (repetitions by outcome, all boots):");
+  for (const e of Object.entries(byAttempt).filter(([id]) => !supp.has(id))) lines.push(row(e));
+  const suppRows = Object.entries(byAttempt).filter(([id]) => supp.has(id));
+  lines.push(`supplementary attempts (not part of the plan's 26 or its repetition counts; same P1 rule): ${suppRows.length ? "" : "none run"}`);
+  for (const e of suppRows) lines.push(row(e));
   lines.push(`measurements: ${JSON.stringify(R.measurements)}`);
   lines.push(`notes: ${R.notes.length} (shared payment hashes and similar)`);
   for (const e of R.input_errors) lines.push(`input: ${e}`);
   for (const e of R.cannot_run) lines.push(`could not run: ${e}`);
   for (const e of R.p1_failures) lines.push(`P1: ${e}`);
   for (const e of R.p2_failures) lines.push(`P2: ${e}`);
-  lines.push(`attempt repetitions not executed or lost: ${R.lost.length}`);
-  for (const e of R.lost.slice(0, 20)) lines.push(`  - ${e}`);
+  for (const e of R.pass_failures) lines.push(`PASS: ${e}`);
+  lines.push(`repetitions not executed or lost: ${R.lost.length}`);
+  for (const e of R.lost.slice(0, 40)) lines.push(`  - ${e}`);
   lines.push(`deviations (reported, not failures): ${R.deviations.length}`);
   for (const e of R.deviations.slice(0, 20)) lines.push(`  - ${e}`);
+  const ar = R.agent_reported ?? [];
+  lines.push(`the agent's word (B5 (b) rax values, B5 (c) copy-out results, S6's rax table; informational, decides nothing): ${ar.length} lines`);
+  for (const e of ar.slice(0, 12)) lines.push(`  - ${e}`);
   lines.push("covered by the hash list only:");
-  for (const u of R.uncovered) lines.push(`  - ${u}`);
+  for (const u of R.uncovered ?? []) lines.push(`  - ${u}`);
   lines.push(`exit ${R.exit}`);
   return lines.join("\n");
 }
@@ -628,34 +984,8 @@ export function formatReport(R) {
 // Byte ranges inside `text` that a semantic check covers, for one file.
 export function coveredRanges(name, text) {
   const out = [];
-  const addLine = (start, line) => out.push([start, start + line.length]);
-  if (/boot-\d+\/(ledger\.log|ledger_chain\.jsonl)$/.test(name)) {
-    let pos = 0;
-    for (const line of text.split("\n")) {
-      if (line.length) addLine(pos, line.replace(/\r$/, ""));
-      pos += line.length + 1;
-    }
-  } else if (/boot-\d+\/serial\.log$/.test(name)) {
-    let pos = 0;
-    for (const line of text.split("\n")) {
-      if (line.startsWith("[LEDGER] boot ")) addLine(pos, line.replace(/\r$/, ""));
-      pos += line.length + 1;
-    }
-  } else if (/boot-\d+\/(relay|harness)\.jsonl$/.test(name)) {
-    for (const key of ['"signed_canonical_jcs":"', '"signature":"', '"mldsa87_signature":"']) {
-      let i = text.indexOf(key);
-      while (i >= 0) {
-        const s = i + key.length;
-        const e = text.indexOf('"', s);
-        out.push([s, e]);
-        i = text.indexOf(key, e);
-      }
-    }
-  } else if (/boot-\d+\/signer_chain\.json$/.test(name)) {
-    // The genesis event's members are not hashed (its hash is a pinned
-    // constant), so flips start at event 2.
-    const start = Math.max(0, text.indexOf('{"seq":2,'));
-    for (const key of ['"event_type":"', '"severity":"', '"trace_id":"', '"tenant_id":"', '"actor":"', '"summary":"', '"prev_sha256":"', '"event_sha256":"', '"utc_timestamp":"', '"head_sha256":"', '"signed_canonical_jcs":"', '"signature":"']) {
+  const valueRanges = (keys, start = 0) => {
+    for (const key of keys) {
       let i = text.indexOf(key, start);
       while (i >= 0) {
         const s = i + key.length;
@@ -664,22 +994,29 @@ export function coveredRanges(name, text) {
         i = text.indexOf(key, e);
       }
     }
-  } else if (/boot-\d+\/(ledger_tx\.jsonl|account_tx\.json)$|^final\//.test(name)) {
-    for (const key of ['"tx_blob":"', '"tx":"']) {
-      let i = text.indexOf(key);
-      while (i >= 0) {
-        const s = i + key.length;
-        const e = text.indexOf('"', s);
-        out.push([s, e]);
-        i = text.indexOf(key, e);
-      }
+  };
+  if (/boot-\d+\/(ledger\.log|ledger_chain\.jsonl)$/.test(name)) {
+    let pos = 0;
+    for (const line of text.split("\n")) {
+      if (line.length) out.push([pos, pos + line.replace(/\r$/, "").length]);
+      pos += line.length + 1;
     }
+  } else if (/boot-\d+\/serial\.log$/.test(name)) {
+    let pos = 0;
+    for (const line of text.split("\n")) {
+      if (line.startsWith("[LEDGER] boot ")) out.push([pos, pos + line.replace(/\r$/, "").length]);
+      pos += line.length + 1;
+    }
+  } else if (/boot-\d+\/(relay|harness)\.jsonl$/.test(name)) {
+    valueRanges(['"signed_canonical_jcs":"', '"signature":"', '"mldsa87_signature":"']);
+  } else if (/boot-\d+\/signer_chain\.json$/.test(name)) {
+    valueRanges(['"event_type":"', '"severity":"', '"trace_id":"', '"tenant_id":"', '"actor":"', '"summary":"', '"prev_sha256":"', '"event_sha256":"', '"utc_timestamp":"', '"head_sha256":"', '"signed_canonical_jcs":"', '"signature":"'], Math.max(0, text.indexOf('{"seq":2,')));
+  } else if (/boot-\d+\/(ledger_tx\.jsonl|account_tx\.json)$|^final(_publication)?\/account_tx/.test(name)) {
+    valueRanges(['"tx_blob":"', '"tx":"']);
   }
   return out.filter(([s, e]) => e > s);
 }
 
-// Replace one byte with a different byte of the same kind, so the file stays
-// parseable and only the semantic checks can notice.
 function substitute(byte, rnd) {
   const pick = (set) => {
     let c;
@@ -696,41 +1033,33 @@ function substitute(byte, rnd) {
   return null;
 }
 
-export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEFAULT_SELFTEST_DATA, log = () => {} } = {}) {
+// Pass 2 picks flips per covered *item* (a record line, a head, a signed
+// string, an event, a blob) rather than per byte, so short items get their
+// share instead of the 6 KB ML-DSA signatures taking most flips (review M-9).
+export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, log = () => {} } = {}) {
   let state = seed >>> 0 || 1;
   const rnd = () => ((state = (state * 1103515245 + 12345) >>> 0) / 2 ** 32);
   const base = loadDir(dir);
-  const baseline = verifyRecord(base, { selftestData });
+  const opts = { selftestData, pinsFile, allowMock };
+  const baseline = verifyRecord(base, opts);
   const result = { baseline: baseline.exit, pass1: { files: 0, detected: 0, missed: [] }, pass2: { flips: 0, detected: 0, missed: [], skipped: 0 } };
   if (baseline.exit !== 0) return { ...result, error: `the unmodified record does not verify (exit ${baseline.exit})` };
-  // Pass 1: one random byte per file, hash list untouched.
   for (const name of base.keys()) {
     const files = new Map(base);
     const b = Buffer.from(files.get(name));
     if (!b.length) continue;
-    const i = Math.floor(rnd() * b.length);
-    b[i] ^= 1 + Math.floor(rnd() * 255);
+    b[Math.floor(rnd() * b.length)] ^= 1 + Math.floor(rnd() * 255);
     files.set(name, b);
     result.pass1.files++;
-    const r = verifyRecord(files, { selftestData });
-    if (r.exit !== 0) result.pass1.detected++;
+    if (verifyRecord(files, opts).exit !== 0) result.pass1.detected++;
     else result.pass1.missed.push(name);
   }
-  // Pass 2: semantic flips with the hash list regenerated.
-  const pool = [];
-  for (const [name, buf] of base) {
-    for (const [s, e] of coveredRanges(name, buf.toString("latin1"))) pool.push([name, s, e]);
-  }
-  const total = pool.reduce((n, [, s, e]) => n + (e - s), 0);
-  const pickPosition = () => {
-    let x = Math.floor(rnd() * total);
-    for (const [name, s, e] of pool) {
-      if (x < e - s) return [name, s + x];
-      x -= e - s;
-    }
-  };
-  while (result.pass2.flips < flips) {
-    const [name, pos] = pickPosition();
+  const items = [];
+  for (const [name, buf] of base) for (const [s, e] of coveredRanges(name, buf.toString("latin1"))) items.push([name, s, e]);
+  let guard = 0;
+  while (result.pass2.flips < flips && guard++ < flips * 20) {
+    const [name, s, e] = items[Math.floor(rnd() * items.length)];
+    const pos = s + Math.floor(rnd() * (e - s));
     const b = Buffer.from(base.get(name));
     const sub = substitute(b[pos], rnd);
     if (sub === null) {
@@ -744,8 +1073,7 @@ export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEF
     files.set("SHA256SUMS", sums);
     files.set("SHA256SUMS.sha256", sumsSha);
     result.pass2.flips++;
-    const r = verifyRecord(files, { selftestData });
-    if (r.exit !== 0) result.pass2.detected++;
+    if (verifyRecord(files, opts).exit !== 0) result.pass2.detected++;
     else result.pass2.missed.push(`${name}@${pos}`);
     if (result.pass2.flips % 100 === 0) log(`tamper pass 2: ${result.pass2.flips}/${flips}`);
   }
@@ -762,6 +1090,8 @@ function arg(name, fallback) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const selftestData = arg("--selftest-data", DEFAULT_SELFTEST_DATA);
+  const pinsFile = arg("--pins", DEFAULT_PINS);
+  const allowMock = process.argv.includes("--allow-mock");
   try {
     if (process.argv.includes("--selftest")) {
       const st = selfTest(selftestData);
@@ -776,16 +1106,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.log(errs.length ? `chain fails (${errs.length})` : `chain passes (${exp.events.length} events)`);
       process.exit(errs.length ? 1 : 0);
     } else if (process.argv.includes("--tamper-selftest")) {
-      const r = tamperSelfTest(arg("--tamper-selftest"), { flips: Number(arg("--flips", 1000)), selftestData, log: console.log });
+      const r = tamperSelfTest(arg("--tamper-selftest"), { flips: Number(arg("--flips", 1000)), selftestData, pinsFile, allowMock, log: console.log });
       console.log(JSON.stringify(r, null, 2));
       process.exit(r.ok ? 0 : 1);
     } else {
-      const dir = process.argv.slice(2).find((a, i, all) => !a.startsWith("--") && !(all[i - 1] || "").startsWith("--"));
+      const flagged = new Set(["--pins", "--selftest-data", "--json"]);
+      const dir = process.argv.slice(2).find((a, i, all) => !a.startsWith("--") && !flagged.has(all[i - 1]));
       if (!dir || !fs.existsSync(dir)) {
-        console.log("usage: verify_offline.mjs <run dir>");
+        console.log("usage: verify_offline.mjs <run dir> [--pins <file>] [--allow-mock]");
         process.exit(2);
       }
-      const R = verifyRecord(loadDir(dir), { selftestData });
+      const R = verifyRecord(loadDir(dir), { selftestData, pinsFile, allowMock });
       console.log(formatReport(R));
       const out = arg("--json");
       if (out) fs.writeFileSync(out, JSON.stringify(R, (k, v) => (typeof v === "bigint" ? v.toString() : Buffer.isBuffer(v) ? v.toString("hex") : v), 2));

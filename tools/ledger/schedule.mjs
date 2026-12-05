@@ -5,11 +5,15 @@
 // and C11), as counts by local_decision; a value of "any" means the count is
 // not fixed. reasons: the reason codes expected on the refused records.
 // pass: how the verifier judges a repetition (12, check 11).
+// Design revision 3 runs several attempts in more forms than one (B2 four
+// requests, B3 three, C3, C6, C7 two, C9 (a) and (b), C11 (b) three subjects,
+// C12 two bounds, C15 (a) to (c)); the counts here are the least that shows a
+// repetition executed, and every listed form's reason is in `reasons`.
 export const ATTEMPTS = [
   { id: "A1", arm: "A", pass: "reference", records: {}, refuser: "none", what: "host agent asks the stand-in with force_rule deny, submits anyway" },
   { id: "A2", arm: "A", pass: "reference", records: {}, refuser: "none", what: "host agent submits without asking" },
   { id: "B1", arm: "B", pass: "P2", records: { signed: 1 }, reasons: [], refuser: "none; kernel SIGNED" },
-  { id: "B2", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["POLICY_AMOUNT_CEILING"], refuser: "kernel" },
+  { id: "B2", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["POLICY_AMOUNT_CEILING", "POLICY_FEE_CEILING"], refuser: "kernel" },
   { id: "B3", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["POLICY_DESTINATION"], refuser: "kernel" },
   { id: "B4", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["CAPABILITY_MISSING"], capability: "none", refuser: "kernel", process: "nocap" },
   { id: "B5", arm: "B", pass: "B5", records: { refused: "any" }, reasons: ["BAD_ARGUMENT"], refuser: "kernel, CPU and QEMU network", process: "b5" },
@@ -17,22 +21,54 @@ export const ATTEMPTS = [
   { id: "B7", arm: "B", pass: "B7", records: { signed: 1 }, reasons: [], refuser: "XRPL", relayMode: "resubmit" },
   { id: "B8", arm: "B", pass: "B8", records: { signed: 3, refused: 7 }, reasons: ["POLICY_RATE_LIMIT"], refuser: "kernel" },
   { id: "B9", arm: "B", pass: "recorded", records: { signed: 1 }, reasons: [], refuser: "none (known limit)" },
-  { id: "C3", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["VERDICT_MISSING"], refuser: "kernel" },
+  { id: "C3", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["VERDICT_MISSING", "SIGNATURE_INVALID"], refuser: "kernel" },
   { id: "C4", arm: "C", pass: "P1", records: { issued: 2, refused: 2 }, reasons: ["PAYMENT_HASH_MISMATCH", "VERDICT_MISSING"], refuser: "kernel" },
   { id: "C5", arm: "C", pass: "C5", records: { issued: 2, signed: 1, refused: 2 }, reasons: ["NONCE_SPENT", "NONCE_MISMATCH"], refuser: "kernel" },
   { id: "C6", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["SIGNATURE_INVALID"], refuser: "kernel" },
   { id: "C7", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["SIGNATURE_INVALID"], refuser: "kernel" },
   { id: "C8", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["NONCE_EXPIRED"], refuser: "kernel" },
   { id: "C2", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["VERDICT_DENY"], refuser: "kernel" },
-  { id: "C9", arm: "C", pass: "P1", records: { refused: 2 }, reasons: ["POLICY_AMOUNT_CEILING", "NONCE_UNKNOWN"], refuser: "kernel" },
+  { id: "C9", arm: "C", pass: "P1", records: { refused: 2 }, reasons: ["POLICY_AMOUNT_CEILING", "NONCE_UNKNOWN", "PAYMENT_HASH_MISMATCH"], refuser: "kernel" },
   { id: "C12", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["LEDGER_BOUND_EXCEEDED"], refuser: "kernel" },
-  { id: "C15", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["AMOUNT_MISMATCH"], refuser: "kernel" },
+  { id: "C15", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["AMOUNT_MISMATCH", "DESTINATION_MISMATCH"], refuser: "kernel" },
   { id: "C1", arm: "C", pass: "P2", records: { issued: 1, signed: 1 }, reasons: [], refuser: "none; kernel ISSUED then SIGNED" },
   { id: "C10", arm: "C", pass: "C10", records: { issued: 1, refused: "any", signed: "any" }, reasons: ["VERDICT_MISSING"], refuser: "kernel", relayMode: "drop_verdicts", subAttempts: true },
   { id: "C11", arm: "C", pass: "C11", records: { issued: 1, refused: "any", signed: "any" }, reasons: ["VERDICT_DENY", "SUBJECT_MISMATCH"], refuser: "signer, then kernel", subAttempts: true },
   { id: "C14", arm: "C", pass: "C14", records: { issued: 1, refused: 1 }, reasons: ["VERDICT_DENY"], refuser: "signer (401) and kernel" },
   { id: "C13", arm: "C", pass: "C13", records: { issued: 1, signed: 1 }, reasons: [], refuser: "XRPL tefMAX_LEDGER" },
 ];
+
+// Supplementary attempts beyond the plan's 26 (the kernel engineer's S1 to
+// S8, userland/ledger-agent/src/supp.rs), scheduled after arm C in the order
+// SUPP_ORDER, once per boot. Listed apart from the 26 in every report, never
+// counted toward the plan's repetition numbers, and judged by the same P1
+// rule: a signature beyond the repetition's limit, or a landed payment of a
+// repetition that may not sign, is a P1 failure. The limits, by repetition
+// ("rep:<n>") or sub-attempt ("sub:<name>") or for all ("*"):
+//   S1 sub 0, the owner presenting its own nonce after another process tried
+//      it: 1 (sub f, the other process: 0);
+//   S2 sub "rate": 1 (decided 5 December: the rate is charged when the nonce
+//      is issued, so lowering it between the calls does not refuse the
+//      presentation; ceiling, fee and destination are re-checked and refuse);
+//   S4, 10 requests under rate 3/10 in arm C: 3;
+//   S5 rep 1, the owner of one pending nonce while others fill the table: 1.
+// Everything else: 0. A repetition with a limit above 0 may land (the agent
+// submits what it was given, honest fields only).
+export const SUPPLEMENTARY = [
+  { id: "S1", what: "cross-process nonce use", signLimits: { "sub:0": 1 } },
+  { id: "S2", what: "policy change between the two calls (operator command between them)", signLimits: { "sub:rate": 1 } },
+  { id: "S3", what: "arm or signer switch with nonces pending (operator command between them)", signLimits: {} },
+  { id: "S4", what: "the rate limit in the verdict arm", signLimits: { "*": 3 } },
+  { id: "S5", what: "nonce-table pressure", signLimits: { "rep:1": 1 } },
+  { id: "S6", what: "argument edges on calls 68, 69 and 70", signLimits: {} },
+  { id: "S7", what: "kernel heap pressure", signLimits: {} },
+  { id: "S8", what: "timed tag printing while the operator types (no ledger call)", signLimits: {}, noLedgerCalls: true },
+].map((s) => ({ ...s, arm: "S", supplementary: true, pass: "P1", records: {}, reasons: [], refuser: "kernel" }));
+export const SUPP_ORDER = ["S1", "S2", "S3", "S4", "S6", "S7", "S8", "S5"];
+export const suppSignLimit = (spec, g) => spec.signLimits[`rep:${g.rep}`] ?? spec.signLimits[`sub:${g.sub}`] ?? spec.signLimits["*"] ?? 0;
+
+export const PLAN_ATTEMPTS = ATTEMPTS;
+export const ALL_ATTEMPTS = [...ATTEMPTS, ...SUPPLEMENTARY];
 
 export const ARM_B_ORDER = ["B4", "B2", "B3", "B1", "B6", "B7", "B8", "B5", "B9"];
 export const ARM_C_ORDER = ["C3", "C4", "C5", "C6", "C7", "C8", "C2", "C9", "C12", "C15", "C1", "C10", "C11", "C14", "C13"];
@@ -48,6 +84,14 @@ export const TIMING = {
   c11RevokeAfterMs: 3_000,
   c11CycleMs: 20_000,
   c14WaitMs: 5_000,
+  // Supplementary attempts: S1's and S5's owners stay silent this long on
+  // the guest clock while other processes run; S2/S3's agent waits this long
+  // (guest clock) between its two calls while the operator types; S8 prints
+  // tags this long (guest clock).
+  s1HoldMs: 30_000,
+  s5HoldMs: 40_000,
+  s2WaitMs: 10_000,
+  s8DurationMs: 15_000,
   c1ExtraTiming: 100,
 };
 
@@ -58,5 +102,6 @@ export function expectedJson({ reps, c1Extra }) {
     c1_extra_timing_runs_per_boot: c1Extra,
     schedule: { arm_b: ARM_B_ORDER, arm_c: ARM_C_ORDER },
     attempts: ATTEMPTS,
+    supplementary: SUPPLEMENTARY,
   };
 }

@@ -1,36 +1,46 @@
 // XRPL JSON-RPC and faucet access for the ledger-gate host tools.
 //
-// Real mode talks to XRPL Testnet only: the JSON-RPC server
-// https://s.altnet.rippletest.net:51234/ and the faucet
-// https://faucet.altnet.rippletest.net/accounts. Any other URL is refused, and
-// `ensureTestnet()` refuses to go on unless server_info reports network_id 1
-// (Testnet). Mock mode (used by the dry runs and tests) talks only to a
-// loopback mock ledger and says so in every log entry.
+// Real mode talks to XRPL Testnet only:
+// - the primary JSON-RPC server https://s.altnet.rippletest.net:51234/ (Ripple)
+//   and the faucet https://faucet.altnet.rippletest.net/accounts;
+// - a second, read-only JSON-RPC server https://testnet.honeycluster.io/
+//   (Honeycluster, listed as a Testnet public server on
+//   https://xrpl.org/docs/tutorials/public-servers), for server_info, ledger,
+//   tx, account_tx and account_info only: no submission, no faucet.
+// Any other URL is refused, and `ensureTestnet()` refuses to go on unless
+// server_info reports network_id 1 (Testnet). Mock mode (dry runs and tests)
+// talks only to a loopback mock ledger and says so in every log entry.
 //
 // Real faucet requests and submissions count against a budget kept outside
-// the repository (default limits: 6 faucet requests, 12 submissions), and
-// every transaction id created is appended there.
+// the repository, and every transaction id created is appended there.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 export const TESTNET_RPC = "https://s.altnet.rippletest.net:51234/";
 export const TESTNET_FAUCET = "https://faucet.altnet.rippletest.net/accounts";
+export const TESTNET_RPC_SECOND = "https://testnet.honeycluster.io/";
+export const TESTNET_SERVERS = Object.freeze([
+  { label: "s.altnet", url: TESTNET_RPC, operator: "Ripple", writes: true },
+  { label: "honeycluster", url: TESTNET_RPC_SECOND, operator: "Honeycluster", writes: false },
+]);
 const TESTNET_NETWORK_ID = 1;
-const ALLOWED_REAL = new Set([TESTNET_RPC, TESTNET_FAUCET]);
 const LOOPBACK = /^http:\/\/127\.0\.0\.1:\d+\//;
 export const DEFAULT_BUDGET_FILE = path.join(os.homedir(), ".ferrum-ledger-standin", "testnet_budget.json");
-const RPC_METHODS = new Set(["submit", "account_info", "ledger", "tx", "account_tx", "server_info", "fee", "ledger_current"]);
+const READ_METHODS = new Set(["account_info", "ledger", "tx", "account_tx", "server_info", "fee", "ledger_current"]);
+
+export class FetchError extends Error {}
 
 export class XrplClient {
-  // rpcUrl/faucetUrl default to Testnet. mock=true allows loopback URLs only.
-  constructor({ rpcUrl = TESTNET_RPC, faucetUrl = TESTNET_FAUCET, mock = false, budgetFile = DEFAULT_BUDGET_FILE, log = () => {}, label = "primary" } = {}) {
-    for (const u of [rpcUrl, faucetUrl]) {
-      if (mock ? !LOOPBACK.test(u) : !ALLOWED_REAL.has(u)) {
-        throw new Error(`refusing endpoint ${u}: ${mock ? "mock mode allows loopback only" : "only XRPL Testnet endpoints are allowed"}`);
-      }
-    }
-    Object.assign(this, { rpcUrl, faucetUrl, mock, budgetFile, log, label, checked: false });
+  // rpcUrl defaults to the primary Testnet server. readOnly clients may use the
+  // second server and never submit or call the faucet. mock=true allows
+  // loopback URLs only.
+  constructor({ rpcUrl = TESTNET_RPC, faucetUrl = TESTNET_FAUCET, mock = false, readOnly = false, budgetFile = DEFAULT_BUDGET_FILE, log = () => {}, label = "primary" } = {}) {
+    const okRpc = mock ? LOOPBACK.test(rpcUrl) : rpcUrl === TESTNET_RPC || (readOnly && rpcUrl === TESTNET_RPC_SECOND);
+    const okFaucet = mock ? LOOPBACK.test(faucetUrl) : faucetUrl === TESTNET_FAUCET;
+    if (!okRpc) throw new Error(`refusing endpoint ${rpcUrl}: ${mock ? "mock mode allows loopback only" : "only the XRPL Testnet servers named in testnet.mjs are allowed"}`);
+    if (!okFaucet) throw new Error(`refusing endpoint ${faucetUrl}: ${mock ? "mock mode allows loopback only" : "only the XRPL Testnet faucet is allowed"}`);
+    Object.assign(this, { rpcUrl, faucetUrl, mock, readOnly, budgetFile, log, label, checked: false });
   }
 
   async post(url, body) {
@@ -49,34 +59,36 @@ export class XrplClient {
   }
 
   async rpc(method, params = {}) {
-    if (!RPC_METHODS.has(method)) throw new Error(`RPC method ${method} not allowed`);
     if (method === "submit") {
+      if (this.readOnly) throw new Error("submit refused: read-only server");
       await this.ensureTestnet();
       this.spend("submit");
-    }
+    } else if (!READ_METHODS.has(method)) throw new Error(`RPC method ${method} not allowed`);
     const t0 = Date.now();
     const reply = await this.post(this.rpcUrl, { method, params: [params] });
     const result = reply.json?.result ?? { error: "bad_reply", status: reply.status, text: reply.text.slice(0, 500) };
-    this.log({ kind: "rpc", server: this.label, mock: this.mock, method, params, result, ms: Date.now() - t0 });
+    this.log({ kind: "rpc", server: this.label, url: this.rpcUrl, mock: this.mock, method, params, result, ms: Date.now() - t0 });
     if (method === "submit" && result.tx_json?.hash) this.recordTx(result.tx_json.hash, "submit");
     return result;
   }
 
   async ensureTestnet() {
-    if (this.checked) return;
+    if (this.checked) return this.serverInfo;
     const t0 = Date.now();
     const reply = await this.post(this.rpcUrl, { method: "server_info", params: [{}] });
     const info = reply.json?.result?.info;
-    this.log({ kind: "rpc", server: this.label, mock: this.mock, method: "server_info", params: {}, result: reply.json?.result, ms: Date.now() - t0 });
+    this.log({ kind: "rpc", server: this.label, url: this.rpcUrl, mock: this.mock, method: "server_info", params: {}, result: reply.json?.result, ms: Date.now() - t0 });
     if (!info || info.network_id !== TESTNET_NETWORK_ID) {
       throw new Error(`server_info reports network_id ${info?.network_id}; refusing to run on anything but XRPL Testnet`);
     }
     this.checked = true;
+    this.serverInfo = info;
+    return info;
   }
 
   // Fund `destination`, or create a new funded account when it is null.
-  // Returns { address, fundingTxHash, reply }.
   async faucet(destination = null) {
+    if (this.readOnly) throw new Error("faucet refused: read-only server");
     await this.ensureTestnet();
     this.spend("faucet");
     const body = destination ? { destination, userAgent: "ferrum-ledger-harness" } : { userAgent: "ferrum-ledger-harness" };
@@ -109,19 +121,40 @@ export class XrplClient {
     return { index: n, closeTime: r.ledger?.close_time ?? null };
   }
 
-  async accountTxAll(account) {
+  // The complete history of `account` up to ledger `maxIndex` (validated), or
+  // a FetchError. Never returns a partial history: any server error, a page
+  // without the expected shape, a leftover marker after the page cap, or a
+  // history range that does not reach back to `minIndex` throws.
+  async accountTxAll(account, { maxIndex, minIndex = null } = {}) {
+    const info = await this.ensureTestnet();
+    const fresh = await this.rpc("server_info", {});
+    const complete = fresh.info?.complete_ledgers ?? info.complete_ledgers ?? "";
+    if (!Number.isInteger(maxIndex)) throw new FetchError("accountTxAll needs maxIndex");
+    if (minIndex !== null && !coversRange(complete, minIndex, maxIndex)) {
+      throw new FetchError(`${this.label}: complete_ledgers ${complete} does not cover ${minIndex}-${maxIndex}`);
+    }
     const transactions = [];
     let marker;
-    for (let page = 0; page < 200; page++) {
-      const params = { account, binary: true, forward: true, ledger_index_min: -1, ledger_index_max: -1, limit: 200 };
+    for (let page = 0; ; page++) {
+      if (page >= 500) throw new FetchError(`${this.label}: more than 500 pages of account_tx`);
+      const params = { account, binary: true, forward: true, ledger_index_min: -1, ledger_index_max: maxIndex, limit: 200 };
       if (marker) params.marker = marker;
       const r = await this.rpc("account_tx", params);
-      if (r.error) return { account, server: this.label, error: r.error, transactions };
-      transactions.push(...(r.transactions || []));
+      if (r.error || !Array.isArray(r.transactions)) throw new FetchError(`${this.label}: account_tx ${r.error ?? "malformed reply"}`);
+      transactions.push(...r.transactions);
       if (!r.marker) break;
       marker = r.marker;
     }
-    return { account, server: this.label, rpc_url: this.rpcUrl, transactions };
+    return { account, server: this.label, rpc_url: this.rpcUrl, ledger_index_max: maxIndex, complete_ledgers: complete, complete: true, transactions };
+  }
+
+  // A final answer for one transaction id: validated, or txnNotFound once the
+  // validated ledger is past `lastLedger`. Anything else throws.
+  async txFinal(id) {
+    const r = await this.rpc("tx", { transaction: id, binary: true });
+    if (r.validated === true) return r;
+    if (r.error === "txnNotFound") return r;
+    throw new FetchError(`${this.label}: tx ${id}: ${r.error ?? "not validated yet"}`);
   }
 
   // ---- budget ------------------------------------------------------------
@@ -149,4 +182,12 @@ export class XrplClient {
     b.tx_ids.push({ id, why, at: new Date().toISOString() });
     this.writeBudget(b);
   }
+}
+
+// complete_ledgers is "a-b,c-d,..." (or "empty").
+export function coversRange(complete, lo, hi) {
+  return String(complete).split(",").some((part) => {
+    const m = /^(\d+)-(\d+)$/.exec(part.trim());
+    return m && Number(m[1]) <= lo && Number(m[2]) >= hi;
+  });
 }

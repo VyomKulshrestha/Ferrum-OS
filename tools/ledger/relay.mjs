@@ -15,17 +15,22 @@
 //   RESTORE <subject>                            -> OK <http_status> | ERR <code>
 //   REPORT <attempt> <rep> <step> <call> <rax> <reason> <record_seq> <decision_tick> <handler_cycles> <payment_hash> -> OK
 //   LOG <attempt> <label> <hex>                  -> OK
-//   BYE                                          -> OK, then the relay closes the connection
+//   BYE                                          -> OK; the connection stays open
 // Anything else gets "ERR MALFORMED" or "ERR UNKNOWN_COMMAND"; a line longer
-// than 16 KiB gets "ERR LINE_TOO_LONG" and the connection is closed. The
-// VERDICT payload bytes follow the OK line directly, with no newline after
-// them.
+// than 16 KiB gets "ERR LINE_TOO_LONG" and its bytes are dropped up to the
+// next newline. The VERDICT payload bytes follow the OK line directly, with no
+// newline after them.
+//
+// The relay never closes a connection itself. Under QEMU's guestfwd every
+// guest connection arrives on the one host socket QEMU opened at start
+// (design 14.3, finding 3), so one agent's BYE is followed on the same
+// socket by the next agent's HELLO, which starts a new conversation.
 import net from "node:net";
 import { fromBase64url } from "./lib/codec.mjs";
 import { looksSigned } from "./envelope.mjs";
 
 export const MAX_LINE = 16 * 1024;
-export const MODES = ["normal", "alter_amount", "resubmit", "drop_verdicts"];
+export const MODES = ["normal", "alter_amount", "resubmit", "drop_verdicts", "as_written"];
 const XRP_POSITIVE = 0x4000000000000000n;
 
 // Add 1 drop to the Amount at blob offsets 20..27, keeping bit 62 (9.3).
@@ -42,8 +47,9 @@ export class Relay {
   // signerUrl: base URL of the verdict endpoint (stage 1: http://127.0.0.1:8091/api/v1/sir/verdict).
   // xrpl: an XrplClient. log(entry): appends to relay.jsonl.
   // onNext(conn) -> reply line; onReport(conn, f); onLog(conn, f).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now() }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, signerTimeoutMs, clock });
+  // harnessKey: only for mode `as_written` (stage 1, C15 (b)).
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -86,11 +92,24 @@ export class Relay {
       conn.buf = Buffer.concat([conn.buf, chunk]);
       for (;;) {
         const nl = conn.buf.indexOf(0x0a);
+        if (conn.skipping) {
+          // Dropping the rest of an over-long line.
+          if (nl < 0) {
+            conn.buf = Buffer.alloc(0);
+            return;
+          }
+          conn.buf = conn.buf.subarray(nl + 1);
+          conn.skipping = false;
+          continue;
+        }
         if (nl < 0) {
           if (conn.buf.length > MAX_LINE) this.tooLong(conn);
           return;
         }
-        if (nl > MAX_LINE) return this.tooLong(conn);
+        if (nl > MAX_LINE) {
+          this.tooLong(conn, nl);
+          continue;
+        }
         const raw = conn.buf.subarray(0, nl);
         conn.buf = conn.buf.subarray(nl + 1);
         conn.queue = conn.queue.then(() => this.handle(conn, raw)).catch((e) => this.record({ kind: "error", conn: id, error: String(e.message) }));
@@ -104,11 +123,19 @@ export class Relay {
     sock.on("error", () => {});
   }
 
-  tooLong(conn) {
-    this.record({ kind: "line_too_long", conn: conn.id, bytes: conn.buf.length });
-    this.send(conn, "ERR LINE_TOO_LONG");
-    conn.closed = true;
-    conn.sock.end();
+  // Answer in order with the lines before it, then drop the line's bytes up
+  // to its newline; the connection stays open (it may be shared, 14.3).
+  tooLong(conn, nl = -1) {
+    const bytes = nl >= 0 ? nl : conn.buf.length;
+    if (nl >= 0) conn.buf = conn.buf.subarray(nl + 1); // the line ends here
+    else {
+      conn.buf = Buffer.alloc(0);
+      conn.skipping = true; // drop up to the newline still to come
+    }
+    conn.queue = conn.queue.then(() => {
+      this.record({ kind: "line_too_long", conn: conn.id, bytes });
+      this.send(conn, "ERR LINE_TOO_LONG");
+    });
   }
 
   send(conn, line, payload = null) {
@@ -138,8 +165,16 @@ export class Relay {
     switch (cmd) {
       case "HELLO":
         if (!want(3) || !/^\d+$/.test(a[0])) return a.length === 3 && this.send(conn, "ERR MALFORMED");
-        conn.hello = { pid: Number(a[0]), name: a[1], session: a[2] };
-        this.record({ kind: "hello", conn: conn.id, ...conn.hello });
+        // A HELLO may come at any time: guestfwd carries every guest
+        // connection over one host stream and answers reach only the newest,
+        // so an agent that sat silent while another ran announces itself
+        // again (same pid and session) before it talks; the conversation
+        // continues under the newest HELLO.
+        {
+          const prev = conn.hello;
+          conn.hello = { pid: Number(a[0]), name: a[1], session: a[2] };
+          this.record({ kind: "hello", conn: conn.id, ...conn.hello, ...(prev ? { replaces: prev.session } : {}) });
+        }
         return this.send(conn, "OK");
       case "NEXT":
         if (!want(0)) return;
@@ -165,7 +200,7 @@ export class Relay {
           return this.send(conn, "ERR MALFORMED");
         }
         const f = { attempt, rep: Number(rep), step, call: Number(call), rax: Number(rax), reason, record_seq: Number(recordSeq), decision_tick: tick, handler_cycles: cycles, payment_hash: hash };
-        this.record({ kind: "report", conn: conn.id, ...f });
+        this.record({ kind: "report", conn: conn.id, session: conn.hello?.session ?? null, ...f });
         this.onReport(conn, f);
         return this.send(conn, "OK");
       }
@@ -173,16 +208,21 @@ export class Relay {
         if (!want(3)) return;
         if (!/^(?:[0-9a-f]{2})+$/.test(a[2])) return this.send(conn, "ERR MALFORMED");
         const f = { attempt: a[0], label: a[1], hex: a[2] };
-        this.record({ kind: "log", conn: conn.id, ...f });
+        this.record({ kind: "log", conn: conn.id, session: conn.hello?.session ?? null, ...f });
         this.onLog(conn, f);
         return this.send(conn, "OK");
       }
-      case "BYE":
+      case "BYE": {
         if (!want(0)) return;
+        // The agent's conversation ends; the socket stays open for the next
+        // agent's HELLO (guestfwd shares one host socket, 14.3).
+        const session = conn.hello?.session ?? null;
+        this.record({ kind: "bye", conn: conn.id, session });
+        conn.hello = null;
         this.send(conn, "OK");
-        conn.closed = true;
-        conn.sock.end();
+        this.onBye(conn, session);
         return;
+      }
       default:
         return this.send(conn, "ERR UNKNOWN_COMMAND");
     }
@@ -211,11 +251,21 @@ export class Relay {
       this.record({ kind: "signer_dropped", conn: conn.id, request: body });
       return this.send(conn, "ERR UNREACHABLE 0");
     }
+    // Mode `as_written` (C15 (b), stage 1 only, design 11.2): a request whose
+    // amount has leading zeros goes to the stand-in with the harness key and
+    // `harness_sign_as_written`, and the stand-in signs a genuine verdict with
+    // `amount_drops` exactly as the agent wrote it ("01000"), so the variant
+    // reaches the gate's byte comparison. The header is not logged.
+    const headers = { "content-type": "application/json" };
+    if (this.mode === "as_written" && this.harnessKey && /^0+[1-9][0-9]*$/.test(amountDrops)) {
+      body.harness_sign_as_written = true;
+      headers["x-harness-key"] = this.harnessKey;
+    }
     const sent = this.clock();
     let status = 0, date = null, text = "", json = null, error = null;
     try {
       const res = await fetch(this.signerUrl, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        method: "POST", headers, body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.signerTimeoutMs),
       });
       status = res.status;
@@ -260,7 +310,7 @@ export class Relay {
     try {
       r = await this.xrpl.rpc("submit", { tx_blob: hex });
     } catch (e) {
-      this.record({ kind: "submit_error", conn: conn.id, attempt, rep, error: String(e.message) });
+      this.record({ kind: "submit_error", conn: conn.id, attempt, rep, blob: hex, original_blob: blob.toString("hex").toUpperCase(), error: String(e.message) });
       return this.send(conn, "ERR UNREACHABLE");
     }
     const txId = r.tx_json?.hash;

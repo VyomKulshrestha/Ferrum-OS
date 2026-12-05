@@ -141,3 +141,17 @@ jobs:
           path: target/x86_64-unknown-none/debug/bootimage-ferrumos.bin
           retention-days: 7
           if-no-files-found: error
+
+      # Ledger gate host tools (tools/ledger): the offline verifier needs ML-DSA-87 in node:crypto and is
+      # pinned to Node 26. Last in the job so the Node version does not change any earlier step.
+      - name: Set up Node 26 for the ledger host tools
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Test the ledger host tools (verifier, stand-in, relay, dry-run harness)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          node --test tools/ledger/test/
+        shell: pwsh
