@@ -82,9 +82,12 @@ export class XrplClient {
   }
 
   // One request with retries of transient errors (above), until `deadline`
-  // (ms since the epoch). A retry starts only if it can sleep and then time
-  // out before the deadline, so the call always ends by the deadline when
-  // tryTimeoutMs bounds each try (the first try always runs). `beforeTry`
+  // (ms since the epoch). Each try's timeout is tryTimeoutMs capped at the
+  // time left, so the call always ends by the deadline (the first try always
+  // runs). A retry is taken when, after its delay, at least half a try's
+  // timeout is left (stage 1b; the rule before asked for a whole try's
+  // timeout and lost the final try to milliseconds of drift: with 10 s tries
+  // in 40 s, tries came at 0, 1, 3, 7 and 15 s, never at 30 s). `beforeTry`
   // runs before every POST (the budget file counts every POST). Returns the
   // reply and the start time of the try that gave it, or throws the last
   // error.
@@ -94,13 +97,13 @@ export class XrplClient {
       const t1 = Date.now();
       let reply = null, thrown = null;
       try {
-        reply = await this.post(url, body, tryTimeoutMs);
+        reply = await this.post(url, body, Math.max(1, Math.min(tryTimeoutMs, deadline - t1)));
       } catch (e) {
         thrown = e;
       }
       const why = transientWhy(method, reply, thrown);
       const delay = this.retryDelaysMs[Math.min(k - 1, this.retryDelaysMs.length - 1)];
-      if (why && Date.now() + delay + tryTimeoutMs <= deadline) {
+      if (why && deadline - (Date.now() + delay) >= tryTimeoutMs / 2) {
         logTry({ try: k, why, status: reply?.status ?? null, result: reply?.json?.result ?? null, ms: Date.now() - t1 });
         await sleepMs(delay);
         continue;
