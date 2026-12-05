@@ -78,10 +78,54 @@ try {
   // `command` returns output after the typed text, so read the command line itself from the full log.
   check("the next shell command line holds no injected key", /FerrumOS:~\$ echo probe\r?\nprobe/.test(shell.serial()));
 
-  check("no kernel panic or fault", !/panicked at|PAGE FAULT|Page Fault|General Protection|DOUBLE FAULT/.test(shell.serial()));
+  // The confirmation prompt for a real ring-3 process holding fs:write: the
+  // operator's `y` deletes the file, `n` refuses it.
+  for (const [answer, approve] of [["y", true], ["n", false]]) {
+    const from = shell.serial().length;
+    await shell.type("test-syscall delete-answer");
+    await shell.key("ret");
+    await shell.waitFor(/requesting destructive syscall: DeleteFile path="\/tmp\/fixconfirm-answer"/, 30, from);
+    await shell.key(answer);
+    const text = await shell.waitFor(/selftest delete-answer: ended=.*\r?\n[^\n]*FerrumOS:~\$/, 30, from);
+    const result = (text.match(/selftest delete-answer: ended=.*/) || [""])[0];
+    if (approve) {
+      check("a ring-3 DeleteFile approved with a physical `y` runs", field(result, "exit_ok") === "true" && field(result, "removed") === "true", result);
+    } else {
+      check("a ring-3 DeleteFile answered with a physical `n` is refused", field(result, "denied") === "true" && field(result, "removed") === "false", result);
+    }
+  }
+
+  // Kernel review 3, R3-4: `syscall <pid> <gated>` on a task made by `spawn`
+  // (no kernel stack, no saved context) blocked it on the confirmation prompt;
+  // the next key (or the 5 s timeout) queued it and the switch to it ended in
+  // a double fault. The shell's call has no trapped frame to resume, so it is
+  // now refused without a prompt and nothing is left blocked.
+  out = await shell.command("spawn nsixworker");
+  const stub = (out.match(/with PID (\d+)/) || [])[1];
+  check("spawn prints the new task's pid (precondition)", !!stub, out.trim().split("\n").slice(-2, -1)[0] || "");
+  for (const [pid, n] of [[stub, 22], [stub, 38], [stub, 64], ["100", 22]]) {
+    out = await shell.command(`syscall ${pid} ${n}`);
+    const shown = out.split(/\r?\n/).filter((l) => /SECURITY|syscall result/.test(l)).join(" | ");
+    check(`syscall ${pid === "100" ? "<kernel stub 100>" : "<spawned " + pid + ">"} ${n} is refused without a prompt`,
+      /syscall result: PermissionDenied/.test(out) && /refused without a prompt/.test(out) && !/requesting destructive syscall/.test(out), shown);
+    // A key answers a pending prompt; on the fixed kernel there is none, so it
+    // lands on the command line and is erased.
+    await shell.key("x");
+    await shell.key("backspace");
+  }
+  // Past the 5 s confirmation timeout, which would also wake a blocked task.
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  out = await shell.command("ps");
+  const row = out.split(/\r?\n/).find((l) => new RegExp(`^\\s*${stub}\\s`).test(l)) || "";
+  check("the spawned task is not left blocked", row !== "" && !/BLOCKED/.test(row), row.trim());
+  out = await shell.command("echo still-alive");
+  check("the shell answers after the key and the timeout", /still-alive/.test(out));
 } catch (error) {
   check("verification", false, String(error?.message || error).split("\n")[0]);
 } finally {
+  const serial = shell?.serial() || "";
+  const fault = (serial.match(/.*(panicked at|PAGE FAULT|Page Fault|General Protection|DOUBLE FAULT).*/) || [""])[0];
+  check("no kernel panic or fault", !fault, fault.trim());
   shell?.close();
 }
 report("Kernel self-test verification", results);

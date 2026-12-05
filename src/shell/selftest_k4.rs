@@ -26,6 +26,7 @@ pub fn run(name: &str) -> bool {
         "static-stack-guards" => static_stack_guards(),
         "ext2-r4" => ext2_r4(),
         "delete-prompt" => delete_prompt(),
+        "delete-answer" => delete_answer(),
         "exec-embedded-version" => exec_embedded_version(),
         "exit-closes-windows" => exit_closes_windows(),
         "reap-others" => reap_others(),
@@ -433,6 +434,39 @@ fn delete_prompt() {
         ended,
         exit == Some(denied),
         crate::syscall::escape_printable(core::str::from_utf8(path).unwrap_or(""))
+    );
+}
+
+/// A ring-3 DeleteFile that holds fs:write, answered by the operator. The
+/// harness presses `y` or `n` at the prompt: `y` deletes the file and the
+/// process exits 0, `n` leaves the file and exits with PermissionDenied.
+fn delete_answer() {
+    const PATH: &str = "/tmp/fixconfirm-answer";
+    let _ = crate::fs::create_dir("/tmp");
+    if crate::fs::create_file_bytes(PATH, b"probe").is_err() && crate::fs::stat(PATH).is_err() {
+        println!("selftest delete-answer: create_error");
+        return;
+    }
+    let caps = [String::from("cap:fs:write")];
+    let (ended, exit) = match start_ring3("selftest-delanswer", &delete_file_program(PATH.as_bytes()), &caps) {
+        Ok(pid) => {
+            println!("selftest delete-answer: pid={}", pid);
+            run_until_dead(pid, 12000)
+        }
+        Err(e) => {
+            println!("selftest delete-answer: start_error={}", e.replace(' ', "_"));
+            return;
+        }
+    };
+    let removed = crate::fs::stat(PATH).is_err();
+    let _ = crate::fs::remove(PATH);
+    let denied = crate::syscall::SyscallStatus::PermissionDenied as i64 as u64 as u32;
+    println!(
+        "selftest delete-answer: ended={} exit_ok={} denied={} removed={}",
+        ended,
+        exit == Some(0),
+        exit == Some(denied),
+        removed
     );
 }
 
