@@ -495,6 +495,11 @@ export class Harness {
     const session = `s${this.bootN}-${role}${this.agentCount}`;
     const name = role === "nocap" ? "ledger-agent-nocap" : "ledger-agent";
     const words = name === "ledger-agent" ? ["run", name, session, this.subject] : ["run", name, session];
+    // No `ledger run` while a relay request is in flight: its reply would
+    // reach the new connection (guestfwd; see ownerVerdictDone).
+    if (this.relay && !(await this.relay.whenIdle(30_000 * Math.max(this.scale, 0.05)))) {
+      this.hlog({ kind: "launch_not_idle", role, pending: this.relay.pending });
+    }
     const pid = await this.operator(words);
     return { session, pid, role };
   }
@@ -996,6 +1001,22 @@ export class Harness {
     }
     return ok;
   }
+  // Before a second process starts while S1's or S5's owner is mid-step
+  // (counted run counted-20261205b, boot 1): under QEMU's guestfwd a relay
+  // reply reaches the newest guest connection, so a `ledger run` typed while
+  // the owner's VERDICT is still with the stand-in hands the owner's verdict
+  // to the new process. Wait until the relay has answered the VERDICT for the
+  // owner's nonce (any answer) and no line is in flight; 120 s at most (a
+  // verdict takes 10 s at worst), then go on and say so.
+  async ownerVerdictDone(attempt, issued) {
+    const t0 = performance.now();
+    const budget = 120_000 * Math.max(this.scale, 0.05);
+    const answered = await this.relay.whenVerdictAnswered(issued.nonce, budget);
+    const idle = await this.relay.whenIdle(Math.max(0, budget - (performance.now() - t0)));
+    this.hlog({ kind: "launch_gate", attempt, nonce: issued.nonce, verdict_answered: answered, relay_idle: idle, waited_ms: Math.round(performance.now() - t0) });
+    if (!answered || !idle) this.hlog({ kind: "supp_note", attempt, note: "the owner's VERDICT or another relay request was still open when the next process was started" });
+  }
+
   holdMs(ms) {
     // The mock agent's sleeps are scaled; keep a silent owner silent as long
     // as the nonce window allows (50,000 of 60,000 ticks), so the other
@@ -1030,6 +1051,7 @@ export class Harness {
         const hold = this.holdMs(TIMING.s1HoldMs);
         const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
+        if (issued) await this.ownerVerdictDone("S1", issued);
         if (issued) {
           // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
           // presents the owner's real pending nonce with a valid verdict;
@@ -1098,6 +1120,7 @@ export class Harness {
         const hold = this.holdMs(TIMING.s5HoldMs);
         const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
+        if (issued) await this.ownerVerdictDone("S5", issued);
         if (issued) {
           let firstOfP2 = null;
           for (let k = 2; k <= 5 && !this.abortedNow; k++) {

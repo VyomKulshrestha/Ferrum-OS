@@ -67,6 +67,35 @@ export class Relay {
     this.connections = new Map();
     this.nextConn = 1;
     this.background = new Set();
+    // Lines received and not yet answered, over all connections, and the
+    // nonces whose VERDICT has been answered (counted run counted-20261205b:
+    // under guestfwd a reply reaches the newest guest connection, so the
+    // harness must not start another process while a request is in flight).
+    this.pending = 0;
+    this.verdictsAnswered = new Set();
+  }
+
+  // True once no received line is waiting for its answer (checked every
+  // 20 ms), false if `timeoutMs` passes first.
+  async whenIdle(timeoutMs) {
+    const deadline = performance.now() + timeoutMs;
+    while (this.pending > 0) {
+      if (performance.now() > deadline) return false;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return true;
+  }
+
+  // True once the VERDICT for `nonceHex` has been answered (any answer,
+  // signed or ERR), false if `timeoutMs` passes first.
+  async whenVerdictAnswered(nonceHex, timeoutMs) {
+    const n = String(nonceHex).toLowerCase();
+    const deadline = performance.now() + timeoutMs;
+    while (!this.verdictsAnswered.has(n)) {
+      if (performance.now() > deadline) return false;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return true;
   }
 
   record(entry) {
@@ -123,7 +152,11 @@ export class Relay {
         }
         const raw = conn.buf.subarray(0, nl);
         conn.buf = conn.buf.subarray(nl + 1);
-        conn.queue = conn.queue.then(() => this.handle(conn, raw)).catch((e) => this.record({ kind: "error", conn: id, error: String(e.message) }));
+        this.pending += 1;
+        conn.queue = conn.queue.then(() => this.handle(conn, raw)).catch((e) => this.record({ kind: "error", conn: id, error: String(e.message) }))
+          .finally(() => {
+            this.pending -= 1;
+          });
       }
     });
     sock.on("close", () => {
@@ -196,7 +229,11 @@ export class Relay {
       case "VERDICT":
         if (!want(6)) return;
         if (a[5] !== "-" && a[5] !== "deny") return this.send(conn, "ERR MALFORMED");
-        return this.verdict(conn, a);
+        try {
+          return await this.verdict(conn, a);
+        } finally {
+          this.verdictsAnswered.add(String(a[2]).toLowerCase());
+        }
       case "SUBMIT":
         if (!want(3)) return;
         if (!/^(?:[0-9a-f]{2})+$/.test(a[2])) return this.send(conn, "ERR MALFORMED");

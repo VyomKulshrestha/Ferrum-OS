@@ -102,6 +102,24 @@ test("faucet: retried on 503, not on a dropped connection", async () => {
   assert.equal(ledger.faultLog.length, 1);
 });
 
+test("the final try inside the budget is taken (half a try's timeout left after the delay), and capped so the call ends by the deadline", async () => {
+  const { c, log } = client({ retryDelaysMs: [100], tryTimeoutMs: 500 });
+  await c.ensureTestnet();
+  log.length = 0;
+  // After a fast 503 the retry would start at about 100 ms with 350 ms left:
+  // less than a whole try (500 ms), more than half of one.
+  inject({ method: "ledger", kind: "503" });
+  const r = await c.rpc("ledger", { ledger_index: "validated" }, { budgetMs: 450 });
+  assert.ok(Number.isInteger(Number(r.ledger_index)), JSON.stringify(r));
+  assert.deepEqual(log.map((e) => e.kind), ["rpc_try", "rpc"]);
+  // A hang: the capped tries end by the deadline.
+  inject({ method: "ledger", kind: "hang", ms: 3000, count: 10 });
+  const t0 = Date.now();
+  await assert.rejects(c.rpc("ledger", { ledger_index: "validated" }, { budgetMs: 1200 }));
+  assert.ok(Date.now() - t0 < 1300, `took ${Date.now() - t0} ms`);
+  inject();
+});
+
 test("budget exhausted: the caller sees what a single try gave (bad_reply returned, a throw thrown), inside the budget", async () => {
   const { c } = client({ retryBudgetMs: 400 });
   await c.ensureTestnet();
