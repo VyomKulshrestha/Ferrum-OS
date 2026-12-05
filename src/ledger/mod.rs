@@ -442,12 +442,9 @@ fn export(from: u64) {
 /// with the capabilities, the no-prompt flag and the launch context of
 /// design 4.2, bind the subject to the new pid, then write `OP_RUN`.
 fn run(name: &str, session: &str, subject: Option<&str>) {
-    if let Some(reason) = weakened() {
-        crate::println!("ledger: refused: protections were weakened in this boot ({})", reason);
-        return;
-    }
     // A prompt raised before the agent exists would still eat the next key the
-    // harness types (review N-6).
+    // harness types (review N-6). Checked before the latch (both refuse), so
+    // a self-test boot can show this refusal (review R3-5).
     let pending: Vec<u64> = crate::scheduler::list_tasks()
         .iter()
         .filter(|t| t.blocked_on_confirmation && t.state != crate::scheduler::TaskState::Dead)
@@ -455,6 +452,10 @@ fn run(name: &str, session: &str, subject: Option<&str>) {
         .collect();
     if !pending.is_empty() {
         crate::println!("ledger: refused: a confirmation prompt is pending (pid {:?})", pending);
+        return;
+    }
+    if let Some(reason) = weakened() {
+        crate::println!("ledger: refused: protections were weakened in this boot ({})", reason);
         return;
     }
     {

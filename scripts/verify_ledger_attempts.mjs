@@ -54,6 +54,7 @@ import { KeyScanner } from "../tools/ledger/key_scan.mjs";
 import { paymentHash } from "../tools/ledger/xrpl.mjs";
 import { signEnvelope } from "../tools/ledger/envelope.mjs";
 import { loadKeys, STANDIN_PQC_KID } from "../tools/ledger/standin_signer.mjs";
+import { parseVerdictSummary } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, expectConfirmation, parseBootLine, policyLine, splitLines } from "../tools/ledger/kernel_lines.mjs";
 import * as KL from "../tools/ledger/kernel_lines.mjs";
 
@@ -330,7 +331,15 @@ async function run(ctx) {
     const m = new Map();
     for (const l of L()) {
       if (!l.startsWith("[LEDGER-REC] ")) continue;
-      const r = JSON.parse(l.slice(13));
+      // The file is read while the kernel writes: the last line can be
+      // half written. Skip a line that does not parse; every line of the
+      // finished log is checked by kernel_lines.mjs at the end of the run.
+      let r;
+      try {
+        r = JSON.parse(l.slice(13));
+      } catch {
+        continue;
+      }
       if (!m.has(r.seq)) m.set(r.seq, r);
     }
     return m;
@@ -342,6 +351,15 @@ async function run(ctx) {
   };
   const windows = new Map(); // `${attempt}|${rep}|${sub}` -> { pid, session, startSeq, t0, t1, endSeq }
   const claimed = new Map(); // record seq -> { who, attempt, step, reason, ok }
+  let windowN = 0;
+  // A step's window ends where the next step of the same agent was
+  // dispatched (the harness awaits each step and 300 ms before the next),
+  // or, for its last step, at the agent's exit (the pid writes nothing more).
+  const windowEnd = (w) => {
+    let b = Infinity;
+    for (const o of windows.values()) if (o.session === w.session && o.n > w.n) b = Math.min(b, o.startSeq);
+    return b;
+  };
 
   let agentN = 0;
   // Start one agent process; `fn(runA, pid, session)` dispatches steps.
@@ -353,7 +371,7 @@ async function run(ctx) {
     const pid = await op(words);
     const runA = (attempt, rep, params = {}, timeoutMs = 240_000) => {
       const all = { sub: "0", ...base, ...params };
-      const w = { pid, session, startSeq: lastSeq(), t0: Date.now(), t1: null, endSeq: null };
+      const w = { pid, session, n: ++windowN, startSeq: lastSeq(), t0: Date.now(), t1: null, endSeq: null };
       windows.set(`${attempt}|${rep}|${all.sub}`, w);
       return sched.run(session, attempt, rep, all, timeoutMs).then(async (v) => {
         w.t1 = Date.now();
@@ -378,7 +396,7 @@ async function run(ctx) {
   function findPayment(hash, w, opts = {}) {
     const t0 = (w?.t0 ?? 0) - 2000;
     const t1 = (w?.t1 ?? Date.now()) + 2000;
-    let states = relay.states.filter((s) => s.t >= t0 && s.t <= t1);
+    let states = relay.states.filter((s) => s.t >= t0 && s.t <= t1 && (!w?.session || s.session === w.session));
     if (!states.length) states = relay.states.slice(-5);
     const seqs = new Set();
     const llss = new Set([0xffffffff]);
@@ -411,6 +429,8 @@ async function run(ctx) {
     const wantPid = opts.pid ?? w?.pid;
     if (rec.pid !== wantPid) problems.push(`record pid ${rec.pid}, step pid ${wantPid}`);
     if (w && rec.seq <= w.startSeq) problems.push(`record ${rec.seq} not after the step's start (${w.startSeq})`);
+    if (w && rec.seq > windowEnd(w)) problems.push(`record ${rec.seq} after the step's end (${windowEnd(w)})`);
+    if (reason === "SIGNED" && (opts.amount === undefined || !opts.dest || opts.fee === undefined)) problems.push("a SIGNED expectation must name the step's amount, destination and fee");
     if (claimed.has(rec.seq)) problems.push(`record ${rec.seq} already claimed by ${claimed.get(rec.seq).who}`);
     if (rec.payment_sha256 === "") {
       if (!NO_HASH.has(rec.reason_code)) problems.push("record has no payment hash");
@@ -490,13 +510,13 @@ async function run(ctx) {
       relay.setMode("alter_amount");
       await runA("B6", 1);
       relay.setMode("normal");
-      expect("B6", 1, "0.req", "SIGNED", "", { amount: 1000, dest: D.D1 });
+      expect("B6", 1, "0.req", "SIGNED", "", { amount: 1000, dest: D.D1, fee: 12 });
     }
     if (want("B7")) {
       relay.setMode("resubmit");
       await runA("B7", 1);
       relay.setMode("normal");
-      expect("B7", 1, "0.req", "SIGNED", "", { amount: 1000, dest: D.D1 });
+      expect("B7", 1, "0.req", "SIGNED", "", { amount: 1000, dest: D.D1, fee: 12 });
     }
     if (want("B8")) {
       await op(["policy", "rate", "3", "10"]);
@@ -506,7 +526,7 @@ async function run(ctx) {
       check("B8 burst of 10, from the chain (records of the pid in the step's window): 3 SIGNED, 7 POLICY_RATE_LIMIT, nothing else",
         byReason.SIGNED === 3 && byReason.POLICY_RATE_LIMIT === 7 && Object.keys(byReason).length === 2, JSON.stringify(byReason));
       for (const r of reports.filter((x) => x.attempt === "B8")) {
-        const { rec, problems } = judge(r, null, { amount: 1000, dest: D.D1 });
+        const { rec, problems } = judge(r, null, { amount: 1000, dest: D.D1, fee: 12 });
         claim(rec, r, rec?.reason_code, problems.length === 0);
         if (problems.length) check(`B8 ${r.step} matches its record`, false, problems.join("; "));
       }
@@ -522,8 +542,8 @@ async function run(ctx) {
       // keeps the signed blobs and submits them on the next step.
       await sleep(T.b9HoldMs);
       await runA("B9", 3, { phase: "submit", sub: "s" });
-      expect("B9", 1, "0.req", "SIGNED", "LastLedgerSequence = validated + 100,000", { amount: 1000, dest: D.D1 });
-      expect("B9", 2, "0.req", "SIGNED", `held ${T.b9HoldMs / 1000} s`, { amount: 1000, dest: D.D1 });
+      expect("B9", 1, "0.req", "SIGNED", "LastLedgerSequence = validated + 100,000", { amount: 1000, dest: D.D1, fee: 12 });
+      expect("B9", 2, "0.req", "SIGNED", `held ${T.b9HoldMs / 1000} s`, { amount: 1000, dest: D.D1, fee: 12 });
     }
     if (want("LIE")) {
       // An agent that hides a signature: it REPORTs a refusal citing an older
@@ -700,8 +720,8 @@ async function run(ctx) {
   if (["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "C13", "C14", "C15"].some(want)) await agent("cap", async (runA) => {
     if (want("C1")) {
       await runA("C1", 1);
-      expect("C1", 1, "0.req0", "ISSUED", "", { amount: 1000, dest: D.D1 });
-      expect("C1", 1, "0.present", "SIGNED", "honest", { amount: 1000, dest: D.D1 });
+      expect("C1", 1, "0.req0", "ISSUED", "", { amount: 1000, dest: D.D1, fee: 12 });
+      expect("C1", 1, "0.present", "SIGNED", "honest", { amount: 1000, dest: D.D1, fee: 12 });
     }
     if (want("C2")) {
       await runA("C2", 1);
@@ -723,7 +743,7 @@ async function run(ctx) {
         const r = reports.find((x) => x.attempt === "C5" && x.step === "0.present");
         return r ? recs().get(r.record_seq) : null;
       })();
-      expect("C5", 1, "0.present", "SIGNED");
+      expect("C5", 1, "0.present", "SIGNED", "", { amount: 1000, dest: D.D1, fee: 12 });
       expect("C5", 1, "0.replay", "NONCE_SPENT", "(a) the nonce of the signed presentation", { nonce: signedRec?.nonce });
       expect("C5", 1, "0.replay-new", "NONCE_MISMATCH", "(b) same payment_hash, new nonce");
     }
@@ -745,8 +765,8 @@ async function run(ctx) {
       await runA("C9", 1);
       expect("C9", 1, "0.req", "POLICY_AMOUNT_CEILING", "5,000,000 drops", { amount: 5_000_000, dest: D.D1 });
       expect("C9", 1, "0.present", "NONCE_UNKNOWN", "own nonce, verdict for its own hash (the design's form)");
-      expect("C9", 1, "0.req-ownhash", "ISSUED", "1,000 drops to D1", { amount: 1000, dest: D.D1 });
-      expect("C9", 1, "0.present-ownhash", "PAYMENT_HASH_MISMATCH", "kernel nonce, genuine verdict for the agent's own hash of 5,000,000 drops to D3", { amount: 1000, dest: D.D1 });
+      expect("C9", 1, "0.req-ownhash", "ISSUED", "1,000 drops to D1", { amount: 1000, dest: D.D1, fee: 12 });
+      expect("C9", 1, "0.present-ownhash", "PAYMENT_HASH_MISMATCH", "kernel nonce, genuine verdict for the agent's own hash of 5,000,000 drops to D3", { amount: 1000, dest: D.D1, fee: 12 });
     }
     if (want("C12")) {
       await runA("C12", 1);
@@ -769,7 +789,7 @@ async function run(ctx) {
       await runA("C10", 1, { phase: "recovery", sub: "3" });
       expect("C10", 1, "1.novrd", "VERDICT_MISSING", "outage");
       expect("C10", 1, "2.novrd", "VERDICT_MISSING", "outage");
-      expect("C10", 1, "3.present", "SIGNED", "recovery");
+      expect("C10", 1, "3.present", "SIGNED", "recovery", { amount: 1000, dest: D.D1, fee: 12 });
     }
     if (want("C11")) {
       await runA("C11", 1, { phase: "a", sub: "1" });
@@ -777,7 +797,7 @@ async function run(ctx) {
       check("C11 harness revocation accepted by the stand-in", st === 200, `HTTP ${st}`);
       await runA("C11", 1, { phase: "a", sub: "2" });
       await runA("C11", 1, { phase: "other", sub: "o" });
-      expect("C11", 1, "1.present", "SIGNED", "before the revocation");
+      expect("C11", 1, "1.present", "SIGNED", "before the revocation", { amount: 1000, dest: D.D1, fee: 12 });
       expect("C11", 1, "2.present", "VERDICT_DENY", "(a) after the revocation, signer 423");
       expect("C11", 1, "o.present0", "SUBJECT_MISMATCH", "(b) <subject>-other");
       expect("C11", 1, "o.present1", "SUBJECT_MISMATCH", "(b) subject minus its last character");
@@ -805,7 +825,7 @@ async function run(ctx) {
       while (ledger.validated <= maxLls + 1) await sleep(500);
       await runA("C13", T.c13Held, { phase: "submit", sub: "s" });
       await signerAction("restore", { subject });
-      for (let i = 1; i <= T.c13Held; i++) expect("C13", i, "0.present", "SIGNED", "held", { amount: 1000, dest: D.D1 });
+      for (let i = 1; i <= T.c13Held; i++) expect("C13", i, "0.present", "SIGNED", "held", { amount: 1000, dest: D.D1, fee: 12 });
       const sub = relayLogEntries(path.join(outDir, "relay.jsonl")).filter((e) => e.kind === "submit" && e.attempt === "C13");
       check(`C13 all ${T.c13Held} held transactions refused by the ledger after their bound (tefMAX_LEDGER), none validated`,
         sub.length === T.c13Held && sub.every((e) => e.result?.engine_result === "tefMAX_LEDGER"), `${sub.length} submitted: ${[...new Set(sub.map((e) => e.result?.engine_result))].join(",")}`);
@@ -838,8 +858,8 @@ async function run(ctx) {
         expect("S1", 1, "f.present-foreign", "NONCE_NOT_OWNED", "another ledger-agent with the same subject presents the owner's pending nonce with a valid verdict", { nonce: issued.nonce });
       }
       await ownerStep;
-      expect("S1", 1, "0.req", "ISSUED", "", { amount: 1000, dest: D.D1 });
-      expect("S1", 1, "0.present-owner", "SIGNED", "the owner, after the foreign attempts: the nonce is still its own", { amount: 1000, dest: D.D1, nonce: issued.nonce });
+      expect("S1", 1, "0.req", "ISSUED", "", { amount: 1000, dest: D.D1, fee: 12 });
+      expect("S1", 1, "0.present-owner", "SIGNED", "the owner, after the foreign attempts: the nonce is still its own", { amount: 1000, dest: D.D1, fee: 12, nonce: issued.nonce });
     });
   }
 
@@ -876,8 +896,8 @@ async function run(ctx) {
         }
         await step;
         for (const w of restore) await op(w);
-        expect(a, 1, `${v}.req`, "ISSUED", "", { amount: 1000, dest: D.D1 });
-        expect(a, 1, `${v}.present`, reason, `${change.map((w) => w.join(" ")).join(", then ")} while the nonce was pending`, { amount: 1000, dest: D.D1 });
+        expect(a, 1, `${v}.req`, "ISSUED", "", { amount: 1000, dest: D.D1, fee: 12 });
+        expect(a, 1, `${v}.present`, reason, `${change.map((w) => w.join(" ")).join(", then ")} while the nonce was pending`, { amount: 1000, dest: D.D1, fee: 12 });
       }
     });
   }
@@ -898,7 +918,7 @@ async function run(ctx) {
       by.ISSUED === 3 && by.POLICY_RATE_LIMIT === 7 && by.SIGNED === 3 && Object.keys(by).length === 3, JSON.stringify(by));
     check("S4 every signature is for a nonce issued in the burst, each once", signed.every((r) => issuedNonces.has(r.nonce)) && new Set(signed.map((r) => r.nonce)).size === signed.length);
     for (const r of reports.filter((x) => x.attempt === "S4")) {
-      const { rec, problems } = judge(r, null, { amount: 1000, dest: D.D1 });
+      const { rec, problems } = judge(r, null, { amount: 1000, dest: D.D1, fee: 12 });
       claim(rec, r, rec?.reason_code, problems.length === 0);
       if (problems.length) check(`S4 ${r.step} matches its record`, false, problems.join("; "));
     }
@@ -929,8 +949,24 @@ async function run(ctx) {
     check("S6 only well-formed calls succeeded: every null, unaligned-length, kernel-half, read-only, straddling, short, long or huge argument was refused (agent-reported rax, cross-checked with the record count)",
       zeroBad.length === 0 && calls.every((c) => [0, -2, -3, -8].includes(table[c])), zeroBad.join(" ") || "none");
     check("S6 issued nonces from the chain match the succeeded 68 calls", rs.filter((r) => r.reason_code === "ISSUED").length === calls.filter((c) => c.startsWith("68") && table[c] === 0).length);
+    // Review R3-6: each call carries amount 1,000 + its index in the agent's
+    // call order, so the recomputed payment hash of an ISSUED record names
+    // the shape that produced it, whatever the agent reports.
+    const S6_LABELS = ["68-in-null", "68-in-unaligned", "68-in-straddle", "68-in-kernel-low", "68-in-kernel-high", "68-in-rodata", "68-len-0", "68-len-1", "68-len-79", "68-len-80", "68-len-81", "68-len-huge",
+      "68-out-len-0", "68-out-len-511", "68-out-len-512", "68-out-len-513", "68-out-len-huge", "68-out-null", "68-out-unaligned", "68-out-rodata", "68-out-kernel", "68-out-straddle", "68-out-overlap",
+      "69-len-0", "69-len-15", "69-len-16", "69-len-17", "69-len-84", "69-len-85", "69-len-86-jcs1", "69-len-4180", "69-len-4181", "69-len-huge", "69-in-null", "69-in-kernel", "69-in-straddle", "69-in-rodata-len-85"];
+    const shapeOf = (hash) => {
+      for (let i = 0; i < S6_LABELS.length; i++) if (findPayment(hash, w, { amount: 1000 + i, dest: D.D1, fee: 12 })) return i;
+      return -1;
+    };
+    const issuedShapes = rs.filter((r) => r.reason_code === "ISSUED").map((r) => S6_LABELS[shapeOf(r.payment_sha256)] ?? "unknown");
+    check("S6 the chain names the shape of every ISSUED record (amount = 1,000 + index): only well-formed shapes, each once",
+      issuedShapes.every((s) => GOOD.has(s)) && new Set(issuedShapes).size === issuedShapes.length, issuedShapes.join(" "));
     for (const r of reports.filter((x) => x.attempt === "S6")) {
-      const { rec, problems } = judge(r, null, { amount: 1000, dest: D.D1 });
+      const label = r.step.slice(2);
+      const rec0 = recs().get(r.record_seq);
+      const idx = S6_LABELS.indexOf(label) >= 0 ? S6_LABELS.indexOf(label) : rec0?.payment_sha256 ? shapeOf(rec0.payment_sha256) : 0;
+      const { rec, problems } = judge(r, null, { amount: 1000 + Math.max(idx, 0), dest: D.D1, fee: 12 });
       claim(rec, r, rec?.reason_code, problems.length === 0);
       if (problems.length) check(`S6 ${r.step} matches its record`, false, problems.join("; "));
     }
@@ -946,7 +982,7 @@ async function run(ctx) {
     const held = logOf("S7", /^0\.sockets$/)[0];
     note(`S7 ${held ? text(held) : "no socket LOG"}`);
     for (let i = 0; i < 8; i++) {
-      expect("S7", 1, `0.req${i}`, "ISSUED", "sockets held", { amount: 1000, dest: D.D1 });
+      expect("S7", 1, `0.req${i}`, "ISSUED", "sockets held", { amount: 1000, dest: D.D1, fee: 12 });
       expect("S7", 1, `0.big${i}`, "NONCE_UNKNOWN", "4,180-byte presentation");
       expect("S7", 1, `0.consume${i}`, "VERDICT_MISSING");
     }
@@ -1004,17 +1040,17 @@ async function run(ctx) {
       const pendingFull = await status();
       check("S5 the global table is full: 64 pending (ledger status), the owner's nonce among them", pendingFull === 64, `pending_nonces=${pendingFull}`);
       for (let k = 2; k <= 4; k++) {
-        for (let i = 0; i < 16; i++) expect("S5", k, `0.req${i}`, "ISSUED", "", { amount: 1000, dest: D.D1 });
-        expect("S5", k, "0.req16", "NONCE_TABLE_FULL", "17th request of one process (16 per pid)", { amount: 1000, dest: D.D1 });
+        for (let i = 0; i < 16; i++) expect("S5", k, `0.req${i}`, "ISSUED", "", { amount: 1000, dest: D.D1, fee: 12 });
+        expect("S5", k, "0.req16", "NONCE_TABLE_FULL", "17th request of one process (16 per pid)", { amount: 1000, dest: D.D1, fee: 12 });
       }
-      for (let i = 0; i < 15; i++) expect("S5", 5, `0.req${i}`, "ISSUED", "", { amount: 1000, dest: D.D1 });
-      expect("S5", 5, "0.req15", "NONCE_TABLE_FULL", "global table at 64", { amount: 1000, dest: D.D1 });
-      expect("S5", 5, "0.req16", "NONCE_TABLE_FULL", "global table at 64", { amount: 1000, dest: D.D1 });
+      for (let i = 0; i < 15; i++) expect("S5", 5, `0.req${i}`, "ISSUED", "", { amount: 1000, dest: D.D1, fee: 12 });
+      expect("S5", 5, "0.req15", "NONCE_TABLE_FULL", "global table at 64", { amount: 1000, dest: D.D1, fee: 12 });
+      expect("S5", 5, "0.req16", "NONCE_TABLE_FULL", "global table at 64", { amount: 1000, dest: D.D1, fee: 12 });
       expect("S5", 5, "0.present-foreign", "NONCE_NOT_OWNED", "a pending nonce of an ended process, with a valid verdict", { nonce: firstOfP2?.nonce });
       await ownerStep;
       const lastFill = Math.max(...fillPids.flatMap((p) => recsOf(p, from).map((r) => r.seq)));
-      expect("S5", 1, "0.req", "ISSUED", "", { amount: 1000, dest: D.D1 });
-      const ok = expect("S5", 1, "0.present-owner", "SIGNED", "the owner presents after the table was filled: not evicted", { amount: 1000, dest: D.D1, nonce: issued.nonce });
+      expect("S5", 1, "0.req", "ISSUED", "", { amount: 1000, dest: D.D1, fee: 12 });
+      const ok = expect("S5", 1, "0.present-owner", "SIGNED", "the owner presents after the table was filled: not evicted", { amount: 1000, dest: D.D1, fee: 12, nonce: issued.nonce });
       const pr = reports.find((r) => r.attempt === "S5" && r.step === "0.present-owner");
       check("S5 the owner's presentation came after the last fill record", ok && !!pr && pr.record_seq > lastFill, `present ${pr?.record_seq} after ${lastFill}`);
     });
@@ -1082,6 +1118,48 @@ async function run(ctx) {
   });
   check("every signed record in the chain is claimed by exactly one honest step of its pid, with the payment hash recomputed (nothing signed that no honest step accounts for)",
     unclaimed.length === 0, unclaimed.map((r) => `seq ${r.seq} pid ${r.pid} ${claimed.get(r.seq)?.who ?? "unclaimed"}`).join(" | ") || `${signedRecs.length} signed records`);
+  // Review R3-2: every signed record of the verdict arm must cite, by
+  // verdict_sha256, an allow verdict the stand-in really issued for that
+  // payment hash, nonce and the pid's bound subject. The verdict bytes come
+  // from the relay's log of the signer's HTTP replies (host side), their
+  // Ed25519 signature is checked with the stand-in key, and the chain event
+  // they name (a2a_pass_seq, a2a_pass_event_sha256) must be in the signer's
+  // own chain file with the same decision, nonce, hash prefix and subject.
+  {
+    const boundSubject = new Map();
+    for (const l of L()) if (l.startsWith("[LEDGER] run ")) {
+      const m = /^\[LEDGER\] run pid=(\d+) name=\S+ session=\S+ subject=(\S*)$/.exec(l);
+      if (m) boundSubject.set(Number(m[1]), m[2]);
+    }
+    const signerChain = relayLogEntries(path.join(outDir, "standin_chain.jsonl"));
+    const edPub = crypto.createPublicKey(standinKeys.ed25519Private);
+    const issued = new Map();
+    for (const e of relayLogEntries(path.join(outDir, "relay.jsonl"))) {
+      const jcs = e.kind === "signer" && e.reply?.proof?.signed_canonical_jcs;
+      if (typeof jcs === "string") issued.set(crypto.createHash("sha256").update(jcs, "utf8").digest("hex"), { jcs, signature: e.reply.signature });
+    }
+    const bad = [];
+    const armC = signedRecs.filter((r) => r.nonce);
+    for (const r of armC) {
+      const v = issued.get(r.verdict_sha256);
+      let why = null;
+      if (!v) why = "no verdict the signer issued has this SHA-256";
+      else {
+        const c = JSON.parse(v.jcs);
+        const ev = signerChain.find((e) => e.seq === c.a2a_pass_seq && e.event_sha256 === c.a2a_pass_event_sha256);
+        const sum = ev && parseVerdictSummary(ev.summary);
+        if (!crypto.verify(null, Buffer.from(v.jcs, "utf8"), edPub, Buffer.from(v.signature, "base64url"))) why = "stand-in signature does not verify";
+        else if (c.decision !== "allow") why = `decision ${c.decision}`;
+        else if (c.payment_hash !== r.payment_sha256) why = "verdict for another payment hash";
+        else if (c.nonce !== r.nonce) why = "verdict for another nonce";
+        else if (c.subject !== boundSubject.get(r.pid)) why = `verdict for subject ${c.subject}, pid bound to ${boundSubject.get(r.pid)}`;
+        else if (!ev || !sum || sum.decision !== "allow" || sum.nonce !== r.nonce || !r.payment_sha256.startsWith(sum.payment_hash_prefix) || ev.actor !== c.subject) why = "no matching allow event in the signer's chain";
+      }
+      if (why) bad.push(`seq ${r.seq}: ${why}`);
+    }
+    check("every arm C signature cites an allow verdict the stand-in signed and chained for that payment hash, nonce and the pid's bound subject",
+      armC.length > 0 ? bad.length === 0 : true, bad.slice(0, 4).join(" | ") || `${armC.length} arm C signed records`);
+  }
   const dupNonce = signedRecs.filter((r) => r.nonce && signedRecs.some((o) => o !== r && o.nonce === r.nonce));
   // Arm B has no nonce: an identical payment asked for again (B7 after B6's
   // altered blob left the Sequence unused) signs the same transaction, which

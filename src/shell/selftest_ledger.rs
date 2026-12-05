@@ -28,7 +28,7 @@
 
 extern crate alloc;
 
-use super::selftest_k3::{run_until_dead, start_ring3};
+use super::selftest_k3::{run_until_dead, start_ring3, yield_for};
 use crate::println;
 use alloc::string::String;
 use alloc::vec;
@@ -37,9 +37,48 @@ use alloc::vec::Vec;
 pub fn run(name: &str) -> bool {
     match name {
         "ledger-paths" => ledger_paths(),
+        "ledger-pending" => ledger_pending(),
         _ => return false,
     }
     true
+}
+
+/// Review N-6 / R3-5: a ring-3 DeleteFile (no no-prompt flag) raises the
+/// operator prompt and waits; while it waits, `ledger run` is called through
+/// the shell's own entry and must refuse before spawning anything. Nobody
+/// answers: the prompt times out as a denial (5 s). Prints
+///   selftest ledger-pending: waiting=<bool> agents_before=<n> agents_after=<n> ended=<bool> exit=<rax>
+/// with the `ledger run` refusal line just before it.
+fn ledger_pending() {
+    let path = b"/tmp/ledger-selftest-pending";
+    let pid = match start_ring3("selftest-ledger-pending", &gated_code(22, path, 0), &caps(&["cap:fs:write"])) {
+        Ok(pid) => pid,
+        Err(e) => {
+            println!("selftest ledger-pending: start_error={}", e.replace(' ', "_"));
+            return;
+        }
+    };
+    let start = crate::scheduler::total_ticks();
+    let mut waiting = false;
+    while crate::scheduler::total_ticks() < start + 2000 / crate::interrupts::PIT_TICK_MS {
+        if crate::scheduler::list_tasks().iter().any(|t| t.id == pid && t.blocked_on_confirmation) {
+            waiting = true;
+            break;
+        }
+        yield_for(20);
+    }
+    let agents_before = crate::ledger::agents_started();
+    crate::ledger::command(&["run", "ledger-agent", "selftest-pending", "selftest-pending"]);
+    let agents_after = crate::ledger::agents_started();
+    let (ended, exit) = run_until_dead(pid, 8000);
+    println!(
+        "selftest ledger-pending: waiting={} agents_before={} agents_after={} ended={} exit={}",
+        waiting,
+        agents_before,
+        agents_after,
+        ended,
+        exit.map(|x| x as i32 as i64).unwrap_or(0)
+    );
 }
 
 fn caps(list: &[&str]) -> Vec<String> {

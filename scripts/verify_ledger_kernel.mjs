@@ -565,6 +565,20 @@ async function run(vm, server, mode) {
     await vm.command("test-syscall iopl3-off");
     const st4 = await vm.command("ledger status");
     check("the latch is not cleared by a matching `-off`/`-on` switch", /protections_weakened=yes by=test-syscall ledger-paths/.test(st4));
+    // Review N-6 / R3-5: with a ring-3 prompt pending, `ledger run` refuses
+    // for the prompt (checked before the latch) and starts nothing.
+    {
+      const before = L().length;
+      const out = await vm.command("test-syscall ledger-pending", 30);
+      const m = /selftest ledger-pending: (waiting=.*)/.exec(out);
+      note(`self-test: ${m && m[1].trim()}`);
+      const kv = Object.fromEntries(((m && m[1]) || "").trim().split(" ").map((p) => p.split("=")));
+      const refusal = out.split("\n").find((l) => /ledger: refused: a confirmation prompt is pending \(pid \[\d+\]\)/.test(l));
+      check("N-6: `ledger run` while a ring-3 prompt is pending is refused for the prompt, before the latch, and starts no agent",
+        kv.waiting === "true" && !!refusal && kv.agents_before === "0" && kv.agents_after === "0" && !/protections were weakened/.test(out),
+        refusal ? refusal.trim() : out.slice(-300));
+      check("N-6: the unanswered prompt times out as a denial; nothing written on COM2", kv.ended === "true" && L().length === before, `ended=${kv.ended} exit=${kv.exit}`);
+    }
     verifyChain(L(), bootKeyId);
     return;
   }
