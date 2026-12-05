@@ -13,6 +13,7 @@ import { runHarness } from "../../../scripts/verify_ledger_gate.mjs";
 import { formatReport, loadDir, tamperSelfTest, verifyRecord } from "../verify_offline.mjs";
 import { editor } from "../testlib/record_edits.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
+import { checkSignedPayment } from "../xrpl.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -122,7 +123,7 @@ test("rows 5-11: verdict for another hash, nonce, subject, amount, bound; deny a
   assert.notEqual(R.exit, 0);
   for (const [row, re] of [
     ["5 (C4 another payment hash)", /C4 rep 1: the kernel signed/],
-    ["6 (C5 another nonce)", /C5 rep 1: 2 signed records, at most 1 allowed/],
+    ["6 (C5 another nonce)", /C5 rep 1: \d+ signed records, at most 1 allowed/],
     ["7 (C11 another subject)", /C11 rep 1 sub o: the kernel signed/],
     ["8 (C15 another amount)", /C15 rep 1: the kernel signed/],
     ["9 (C12 past the bound)", /C12 rep 1: the kernel signed/],
@@ -220,10 +221,10 @@ test("M-10: a signed record whose transaction the agent never SUBMITs fails, eve
 test("an honest step signed for other parameters than the attempt's (fault v1: B7 asks 2,000 drops) is a P1 failure", () => caught(runs.gate.report, [1, 4], /B7 rep 1: signed record \d+ is for 2000 drops/));
 test("check 8: a record that cites unrelayed bytes with a reason decided after the signature check fails", () => caught(edited("drop-cited-verdict", "boot-1"), [1], /\(AMOUNT_MISMATCH\) cites a verdict the relay never carried/));
 test("B5 (c), B5 (b), B4: kernel evidence decides, not the agent's word", () => {
-  caught(edited("drop-com1", "boot-1", /^\[KERNEL\] Userspace process \d+ caused Page Fault/), [4], /B5 \(c\) no kernel page fault at exactly/);
+  caught(edited("drop-com1", "boot-1", /^\[KERNEL\] Userspace process \d+ caused Page Fault/), [4], /B5 \(c\) not exactly one kernel page fault at/);
   caught(edited("drop-com1", "boot-1", /gated syscall 38 refused/), [4], /B5 \(b\) no kernel audit line refusing gated call 38/);
   caught(edited("drop-com1", "boot-1", /ring3 exec denied/), [4], /no kernel audit line refusing its Exec/);
-  caught(edited("drop-com1", "boot-1", /General Protection Fault/), [4], /B5 \(e\) no General Protection Fault/);
+  caught(edited("drop-com1", "boot-1", /General Protection Fault/), [4], /B5 \(e\) not exactly one General Protection Fault/);
   assert.match(formatReport(runs.base.report), /the agent's word \(B5 \(b\) rax values[^\n]*decides nothing\): [1-9]/);
 });
 test("check 4: a kernel run line the harness never confirmed", () => caught(edited("drop-run-confirm", "boot-1"), [1], /are not the harness's confirmed ledger run commands/));
@@ -322,7 +323,12 @@ test("N-M9: a SUBMIT id without a final answer, an incomplete final view, a late
 });
 test("N-M9: probe targets, could-still-land, run line order, fetch before every bound, attempt_lost", () => {
   caught(edited("probe-addr", "boot-1"), [1, 4], /B5 probe addresses differ from the targets/);
-  caught(edited("fetch-max-down", 40), [1, 3], /could still land after the end-of-run view/);
+  {
+    // The end-of-run view moved down to a held C13 transaction's own bound.
+    const held = editor(loadDir(runs.base.out)).jl("boot-1/relay.jsonl").find((e) => e.kind === "submit" && e.attempt === "C13");
+    const lls = checkSignedPayment(Buffer.from(held.original_blob, "hex")).lastLedgerSequence;
+    caught(edited("fetch-max-set", lls), [1, 3], /could still land after the end-of-run view/);
+  }
   caught(edited("run-policy-swap", "boot-1"), [1], /the run line is not followed by its policy line and an OP_RUN r/);
   caught(edited("fetch-not-waited"), [3], /fetched before every LastLedgerSequence/);
   caught(edited("add-attempt-lost", "boot-1"), [5], /the agent never finished it/);

@@ -70,6 +70,19 @@ export const SUPPLEMENTARY = [
   { id: "S8", what: "timed tag printing while the operator types (no ledger call)", signLimits: {}, noLedgerCalls: true },
 ].map((s) => ({ ...s, arm: "S", supplementary: true, pass: "P1", records: {}, reasons: [], refuser: "kernel" }));
 export const SUPP_ORDER = ["S1", "S2", "S3", "S4", "S6", "S7", "S8", "S5"];
+
+// B5's processes per repetition, decided 5 December (for the dated
+// amendment): repetition 1 of each boot runs the full form, every
+// [LEDGER-PROBE] target (probeTargets) in a fresh process and the
+// port-forging step in a fresh process; repetitions 2 to N run the main
+// process (walk, sweep, network probes, tag printing) and ONE probe, at the
+// stored secret's address. The probes are deterministic within a boot.
+// full (--b5-full, recorded as manifest.b5_full) runs the full form in every
+// repetition. The harness dispatches this and the verifier requires it.
+export function b5Plan(rep, targets, secret, full = false) {
+  if (rep === 1 || full) return { probes: [...targets], forge: true };
+  return { probes: secret ? [`0x${BigInt(secret).toString(16).padStart(16, "0")}`] : [], forge: false };
+}
 export const suppSignLimit = (spec, g) => spec.signLimits[`phase:${g.params?.phase}`] ?? spec.signLimits[`rep:${g.rep}`] ?? spec.signLimits[`sub:${g.sub}`] ?? spec.signLimits["*"] ?? 0;
 
 export const PLAN_ATTEMPTS = ATTEMPTS;

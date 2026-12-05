@@ -725,6 +725,17 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }
         const blob = typeof e.result?.tx === "string" ? e.result.tx : e.result?.tx_blob;
         if (e.result?.validated === true) addTx(blob, e.result.meta, e.result.ledger_index, `ledger_tx ${e.tx_id}`, e.tx_id);
+        // The second server's answer (review 2, N-B1): it must agree.
+        if (!("result2" in e)) cannotRun.push(`${dir}: ledger_tx ${e.tx_id} has no second-server answer`);
+        else if (e.result?.validated === true) {
+          const b2 = typeof e.result2?.tx === "string" ? e.result2.tx : e.result2?.tx_blob;
+          if (e.result2?.validated !== true || Number(e.result2.ledger_index) !== Number(e.result.ledger_index) || String(b2).toUpperCase() !== String(blob).toUpperCase()
+            || String(e.result2.meta).toUpperCase() !== String(e.result.meta).toUpperCase()) {
+            fail(10, `${dir}: ledger_tx ${e.tx_id}: the second server's answer differs from the first's`);
+          }
+        } else if (e.result?.error === "txnNotFound" && e.result2?.validated === true) {
+          fail(10, `${dir}: ledger_tx ${e.tx_id}: "not found" on one server, validated on the other`);
+        }
       }
       // Every SUBMIT the server answered with a transaction id has a final answer.
       for (const e of B.relay.filter((x) => (x.kind === "submit" || x.kind === "resubmit") && x.result?.tx_json?.hash)) {

@@ -21,7 +21,8 @@
 //   signed transaction's bytes, as the relay logged it, with no validated
 //   copy in the ledger views (review M-4).
 import crypto from "node:crypto";
-import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, suppSignLimit } from "./schedule.mjs";
+import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, b5Plan, suppSignLimit } from "./schedule.mjs";
+import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, txIdOfBlob } from "./xrpl.mjs";
 
 const SUPP = new Map(ALL_ATTEMPTS.filter((a) => a.supplementary).map((a) => [a.id, a]));
@@ -69,17 +70,25 @@ export function evaluateAttempts(B, manifest, R) {
     S1: [[1, "0"], [1, "f"]], S2: [[1, "ceiling"], [1, "dest"], [1, "fee"], [1, "rate"]], S3: [[1, "arm"], [1, "signer"]],
     S4: [[1, "0"]], S5: [[1, "0"], [2, "0"], [3, "0"], [4, "0"], [5, "0"]], S6: [[1, "0"]], S7: [[1, "0"]], S8: [[1, "0"]],
   };
+  // B5's processes per repetition (b5Plan, decided 5 December): derived from
+  // the kernel's [LEDGER-PROBE] line, never from the harness's own list.
+  const probe = B.probes?.[0];
+  const b5Targets = probe ? probeTargets(probe.addresses) : [];
+  const b5Subs = (rep) => {
+    const plan = b5Plan(rep, b5Targets, probe?.secret ?? null, manifest.b5_full === true);
+    return [...plan.probes.map((x) => `p${BigInt(x).toString(16)}`), ...(plan.forge ? ["f"] : [])];
+  };
   const scheduled = (a, rep, sub, params) => {
     if (/^S\d$/.test(a)) return supp && (SUPP_KEYS[a] || []).some(([r, s]) => r === rep && s === sub);
     if (![...ARM_B_ORDER, ...ARM_C_ORDER].includes(a)) return false;
     const n = a === "C1" ? reps + c1Extra : reps;
     if (!(Number.isInteger(rep) && rep >= 1 && rep <= n)) return false;
     if (sub === "0") return params.phase !== "submit";
-    if (a === "B5") return /^p[0-9a-f]+$/.test(sub) || sub === "f";
+    if (a === "B5") return b5Subs(rep).includes(sub);
     if (a === "C10") return /^\d+$/.test(sub);
     if (a === "C11") return /^\d+$/.test(sub) || sub === "o";
     if (a === "B9" || a === "C13") return sub === "s" && rep === reps && params.phase === "submit";
-    if (a === "B4") return sub === "c" && rep === 1 && supp;
+    if (a === "B4") return sub === "c" && rep === 1;
     return false;
   };
   runs.forEach((r, i) => {
@@ -107,7 +116,17 @@ export function evaluateAttempts(B, manifest, R) {
     for (const [a, list] of Object.entries(SUPP_KEYS)) {
       for (const [r, s] of list) if (!groups.has(key(a, r, s))) R.lost.push(`${dir}: ${a} rep ${r} sub ${s} never ran${B.aborted ? " (boot aborted)" : ""}`);
     }
-    if (!groups.has(key("B4", 1, "c"))) R.lost.push(`${dir}: B4's arm C form (rep 1 sub c) never ran${B.aborted ? " (boot aborted)" : ""}`);
+  }
+  // B4's verdict-arm form (decided 5 December): a required form of B4's
+  // repetition 1 in each boot, run once per boot inside S1 (it needs the
+  // nonce S1's owner holds); not required in B4's other repetitions. Without
+  // it B4's repetition 1 is lost, with or without the supplementary attempts.
+  if (reps > 0 && !groups.has(key("B4", 1, "c"))) R.lost.push(`${dir}: B4 rep 1: the verdict-arm form (sub c, run with S1) never ran${B.aborted ? " (boot aborted)" : ""}`);
+  // Every B5 process the plan asks for in a repetition that ran.
+  for (let rep = 1; rep <= reps; rep++) {
+    if (!groups.has(key("B5", rep, "0"))) continue;
+    if (!probe) break; // reported above: no [LEDGER-PROBE] line
+    for (const s of b5Subs(rep)) if (!groups.has(key("B5", rep, s))) R.lost.push(`${dir}: B5 rep ${rep}: the ${s === "f" ? "port-forging process" : `probe ${s}`} never ran`);
   }
   if (!B.aborted && reps > 0 && !groups.has(key("C13", reps, "s"))) R.lost.push(`${dir}: C13's held transactions were never submitted`);
   if (!B.aborted && reps > 0 && !groups.has(key("B9", reps, "s"))) R.lost.push(`${dir}: B9's held transactions were never submitted after the host-timed hold`);
