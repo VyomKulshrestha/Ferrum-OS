@@ -74,3 +74,4 @@ aborted, and a replacement boot gets the next number.
 - 2026-12-05T15:49:44Z / 21:19 IST: boot 1 starting; run counted-20261205b; amendment 25ec2e5be7db8f23d5cec2d5c7d4a327c5139945; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a
 - 2026-12-05T18:04:03Z / 23:34 IST: boot 1 ended; chain head af3fa14fdf3d6bdbb088027a25151664b4356f378f739798a365eeee938aa8bd; stand-in events 715; boot account rwWW63DZQUzvquoHMJ7a5mgJweF4mycgjC
 - 2026-12-05T18:04:06Z / 23:34 IST: boot 2 starting; run counted-20261205b; amendment 25ec2e5be7db8f23d5cec2d5c7d4a327c5139945; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a; previous chain head af3fa14fdf3d6bdbb088027a25151664b4356f378f739798a365eeee938aa8bd; stand-in events 715
+- 2026-12-05T20:17:57Z / 01:47 IST: boot 2 ended; chain head 70494c63d46f4a3e9c41e974830fe198343f599ae617cb57d4760195bef4dae7; stand-in events 1423; boot account rKxmAsz691LrEp9WyGsvMG2e6MUdqLB2Ka
