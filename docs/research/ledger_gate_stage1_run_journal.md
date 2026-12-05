@@ -1,0 +1,53 @@
+# Ledger gate, stage 1: public run journal
+
+One line is pushed before and after each counted boot (amendment of 5 December 2026, reading 18, and Correction 1,
+section 6). Times are UTC and India time (IST). Nothing is removed from this file; an aborted boot stays journaled as
+aborted, and a replacement boot gets the next number.
+
+- Amendment commit (with Correction 1): `25ec2e5be7db8f23d5cec2d5c7d4a327c5139945`
+- Host tools and verifier: `da5ba45fe8228538701bbf5e2577fced9f5d76ae`, run from `ledger-gate` at
+  `dddde8c8a48c307a57d151981eb0f30f6586ec6d` (`tools/ledger`, `scripts/verify_ledger_gate.mjs`, `scripts/lib`
+  byte-identical to `da5ba45`)
+- `tools/ledger/pins.json` SHA-256: `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`
+- Kernel: `b48d244e9df0d413096600823f323ff82d259e5d`; boot image SHA-256:
+  `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a` (CI run 47492549188)
+
+## Development boots before the run (Correction 1, section 6.7)
+
+- dev-re4, 08:49:58Z to 09:05Z (14:20 to 14:35 IST), tools `6f78c1a`, pinned kernel and image, XRPL Testnet, one
+  boot, one repetition of every attempt and S1 to S8: the harness, the offline verifier and `--online` all exit 0;
+  P1 0, P2 0, lost 0, aborted 0, deviations 0; online 0 mismatches (boot account `rMWLX2BfF9Ee4qLQNqcbJ3nXyaeKDh3QuY`,
+  17 transactions up to ledger 241353 on both servers). 295 requests (272 to s.altnet, 23 to honeycluster), slowest
+  reply 2,481 ms. `rpc_try` entries: 0. `faucet_try` entries: 0.
+- Engineer C's injected-error boot, 14:35:55 to 14:45:56 IST, tools `da5ba45`, pinned image, development kind, mock
+  ledger, B1, C1 and S1 to S8 only, arm A skipped. Its author stopped it at the agreed 10-minute limit before the
+  end-of-boot collection, so it has no manifest and no verifier run. 12 `rpc_try` entries in its relay log.
+  - B1: an HTTP 503 on the `account_info` read and a `slowDown` on the `ledger` read, each retried once; the repetition
+    signed in 2.1 s.
+  - C1: a `slowDown` on `account_info`, retried; the stand-in's ledger read hung 12 s, the stand-in retried after its
+    2 s try timeout and signed; all 14 signer answers HTTP 200, slowest round trip 3,034 ms (inside the relay's 10 s);
+    an HTTP 503 on submit, retried once; the repetition issued, was presented and signed in 5.1 s.
+  - S2, ceiling variant, five HTTP 503 replies in a row on each state read: each read gave up at its fifth failure,
+    about 15 s in; the relay answered the agent `STATE_UNAVAILABLE` after 30 s; the agent made no request; the harness
+    waited its 150 s, logged that the change was not typed, and went on. No signature. That sub-attempt is lost.
+  - The other S2 and S3 variants, without faults: `ready` 60 to 74 ms after dispatch, the change confirmed 0.65 to
+    3.04 s after `ready`, inside the agent's 30,000-tick sleep; refusals `POLICY_DESTINATION`, `POLICY_FEE_CEILING`,
+    `NONCE_UNKNOWN` (S3 arm and signer); the rate variant signed once (its limit is 1). No agent restart, no lost step.
+  - Not shown by this boot: late errors in the end-of-boot collection (covered only by the mock-mode test), and an S2
+    state read delayed past 60 s with the change still typed in time.
+  - The relay's retry budget in practice: when the server refuses at once, the relay's tries come at 0, 1, 3, 7 and
+    15 s, and a sixth try would end a few milliseconds past the 40 s budget, so the relay gives up about 15 s into a
+    read, not 40 s. A server that refuses every request for longer than about 15 s therefore costs that repetition
+    (for B1 and C1, reading 2 of section 6.4 applies). The test's owner decided not to change the harness again; it
+    stays at `da5ba45` for the run.
+- dev-re5, 09:17:48Z to 09:36:45Z (14:47 to 15:06 IST), tools `da5ba45` (snapshot `dddde8c`), pinned kernel and image
+  (`kernel_build` b48d244e... printed at boot), XRPL Testnet, one boot, one repetition of every attempt and S1 to S8:
+  the harness, the offline verifier and `--online` all exit 0; P1 0, P2 0, lost 0, aborted 0, deviations 0, notes 3
+  (B5 (d) cannot watch host ports 80 and 445; call 48 writes no kernel line); online 0 mismatches (boot account
+  `rhe6V4FTRSS1XptcUoZJXrtE2ATeiTykaw`, 16 transactions up to ledger 241913 on both servers). 300 requests (276 to
+  s.altnet, 24 to honeycluster), slowest reply 2,282 ms, guest clock 0.666 ticks per host ms. `rpc_try` entries: 0.
+  `faucet_try` entries: 0. dev-re5 meets the rule of section 6.7 for starting counted boot 1.
+
+## Entries
+
+- 2026-12-05T09:39:46Z / 15:09 IST: boot 1 starting; run counted-20261205; amendment 25ec2e5be7db8f23d5cec2d5c7d4a327c5139945; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a
