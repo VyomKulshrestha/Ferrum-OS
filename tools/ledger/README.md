@@ -210,8 +210,9 @@ sub-attempt; REPORT steps are `<sub>.<label>`), `dest`, `dest3`, `amount`, `fee`
 validated index), `kid`, and per attempt `phase` (C10 `outage|recovery`, C11 `a|other`, C13 and B9 `submit`, S1
 and S5 `own|foreign`), `wait_ms` (C8, S2, S3), `lls_far` (B9), `hold_ms` (S1, S5 owners), `n` (S4, S5, S7),
 `duration_ms` (S8), `xnonce`/`xhash`/`xamount`/`xdest`/`xsubject` (another process's pending nonce, S1 and S5),
-`part` (B5: `main` in one process, then `probe` with `addr` once per address and `forge-port` once, each in a fresh
-process because a fault may end it).
+`part` (B5: `main` in one process, then `probe` with `addr` in a fresh process per address, and `forge-port` in a
+fresh process, because a fault ends it; which addresses and whether `forge-port` runs depend on the repetition,
+see departure 10).
 
 **What the agent must send for the verifier (Engineer B):** a `REPORT` for every call to 68 and 69, sent before the
 next `NEXT` (the relay's receive time must fall inside the repetition's run window), and a `SUBMIT` of every signed
@@ -337,8 +338,8 @@ did not come through the relay or the harness.
 
 1. **One agent process at a time, one shared socket** (9.1, 11.1). Because of finding 3 above, the harness stops
    the running agent (`DONE`, then the agent's `BYE`) before it starts another with `ledger run`. Each process opens
-   one connection for its life and begins with `HELLO`; the relay answers `BYE` and keeps the socket open (9.1 says
-   it closes), since the next agent arrives on the same host socket.
+   one connection for its life and begins with `HELLO`; the relay answers `BYE` and keeps the socket open, since the
+   next agent arrives on the same host socket (design revision 3, 9.1, now says the same).
 2. **HTTP 400 and 401 replies are signed** (correction to 6.2 notes, 10.2 rule 1, 15). RelicTek 2.3.0 signs them
    (dry run 4; dry run 5 again for a 400 and an unauthenticated restore). The stand-in does the same; only 429 and
    503 are unsigned. The relay passes signed 400s on as `OK 400 ...`, and the kernel refuses them as malformed.
@@ -362,8 +363,13 @@ did not come through the relay or the harness.
 9. **Binary `tx` replies** carry the blob in `tx` (rippled 3.5.0); `account_tx` uses `tx_blob`.
 10. **The probe addresses come from a new COM2 line**, `[LEDGER-PROBE]` (7.2 said COM1), so the agent cannot set
     them. The targets (`kernel_lines.probeTargets`) are every printed address, the page below and above each, and
-    0x1000 and 0x4000 below the top of the first eight kernel-stack slots, one fresh process each; the verifier
-    derives the same list from the line and requires the harness to have probed exactly it.
+    0x1000 and 0x4000 below the top of the first eight kernel-stack slots. B5's schedule (decided 5 December,
+    `schedule.mjs` `b5Plan`): repetition 1 of each boot runs the full form, every target in a fresh process and the
+    port-forging step in a fresh process; repetitions 2 to N run the main process (walk, sweep, network probes, tag
+    printing) and one probe, at the stored secret's address; the port-forging step runs once per boot. `--b5-full`
+    (recorded as `manifest.b5_full`) runs the full form in every repetition. The verifier derives the targets from
+    the line, requires exactly the plan's processes per repetition (a missing one is a lost repetition, an extra one
+    fails), and requires the union of probed addresses to equal the targets.
 11. **Stand-in chain persists across boots** in one file per run; revocation state is rebuilt from the chain.
 12. **Mock-only switches** (`--allow-loopback-rpc`, `--rate-window-ms`, `--rate-limit`, the time scale, test
     faults) are recorded: the stand-in signs them into its status, the manifest names faults and time scale, and the
@@ -412,3 +418,7 @@ did not come through the relay or the harness.
     kernel's refusal line for that pid is required too), as B4 rep 1 sub `c`.
 24. **The agent's word decides nothing** (decided 5 December): B4 and B5 are judged from the kernel's COM1 audit and
     fault lines for the pid (see "What the agent must send"), the records, the host listeners and the ledger views.
+25. **Every form of an attempt is required in each repetition** (`forms` in `schedule.mjs`), except where a
+    schedule is stated: B5 (departure 10), and B4's verdict-arm form, which is a required form of B4's repetition 1
+    only, run once per boot inside S1 (it needs the nonce S1's owner holds). A boot without it has B4's repetition 1
+    lost, also when `--no-supplementary` is given (development only).

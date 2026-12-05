@@ -417,6 +417,11 @@ export function editor(base) {
       m.ledger_index_max -= by;
       put("final/fetch.json", JSON.stringify(m, null, 2));
     },
+    "fetch-max-set": (value) => {
+      const m = JSON.parse(txt("final/fetch.json"));
+      m.ledger_index_max = value;
+      put("final/fetch.json", JSON.stringify(m, null, 2));
+    },
     "fetch-not-waited": () => {
       const m = JSON.parse(txt("final/fetch.json"));
       m.waited_past_all_lls = false;

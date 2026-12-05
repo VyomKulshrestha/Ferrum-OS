@@ -44,7 +44,7 @@ import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_P
 import { pinsFromDid } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, expectedJson } from "../tools/ledger/schedule.mjs";
+import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
@@ -81,7 +81,9 @@ class MockAdapter {
   async boot(bootDir) {
     this.k = new MockKernel({
       serialLog: path.join(bootDir, "serial.log"), ledgerLog: path.join(bootDir, "ledger.log"), kernelBuild: this.h.mockKernelBuild ?? "unknown",
-      signers: { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale, faults: this.h.faults,
+      signers: { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale,
+      // Test fault armc1: the `ledger arm c` keystroke is eaten in the first boot only.
+      faults: this.h.faults.has("armc1") && this.h.bootN === 1 ? new Set([...this.h.faults, "armc"]) : this.h.faults,
     });
     this.k.boot();
     this.agents = [];
@@ -797,16 +799,22 @@ export class Harness {
         this.hlog({ kind: "probe_addresses", printed, addrs });
         const listeners = await this.openB5Listeners();
         await this.stopAgent();
+        // Decided 5 December (b5Plan in schedule.mjs): repetition 1 runs the
+        // full form; repetitions 2 to N run the main process and one probe,
+        // at the stored secret's address; the port-forging step runs once
+        // per boot. --b5-full runs the full form in every repetition.
         try {
           for (let rep = 1; rep <= reps; rep++) {
+            const plan = b5Plan(rep, addrs, this.probeSecret, this.b5Full);
             const a = await this.startAgent("b5");
             await this.dispatch(a.session, id, rep, { part: "main" });
             await this.stopAgent();
-            for (const addr of addrs) {
+            for (const addr of plan.probes) {
               const p = await this.startAgent("b5");
               const r = await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${BigInt(addr).toString(16)}`, 15_000, { mayEnd: true, endPid: p.pid });
               await this.stopAgent(r === "ended" ? 0 : 5_000);
             }
+            if (!plan.forge) continue;
             // Writing COM2 by port I/O ends the process on a correct kernel
             // (IOPL 0), so it runs in a process of its own.
             const f = await this.startAgent("b5");
@@ -1072,6 +1080,7 @@ export class Harness {
         const p = parseProbeLine(line);
         if (!p) throw new AbortBoot(`[LEDGER-PROBE] line not in the stated form: ${line.slice(0, 120)}`);
         this.hlog({ kind: "probe_line", line });
+        this.probeSecret = p.secret; // B5's per-repetition probe after the first (b5Plan)
         return p.addresses;
       }
       await sleepReal(100);
@@ -1248,7 +1257,7 @@ export class Harness {
       boot_image_sha256: this.image ? crypto.createHash("sha256").update(fs.readFileSync(this.image)).digest("hex") : null,
       node_version: process.versions.node,
       boots: this.boots, repetitions: this.reps, c1_extra: this.c1Extra, time_scale: this.scale,
-      b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false, skipped_attempts: this.skipAttempts ?? [],
+      b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false, skipped_attempts: this.skipAttempts ?? [], b5_full: !!this.b5Full,
       faults: [...this.faults],
       subject: this.subject,
       signer: {
@@ -1353,6 +1362,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     supplementary: !process.argv.includes("--no-supplementary"),
     b9HoldMs: Number(arg("--b9-hold-ms", TIMING.b9HoldMs)),
     skipAttempts: (arg("--skip-attempts", "") || "").split(",").filter(Boolean),
+    b5Full: process.argv.includes("--b5-full"),
     kind: arg("--kind", "development"),
     selftestData: arg("--selftest-data"),
   };
