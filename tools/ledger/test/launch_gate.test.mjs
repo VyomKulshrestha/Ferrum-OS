@@ -28,6 +28,11 @@ test("S1 and S5: the next `ledger run` waits for the owner's VERDICT answer from
     const gate = harness.find((e) => e.kind === "launch_gate" && e.attempt === attempt);
     assert.ok(gate, `${attempt}: no launch_gate entry`);
     assert.equal(gate.verdict_answered, true, `${attempt}: the owner's VERDICT was not answered before the next process`);
+    assert.equal(gate.pending_logged, true, `${attempt}: the owner's s1-pending LOG was not seen before the next process`);
+    assert.equal(gate.relay_idle, true, `${attempt}: the relay was not quiet before the next process`);
+    // The owner's s1-pending LOG was answered before the gate opened.
+    const plog = relay.find((e) => e.kind === "log" && /s1-pending$/.test(e.label ?? "") && e.attempt === attempt);
+    assert.ok(plog && plog.t_ms <= gate.t_ms, `${attempt}: s1-pending LOG at ${plog?.t_ms}, gate ${gate.t_ms}`);
     // The owner's VERDICT reply went out before the next process was dispatched.
     const vin = relay.find((e) => e.kind === "in" && /^VERDICT /.test(e.line ?? "") && e.line.split(" ")[3] === String(gate.nonce).toLowerCase());
     assert.ok(vin, `${attempt}: the owner's VERDICT line is not in the relay log`);

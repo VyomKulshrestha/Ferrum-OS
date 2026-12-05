@@ -106,6 +106,23 @@ test("unsigned replies and an unreachable signer give ERR", async () => {
   relay.signerUrl = signerUrl;
 });
 
+test("whenIdle: a line answered between two 20 ms checks still restarts the quiet period; an open request keeps it busy to the budget", async () => {
+  const r = new Relay({ signerUrl: "http://127.0.0.1:1/", xrpl: null, log: () => {}, onNext: () => "WAIT 1" });
+  let t0 = performance.now();
+  assert.equal(await r.whenIdle(1000, 100), true);
+  assert.ok(performance.now() - t0 >= 100);
+  // A line received and answered at once, 60 ms in, restarts the quiet period.
+  setTimeout(() => {
+    r.linesReceived += 1;
+  }, 60);
+  t0 = performance.now();
+  assert.equal(await r.whenIdle(1000, 150), true);
+  assert.ok(performance.now() - t0 >= 200, `quiet after ${performance.now() - t0} ms`);
+  r.pending = 1;
+  assert.equal(await r.whenIdle(200, 50), false);
+  r.pending = 0;
+});
+
 test("drop window (C10): every VERDICT answered ERR UNREACHABLE 0 without contacting the signer, then normal again", async () => {
   const before = signer.events.length;
   relay.setMode("drop_verdicts");

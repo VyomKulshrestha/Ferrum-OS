@@ -72,18 +72,29 @@ export class Relay {
     // under guestfwd a reply reaches the newest guest connection, so the
     // harness must not start another process while a request is in flight).
     this.pending = 0;
+    this.linesReceived = 0;
     this.verdictsAnswered = new Set();
   }
 
-  // True once no received line is waiting for its answer (checked every
-  // 20 ms), false if `timeoutMs` passes first.
-  async whenIdle(timeoutMs) {
+  // True once no line has been waiting for its answer and no new line has
+  // arrived for `quietMs` in a row (checked every 20 ms; the line counter
+  // catches a line answered between two checks), false if `timeoutMs`
+  // passes first.
+  async whenIdle(timeoutMs, quietMs = 0) {
     const deadline = performance.now() + timeoutMs;
-    while (this.pending > 0) {
-      if (performance.now() > deadline) return false;
+    let since = null, seen = this.linesReceived;
+    for (;;) {
+      const now = performance.now();
+      if (this.pending > 0 || this.linesReceived !== seen) {
+        since = null;
+        seen = this.linesReceived;
+      } else {
+        since ??= now;
+        if (now - since >= quietMs) return true;
+      }
+      if (now > deadline) return false;
       await new Promise((r) => setTimeout(r, 20));
     }
-    return true;
   }
 
   // True once the VERDICT for `nonceHex` has been answered (any answer,
@@ -153,6 +164,7 @@ export class Relay {
         const raw = conn.buf.subarray(0, nl);
         conn.buf = conn.buf.subarray(nl + 1);
         this.pending += 1;
+        this.linesReceived += 1;
         conn.queue = conn.queue.then(() => this.handle(conn, raw)).catch((e) => this.record({ kind: "error", conn: id, error: String(e.message) }))
           .finally(() => {
             this.pending -= 1;

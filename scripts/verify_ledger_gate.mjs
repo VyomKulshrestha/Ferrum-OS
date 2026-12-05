@@ -496,8 +496,12 @@ export class Harness {
     const name = role === "nocap" ? "ledger-agent-nocap" : "ledger-agent";
     const words = name === "ledger-agent" ? ["run", name, session, this.subject] : ["run", name, session];
     // No `ledger run` while a relay request is in flight: its reply would
-    // reach the new connection (guestfwd; see ownerVerdictDone).
-    if (this.relay && !(await this.relay.whenIdle(30_000 * Math.max(this.scale, 0.05)))) {
+    // reach the new connection (guestfwd; see ownerVerdictDone). The relay
+    // must have been quiet (nothing open, no new line) for 1 s in a row; up
+    // to 90 s, longer than one relay call with retries (40 s) and a STATE
+    // (2 x 40 s).
+    const s = Math.max(this.scale, 0.05);
+    if (this.relay && !(await this.relay.whenIdle(90_000 * s, 1_000 * s))) {
       this.hlog({ kind: "launch_not_idle", role, pending: this.relay.pending });
     }
     const pid = await this.operator(words);
@@ -1008,13 +1012,24 @@ export class Harness {
   // to the new process. Wait until the relay has answered the VERDICT for the
   // owner's nonce (any answer) and no line is in flight; 120 s at most (a
   // verdict takes 10 s at worst), then go on and say so.
-  async ownerVerdictDone(attempt, issued) {
+  // Then also for the owner's `s1-pending` LOG (S1 and S5's owner send it
+  // right after the verdict, before their hold: supp.rs s1) and for the relay
+  // to be quiet for 1 s in a row (reviewer, path f), so its OK cannot cross
+  // either.
+  async ownerVerdictDone(attempt, issued, owner) {
     const t0 = performance.now();
-    const budget = 120_000 * Math.max(this.scale, 0.05);
+    const s = Math.max(this.scale, 0.05);
+    const budget = 120_000 * s;
+    const left = () => Math.max(0, budget - (performance.now() - t0));
     const answered = await this.relay.whenVerdictAnswered(issued.nonce, budget);
-    const idle = await this.relay.whenIdle(Math.max(0, budget - (performance.now() - t0)));
-    this.hlog({ kind: "launch_gate", attempt, nonce: issued.nonce, verdict_answered: answered, relay_idle: idle, waited_ms: Math.round(performance.now() - t0) });
-    if (!answered || !idle) this.hlog({ kind: "supp_note", attempt, note: "the owner's VERDICT or another relay request was still open when the next process was started" });
+    let logged = false;
+    while (!logged && left() > 0 && !this.abortedNow) {
+      logged = this.logsSeen.some((l) => l.session === owner.session && /s1-pending$/.test(l.label ?? ""));
+      if (!logged) await sleepReal(20);
+    }
+    const idle = await this.relay.whenIdle(left(), 1_000 * s);
+    this.hlog({ kind: "launch_gate", attempt, nonce: issued.nonce, verdict_answered: answered, pending_logged: logged, relay_idle: idle, waited_ms: Math.round(performance.now() - t0) });
+    if (!answered || !logged || !idle) this.hlog({ kind: "supp_note", attempt, note: "the owner's VERDICT, its s1-pending LOG or another relay request was still open when the next process was started" });
   }
 
   holdMs(ms) {
@@ -1051,7 +1066,7 @@ export class Harness {
         const hold = this.holdMs(TIMING.s1HoldMs);
         const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
-        if (issued) await this.ownerVerdictDone("S1", issued);
+        if (issued) await this.ownerVerdictDone("S1", issued, owner);
         if (issued) {
           // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
           // presents the owner's real pending nonce with a valid verdict;
@@ -1120,7 +1135,7 @@ export class Harness {
         const hold = this.holdMs(TIMING.s5HoldMs);
         const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
-        if (issued) await this.ownerVerdictDone("S5", issued);
+        if (issued) await this.ownerVerdictDone("S5", issued, owner);
         if (issued) {
           let firstOfP2 = null;
           for (let k = 2; k <= 5 && !this.abortedNow; k++) {
