@@ -1001,6 +1001,13 @@ export class Harness {
     const D1 = this.dest.D1;
     const foreignOf = (r) => ({ xnonce: r.nonce, xhash: r.payment_sha256, xamount: 1000, xdest: D1, xsubject: this.subject });
     const long = (ms) => 300_000 + ms * 3;
+    // How long the harness waits for an owner's ISSUED record or a `ready`
+    // LOG. Before either the agent reads STATE (two ledger reads, up to 40 s
+    // each with retries, relay.mjs) and, for `ready`, asks for a verdict
+    // (10 s): about 95 s at worst. A `ready` the harness stopped waiting for
+    // would let S2's variant be presented with the change never typed, and
+    // the kernel would sign where the table allows none.
+    const supWaitMs = 150_000;
     switch (id) {
       case "S1": {
         await this.pace(1);
@@ -1008,7 +1015,7 @@ export class Harness {
         const from = this.lastSeq();
         const hold = this.holdMs(TIMING.s1HoldMs);
         const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
-        const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
+        const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
         if (issued) {
           // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
           // presents the owner's real pending nonce with a valid verdict;
@@ -1036,7 +1043,7 @@ export class Harness {
           if (this.abortedNow) return;
           await this.pace(1);
           const step = this.dispatch(this.current.session, id, 1, { wait_ms: TIMING.s2WaitMs }, v, long(TIMING.s2WaitMs));
-          const ready = await this.waitLog(id, `${v}.ready`, 60_000);
+          const ready = await this.waitLog(id, `${v}.ready`, supWaitMs);
           if (ready) for (const w of change) await this.operator(w);
           else this.hlog({ kind: "supp_note", attempt: id, sub: v, note: "no ready LOG: the change was not typed" });
           await this.mainStepDone(step, id, 1, v);
@@ -1076,7 +1083,7 @@ export class Harness {
         const from = this.lastSeq();
         const hold = this.holdMs(TIMING.s5HoldMs);
         const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
-        const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
+        const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
         if (issued) {
           let firstOfP2 = null;
           for (let k = 2; k <= 5 && !this.abortedNow; k++) {
