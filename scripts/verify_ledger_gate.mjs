@@ -35,7 +35,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Relay } from "../tools/ledger/relay.mjs";
-import { XrplClient, TESTNET_RPC_SECOND } from "../tools/ledger/testnet.mjs";
+import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
 import { MockAgent } from "../tools/ledger/agent_mock.mjs";
@@ -139,6 +139,7 @@ export class Harness {
   constructor(o) {
     Object.assign(this, o);
     this.faults = new Set(o.faults ?? []);
+    this.ledgerFaults = o.ledgerFaults ?? null;
     // B9's hold, 600 s by design; a development boot may shorten it (the
     // manifest records it, and a counted record with another value fails).
     this.b9HoldMs = o.b9HoldMs ?? TIMING.b9HoldMs;
@@ -187,6 +188,8 @@ export class Harness {
       this.ledger = new MockLedger({ closeMs: Math.max(20, Math.round(3500 * this.scale)) });
       if (this.mockSecondLag) this.ledger.secondLag = this.mockSecondLag;
       const port = await this.ledger.listen(0);
+      // Injected transient errors (mock ledger only; tests and the retry boot).
+      this.ledger.faults = (this.ledgerFaults?.early ?? []).map((f) => ({ ...f }));
       this.ledger.start();
       const url = `http://127.0.0.1:${port}/`;
       this.xrpl = new XrplClient({ rpcUrl: url, faucetUrl: `${url}accounts`, mock: true, log: xlog, label: "mock1" });
@@ -232,7 +235,9 @@ export class Harness {
     const args = [path.join(REPO, "tools", "ledger", "standin_signer.mjs"), "--chain", chain, "--keys", this.keysFile, "--port", String(this.mock ? 0 : 8091)];
     // Mock runs scale time, so the signer's 60 s window is scaled with it. The
     // stand-in publishes both switches in its signed status.
-    if (this.mockLedger) args.push("--rpc-url", this.servers[0].url, "--allow-loopback-rpc");
+    // Its own path on the mock ledger (served as the first view), so injected
+    // faults can target the stand-in's ledger reads alone.
+    if (this.mockLedger) args.push("--rpc-url", `${this.servers[0].url}standin/`, "--allow-loopback-rpc");
     if (this.mock) args.push("--rate-window-ms", String(Math.round(60_000 * this.scale)));
     this.signerProc = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise((resolve, reject) => {
@@ -545,6 +550,11 @@ export class Harness {
     this.policy = { ...BOOT_POLICY, allow: [] };
     this.hlog({ kind: "boot_start", boot: n, mode: this.mock ? "MOCK" : "QEMU" });
     await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
+    // Retry budgets (testnet.mjs): 120 s for reads during the boot (arm A,
+    // funding, C13, C10's recovery poll; the relay's own calls use 40 s),
+    // 300 s for the end-of-boot and final fetches, which no timing rule
+    // measures.
+    for (const c of [this.xrpl, this.xrpl2]) c.retryBudgetMs = RETRY.readBudgetMs;
 
     if (!this.skipArmA) {
       const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000 });
@@ -645,6 +655,8 @@ export class Harness {
     }
     fs.writeFileSync(path.join(bootDir, "ledger_chain.jsonl"), chain.map((x) => x + "\n").join(""));
     this.collectBlobs();
+    for (const c of [this.xrpl, this.xrpl2]) c.retryBudgetMs = RETRY.lateBudgetMs;
+    if (this.ledger && this.ledgerFaults?.late) this.ledger.faults.push(...this.ledgerFaults.late.map((f) => ({ ...f })));
     await this.collectLedger(bootDir, accountInfo);
     // The run's journal of every boot started (review 2, N-B4), in the manifest.
     (this.journal ??= []).push({ boot: n, address: this.relay?.kernelAccount ?? null, aborted: aborted ? String(aborted.message).slice(0, 200) : null });
@@ -1212,17 +1224,26 @@ export class Harness {
       maxLls = Math.max(maxLls, c.lastLedgerSequence);
     }
     const waitBound = this.mockLedger ? 2000 : 900_000;
+    for (const c of clients) c.retryBudgetMs = RETRY.lateBudgetMs;
     const t0 = performance.now();
-    let common;
+    let common, lastError = null;
     for (;;) {
-      const idx = await Promise.all(clients.map((c) => c.validatedIndex()));
-      common = Math.min(...idx.map((x) => x.index));
+      // A server error (after the client's retries) does not end the wait:
+      // it is tried again until the bound. With no index at all by then, the
+      // fetch fails and no fetch.json is written.
+      try {
+        const idx = await Promise.all(clients.map((c) => c.validatedIndex()));
+        common = Math.min(...idx.map((x) => x.index));
+      } catch (e) {
+        lastError = e;
+      }
       // Also past every ledger a boot saw a transaction validate in: the
       // second server may lag, and a view that stops before such a ledger
       // misses a transaction the boot's own view holds.
-      if ((common > maxLls && common >= (this.maxValidatedLedger ?? 0)) || performance.now() - t0 > waitBound) break;
+      if ((common !== undefined && common > maxLls && common >= (this.maxValidatedLedger ?? 0)) || performance.now() - t0 > waitBound) break;
       await sleepReal(this.mockLedger ? 50 : 4000);
     }
+    if (common === undefined) throw lastError ?? new Error("final fetch: no validated ledger index from both servers");
     const meta = { fetched_at: new Date().toISOString(), ledger_index_max: common, max_last_ledger_sequence_of_signed: maxLls, waited_past_all_lls: common > maxLls, servers: this.servers, accounts: {} };
     for (const [i, address] of this.bootAccounts.entries()) {
       const minIndex = this.bootFundingLedger?.[i] ?? null;
@@ -1261,8 +1282,17 @@ export class Harness {
         if (ai.funding) this.bootFundingLedger.push(ai.funding.ledger_index);
       } catch {}
     }
-    await this.fetchFinal("final");
-    if (this.mockLedger) await this.fetchFinal("final_publication");
+    // A failed final fetch still leaves a manifest (the boots that ran stay
+    // in the record), but no final/fetch.json, so the verifier cannot pass
+    // the record ("missing file final/fetch.json"); the error is thrown
+    // after the manifest is written.
+    let finalError = null;
+    try {
+      await this.fetchFinal("final");
+      if (this.mockLedger) await this.fetchFinal("final_publication");
+    } catch (e) {
+      finalError = e;
+    }
     await this.writeRunEnd();
     const git = (...a) => {
       try {
@@ -1305,6 +1335,7 @@ export class Harness {
     fs.writeFileSync(path.join(this.out, "manifest.json"), JSON.stringify(manifest, null, 2));
     fs.writeFileSync(path.join(this.out, "expected.json"), JSON.stringify(expectedJson({ reps: this.reps, c1Extra: this.c1Extra }), null, 2));
     writeSums(this.out);
+    if (finalError) throw new Error(`final fetch failed (manifest written; the record has no final/fetch.json): ${finalError.message}`);
   }
 
   async close() {
@@ -1365,6 +1396,7 @@ export function countedPreflight(o) {
   if ((o.skipAttempts ?? []).length) problems.push("--skip-attempts is a development option");
   if (o.b5Full) problems.push("--b5-full is not the decided B5 schedule");
   if (o.skipArmA) problems.push("--skip-arm-a is a development option");
+  if (o.ledgerFaults) problems.push("--ledger-faults is a mock-ledger test option");
   if (!o.image || !fs.existsSync(o.image)) problems.push("no --image");
   else {
     const img = crypto.createHash("sha256").update(fs.readFileSync(o.image)).digest("hex");
@@ -1427,6 +1459,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     skipAttempts: (arg("--skip-attempts", "") || "").split(",").filter(Boolean),
     b5Full: process.argv.includes("--b5-full"),
     kind: arg("--kind", "development"),
+    ledgerFaults: arg("--ledger-faults") ? JSON.parse(fs.readFileSync(arg("--ledger-faults"), "utf8")) : null,
     selftestData: arg("--selftest-data"),
   };
   if (!mock && !o.image) {

@@ -24,7 +24,8 @@ test("only the named Testnet servers; the second is read-only", async () => {
 });
 
 test("account_tx: a server error or a page cap throws; never a partial history", async () => {
-  const c = new XrplClient({ rpcUrl: url, faucetUrl: `${url}accounts`, mock: true });
+  // A short retry budget: slowDown is retried (retry.test.mjs) and then thrown.
+  const c = new XrplClient({ rpcUrl: url, faucetUrl: `${url}accounts`, mock: true, retryBudgetMs: 500, tryTimeoutMs: 100, retryDelaysMs: [20] });
   const { address } = await c.faucet(null);
   const { index } = await c.validatedIndex();
   const h = await c.accountTxAll(address, { maxIndex: index });

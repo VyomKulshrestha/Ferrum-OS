@@ -176,17 +176,39 @@ export class MockLedger {
     this.server = http.createServer((req, res) => {
       const chunks = [];
       req.on("data", (c) => chunks.push(c));
-      req.on("end", () => {
+      req.on("end", async () => {
         let body = {};
         try {
           body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {}
+        // Injected transient errors (tests of testnet.mjs's retries): the
+        // first queued fault whose method (or "faucet") and path prefix match
+        // is used once; it answers before the request is processed.
+        const method = req.url.endsWith("/accounts") ? "faucet" : body.method;
+        const p0 = (body.params || [])[0] ?? {};
+        const fi = (this.faults ??= []).findIndex((f) => f.method === method && (!f.prefix || req.url.startsWith(f.prefix))
+          && Object.entries(f.params ?? {}).every(([k, v]) => p0[k] === v));
+        if (fi >= 0) {
+          const f = this.faults[fi];
+          if (!(f.count > 1)) this.faults.splice(fi, 1);
+          else f.count -= 1;
+          (this.faultLog ??= []).push({ method, url: req.url, kind: f.kind });
+          if (f.kind === "drop") return req.socket.destroy();
+          if (f.kind === "hang") await new Promise((r) => setTimeout(r, f.ms ?? 12_000));
+          else if (f.kind === "slowDown") return res.end(JSON.stringify({ result: { error: "slowDown", status: "error" } }));
+          else if (f.kind === "html") return res.end("<html>busy</html>");
+          else {
+            res.writeHead(Number(f.kind));
+            return res.end("Server is overloaded");
+          }
+        }
         let out;
         if (req.url.endsWith("/accounts")) {
           const address = body.destination || addressFromAccountId(crypto.randomBytes(20));
           const hash = this.fund(address);
           out = { account: { classicAddress: address, address }, amount: Number(this.faucetDrops / 1_000_000n), transactionHash: hash, mock: true };
         } else {
+          if (res.destroyed) return;
           const second = req.url.startsWith("/second/");
           // The second view is read-only, as the real second server is used.
           out = { result: second && body.method === "submit" ? { error: "notAllowed", mock: true } : this.rpc(body.method, (body.params || [])[0], second ? "second" : "first") };
