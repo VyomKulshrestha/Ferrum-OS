@@ -23,6 +23,11 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
   }
   const meta = json("final/fetch.json");
   const maxIndex = meta.ledger_index_max;
+  let minIndex = null;
+  try {
+    minIndex = json("manifest.json").run_accounts?.first_validated_ledger ?? null;
+  } catch {}
+  if (minIndex === null) out.cannotRun.push("the record names no first ledger of the run (manifest.run_accounts): the servers' history depth cannot be checked");
   const boots = [...files.keys()].filter((n) => /^boot-\d+\/ledger\.log$/.test(n)).sort();
   const accounts = [];
   for (const n of boots) {
@@ -49,7 +54,10 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
       }
       let live;
       try {
-        live = await client.accountTxAll(address, { maxIndex });
+        // Review 3, R3-M2: a server whose history does not reach back to the
+        // run's first ledger cannot answer (accountTxAll throws on a
+        // complete_ledgers gap): "could not check", never a mismatch.
+        live = await client.accountTxAll(address, { maxIndex, minIndex });
       } catch (e) {
         if (/actNotFound/.test(String(e.message)) && !files.has(saved)) {
           out.checked.push(`${s.label} ${dir}: ${address} does not exist on the ledger, as the record says`);
