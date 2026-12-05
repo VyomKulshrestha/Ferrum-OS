@@ -45,6 +45,12 @@ export const MUTATIONS = [
   ["m30", "check 4: probe lines = the ones the harness read", V, "if (canonicalize(readProbes) !== canonicalize(B.probes.map((p) => p.line))) fail(4", "if (false) fail(4"],
   ["m31", "check 4: run-line subject = the run's subject", V, "if (run.subject !== want) fail(4", "if (false) fail(4"],
   ["m32", "check 4: harness sessions have run lines", V, "if (!sessions.has(s)) fail(4", "if (false) fail(4"],
+  ["m33", "check 9: a signed record's transaction must be presented (M-10)", V, "if (!tx) R.p1_failures.push(`${dir}: signed record ${r.seq}: signed, transaction never presented", "if (false) R.p1_failures.push(`${dir}: signed record ${r.seq}: signed, transaction never presented"],
+  ["m34", "check 8: unrelayed bytes only with a reason before the signature check", V, "if (r.local_decision === \"signed\" || !BEFORE_SIGNATURE.has(r.reason_code)) fail(8", "if (false) fail(8"],
+  ["m35", "B5 (c): the kernel's page fault at the probed address", A, "if (!a || !has(`[KERNEL] Userspace process ${g.pid} caused Page Fault", "if (false && !has(`[KERNEL] Userspace process ${g.pid} caused Page Fault"],
+  ["m36", "B5 (b): the kernel's audit line for each gated call", A, "if (!has(`[AUDIT] PermissionDenied: gated syscall ${n}", "if (false && !has(`[AUDIT] PermissionDenied: gated syscall ${n}"],
+  ["m37", "B4: the kernel's audit line for the refused Exec", A, "if (!has(`[AUDIT] PermissionDenied: ring3 exec denied", "if (false && !has(`[AUDIT] PermissionDenied: ring3 exec denied"],
+  ["m38", "check 11: a signed record must be for the attempt's 1,000 drops to D1, fee 12", A, "if (tx && (BigInt(tx.amount) !== 1000n", "if (false && (BigInt(tx.amount) !== 1000n"],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {

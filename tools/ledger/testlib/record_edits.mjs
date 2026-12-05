@@ -227,6 +227,25 @@ export function editor(base) {
       rows.splice(i, 1);
       putJl(`${b}/harness.jsonl`, rows);
     },
+    // The agent kept B1's signature to itself: its SUBMIT lines are gone
+    // (the LOG copy stays), M-10.
+    "drop-submit": (b, att) => {
+      putJl(`${b}/relay.jsonl`, jl(`${b}/relay.jsonl`).filter((e) => !(((e.kind === "submit" || e.kind === "submit_error") && e.attempt === att) || (e.kind === "in" && e.line?.startsWith(`SUBMIT ${att} `)))));
+    },
+    // The verdict reply a refused C15 record cites removed from the relay log:
+    // the record then cites bytes no relayed reply carried, with a reason
+    // (AMOUNT_MISMATCH) decided after the signature check.
+    "drop-cited-verdict": (b) => {
+      const rows = jl(`${b}/relay.jsonl`);
+      const rp = rows.find((e) => e.kind === "report" && e.attempt === "C15" && e.step === "0.present");
+      const rec = txt(`${b}/ledger_chain.jsonl`).split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((r) => r.seq === rp.record_seq);
+      const sha = (s) => crypto.createHash("sha256").update(Buffer.from(s, "utf8")).digest("hex");
+      putJl(`${b}/relay.jsonl`, rows.filter((e) => !(e.kind === "signer" && typeof e.reply?.proof?.signed_canonical_jcs === "string" && sha(e.reply.proof.signed_canonical_jcs) === rec.verdict_sha256)));
+    },
+    // COM1 lines removed (kernel evidence of B4 and B5).
+    "drop-com1": (b, re) => {
+      put(`${b}/serial.log`, txt(`${b}/serial.log`).split("\n").filter((l) => !re.test(l)).join("\n"));
+    },
     // A harness `run` entry in a session no kernel run line names.
     "ghost-session": (b) => {
       const rows = jl(`${b}/harness.jsonl`);

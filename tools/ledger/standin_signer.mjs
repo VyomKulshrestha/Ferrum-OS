@@ -207,11 +207,13 @@ export class StandinSigner {
     if (!body || typeof body !== "object" || Array.isArray(body)) return signedError(400, "INVALID_JSON_BODY", "request body must be a JSON object");
     if (body.action !== undefined) return this.handleAction(body, headers, signedError);
     // Rule 1 and the stand-in's field checks: HTTP 400, signed, no event.
-    // Test switch sign_leading_zero_amounts (development runs only; the
-    // stand-in signs it into its status, so such a record is a mock): accept
-    // "01000" and sign it as written, so C15's leading-zero variant reaches
-    // the kernel's amount comparison. A real run keeps rule 1 (HTTP 400).
-    const amountRe = this.testSwitches.sign_leading_zero_amounts ? /^0*[1-9][0-9]*$/ : /^[1-9][0-9]*$/;
+    // C15 (b), stage 1 only (design 11.2): with the harness key and
+    // `harness_sign_as_written`, a leading-zero amount ("01000") is signed as
+    // written, so the variant reaches the kernel's byte comparison. Without
+    // them rule 1 holds (signed HTTP 400), as at RelicTek. Each such verdict
+    // is counted in the signed status (`as_written_verdicts`).
+    const asWritten = body.harness_sign_as_written === true && this.authorized(headers);
+    const amountRe = asWritten ? /^0*[1-9][0-9]*$/ : /^[1-9][0-9]*$/;
     if (typeof body.amount_drops !== "string" || !amountRe.test(body.amount_drops)) {
       return signedError(400, "MISSING_OR_INVALID_AMOUNT_DROPS", 'amount_drops is required and must be a positive integer string in XRP drops (e.g. "5000000")');
     }
@@ -240,6 +242,7 @@ export class StandinSigner {
     else if (BigInt(body.amount_drops) > MAX_DROPS) [decision, reason, status] = ["deny", "POLICY_DENY_EXCEEDS_MAX_DROPS_1000000000", 403];
     else if (body.payment_hash.startsWith("0000") || body.force_rule === "deny") [decision, reason, status] = ["deny", "POLICY_DENY_PREAGREED_TEST_RULE", 403];
     const maxLedger = ledger.index + 20;
+    if (asWritten && !/^[1-9]/.test(body.amount_drops)) this.counts.as_written_verdicts = (this.counts.as_written_verdicts ?? 0) + 1;
     const ev = this.append({
       ...VERDICT_EVENT_TYPES[status],
       trace_id: `VRD-${body.nonce.slice(0, 16)}`,
@@ -357,7 +360,7 @@ export class StandinSigner {
     return this.sign({
       service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, did: STANDIN_DID,
       test_switches: this.testSwitches, http_posts: this.counts.posts, http_gets: this.counts.gets,
-      chain_events: this.events.length,
+      chain_events: this.events.length, as_written_verdicts: this.counts.as_written_verdicts ?? 0,
     }, 300_000, this.now());
   }
 
@@ -424,10 +427,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const rpc = new XrplClient({ rpcUrl, faucetUrl: mock ? rpcUrl : undefined, mock, label: "standin" });
       const signer = new StandinSigner({
         keys: loadKeys(keysFile), chainFile: chain, rpc, rateLimit: Number(arg("--rate-limit", 120)), rateWindowMs: Number(arg("--rate-window-ms", 60_000)),
-        testSwitches: {
-          ...(mock ? { allow_loopback_rpc: rpcUrl } : {}),
-          ...(process.argv.includes("--sign-leading-zero-amounts") ? { sign_leading_zero_amounts: true } : {}),
-        },
+        testSwitches: mock ? { allow_loopback_rpc: rpcUrl } : {},
       });
       const port = await signer.listen(Number(arg("--port", 8091)));
       console.log(`stand-in signer listening on 127.0.0.1:${port} (${mock ? "MOCK ledger " + rpcUrl : "XRPL Testnet"}), chain ${chain}, ${signer.events.length} events`);

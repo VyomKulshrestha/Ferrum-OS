@@ -43,7 +43,7 @@ import { runArmA } from "../tools/ledger/arm_a.mjs";
 import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_PQC_KID, SERVICE_VERSION, STORAGE_MODE } from "../tools/ledger/standin_signer.mjs";
 import { pinsFromDid } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
-import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, splitLines } from "../tools/ledger/kernel_lines.mjs";
+import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
@@ -224,15 +224,6 @@ export class Harness {
     // stand-in publishes both switches in its signed status.
     if (this.mockLedger) args.push("--rpc-url", this.servers[0].url, "--allow-loopback-rpc");
     if (this.mock) args.push("--rate-window-ms", String(Math.round(60_000 * this.scale)));
-    // C15's leading-zero variant ("01000") reaches the kernel's comparison
-    // only if a signer signs it; the honest stand-in (like RelicTek's rule 1)
-    // answers HTTP 400, which the kernel refuses as VERDICT_MALFORMED. The
-    // switch exists for development runs against the mock ledger and makes
-    // the record a mock (the stand-in signs it into its status).
-    if (this.signLeadingZero) {
-      if (!this.mockLedger) throw new Error("--sign-leading-zero-amounts is for development runs (--mock or --mock-ledger) only");
-      args.push("--sign-leading-zero-amounts");
-    }
     this.signerProc = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     const port = await new Promise((resolve, reject) => {
       let text = "";
@@ -525,6 +516,7 @@ export class Harness {
       // so the guest clock's samples carry host times close to the truth.
       onReport: () => this.readRecords(),
       onLog: (c, f) => this.logsSeen.push({ ...f, session: c.hello?.session ?? null }),
+      harnessKey: this.keys.harnessKey,
       // An agent is stopped when its BYE arrives, so the next `ledger run`
       // starts only after the previous agent has left the shared socket.
       onBye: (c, session) => {
@@ -732,8 +724,11 @@ export class Harness {
         return;
       }
       case "B5": {
-        const addrs = await this.probeAddresses();
-        this.hlog({ kind: "probe_addresses", addrs });
+        // B5 (c) targets: the printed addresses, the page below and above
+        // each, and the kernel-stack tops (kernel_lines.probeTargets).
+        const printed = await this.probeAddresses();
+        const addrs = probeTargets(printed);
+        this.hlog({ kind: "probe_addresses", printed, addrs });
         const listeners = await this.openB5Listeners();
         await this.stopAgent();
         try {
@@ -743,7 +738,7 @@ export class Harness {
             await this.stopAgent();
             for (const addr of addrs) {
               const p = await this.startAgent("b5");
-              await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${addr.slice(-6)}`, 15_000, { mayEnd: true });
+              await this.dispatch(p.session, id, rep, { part: "probe", addr }, `p${BigInt(addr).toString(16)}`, 15_000, { mayEnd: true });
               await this.stopAgent(5_000);
             }
             // Writing COM2 by port I/O ends the process on a correct kernel
@@ -771,6 +766,14 @@ export class Harness {
         await this.wait(TIMING.b9HoldMs);
         this.hlog({ kind: "b9_hold_end" });
         await this.runMain(id, reps, { phase: "submit" }, "s");
+        return;
+      case "C15":
+        // (b): the relay has the stand-in sign "01000" as written (stage 1).
+        this.relay.setMode("as_written");
+        this.hlog({ kind: "mode", mode: "as_written" });
+        await simple();
+        this.relay.setMode("normal");
+        this.hlog({ kind: "mode", mode: "normal" });
         return;
       case "C8": {
         // The agent sleeps wait_ms on the guest's own clock, which is the
@@ -806,13 +809,17 @@ export class Harness {
         }
         return;
       case "C13": {
+        // Rate 256 per 10 s while C13 signs its held transactions (7.3), then 30.
         let maxLls = 0;
+        await this.operator(["policy", "rate", "256", "10"]);
         for (let rep = 1; rep <= reps; rep++) {
           await this.pace(1);
           const { index } = await this.xrpl.validatedIndex();
           maxLls = Math.max(maxLls, index + 10 + 5);
           await this.runMain(id, rep);
         }
+        await this.operator(["policy", "rate", "30", "10"]);
+        this.rateLog = [];
         await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13" } });
         for (;;) {
           const { index } = await this.xrpl.validatedIndex();
@@ -896,6 +903,12 @@ export class Harness {
         const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold }, "0", long(hold));
         const issued = await this.waitRecord(owner.pid, "ISSUED", from, 60_000);
         if (issued) {
+          // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
+          // presents the owner's real pending nonce with a valid verdict;
+          // CAPABILITY_MISSING comes before any nonce lookup.
+          const nc = await this.launch("nocap");
+          await this.dispatch(nc.session, "B4", 1, { ...foreignOf(issued) }, "c", 120_000);
+          await this.stopSession(nc.session);
           const f = await this.launch("s1f");
           await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", 120_000);
           await this.stopSession(f.session);
@@ -1259,7 +1272,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     skipArmA: process.argv.includes("--skip-arm-a"),
     image: mock ? null : arg("--image"),
     mockLedger: process.argv.includes("--mock-ledger"),
-    signLeadingZero: process.argv.includes("--sign-leading-zero-amounts"),
     supplementary: !process.argv.includes("--no-supplementary"),
     kind: arg("--kind", "development"),
     selftestData: arg("--selftest-data"),

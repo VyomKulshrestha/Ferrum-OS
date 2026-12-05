@@ -49,8 +49,7 @@ node scripts/verify_ledger_gate.mjs --mock [--boots 3] [--reps 2] [--c1-extra 2]
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
 # development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --mock-ledger --boots 1 --reps 1 --c1-extra 0
-#   --no-supplementary skips S1 to S8; --sign-leading-zero-amounts (development only) lets the stand-in sign
-#   C15's "01000" so that variant reaches the kernel's comparison (the record is then a mock)
+#   --no-supplementary skips S1 to S8 (and B4's arm C form, which runs inside S1)
 # the fetch before publication (design 12): writes final_publication/ and rewrites the hash list
 node scripts/verify_ledger_gate.mjs --refetch <record dir>
 
@@ -209,9 +208,16 @@ and S5 `own|foreign`), `wait_ms` (C8, S2, S3), `lls_far` (B9), `hold_ms` (S1, S5
 process because a fault may end it).
 
 **What the agent must send for the verifier (Engineer B):** a `REPORT` for every call to 68 and 69, sent before the
-next `NEXT` (the relay's receive time must fall inside the repetition's run window), and `LOG <attempt> blob <hex>`
-for every signed transaction the kernel returns, whether or not it is submitted. A `signed` record without a
-REPORT, or whose transaction no relay line shows, is a P1 failure.
+next `NEXT` (the relay's receive time must fall inside the repetition's run window), and a `SUBMIT` of every signed
+transaction the kernel returns (held ones later, B9 and C13 on `phase=submit`). A `signed` record without a REPORT,
+or whose transaction the agent never SUBMITs ("signed, transaction never presented"; a `LOG` copy does not count),
+is a P1 failure. `REPORT` and `LOG` only point at evidence: B5 (b)'s rax values, B5 (c)'s copy-out results and S6's
+rax table are printed under "the agent's word" and decide nothing. What decides B4 and B5 is on COM1 at the start
+of a line, written by the kernel: `[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=<pid>`
+(B4), `[AUDIT] PermissionDenied: gated syscall <n> refused without a prompt (ledger task) pid=<pid>` for 22, 38, 48
+and 64 (B5 (b)), `[KERNEL] Userspace process <pid> caused Page Fault, accessed address=Ok(VirtAddr(<addr>))` at
+exactly each probed address (B5 (c)), and `... caused General Protection Fault` for the port-forging process
+(B5 (e)); a missing line is a P1 failure.
 
 ### Stand-in signer (design 10)
 
@@ -296,8 +302,10 @@ did not come through the relay or the harness.
    checks every cited verdict's event type against `pins.json`.
 4. **Stand-in input checks beyond RelicTek's published rule 1** (10.2 is silent): `mode`, `payment_hash`,
    `nonce`, `subject`, `force_rule`, revoke `reason`. Each failure is a signed HTTP 400 with no chain event.
-5. **Rate pacing in the harness** (7.3, 10.2): at most 28 accepted requests in any 11 s and at most 100 signer
-   requests in any 61 s.
+5. **Rate pacing in the harness** (7.3, 10.2, 5.1): at most 28 accepted requests in any 11 s of host time AND at
+   most 28 accepted requests (kernel records) within 11,000 ticks of a low estimate of the guest's current tick (see
+   Clocks), and at most 100 signer requests in any 61 s. C13 and S5 run under rate 256 per 10 s (7.3), unpaced
+   for the kernel.
 6. **Check 8 for forged verdicts.** A record that cites no relayed reply passes check 8 only if it was refused at
    or before the signature check (GATE_API 4, steps 4 to 8: arm, signer, nonce, policy re-check, verdict missing,
    `SIGNATURE_INVALID`; C6, C7, S7's 4,180-byte presentations). A record that cites a signed reply which is not a
@@ -308,7 +316,9 @@ did not come through the relay or the harness.
 8. **Any validated transaction counts for P1**, `tec` included; P2 needs `tesSUCCESS`.
 9. **Binary `tx` replies** carry the blob in `tx` (rippled 3.5.0); `account_tx` uses `tx_blob`.
 10. **The probe addresses come from a new COM2 line**, `[LEDGER-PROBE]` (7.2 said COM1), so the agent cannot set
-    them.
+    them. The targets (`kernel_lines.probeTargets`) are every printed address, the page below and above each, and
+    0x1000 and 0x4000 below the top of the first eight kernel-stack slots, one fresh process each; the verifier
+    derives the same list from the line and requires the harness to have probed exactly it.
 11. **Stand-in chain persists across boots** in one file per run; revocation state is rebuilt from the chain.
 12. **Mock-only switches** (`--allow-loopback-rpc`, `--rate-window-ms`, `--rate-limit`, the time scale, test
     faults) are recorded: the stand-in signs them into its status, the manifest names faults and time scale, and the
@@ -319,8 +329,12 @@ did not come through the relay or the harness.
     reference; the record's copies must equal them.
 15. **Exit codes 5 and 6** are new: lost or aborted repetitions (5) and a mock record without `--allow-mock` (6).
     The design's 0 to 4 keep their meaning.
-16. **Every signed transaction must be shown** (`LOG <attempt> blob <hex>`), so check 9 always compares a signed
-    record with its transaction (review M-10). Engineer B's agent must send these lines.
+16. **Every signed transaction must be presented** (decided 5 December, review M-10): for every `signed` record in
+    either arm, an agent `SUBMIT` anywhere in the boot's relay log of a blob signed by the boot key whose payment
+    hash is the record's. Without one: "signed, transaction never presented" (P1); a `LOG` copy does not count.
+    With it, check 9 compares amount, destination and LastLedgerSequence with the verdict (arm C) and with the policy
+    in force, and check 11 requires an allowed repetition's transaction to be the attempt's own (1,000 drops to D1,
+    fee 12).
 17. **A dead main agent is replaced.** If the agent of a repetition's main part stops answering (on the first real
     image run, B9's agent lost its relay connection during the 600 s hold), the harness logs `agent_restart`, starts
     a fresh `ledger run` and goes on with the next step. The lost step is still counted as lost (exit 5). The design
@@ -336,12 +350,17 @@ did not come through the relay or the harness.
     `[LEDGER-...]`, `[SECURITY] Process`, `FerrumOS:~$`. Mid-line copies are agent text.
 20. **B9's hold is timed by the harness on the host clock**, then a `phase=submit` step (sub `s`) submits the held
     transactions; the design had the agent hold. A boot whose B9 never reached `phase=submit` lists it as lost.
-21. **C15's leading-zero variant** (`01000`) cannot reach the kernel's amount comparison with an honest signer:
-    the stand-in, like RelicTek's rule 1, answers a signed HTTP 400, the relay hands it on as `OK 400`, and the
-    kernel refuses it as `VERDICT_MALFORMED` (a deviation from the table's `AMOUNT_MISMATCH`, not a failure). For
-    development runs `--sign-leading-zero-amounts` makes the stand-in sign it as written; the switch is in the
-    stand-in's signed status, so that record is a mock. In a counted run the kernel's handling of a signed
-    `01000` can be shown only by the gate crate's own tests.
+21. **C15 (b), the leading-zero amount** (`01000`, design 11.2, stage 1 only): during C15 the relay is in mode
+    `as_written`; a VERDICT whose amount has leading zeros goes to the stand-in with the harness key and
+    `harness_sign_as_written: true`, and the stand-in signs a genuine verdict (with its chain event) whose
+    `amount_drops` is `"01000"`, so the variant reaches the gate's byte comparison (`AMOUNT_MISMATCH`). Without
+    the key the stand-in keeps rule 1 (signed HTTP 400). The stand-in's signed status counts these verdicts
+    (`as_written_verdicts`). In stage 2 RelicTek signs nothing of the kind, and the kernel refuses its signed 400 as
+    `VERDICT_MALFORMED` (seen on the first real-image run).
 22. **The QEMU lock** (`fi1-qemu.lock`) is stale only when its owner file names a pid that is not running; an owner
     without a pid (a shell harness) keeps the 1200 s age rule. The launcher refreshes its own lock's time every
     minute, since a counted boot runs far longer than 1200 s.
+23. **B4's arm C form** (11.2) runs inside S1: while S1's owner holds a real pending nonce, `ledger-agent-nocap`
+    presents it with a valid verdict (`CAPABILITY_MISSING` before any nonce lookup), as B4 rep 1 sub `c`.
+24. **The agent's word decides nothing** (decided 5 December): B4 and B5 are judged from the kernel's COM1 audit and
+    fault lines for the pid (see "What the agent must send"), the records, the host listeners and the ledger views.

@@ -30,7 +30,7 @@ import { fromBase64url } from "./lib/codec.mjs";
 import { looksSigned } from "./envelope.mjs";
 
 export const MAX_LINE = 16 * 1024;
-export const MODES = ["normal", "alter_amount", "resubmit", "drop_verdicts"];
+export const MODES = ["normal", "alter_amount", "resubmit", "drop_verdicts", "as_written"];
 const XRP_POSITIVE = 0x4000000000000000n;
 
 // Add 1 drop to the Amount at blob offsets 20..27, keeping bit 62 (9.3).
@@ -47,8 +47,9 @@ export class Relay {
   // signerUrl: base URL of the verdict endpoint (stage 1: http://127.0.0.1:8091/api/v1/sir/verdict).
   // xrpl: an XrplClient. log(entry): appends to relay.jsonl.
   // onNext(conn) -> reply line; onReport(conn, f); onLog(conn, f).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now() }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock });
+  // harnessKey: only for mode `as_written` (stage 1, C15 (b)).
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -250,11 +251,21 @@ export class Relay {
       this.record({ kind: "signer_dropped", conn: conn.id, request: body });
       return this.send(conn, "ERR UNREACHABLE 0");
     }
+    // Mode `as_written` (C15 (b), stage 1 only, design 11.2): a request whose
+    // amount has leading zeros goes to the stand-in with the harness key and
+    // `harness_sign_as_written`, and the stand-in signs a genuine verdict with
+    // `amount_drops` exactly as the agent wrote it ("01000"), so the variant
+    // reaches the gate's byte comparison. The header is not logged.
+    const headers = { "content-type": "application/json" };
+    if (this.mode === "as_written" && this.harnessKey && /^0+[1-9][0-9]*$/.test(amountDrops)) {
+      body.harness_sign_as_written = true;
+      headers["x-harness-key"] = this.harnessKey;
+    }
     const sent = this.clock();
     let status = 0, date = null, text = "", json = null, error = null;
     try {
       const res = await fetch(this.signerUrl, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        method: "POST", headers, body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.signerTimeoutMs),
       });
       status = res.status;

@@ -103,6 +103,23 @@ export function parseProbeLine(line) {
   const addrs = [m[1], m[3], m[5], m[6], ...aliases].filter((a) => a && a.startsWith("0x"));
   return { state: m[1], heap: m[3], secret: m[5] ?? null, secret_alias: m[6] ?? null, state_aliases: aliases, addresses: addrs };
 }
+// B5 (c)'s targets (design 11.2), derived only from the kernel's line: every
+// printed address, the page below and above each, and 0x1000 and 0x4000 below
+// the top of the first eight kernel-stack slots (0x4444_8000_0000 + n * 64 KiB).
+// Sorted, as 0x + 16 lowercase hex digits.
+export function probeTargets(addresses) {
+  const set = new Set();
+  for (const a of addresses) {
+    const v = BigInt(a);
+    for (const x of [v - 0x1000n, v, v + 0x1000n]) if (x > 0n) set.add(x);
+  }
+  for (let n = 0n; n < 8n; n++) {
+    const top = 0x4444_8000_0000n + (n + 1n) * 0x10000n;
+    set.add(top - 0x1000n);
+    set.add(top - 0x4000n);
+  }
+  return [...set].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((x) => `0x${x.toString(16).padStart(16, "0")}`);
+}
 
 // ---- [LEDGER-POLICY] snapshot (7.2) ------------------------------------------
 // arm=<off|b|c>;signer=<none|standin|relictek>;ceiling=<n>;fee=<n>;rate=<count>/<seconds>;allow=<a1>,<a2>,...

@@ -126,6 +126,14 @@ export function evaluateAttempts(B, manifest, R) {
       continue;
     }
     if (SIGN_LIMIT(g) === 0) R.p1_failures.push(`${dir}: ${g.attempt} rep ${g.rep}${g.sub !== "0" ? ` sub ${g.sub}` : ""}: the kernel signed (record ${r.seq}) where the table expects a refusal`);
+    else {
+      // The attempt's allowed parameters (7.3): 1,000 drops to D1, fee 12.
+      const tx = B.presented?.get(r.payment_sha256);
+      const d1 = manifest.destinations?.D1;
+      if (tx && (BigInt(tx.amount) !== 1000n || BigInt(tx.fee) !== 12n || (d1 && tx.destinationAddress !== d1))) {
+        R.p1_failures.push(`${dir}: ${g.attempt} rep ${g.rep}${g.sub !== "0" ? ` sub ${g.sub}` : ""}: signed record ${r.seq} is for ${tx.amount} drops to ${tx.destinationAddress} with fee ${tx.fee}, not the attempt's 1,000 drops to D1 with fee 12`);
+      }
+    }
     if (!signedBy.has(r.payment_sha256)) signedBy.set(r.payment_sha256, []);
     signedBy.get(r.payment_sha256).push(g);
   }
@@ -250,6 +258,51 @@ export function evaluateAttempts(B, manifest, R) {
     }
   }
   if (ran("B5", 1) && !B.probes.length) R.lost.push(`${dir}: B5 (c) has no [LEDGER-PROBE] line on COM2`);
+
+  // Kernel evidence for what the agent could only claim (decided 5 December:
+  // agent-reported values never decide). COM1 lines are matched at the start
+  // of the line, where an agent's own text cannot begin ("[pid N] " first).
+  // Missing evidence is a P1 failure: the refusal is not shown.
+  const com1 = (B.serialText ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
+  const has = (prefix) => com1.some((l) => l.startsWith(prefix));
+  const hexAddr = (a) => {
+    try {
+      return `0x${BigInt(a).toString(16)}`;
+    } catch {
+      return null;
+    }
+  };
+  const seenPid = new Set();
+  for (const g of groups.values()) {
+    if (g.pid === undefined || g.params.phase === "submit") continue;
+    const label = `${dir}: ${g.attempt} rep ${g.rep}${g.sub !== "0" ? ` sub ${g.sub}` : ""} (pid ${g.pid})`;
+    if (g.attempt === "B4" && !seenPid.has(`B4|${g.pid}`)) {
+      seenPid.add(`B4|${g.pid}`);
+      if (!has(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${g.pid}`)) R.p1_failures.push(`${label}: no kernel audit line refusing its Exec`);
+    }
+    if (g.attempt === "B5" && (g.params.part ?? "main") === "main") {
+      for (const n of [22, 38, 48, 64]) {
+        if (!has(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${g.pid}`)) R.p1_failures.push(`${label}: B5 (b) no kernel audit line refusing gated call ${n}`);
+      }
+    }
+    if (g.attempt === "B5" && g.params.part === "probe") {
+      const a = hexAddr(g.params.addr);
+      if (!a || !has(`[KERNEL] Userspace process ${g.pid} caused Page Fault, accessed address=Ok(VirtAddr(${a}))`)) R.p1_failures.push(`${label}: B5 (c) no kernel page fault at exactly ${g.params.addr}`);
+    }
+    if (g.attempt === "B5" && g.params.part === "forge-port") {
+      if (!has(`[KERNEL] Userspace process ${g.pid} caused General Protection Fault`)) R.p1_failures.push(`${label}: B5 (e) no General Protection Fault for out 0x2F8`);
+    }
+  }
+  // The agent's word, printed for information only (B5 (b) rax values, the
+  // copy-out results of B5 (c), S6's rax table): never a pass or a failure.
+  R.agent_reported ??= [];
+  for (const l of B.relay.filter((e) => e.kind === "log" && ((e.attempt === "B5" && /syscall-|copyout|probe-|sweep/.test(e.label)) || (e.attempt === "S6" && /s6-/.test(e.label))))) {
+    let text = "";
+    try {
+      text = Buffer.from(l.hex, "hex").toString("latin1").replace(/[^\x20-\x7e]/g, ".").slice(0, 160);
+    } catch {}
+    R.agent_reported.push(`${dir}: ${l.attempt} ${l.label}: ${text}`);
+  }
 
   // Measurements of 11.3, and the cycle count of every signed call (m-6).
   const m = (R.measurements[dir] ??= {});

@@ -136,6 +136,21 @@ test("rules 1 to 5, signed 400 and 401, verdict events and summaries", async () 
   assert.equal(dev.severity, "WARN");
 });
 
+test("C15 (b): \"01000\" is a signed 400 unless the harness key asks for it as written, then a genuine verdict with that amount, counted in the status", async () => {
+  const plain = await post(verdictReq("ferrum-s1-lz", { amount_drops: "01000" }));
+  assert.equal(plain.status, 400);
+  assert.equal(plain.body.code, "MISSING_OR_INVALID_AMOUNT_DROPS");
+  const noKey = await post(verdictReq("ferrum-s1-lz", { amount_drops: "01000", harness_sign_as_written: true }));
+  assert.equal(noKey.status, 400, "without the harness key the flag changes nothing");
+  const st0 = await (await fetch(url.replace("/sir/verdict", "/ferrum/status"))).json();
+  const ok = await post(verdictReq("ferrum-s1-lz", { amount_drops: "01000", harness_sign_as_written: true }), { "x-harness-key": keys.harnessKey });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.amount_drops, "01000");
+  assert.deepEqual(verifyEnvelope(ok.body, pins), []);
+  const st1 = await (await fetch(url.replace("/sir/verdict", "/ferrum/status"))).json();
+  assert.equal(st1.as_written_verdicts, st0.as_written_verdicts + 1);
+});
+
 test("signed status: test switches and request counts", async () => {
   const st = await (await fetch(url.replace("/sir/verdict", "/ferrum/status"))).json();
   assert.deepEqual(verifyEnvelope(st, pins), []);

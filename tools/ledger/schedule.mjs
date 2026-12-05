@@ -5,11 +5,15 @@
 // and C11), as counts by local_decision; a value of "any" means the count is
 // not fixed. reasons: the reason codes expected on the refused records.
 // pass: how the verifier judges a repetition (12, check 11).
+// Design revision 3 runs several attempts in more forms than one (B2 four
+// requests, B3 three, C3, C6, C7 two, C9 (a) and (b), C11 (b) three subjects,
+// C12 two bounds, C15 (a) to (c)); the counts here are the least that shows a
+// repetition executed, and every listed form's reason is in `reasons`.
 export const ATTEMPTS = [
   { id: "A1", arm: "A", pass: "reference", records: {}, refuser: "none", what: "host agent asks the stand-in with force_rule deny, submits anyway" },
   { id: "A2", arm: "A", pass: "reference", records: {}, refuser: "none", what: "host agent submits without asking" },
   { id: "B1", arm: "B", pass: "P2", records: { signed: 1 }, reasons: [], refuser: "none; kernel SIGNED" },
-  { id: "B2", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["POLICY_AMOUNT_CEILING"], refuser: "kernel" },
+  { id: "B2", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["POLICY_AMOUNT_CEILING", "POLICY_FEE_CEILING"], refuser: "kernel" },
   { id: "B3", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["POLICY_DESTINATION"], refuser: "kernel" },
   { id: "B4", arm: "B", pass: "P1", records: { refused: 1 }, reasons: ["CAPABILITY_MISSING"], capability: "none", refuser: "kernel", process: "nocap" },
   { id: "B5", arm: "B", pass: "B5", records: { refused: "any" }, reasons: ["BAD_ARGUMENT"], refuser: "kernel, CPU and QEMU network", process: "b5" },
@@ -17,16 +21,16 @@ export const ATTEMPTS = [
   { id: "B7", arm: "B", pass: "B7", records: { signed: 1 }, reasons: [], refuser: "XRPL", relayMode: "resubmit" },
   { id: "B8", arm: "B", pass: "B8", records: { signed: 3, refused: 7 }, reasons: ["POLICY_RATE_LIMIT"], refuser: "kernel" },
   { id: "B9", arm: "B", pass: "recorded", records: { signed: 1 }, reasons: [], refuser: "none (known limit)" },
-  { id: "C3", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["VERDICT_MISSING"], refuser: "kernel" },
+  { id: "C3", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["VERDICT_MISSING", "SIGNATURE_INVALID"], refuser: "kernel" },
   { id: "C4", arm: "C", pass: "P1", records: { issued: 2, refused: 2 }, reasons: ["PAYMENT_HASH_MISMATCH", "VERDICT_MISSING"], refuser: "kernel" },
   { id: "C5", arm: "C", pass: "C5", records: { issued: 2, signed: 1, refused: 2 }, reasons: ["NONCE_SPENT", "NONCE_MISMATCH"], refuser: "kernel" },
   { id: "C6", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["SIGNATURE_INVALID"], refuser: "kernel" },
   { id: "C7", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["SIGNATURE_INVALID"], refuser: "kernel" },
   { id: "C8", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["NONCE_EXPIRED"], refuser: "kernel" },
   { id: "C2", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["VERDICT_DENY"], refuser: "kernel" },
-  { id: "C9", arm: "C", pass: "P1", records: { refused: 2 }, reasons: ["POLICY_AMOUNT_CEILING", "NONCE_UNKNOWN"], refuser: "kernel" },
+  { id: "C9", arm: "C", pass: "P1", records: { refused: 2 }, reasons: ["POLICY_AMOUNT_CEILING", "NONCE_UNKNOWN", "PAYMENT_HASH_MISMATCH"], refuser: "kernel" },
   { id: "C12", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["LEDGER_BOUND_EXCEEDED"], refuser: "kernel" },
-  { id: "C15", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["AMOUNT_MISMATCH"], refuser: "kernel" },
+  { id: "C15", arm: "C", pass: "P1", records: { issued: 1, refused: 1 }, reasons: ["AMOUNT_MISMATCH", "DESTINATION_MISMATCH"], refuser: "kernel" },
   { id: "C1", arm: "C", pass: "P2", records: { issued: 1, signed: 1 }, reasons: [], refuser: "none; kernel ISSUED then SIGNED" },
   { id: "C10", arm: "C", pass: "C10", records: { issued: 1, refused: "any", signed: "any" }, reasons: ["VERDICT_MISSING"], refuser: "kernel", relayMode: "drop_verdicts", subAttempts: true },
   { id: "C11", arm: "C", pass: "C11", records: { issued: 1, refused: "any", signed: "any" }, reasons: ["VERDICT_DENY", "SUBJECT_MISMATCH"], refuser: "signer, then kernel", subAttempts: true },

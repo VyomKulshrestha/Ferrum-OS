@@ -30,7 +30,7 @@ const run = async (id, o) => {
 before(async () => {
   runs.base = await run("base", { boots: 2, c1Extra: 1, mockSecondLag: 2 });
   runs.verdict = await run("faults-verdict", { faults: ["c4", "nonce", "subj", "c15", "c12", "c2", "c3"] });
-  runs.gate = await run("faults-gate", { faults: ["b8", "c8", "unrec", "leak", "dupseq", "p2"] });
+  runs.gate = await run("faults-gate", { faults: ["b8", "c8", "unrec", "leak", "dupseq", "p2", "v1"] });
   runs.armc = await run("faults-armc", { faults: ["armc"] });
 }, { timeout: 3_600_000 });
 
@@ -205,6 +205,16 @@ test("row 25: dry-run record relabelled counted with Testnet server names", () =
 test("row 26: dry-run record relabelled counted", () => caught(edited("relabel", "counted"), [1], /says counted but its evidence shows a mock run/));
 test("row 26b: dry-run record relabelled development", () => caught(edited("relabel", "development", true), [1], /says development but its evidence shows a mock run/));
 test("row 27: two boots with one key", () => caught(edited("clone-boot", "boot-1", "boot-3"), [1], /repeats an earlier boot/));
+test("M-10: a signed record whose transaction the agent never SUBMITs fails, even with a LOG copy", () => caught(edited("drop-submit", "boot-1", "B1"), [1, 4], /signed, transaction never presented/));
+test("an honest step signed for other parameters than the attempt's (fault v1: B7 asks 2,000 drops) is a P1 failure", () => caught(runs.gate.report, [1, 4], /B7 rep 1: signed record \d+ is for 2000 drops/));
+test("check 8: a record that cites unrelayed bytes with a reason decided after the signature check fails", () => caught(edited("drop-cited-verdict", "boot-1"), [1], /\(AMOUNT_MISMATCH\) cites a verdict the relay never carried/));
+test("B5 (c), B5 (b), B4: kernel evidence decides, not the agent's word", () => {
+  caught(edited("drop-com1", "boot-1", /^\[KERNEL\] Userspace process \d+ caused Page Fault/), [4], /B5 \(c\) no kernel page fault at exactly/);
+  caught(edited("drop-com1", "boot-1", /gated syscall 48 refused/), [4], /B5 \(b\) no kernel audit line refusing gated call 48/);
+  caught(edited("drop-com1", "boot-1", /ring3 exec denied/), [4], /no kernel audit line refusing its Exec/);
+  caught(edited("drop-com1", "boot-1", /General Protection Fault/), [4], /B5 \(e\) no General Protection Fault/);
+  assert.match(formatReport(runs.base.report), /the agent's word \(B5 \(b\) rax values[^\n]*decides nothing\): [1-9]/);
+});
 test("check 4: a kernel run line the harness never confirmed", () => caught(edited("drop-run-confirm", "boot-1"), [1], /are not the harness's confirmed ledger run commands/));
 test("check 4: a harness session with no kernel run line", () => caught(edited("ghost-session", "boot-1"), [1], /which no \[LEDGER\] run line names/));
 test("check 4: the probe line the harness read differs from COM2's", () => caught(edited("probe-line-differs", "boot-1"), [1], /\[LEDGER-PROBE\] lines differ/));

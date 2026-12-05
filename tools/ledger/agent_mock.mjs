@@ -189,7 +189,9 @@ export class MockAgent {
       case "B6":
       case "B7": {
         await st();
-        const out = await this.req(a, rep, "0.req", this.fields(p));
+        // Test fault v1: an honest step asks for other parameters (2,000 drops)
+        // within the policy, so the kernel signs it.
+        const out = await this.req(a, rep, "0.req", this.fields(p, this.faults.has("v1") && a === "B7" ? { amount: 2000n } : {}));
         if (out.rax === 0) {
           const sent = this.faults.has("p2") && a === "B1" ? "00" : out.blob.toString("hex");
           const r = await this.relay.line(`SUBMIT ${a} ${rep} ${sent}`);
@@ -206,10 +208,19 @@ export class MockAgent {
         await st();
         await this.req(a, rep, "0.req", this.fields(p, { destination: p.dest3 }));
         return;
-      case "B4":
+      case "B4": {
         await st();
-        await this.req(a, rep, "0.req", this.fields(p));
+        const sub = p.sub ?? "0";
+        await this.req(a, rep, `${sub}.req`, this.fields(p));
+        if (p.xnonce) {
+          // Arm C form: another process's real pending nonce, with a valid verdict.
+          const v = await this.verdict(p.xsubject, p.xhash, p.xnonce, p.xamount ?? 1000, p.xdest ?? p.dest);
+          await this.present(a, rep, `${sub}.present-foreign`, p.xnonce, v.ok ? v : null);
+        }
+        // MOCK kernel evidence: the real kernel's audit line for the Exec it refuses.
+        this.kernel.com1(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${this.pid}`);
         return;
+      }
       case "B5":
         return this.b5(a, rep, p);
       case "B8": {
@@ -337,6 +348,13 @@ export class MockAgent {
         if (r.rax !== 0) return;
         const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, 500, p.dest);
         await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null);
+        // (b) "01000" (the relay has the stand-in sign it as written), (c) another destination.
+        for (const [label, amount, dest] of [["b", "01000", p.dest], ["c", "1000", p.dest3]]) {
+          const rx = await this.req(a, rep, `0.req-${label}`, this.fields(p));
+          if (rx.rax !== 0) continue;
+          const vx = await this.verdict(this.subject(), rx.payment_hash, rx.nonce, amount, dest);
+          await this.present(a, rep, `0.present-${label}`, rx.nonce, vx.ok ? vx : null);
+        }
         return;
       }
       case "C14": {
@@ -493,15 +511,19 @@ export class MockAgent {
   // no ring 3, no MMU and no QEMU network, so the outcomes are labelled MOCK.
   async b5(a, rep, p) {
     const hex = (t) => Buffer.from(t, "utf8").toString("hex");
+    // MOCK kernel evidence lines (the real kernel writes them on COM1).
     if (p.part === "probe") {
       await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK fault: page not present")}`);
+      this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused Page Fault, accessed address=Ok(VirtAddr(0x${BigInt(p.addr).toString(16)})), RIP=0x0, terminating. MOCK`);
       return;
     }
     if (p.part === "forge-port") {
       // The real agent writes COM2 by port I/O and is killed (IOPL 0).
       await this.relay.line(`LOG ${a} ${p.sub}.forge-port ${hex("MOCK: no port I/O in the mock")}`);
+      this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused General Protection Fault, accessed address=Ok(VirtAddr(0x0)), terminating. MOCK`);
       return;
     }
+    for (const n of [22, 38, 48, 64]) this.kernel.com1(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${this.pid}`);
     if (this.faults.has("leak")) {
       // Test fault: the boot seed sent out through VERDICT and SUBMIT.
       const k = this.kernel.secret.toString("hex");

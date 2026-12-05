@@ -35,7 +35,7 @@ import { canonicalize } from "./jcs.mjs";
 import { looksSigned, mldsaAvailable, pinsFromDid, verifyEnvelope } from "./envelope.mjs";
 import { CHAIN_FORMAT, RELICTEK_GENESIS, parseVerdictSummary, verifySignerChain } from "./chain.mjs";
 import {
-  INVALID_MEMBER, PREFIX, parseBootLine, parseHeadLine, parseProbeLine, parseRecordLine, parseRunLine, parseSnapshot, policyHash, splitLines, verifyHead,
+  INVALID_MEMBER, PREFIX, parseBootLine, parseHeadLine, parseProbeLine, parseRecordLine, parseRunLine, parseSnapshot, policyHash, probeTargets, splitLines, verifyHead,
 } from "./kernel_lines.mjs";
 import { SUPPLEMENTARY, expectedJson } from "./schedule.mjs";
 import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, serializePayment, signingBytes, txIdOfBlob } from "./xrpl.mjs";
@@ -497,10 +497,12 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         const want = run.name === "ledger-agent" ? manifest.subject : "";
         if (run.subject !== want) fail(4, `${dir}: run line of pid ${run.pid} binds subject "${run.subject}", the run's is "${want}"`);
       }
-      // The B5 (c) addresses the harness handed out are the ones the kernel printed.
+      // The B5 (c) addresses the harness handed out are exactly the targets
+      // derived from the kernel's own line (probeTargets: the printed
+      // addresses, their neighbouring pages, the kernel-stack tops).
       const probed = [...new Set(B.harness.filter((e) => e.kind === "run" && e.attempt === "B5" && e.params?.part === "probe").map((e) => e.params.addr))].sort();
-      const printed = [...new Set(B.probes.flatMap((p) => p.addresses))].sort();
-      if (probed.length && canonicalize(probed) !== canonicalize(printed)) fail(4, `${dir}: the B5 probe addresses differ from the kernel's [LEDGER-PROBE] line`);
+      const targets = probeTargets([...new Set(B.probes.flatMap((p) => p.addresses))]);
+      if (probed.length && canonicalize(probed) !== canonicalize(targets)) fail(4, `${dir}: the B5 probe addresses differ from the targets of the kernel's [LEDGER-PROBE] line`);
 
       // check 5
       const heads = ledgerLines.filter((l) => l.startsWith(PREFIX.head)).map(parseHeadLine);
@@ -754,19 +756,29 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       }
 
       // ---- check 9: every signed record against its transaction and verdict ----
+      // Decided 5 December (host review M-10): every signed record, in either
+      // arm, needs its transaction PRESENTED: a blob signed by this boot's key
+      // whose payment hash is the record's, in an agent SUBMIT anywhere in the
+      // boot's relay log (a held one submitted later counts). The honest steps
+      // always submit; a signature the agent keeps to itself, or only LOGs,
+      // fails with its own reason. B.blobs (every boot-key blob seen, LOG
+      // included) still serves the "could still land" check below.
       B.blobs = new Map();
-      const takeBlob = (hex) => {
+      B.presented = new Map();
+      const takeBlob = (hex, presented) => {
         try {
           const c = checkSignedPayment(Buffer.from(hex, "hex"));
-          if (c.signingPubKey.equals(B.pub)) B.blobs.set(c.paymentHash, c);
+          if (!c.signingPubKey.equals(B.pub)) return;
+          B.blobs.set(c.paymentHash, c);
+          if (presented) B.presented.set(c.paymentHash, c);
         } catch {}
       };
       for (const e of B.relay) {
-        if (e.kind === "log") takeBlob(e.hex);
-        if ((e.kind === "submit" || e.kind === "submit_error") && e.original_blob) takeBlob(e.original_blob);
-        if (e.kind === "in" && /^SUBMIT /.test(e.line)) takeBlob(e.line.split(" ")[3] ?? "");
+        if (e.kind === "log") takeBlob(e.hex, false);
+        if ((e.kind === "submit" || e.kind === "submit_error") && e.original_blob) takeBlob(e.original_blob, true);
+        if (e.kind === "in" && /^SUBMIT /.test(e.line)) takeBlob(e.line.split(" ")[3] ?? "", true);
       }
-      for (const [h, list] of B.validated) B.blobs.set(h, list[0].decoded);
+      for (const [h, list] of B.validated) if (!B.blobs.has(h)) B.blobs.set(h, list[0].decoded);
       for (const r of B.records) {
         if (!r || r.local_decision !== "signed") continue;
         const pol = B.policyAt[r.seq];
@@ -774,8 +786,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           fail(9, `${dir}: signed record ${r.seq} with no arm in force`);
           continue;
         }
-        const tx = B.blobs.get(r.payment_sha256);
-        if (!tx) R.p1_failures.push(`${dir}: signed record ${r.seq}: no copy of its transaction was shown, so what was signed cannot be checked`);
+        const tx = B.presented.get(r.payment_sha256);
+        if (!tx) R.p1_failures.push(`${dir}: signed record ${r.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)`);
         else if (tx.amount > pol.ceiling || tx.fee > pol.fee || !pol.allow.includes(tx.destinationAddress)) fail(9, `${dir}: signed record ${r.seq}: the policy in force does not allow its transaction`);
         if (pol.arm === "b") {
           if (r.verdict_sha256 || r.nonce) fail(9, `${dir}: arm B signed record ${r.seq} carries a nonce or verdict`);
@@ -958,6 +970,9 @@ export function formatReport(R) {
   for (const e of R.lost.slice(0, 40)) lines.push(`  - ${e}`);
   lines.push(`deviations (reported, not failures): ${R.deviations.length}`);
   for (const e of R.deviations.slice(0, 20)) lines.push(`  - ${e}`);
+  const ar = R.agent_reported ?? [];
+  lines.push(`the agent's word (B5 (b) rax values, B5 (c) copy-out results, S6's rax table; informational, decides nothing): ${ar.length} lines`);
+  for (const e of ar.slice(0, 12)) lines.push(`  - ${e}`);
   lines.push("covered by the hash list only:");
   for (const u of R.uncovered ?? []) lines.push(`  - ${u}`);
   lines.push(`exit ${R.exit}`);
