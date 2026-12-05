@@ -38,9 +38,13 @@ export const DEFAULT_DID_OUT = path.join(HERE, "standin", "did.json");
 const TENANT = "joint-eval-testnet";
 const MAX_DROPS = 1_000_000_000n;
 const VERDICT_TTL_MS = 120_000;
-// Inside the relay's 10 s signer timeout (handlePost).
+// Inside the relay's 10 s signer timeout (handlePost). Two 3 s tries fit the
+// 7 s budget (testnet.mjs: a retry needs half a try left after its 1 s
+// delay; the second try is capped at the time left): 0-3 s, 4-7 s. A cold
+// connection to s.altnet took 1.2-1.7 s in the stage 1 boots, so one slow
+// reply no longer costs a retry; the unsigned 503 goes out by about 7 s.
 export const STANDIN_LEDGER_BUDGET_MS = 7_000;
-export const STANDIN_TRY_TIMEOUT_MS = 2_000;
+export const STANDIN_TRY_TIMEOUT_MS = 3_000;
 export const STANDIN_ANSWER_DEADLINE_MS = 8_000;
 const iso = (ms) => new Date(ms).toISOString();
 

@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MockLedger } from "../mock_ledger.mjs";
 import { XrplClient } from "../testnet.mjs";
-import { StandinSigner, assertOutsideGit, keygen, loadKeys, DEFAULT_KEYS } from "../standin_signer.mjs";
+import { StandinSigner, assertOutsideGit, keygen, loadKeys, DEFAULT_KEYS, STANDIN_LEDGER_BUDGET_MS, STANDIN_TRY_TIMEOUT_MS } from "../standin_signer.mjs";
 import { pinsFromDid, verifyEnvelope, looksSigned } from "../envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS, verifySignerChain, parseVerdictSummary } from "../chain.mjs";
 import { addressFromAccountId } from "../xrpl.mjs";
@@ -176,6 +176,27 @@ test("rate limit: HTTP 429 unsigned after the published 120 per 60 s", async () 
   await limited.close();
   assert.equal(statuses.filter((s) => s === 200).length, 120);
   assert.equal(statuses.filter((s) => s === 429).length, 5);
+});
+
+test("the stand-in's ledger read with the shipped timeouts: two 2.5 s replies are survived (signed), hangs give the unsigned 503 by 7.5 s with no event", { timeout: 60_000 }, async () => {
+  const rpc = new XrplClient({ rpcUrl: `http://127.0.0.1:${ledger.server.address().port}/`, faucetUrl: `http://127.0.0.1:${ledger.server.address().port}/`, mock: true, retryBudgetMs: STANDIN_LEDGER_BUDGET_MS, tryTimeoutMs: STANDIN_TRY_TIMEOUT_MS });
+  const s = new StandinSigner({ keys, chainFile: path.join(tmp, "chain5.jsonl"), rpc, rateLimit: 100_000 });
+  await rpc.ensureTestnet();
+  ledger.faults = [{ method: "ledger", kind: "hang", ms: 2500, count: 2 }];
+  let t0 = Date.now();
+  const ok = await s.handlePost(verdictReq("ferrum-s1-slow"), {});
+  assert.equal(ok.status, 200);
+  assert.ok(Date.now() - t0 < 3500, `took ${Date.now() - t0} ms`);
+  ledger.faults = [{ method: "ledger", kind: "hang", ms: 12_000, count: 5 }];
+  const before = s.events.length;
+  t0 = Date.now();
+  const down = await s.handlePost(verdictReq("ferrum-s1-hang"), {});
+  const took = Date.now() - t0;
+  assert.equal(down.status, 503);
+  assert.equal(down.signed, false);
+  assert.ok(took >= 6500 && took < 7500, `took ${took} ms`);
+  assert.equal(s.events.length, before);
+  ledger.faults = [];
 });
 
 test("HTTP 503 unsigned and no event when the ledger call fails", async () => {
