@@ -87,6 +87,9 @@ function copyTree(src, dst) {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     fs.copyFileSync(from, to);
   }
+  // A git work tree of its own (no commits needed): the stand-in's key-path
+  // test asks git whether a path inside the tree is ignored.
+  execFileSync("git", ["init", "-q", dst]);
 }
 
 function testEnv(reuse) {
