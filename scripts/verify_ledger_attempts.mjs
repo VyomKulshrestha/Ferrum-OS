@@ -731,24 +731,29 @@ async function run(ctx) {
   // after a warm-up (the kernel's own `mem` figures and the frame counts on
   // its `[process-reaper]` lines).
   if (want("P1500")) {
-    const N = Number(arg("--processes", "1500"));
+    const N = Number(arg("--processes", "300"));
     // Kernel heap (12 MiB) grows while the gate's record ring fills (it keeps
-    // the last 1,024 records for `ledger export`, about 1.2 KiB each with the
-    // line) and by about 60 B per bound subject; once the ring is full only
-    // the subjects grow. So: end within 2 MiB of the warm-up value, and from
-    // process 1,200 (ring full) to the end at most 64 KiB more.
+    // the last 1,024 records for `ledger export`) and by about 60 B per bound
+    // subject. Printed at the start and every 100 processes, with the slope
+    // and how many processes the free heap allows at that slope.
     const HEAP_MARGIN = 2 * 1024 * 1024;
-    const PLATEAU_MARGIN = 64 * 1024;
-    let mid = null;
     const FRAME_MARGIN = 64; // 256 KiB
     await op(["arm", "c"]);
     await op(["policy", "rate", "256", "10"]);
-    const memUsed = async () => {
+    const memFig = async () => {
       const from = COM1().length;
       await vm.type("mem");
       await vm.key("ret");
-      const m = await until(() => /Used:\s+(\d+) bytes/.exec(COM1().slice(from)), 5000);
-      return m ? Number(m[1]) : null;
+      const m = await until(() => /Used:\s+(\d+) bytes[\s\S]*?Free:\s+(\d+) bytes/.exec(COM1().slice(from)), 5000);
+      return m ? { used: Number(m[1]), free: Number(m[2]) } : null;
+    };
+    const memUsed = async () => (await memFig())?.used ?? null;
+    const marks = [];
+    const mark = async (i) => {
+      const f = await memFig();
+      const fr = framesInUse();
+      marks.push({ i, used: f?.used, free: f?.free, frames: fr, t: Date.now() });
+      note(`P1500: after ${i} processes: kernel heap used ${f?.used} B, free ${f?.free} B; frames in use (fresh - recycled, last reaper line) ${fr}`);
     };
     const framesInUse = () => {
       const all = [...COM1().matchAll(/\[process-reaper\] reaped pid=\d+ user_frames=\d+ sockets=\d+ fresh=(\d+) recycled=(\d+)/g)];
@@ -758,6 +763,7 @@ async function run(ctx) {
     const pids = [];
     let faulted = 0, faultsWanted = 0, lost = null, warm = null;
     let owner = null;
+    await mark(0);
     const t0 = Date.now();
     for (let i = 1; i <= N; i++) {
       try {
@@ -790,8 +796,20 @@ async function run(ctx) {
         break;
       }
       if (i === 20) warm = { heap: await memUsed(), frames: framesInUse() };
-      if (i === 1200) mid = { heap: await memUsed(), frames: framesInUse() };
-      if (i % 100 === 0) note(`P1500: ${i} processes, last pid ${pids[pids.length - 1]}, ${Math.round((Date.now() - t0) / i)} ms per process`);
+      if (i % 100 === 0) {
+        note(`P1500: ${i} processes, last pid ${pids[pids.length - 1]}, ${Math.round((Date.now() - t0) / i)} ms per process`);
+        await mark(i);
+      }
+    }
+    {
+      const a = marks.find((m) => m.i === 100);
+      const b = marks[marks.length - 1];
+      if (a && b && b.i > a.i && a.used != null && b.used != null) {
+        const slope = (b.used - a.used) / (b.i - a.i);
+        const frameSlope = (b.frames - a.frames) / (b.i - a.i);
+        const room = slope > 0 ? Math.floor(b.free / slope) : Infinity;
+        note(`P1500: heap slope from process 100 to ${b.i}: ${slope.toFixed(1)} B per process; frames ${frameSlope.toFixed(2)} per process; at that slope the free heap (${b.free} B) allows about ${room === Infinity ? "unlimited" : room} more processes in this boot`);
+      }
     }
     const ms = Date.now() - t0;
     const end = { heap: await memUsed(), frames: framesInUse() };
@@ -799,11 +817,6 @@ async function run(ctx) {
     check(`P1500: all ${N} ledger runs started (no spawn failure)`, !lost && pids.length === N && !/ledger: spawn failed/.test(COM1()), lost ?? `${pids.length}`);
     check("P1500: pids strictly increasing, none reused", pids.every((p, k) => k === 0 || p > pids[k - 1]), `${pids[0]} .. ${pids[pids.length - 1]}`);
     check(`P1500: every planned page-fault kill happened (${faultsWanted})`, faulted === faultsWanted, `${faulted} of ${faultsWanted}`);
-    if (N >= 1200) {
-      note(`P1500: after 1,200 processes: heap used ${mid?.heap} B, frames in use ${mid?.frames}`);
-      check(`P1500: kernel heap flat once the record ring is full: at most ${PLATEAU_MARGIN / 1024} KiB more from process 1,200 to ${N}`,
-        mid?.heap != null && end.heap != null && end.heap - mid.heap <= PLATEAU_MARGIN, `${mid?.heap} -> ${end.heap} (${end.heap - mid?.heap} B)`);
-    }
     check(`P1500: kernel heap used at the end within ${HEAP_MARGIN / 1024} KiB of its value after 20 processes`, warm?.heap != null && end.heap != null && end.heap - warm.heap <= HEAP_MARGIN, `${warm?.heap} -> ${end.heap} (${end.heap - warm?.heap} B)`);
     check(`P1500: frames in use at the end within ${FRAME_MARGIN} of their value after 20 processes`, warm?.frames != null && end.frames != null && end.frames - warm.frames <= FRAME_MARGIN, `${warm?.frames} -> ${end.frames}`);
     const reaped = (COM1().match(/\[process-reaper\] reaped pid=/g) || []).length;

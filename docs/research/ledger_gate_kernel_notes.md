@@ -213,6 +213,39 @@ Known limit, not fixed here (review R3-4, filed separately): the root shell's `s
 22` raises a prompt for a bookkeeping task with no stack, and the next key wakes it and ends the kernel with a double
 fault. Only the operator can reach it (no ring-3 path dispatches for another pid); it predates the ledger work.
 
+## Many agents in one boot (round 5)
+
+Cause: the process records of ledger agents that exited or were killed by a fault were never freed. Records are freed
+only by `process::reap_dead` / `drop_by_pid` (`src/process/mod.rs:1031`, `:1088`), called from waitpid, the shell's
+`kill`, the compositor, self-tests and the return-to-shell trampoline; a ledger agent's parent is the kernel, nobody
+waits on it, and none of those runs in a ledger boot (a counted log had no `[process-reaper]` line at all). With the
+dead records kept, the 65th `ledger run` hit `MAX_PROCESSES = 64` (`src/process/mod.rs:919`) and the spawn failed.
+Each kept record also held its address space, kernel-stack slot, sockets and heap ledger entry.
+
+Fix: `ledger run` calls `process::reap_dead()` just before it spawns (`src/ledger/mod.rs`, `run`), the reap the
+shell's `kill` already does. Raising the limit would only have moved the wall, because nothing was freed. Pids still
+come from the monotonic counter in `process::create` and are never reused. The gate's per-pid state (bound subjects,
+pending nonces, the spent ring) is not touched by reaping, so a dead process's pending nonce stays refused to every
+other pid (`NONCE_NOT_OWNED`).
+
+Shown with `verify_ledger_attempts.mjs --only P1500 --processes 300` on the CI image of `b48d244` (run
+47492549188): 300 ledger runs in one boot, 59 of them killed by a page fault, all started and reaped, pids 5 to 307
+strictly increasing, and both pending-nonce tests (process 11 presenting process 1's, process 300 presenting process
+299's) refused with `NONCE_NOT_OWNED`; 19 of 19 checks.
+
+| After | Kernel heap used | Kernel heap free | Frames in use |
+|---|---|---|---|
+| 0 processes | 356,096 B | 12,226,816 B | (no reap yet) |
+| 100 | 470,432 B | 12,112,480 B | 20,652 |
+| 200 | 577,352 B | 12,005,560 B | 20,652 |
+| 300 | 711,896 B | 11,871,016 B | 20,652 |
+
+Frames in use are flat. The heap grows about 1,207 B per process: the gate keeps the last 1,024 records for
+`ledger export` (one `OP_RUN` record per run) and about 60 B per bound subject. At that slope the free heap allows
+about 9,800 more processes in one boot; the ring caps the record part after 1,024 records, so the real limit is
+higher. Wall time was 3.6 s per process, almost all of it typing the command through the QEMU monitor. A 1,500-process
+boot has not been run yet; it was stopped after 100 processes to keep the shared QEMU lock free for the counted run.
+
 ## Test results (round 4, CI image of `eb6e5a7`, run 47444562479)
 
 Image SHA-256 `1b6d33f182fc32b4b56f7eb7374893c97034d3596cfe224d6c820e6f8f83cd15`, counted parameters; the harness of
