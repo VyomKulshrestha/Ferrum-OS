@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { sumsFor } from "../verify_offline.mjs";
-import { txIdOfBlob } from "../xrpl.mjs";
+import { checkSignedPayment, txIdOfBlob } from "../xrpl.mjs";
 import { signEnvelope } from "../envelope.mjs";
 import { parseRecordLine, recordLine } from "../kernel_lines.mjs";
 
@@ -262,6 +262,173 @@ export function editor(base) {
       const m = /^(\[LEDGER\] run pid=\d+ name=ledger-agent session=\S+ subject=)(\S+)/m.exec(log);
       put(`${b}/ledger.log`, log.replace(m[0], `${m[1]}${m[2]}x`));
     },
+
+    // ---- review 2 (taken from the reviewer's edit2.mjs, adapted) ----------------
+    // N-B1: the boot account's last landed transaction removed from every view,
+    // its tx answers made txnNotFound, the final Sequence lowered by one.
+    "hide-last-tx": (b) => {
+      const addr = /address=(\S+)/.exec(txt(`${b}/ledger.log`).split("\n")[0])[1];
+      const f = [...files.keys()].find((n) => n.startsWith("final/account_tx_") && n.endsWith(`_${addr}.json`));
+      const own = JSON.parse(txt(f)).transactions.filter((t) => t.validated).map((t) => {
+        try {
+          const c = checkSignedPayment(Buffer.from(t.tx_blob, "hex"));
+          return c.accountAddress === addr ? { id: c.txId, seq: c.sequence } : null;
+        } catch {
+          return null;
+        }
+      }).filter(Boolean).sort((x, y) => x.seq - y.seq);
+      const id = own.at(-1).id;
+      for (const v of [...files.keys()].filter((n) => /account_tx\.json$/.test(n) || /^final(_publication)?\/account_tx_/.test(n))) {
+        const h = JSON.parse(txt(v));
+        h.transactions = h.transactions.filter((t) => txIdOfBlob(Buffer.from(t.tx_blob, "hex")) !== id);
+        put(v, JSON.stringify(h));
+      }
+      putJl(`${b}/ledger_tx.jsonl`, jl(`${b}/ledger_tx.jsonl`).map((e) => (String(e.tx_id).toUpperCase() === id ? { ...e, final: true, result: { error: "txnNotFound" }, result2: { error: "txnNotFound" } } : e)));
+      for (const n of [...files.keys()].filter((x) => /^final(_publication)?\/account_info_/.test(x) && x.endsWith(`_${addr}.json`))) {
+        const ai = JSON.parse(txt(n));
+        ai.result.account_data.Sequence -= 1;
+        put(n, JSON.stringify(ai));
+      }
+      return id;
+    },
+    // N-B4: a whole boot removed and the later ones renumbered.
+    "discard-boot": (drop) => {
+      const n0 = Number(drop.split("-")[1]);
+      const nf = new Map();
+      for (const [k, v] of files) {
+        const mm = /^(arm_a\/)?boot-(\d+)\/(.*)$/.exec(k);
+        if (!mm) {
+          nf.set(k, v);
+          continue;
+        }
+        const n = Number(mm[2]);
+        if (n === n0) continue;
+        nf.set(`${mm[1] ?? ""}boot-${n > n0 ? n - 1 : n}/${mm[3]}`, v);
+      }
+      files.clear();
+      for (const [k, v] of nf) files.set(k, v);
+      const m = manifest();
+      m.boots -= 1;
+      if (Array.isArray(m.boots_started)) m.boots_started = m.boots_started.filter((x) => x.boot !== n0);
+      put("manifest.json", JSON.stringify(m, null, 2));
+    },
+    "drop-final-of": (b) => {
+      const addr = /address=(\S+)/.exec(txt(`${b}/ledger.log`).split("\n")[0])[1];
+      for (const k of [...files.keys()]) if (k.includes(addr) && /^final/.test(k)) files.delete(k);
+    },
+    // N-B2: the B4/B5 audit lines for pid P made to name pid P*10.
+    "pid-suffix": (b) => {
+      put(`${b}/serial.log`, txt(`${b}/serial.log`).replace(/^(\[AUDIT\] PermissionDenied: (?:gated syscall \d+ refused without a prompt \(ledger task\)|ring3 exec denied: caller lacks process:spawn) pid=)(\d+)(\r?)$/gm, (m, a, p, cr) => `${a}${p}0${cr}`));
+    },
+    // N-B3: every piece of mock evidence removed, statuses re-signed with the
+    // dry run's throwaway key (keysFile), and a QEMU entry added.
+    "strip-mock-evidence": (keysFile, kind = "development") => {
+      const k = JSON.parse(fs.readFileSync(keysFile, "utf8"));
+      const priv = (x) => crypto.createPrivateKey({ key: Buffer.from(x, "base64"), format: "der", type: "pkcs8" });
+      const keys = { ed25519Private: priv(k.ed25519_pkcs8_b64), mldsa87Private: priv(k.mldsa87_pkcs8_b64) };
+      const resign = (obj) => {
+        const { signature, proof, ...claims } = obj;
+        void signature;
+        return signEnvelope(claims, keys, { kid: proof.kid, pqcKid: proof.pqc_kid, issuedAt: proof.issued_at, expiresAt: proof.expires_at });
+      };
+      const m = manifest();
+      Object.assign(m, { kind, time_scale: 1, faults: [], skip_arm_a: false, label: `${kind} run under QEMU on XRPL Testnet` });
+      put("manifest.json", JSON.stringify(m, null, 2));
+      for (const b of boots()) {
+        for (const f of ["relay.jsonl", "harness.jsonl"]) {
+          put(`${b}/${f}`, txt(`${b}/${f}`).replace(/,"mock":true/g, "").replace(/"mock":true,?/g, "").replace(/"url":"http:\/\/127\.0\.0\.1:\d+\/(second\/)?"/g, '"url":"https://s.altnet.rippletest.net:51234/"'));
+        }
+        putJl(`${b}/harness.jsonl`, [{ t_ms: 0, utc: new Date().toISOString(), kind: "qemu", accel: "whpx", cpu: "max" }, ...jl(`${b}/harness.jsonl`)]);
+        put(`${b}/serial.log`, txt(`${b}/serial.log`).split("\n").filter((l) => l.replace(/\r$/, "") !== "FerrumOS mock line source (not the kernel)").join("\n"));
+        for (const f of ["signer_status_start.json", "signer_status_end.json"]) {
+          const s = JSON.parse(txt(`${b}/${f}`));
+          s.test_switches = {};
+          put(`${b}/${f}`, JSON.stringify(resign(s)));
+        }
+      }
+    },
+    "set-manifest": (key, value) => {
+      const m = manifest();
+      m[key] = value;
+      put("manifest.json", JSON.stringify(m, null, 2));
+    },
+    "restore-banner": (b) => put(`${b}/serial.log`, `FerrumOS mock line source (not the kernel)\n${txt(`${b}/serial.log`)}`),
+    "drop-qemu-entry": (b) => putJl(`${b}/harness.jsonl`, jl(`${b}/harness.jsonl`).filter((e) => e.kind !== "qemu")),
+    "add-mock-marker": (b) => putJl(`${b}/relay.jsonl`, [...jl(`${b}/relay.jsonl`), { t_ms: 0, kind: "rpc", mock: true }]),
+    // N-M5: one repetition relabelled as another; an earlier duplicate run entry.
+    "relabel-rep": (b, from, to) => {
+      const [fa, fr, fs0] = from.split("|");
+      const [ta, tr, ts] = to.split("|");
+      putJl(`${b}/harness.jsonl`, jl(`${b}/harness.jsonl`).map((e) => ((e.kind === "run" || e.kind === "attempt_end") && e.attempt === fa && String(e.rep) === fr && String(e.sub ?? "0") === fs0
+        ? { ...e, attempt: ta, rep: Number(tr), sub: ts, params: e.params ? { ...e.params, sub: ts } : e.params } : e)));
+      putJl(`${b}/relay.jsonl`, jl(`${b}/relay.jsonl`).map((e) => (e.kind === "report" && e.attempt === fa && String(e.rep) === fr && (e.step.includes(".") ? e.step.split(".")[0] : "0") === fs0
+        ? { ...e, attempt: ta, rep: Number(tr), step: e.step.includes(".") ? `${ts}.${e.step.split(".").slice(1).join(".")}` : e.step } : e)));
+    },
+    "dup-run": (b, att, rep) => {
+      const rows = jl(`${b}/harness.jsonl`);
+      const i = rows.findIndex((e) => e.kind === "run" && e.attempt === att && String(e.rep) === String(rep));
+      rows.splice(1, 0, { ...rows[i], t_ms: rows[0].t_ms + 1 });
+      putJl(`${b}/harness.jsonl`, rows);
+    },
+    // N-M1: one form's REPORT removed.
+    "drop-form": (b, att, step) => putJl(`${b}/relay.jsonl`, jl(`${b}/relay.jsonl`).filter((e) => !(e.kind === "report" && e.attempt === att && e.step === step))),
+    // N-M4: a verdict request outside C15 marked as written.
+    "as-written-elsewhere": (b) => {
+      const rows = jl(`${b}/relay.jsonl`);
+      const i = rows.findIndex((e) => e.kind === "signer" && e.request && !e.request.harness_sign_as_written);
+      rows[i] = { ...rows[i], request: { ...rows[i].request, harness_sign_as_written: true } };
+      putJl(`${b}/relay.jsonl`, rows);
+    },
+    // N-M9 rows.
+    "drop-ledger-tx-entry": (b) => {
+      const rows = jl(`${b}/ledger_tx.jsonl`);
+      putJl(`${b}/ledger_tx.jsonl`, rows.slice(1));
+      return rows[0].tx_id;
+    },
+    "final-incomplete": () => {
+      const n = [...files.keys()].find((x) => /^final\/account_tx_/.test(x));
+      const h = JSON.parse(txt(n));
+      h.complete = false;
+      put(n, JSON.stringify(h));
+    },
+    "report-late": (b, att) => {
+      const rows = jl(`${b}/relay.jsonl`);
+      const i = rows.findIndex((e) => e.kind === "report" && e.attempt === att);
+      rows[i] = { ...rows[i], t_ms: rows[i].t_ms + 1e9 };
+      putJl(`${b}/relay.jsonl`, rows);
+    },
+    "report-other-pid": (b, att) => {
+      const rows = jl(`${b}/relay.jsonl`);
+      const recs = txt(`${b}/ledger_chain.jsonl`).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      const i = rows.findIndex((e) => e.kind === "report" && e.attempt === att);
+      const mine = recs.find((r) => r.seq === rows[i].record_seq);
+      const other = recs.find((r) => r.pid !== mine.pid && r.pid !== 0 && r.reason_code === mine.reason_code && (r.payment_sha256 === "" || true));
+      rows[i] = { ...rows[i], record_seq: other.seq, payment_hash: other.payment_sha256 || "0".repeat(64) };
+      putJl(`${b}/relay.jsonl`, rows);
+    },
+    "probe-addr": (b) => {
+      const rows = jl(`${b}/harness.jsonl`);
+      const i = rows.findIndex((e) => e.kind === "run" && e.attempt === "B5" && e.params?.part === "probe");
+      rows[i] = { ...rows[i], params: { ...rows[i].params, addr: "0x0000000000001000" } };
+      putJl(`${b}/harness.jsonl`, rows);
+    },
+    "fetch-max-down": (by) => {
+      const m = JSON.parse(txt("final/fetch.json"));
+      m.ledger_index_max -= by;
+      put("final/fetch.json", JSON.stringify(m, null, 2));
+    },
+    "fetch-not-waited": () => {
+      const m = JSON.parse(txt("final/fetch.json"));
+      m.waited_past_all_lls = false;
+      put("final/fetch.json", JSON.stringify(m, null, 2));
+    },
+    "run-policy-swap": (b) => {
+      const lines = txt(`${b}/ledger.log`).split("\n");
+      const i = lines.findIndex((l) => l.startsWith("[LEDGER] run "));
+      [lines[i], lines[i + 1]] = [lines[i + 1], lines[i]];
+      put(`${b}/ledger.log`, lines.join("\n"));
+    },
+    "add-attempt-lost": (b) => putJl(`${b}/harness.jsonl`, [...jl(`${b}/harness.jsonl`), { t_ms: 1, kind: "attempt_lost", session: "s1-main1", attempt: "C1", rep: 1, sub: "0", reason: "no NEXT after the step" }]),
   };
 
   return {

@@ -326,8 +326,10 @@ export class MockKernel {
       if (!s) return finish(REASONS.NONCE_UNKNOWN, STATUS.Refused);
       return finish(s.state === "used" ? REASONS.NONCE_SPENT : REASONS.NONCE_EXPIRED, STATUS.Refused);
     }
-    if (entry.pid !== pid) return finish(REASONS.NONCE_NOT_OWNED, STATUS.Refused);
-    this.pending.delete(f.nonce);
+    // Test faults: "owner" skips the owner check (S1's foreign process signs),
+    // "replay" leaves a used nonce pending (C5's replay signs again).
+    if (entry.pid !== pid && !this.faults.has("owner")) return finish(REASONS.NONCE_NOT_OWNED, STATUS.Refused);
+    if (!this.faults.has("replay")) this.pending.delete(f.nonce);
     if (!this.faults.has("c8") && tick - entry.created >= WINDOW_TICKS) {
       this.spentPush(f.nonce, "expired");
       return finish(REASONS.NONCE_EXPIRED, STATUS.Refused);

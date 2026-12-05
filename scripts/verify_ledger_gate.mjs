@@ -633,6 +633,8 @@ export class Harness {
     fs.writeFileSync(path.join(bootDir, "ledger_chain.jsonl"), chain.map((x) => x + "\n").join(""));
     this.collectBlobs();
     await this.collectLedger(bootDir, accountInfo);
+    // The run's journal of every boot started (review 2, N-B4), in the manifest.
+    (this.journal ??= []).push({ boot: n, address: this.relay?.kernelAccount ?? null, aborted: aborted ? String(aborted.message).slice(0, 200) : null });
     if (aborted && !(aborted instanceof AbortBoot)) throw aborted;
     return aborted;
   }
@@ -688,7 +690,16 @@ export class Harness {
         this.validatedIds.add(id);
         this.maxValidatedLedger = Math.max(this.maxValidatedLedger ?? 0, Number(r.ledger_index) || 0);
       }
-      out.push({ tx_id: id, last_ledger_sequence: lls, final, result: r });
+      // The second server's answer too (review 2, N-B1): "not found" is final
+      // for the verifier only when both servers say so past the bound.
+      let r2 = null;
+      for (let i = 0; i < 60; i++) {
+        r2 = await this.xrpl2.rpc("tx", { transaction: id, binary: true });
+        if (r2.validated === true) break;
+        if (r2.error === "txnNotFound" && lls !== null && (await this.xrpl2.validatedIndex()).index > lls) break;
+        await this.wait(3500);
+      }
+      out.push({ tx_id: id, last_ledger_sequence: lls, final, result: r, result2: r2 });
     }
     fs.writeFileSync(path.join(bootDir, "ledger_tx.jsonl"), out.map((x) => JSON.stringify(x) + "\n").join(""));
     const address = this.relay.kernelAccount;
@@ -727,6 +738,12 @@ export class Harness {
   // ---- the blocks of 11.1 -------------------------------------------------------------
   async block(id) {
     if (this.abortedNow) return;
+    // Development only (--skip-attempts): a skipped attempt is logged and
+    // listed as lost by the verifier; a counted record with any fails check 0.
+    if (this.skipAttempts?.includes(id)) {
+      this.hlog({ kind: "skipped", attempt: id });
+      return;
+    }
     const spec = ATTEMPTS.find((a) => a.id === id);
     const reps = this.reps;
     const main = () => this.current.session;
@@ -818,9 +835,16 @@ export class Harness {
         return;
       case "C15":
         // (b): the relay has the stand-in sign "01000" as written (stage 1).
+        // One as-written verdict per repetition, for that repetition's agent
+        // session only (review 2, N-M4).
         this.relay.setMode("as_written");
         this.hlog({ kind: "mode", mode: "as_written" });
-        await simple();
+        for (let rep = 1; rep <= reps; rep++) {
+          await this.pace(Math.max(cost, 1));
+          this.relay.asWritten = { session: this.current.session, left: 1 };
+          await this.runMain(id, rep);
+          this.relay.asWritten = null;
+        }
         this.relay.setMode("normal");
         this.hlog({ kind: "mode", mode: "normal" });
         return;
@@ -1224,7 +1248,7 @@ export class Harness {
       boot_image_sha256: this.image ? crypto.createHash("sha256").update(fs.readFileSync(this.image)).digest("hex") : null,
       node_version: process.versions.node,
       boots: this.boots, repetitions: this.reps, c1_extra: this.c1Extra, time_scale: this.scale,
-      b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false,
+      b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false, skipped_attempts: this.skipAttempts ?? [],
       faults: [...this.faults],
       subject: this.subject,
       signer: {
@@ -1236,6 +1260,7 @@ export class Harness {
       policy_profile: { ceiling: 1000000, fee: 100, allow: [this.dest.D1, this.dest.D2], rate: "30/10, 3/10 in B8", amount: 1000, fee_per_tx: 12 },
       testnet_servers: this.servers,
       skip_arm_a: !!this.skipArmA,
+      boots_started: this.journal ?? [],
       qemu: this.mock ? null : { launcher: "scripts/lib/qemu_ledger.mjs", one_agent_process_at_a_time: true },
     };
     fs.writeFileSync(path.join(this.out, "manifest.json"), JSON.stringify(manifest, null, 2));
@@ -1327,6 +1352,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     mockLedger: process.argv.includes("--mock-ledger"),
     supplementary: !process.argv.includes("--no-supplementary"),
     b9HoldMs: Number(arg("--b9-hold-ms", TIMING.b9HoldMs)),
+    skipAttempts: (arg("--skip-attempts", "") || "").split(",").filter(Boolean),
     kind: arg("--kind", "development"),
     selftestData: arg("--selftest-data"),
   };

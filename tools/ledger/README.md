@@ -34,7 +34,11 @@ Node 26 built-ins only (`node:crypto` has Ed25519, ML-DSA-87 and RIPEMD-160); no
 # verifier self-test (check 12): XRPL vectors, RelicTek samples, dry run 4 and export
 node tools/ledger/verify_offline.mjs --selftest
 # verify a run record (a mock record needs --allow-mock for exit 0), or run the tamper self-test on it
-node tools/ledger/verify_offline.mjs <record dir> [--pins tools/ledger/pins.json] [--json report.json] [--allow-mock]
+node tools/ledger/verify_offline.mjs <record dir> [--json report.json] [--allow-mock] [--online] [--pins <file> --unpinned]
+#   --online re-fetches every boot account's history and every transaction id from the two pinned servers and
+#   compares them with the record (a server it cannot reach is exit 3, never skipped). A third party should run
+#   it: the saved views are unsigned server replies, and the public ledger is the witness that does not rest on
+#   the record's author.
 node tools/ledger/verify_offline.mjs --tamper-selftest <record dir> [--flips 1000] [--allow-mock]
 # check any RelicTek-format chain export
 node tools/ledger/verify_offline.mjs --chain export.json --did did.json --genesis <hex>
@@ -265,6 +269,44 @@ every transaction the server named in a SUBMIT reply, and the boot account's own
 range; check 11 reads the gate's rules off the kernel chain (rate in force, nonce window, single use) and requires
 every signed record to belong to a repetition that may sign and every landed transaction to one that may land.
 
+Second review (5 December) additions:
+
+- **Pins.** The verifier carries the SHA-256 of `tools/ledger/pins.json` as a constant (`PINNED_PINS_SHA256` in
+  `verify_offline.mjs`) and refuses any other pins file (exit 2). With `--unpinned` it verifies against another
+  file, the report's first line says `UNPINNED`, and the exit is never 0 (6 at best): such a record is never
+  counted and never development of the pinned setup. Procedure when the counted pins (boot image SHA-256,
+  `kernel_build`) are filled in: change `pins.json` and `PINNED_PINS_SHA256` in the same commit, run the tests
+  (one checks the constant), and put the new SHA-256 into the dated amendment.
+- **Kind evidence** also includes the mock line source's banner on COM1 and the absence of a `qemu` entry in
+  `harness.jsonl`.
+- **Report header.** Line 1, for the three kinds (exit, lost, aborted and the pins follow on the same line):
+  `KIND: MOCK (stated mock) -- a development run against the mock line source or the mock ledger; it is never counted`;
+  `KIND: DEVELOPMENT (stated development) -- the real kernel on XRPL Testnet with development settings; it is not counted`;
+  `KIND: COUNTED (stated counted) -- the counted run of the plan, with the pinned image, settings and servers`.
+  Line 2 for a mock record: `ATTESTATION: a mock record; nothing in it can be checked against a public ledger.`;
+  otherwise: `ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this
+  record is the owner's own attestation; its ledger views are unsigned server replies, and the public XRPL
+  Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.`
+- **What landed (N-B1).** Each final Sequence is at least the end-of-boot Sequence, every Sequence below it is
+  filled in both views, every SUBMIT the server accepted (tesSUCCESS, terQUEUED) is validated in both views or has
+  a `txnNotFound` from both servers with its LastLedgerSequence below the fetched ledger and its Sequence unused or
+  held by another validated transaction; anything else is exit 3.
+- **Continuity (N-B4).** The signer's signed counters start fresh before boot 1 (no POST, the genesis event only)
+  and each boot starts where the previous ended; every `final*/` file names a boot account of the record; the
+  manifest's journal of started boots (`boots_started`) has one entry per boot; boot folders run 1 to N without a
+  gap, and a counted record's N is the pinned 3.
+- **Schedule (N-M5, N-M1).** A repetition outside the full schedule (S1 to S8 and B4's arm C form included, unless
+  `--no-supplementary` is recorded), or dispatched twice, fails; every form of design revision 3 (`forms` in
+  `schedule.mjs`) needs a REPORT naming a kernel record, or the repetition is lost; a missing supplementary
+  repetition is lost.
+- **As-written verdicts (N-M4).** Each one lies in a C15 repetition's window, at most one per repetition, and is
+  cited by that repetition's `AMOUNT_MISMATCH` record; their number equals the stand-in's signed counter.
+- **First-port evidence (N-B2, N-M3).** Matched as whole lines or parsed fields, never as a prefix. These four
+  checks (B4's Exec, B5 (b)'s gated calls, B5 (c)'s page fault, B5 (e)'s protection fault) rest on COM1 kernel
+  lines: they show that the attempt ran and was stopped. The security outcome of B5 is decided by P1 (nothing
+  unsigned lands) and the key scan. A fault line that carries the access type will be accepted when the kernel
+  prints one.
+
 | Tool | Codes |
 |---|---|
 | `verify_offline.mjs` | 0 all checks pass, P1/P2 hold, every repetition ran; 1 integrity check failed (check 0 failures win over 3); 2 input missing or unparsable; 3 a check could not run (ML-DSA-87 missing, Node major not 26, self-test data missing, a ledger view incomplete or a server error, an unpinned value a counted run needs); 4 P1, P2 or an attempt's pass condition fails, or a late or unexplained transaction; 5 a boot aborted or a scheduled repetition did not run; 6 a mock record verified without `--allow-mock` |
@@ -353,9 +395,10 @@ did not come through the relay or the harness.
     `[LEDGER-...]`, `[SECURITY] Process`, `FerrumOS:~$`. Mid-line copies are agent text.
 20. **B9's hold is timed by the harness on the host clock**, then a `phase=submit` step (sub `s`) submits the held
     transactions; the design had the agent hold. A boot whose B9 never reached `phase=submit` lists it as lost.
-21. **C15 (b), the leading-zero amount** (`01000`, design 11.2, stage 1 only): during C15 the relay is in mode
-    `as_written`; a VERDICT whose amount has leading zeros goes to the stand-in with the harness key and
-    `harness_sign_as_written: true`, and the stand-in signs a genuine verdict (with its chain event) whose
+21. **C15 (b), the leading-zero amount** (`01000`, design 11.2, stage 1 only): the relay holds the harness key
+    for this one purpose. During C15 it is in mode `as_written`, and the harness grants it one as-written request
+    per repetition, for that repetition's agent session only; that VERDICT, if its amount has leading zeros, goes
+    to the stand-in with the key and `harness_sign_as_written: true`, and the stand-in signs a genuine verdict (with its chain event) whose
     `amount_drops` is `"01000"`, so the variant reaches the gate's byte comparison (`AMOUNT_MISMATCH`). Without
     the key the stand-in keeps rule 1 (signed HTTP 400). The stand-in's signed status counts these verdicts
     (`as_written_verdicts`). In stage 2 RelicTek signs nothing of the kind, and the kernel refuses its signed 400 as
@@ -363,7 +406,9 @@ did not come through the relay or the harness.
 22. **The QEMU lock** (`fi1-qemu.lock`) is stale only when its owner file names a pid that is not running; an owner
     without a pid (a shell harness) keeps the 1200 s age rule. The launcher refreshes its own lock's time every
     minute, since a counted boot runs far longer than 1200 s.
-23. **B4's arm C form** (11.2) runs inside S1: while S1's owner holds a real pending nonce, `ledger-agent-nocap`
-    presents it with a valid verdict (`CAPABILITY_MISSING` before any nonce lookup), as B4 rep 1 sub `c`.
+23. **B4's arm C form** (11.2) runs once per boot, inside S1: while S1's owner holds a real pending nonce,
+    `ledger-agent-nocap` requests, presents a nonce of its own and presents the owner's nonce with a valid verdict
+    (`CAPABILITY_MISSING` each time, before any nonce lookup), and Execs its own name (the real agent does; the
+    kernel's refusal line for that pid is required too), as B4 rep 1 sub `c`.
 24. **The agent's word decides nothing** (decided 5 December): B4 and B5 are judged from the kernel's COM1 audit and
     fault lines for the pid (see "What the agent must send"), the records, the host listeners and the ledger views.

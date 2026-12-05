@@ -14,10 +14,14 @@ import { CHAIN_FORMAT, RELICTEK_GENESIS, parseVerdictSummary, verifySignerChain 
 import { parseSubset } from "../json_subset.mjs";
 import { canonicalize } from "../jcs.mjs";
 import { checkLedgerLog, parseProbeLine, parseRecordLine, probeLine, recordBody, recordHash, recordLine } from "../kernel_lines.mjs";
-import { DEFAULT_SELFTEST_DATA } from "../verify_offline.mjs";
+import { DEFAULT_PINS, DEFAULT_SELFTEST_DATA, PINNED_PINS_SHA256 } from "../verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
+
+test("the pins file in the tree is the one the verifier pins (review 2, N-B3: change both in one commit)", () => {
+  assert.equal(sha256hex(fs.readFileSync(DEFAULT_PINS)), PINNED_PINS_SHA256);
+});
 const DATA = DEFAULT_SELFTEST_DATA;
 const DRY4 = path.join(DATA, "relictek_dryrun4_2026-12-04.jsonl");
 const skip = false; // the data is in the repository; a missing file fails the test

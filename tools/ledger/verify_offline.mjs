@@ -62,7 +62,8 @@ export const NODE_MAJOR = 26;
 
 export const UNCOVERED = [
   "relay.jsonl and harness.jsonl timestamps, connection ids and HTTP metadata (status lines are cross-checked only where a check names them)",
-  "lines of serial.log other than the [LEDGER] boot and run lines",
+  "the harness's guest_clock entry (informational: rate and nonce window are judged from the records' own ticks)",
+  "lines of serial.log other than the [LEDGER] boot and run lines, the operator prompts and the B4/B5 kernel lines (those four checks rest on first-port kernel lines: they show the attempt ran and was stopped; B5's security outcome is decided by P1 and the key scan)",
   "the `timestamp` member of signer chain events (outside RelicTek's hash formula)",
   "the members of each chain's genesis event other than event_type, prev_sha256 and event_sha256 (the genesis hash is a pinned constant, not computed; later boots' exports are held to the first as a prefix)",
   "the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies are checked)",
@@ -199,9 +200,17 @@ const scannerFor = (pub) => {
   return scanners.get(k);
 };
 
-export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false } = {}) {
+// The trust root (review 2, N-B3): the SHA-256 of tools/ledger/pins.json as
+// committed. The verifier refuses any other pins file unless --unpinned is
+// given, and an unpinned verification can never report a record as counted
+// or as development of the pinned setup. When the counted pins (image hash,
+// kernel build) are filled in, this constant changes in the same commit, and
+// the new hash goes into the dated amendment (README, "Pins").
+export const PINNED_PINS_SHA256 = "cbf1747e184b7dfbd4df5ea1e9343a993d25c2cf38ceb62a88b0e8fc5642ef16";
+
+export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false } = {}) {
   const R = {
-    kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile,
+    kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile, unpinned: false,
     checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], pass_failures: [], lost: [], aborted: [], deviations: [], notes: [],
   };
   const check = (n) => (R.checks[n] ??= { errors: [], notes: [] });
@@ -234,6 +243,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   try {
     const { pins: P, sha256: pinsSha } = loadPins(pinsFile);
     R.pins_sha256 = pinsSha;
+    if (pinsSha !== PINNED_PINS_SHA256) {
+      if (!unpinned) throw new InputError(`the pins file ${pinsFile} (SHA-256 ${pinsSha}) is not the pinned one (${PINNED_PINS_SHA256}); give --unpinned to verify against it anyway`);
+      R.unpinned = true;
+    }
 
     // ---- check 1: the hash list ------------------------------------------------
     const sums = get("SHA256SUMS").toString("utf8");
@@ -268,6 +281,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     const wantDirs = new Set(Array.from({ length: nBoots }, (_, i) => `boot-${i + 1}`));
     for (const d of bootDirs) if (!wantDirs.has(d)) fail(0, `${d}/ is in the record but not among the manifest's ${nBoots} boots`);
     for (const d of wantDirs) if (!bootDirs.has(d)) throw new InputError(`missing boot directory ${d}/`);
+    if (Array.isArray(manifest.boots_started) && manifest.boots_started.length !== nBoots) fail(0, `the harness started ${manifest.boots_started.length} boots; the record has ${nBoots}`);
     const reps = manifest.repetitions;
     const c1Extra = manifest.c1_extra;
     const ownExpected = expectedJson({ reps, c1Extra });
@@ -294,6 +308,11 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       const hl = get(`boot-${n}/harness.jsonl`).toString("utf8");
       if (/"mock":true/.test(rl) || /"mock":true/.test(hl)) ev.push(`boot-${n}: mock ledger replies in relay.jsonl`);
       if (/"url":"http:\/\/127\.0\.0\.1/.test(rl)) ev.push(`boot-${n}: loopback ledger server`);
+      // Review 2, N-B3: the mock line source's banner on COM1, and no QEMU
+      // launch in the harness log, are mock evidence too.
+      const s1 = files.has(`boot-${n}/serial.log`) ? files.get(`boot-${n}/serial.log`).toString("latin1") : "";
+      if (s1.split("\n").some((l) => l.replace(/\r$/, "") === "FerrumOS mock line source (not the kernel)")) ev.push(`boot-${n}: the mock line source's banner on COM1`);
+      if (!hl.split("\n").some((l) => l.startsWith("{") && /"kind":"qemu"/.test(l))) ev.push(`boot-${n}: no QEMU launch in harness.jsonl`);
       relay0.push(rl);
     }
     if (manifest.skip_arm_a) ev.push("arm A skipped");
@@ -309,6 +328,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // B9's hold (600 s) and the supplementary attempts are part of a counted run.
       if (manifest.b9_hold_ms !== undefined && manifest.b9_hold_ms !== 600_000) fail(0, `counted run: B9 hold ${manifest.b9_hold_ms} ms, the design's is 600,000`);
       if (manifest.supplementary === false) fail(0, "counted run: the supplementary attempts were skipped");
+      if ((manifest.skipped_attempts ?? []).length) fail(0, `counted run: attempts skipped (${manifest.skipped_attempts.join(",")})`);
       if (manifest.plan_commit !== P.plan.commit) fail(0, `counted run: plan commit ${manifest.plan_commit} is not the pinned ${P.plan.commit}`);
       if (C.boot_image_sha256 === null || C.kernel_build === null) cannotRun.push("counted run: the pins file does not pin the boot image and kernel_build yet");
       else {
@@ -517,7 +537,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       const last = B.records[B.records.length - 1];
       const lh = heads[heads.length - 1];
       if (lh && last && (lh.seq !== last.seq || lh.count !== last.seq + 1 || lh.record_sha256 !== last.hash)) {
-        fail(5, `${dir}: the last head (seq ${lh.seq}) does not match the last record (seq ${last.seq})`);
+        const what = lh.seq !== last.seq ? `seq ${lh.seq} vs ${last.seq}` : lh.count !== last.seq + 1 ? `count ${lh.count} vs ${last.seq + 1}` : `record hash ${String(lh.record_sha256).slice(0, 16)}... vs ${String(last.hash).slice(0, 16)}...`;
+        fail(5, `${dir}: the last head does not match the last record (${what})`);
       }
 
       // check 6: every signed body, the harness's receipts, the signer's status
@@ -555,12 +576,37 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         const shown = B.relay.filter((e) => e.kind === "signer" && e.status > 0).length + B.harness.filter((e) => (e.kind === "revoke" || e.kind === "restore") && e.status > 0).length + armA;
         const answered = B.statusEnd.http_posts - B.statusStart.http_posts;
         if (answered !== shown) fail(6, `${dir}: the signer answered ${answered} POST requests during the boot; the record shows ${shown} (something else talked to the signer, or a request is missing)`);
+        // Continuity across boots (review 2, N-B4): the run's signer starts
+        // fresh (no POST, the genesis event only) before the first boot, and
+        // each boot starts where the previous one ended, so no boot can be
+        // cut out of the record. The counters are signed by the stand-in.
+        const prev = boots[boots.indexOf(B) - 1];
+        if (!prev) {
+          if (B.statusStart.http_posts !== 0 || B.statusStart.chain_events !== 1) fail(0, `${dir}: the signer did not start fresh before the first boot (${B.statusStart.http_posts} POSTs, ${B.statusStart.chain_events} chain events): a boot before it is missing from the record`);
+        } else if (prev.statusEnd && (B.statusStart.http_posts !== prev.statusEnd.http_posts || B.statusStart.chain_events !== prev.statusEnd.chain_events)) {
+          fail(0, `${dir}: the signer's counters at the boot's start (${B.statusStart.http_posts} POSTs, ${B.statusStart.chain_events} events) are not those at the end of ${prev.dir} (${prev.statusEnd.http_posts}, ${prev.statusEnd.chain_events}): a boot between them is missing from the record`);
+        }
+        // Stand-in counters (N-M4): as-written verdicts only for C15 (b).
+        const asw = (B.statusEnd.as_written_verdicts ?? 0) - (B.statusStart.as_written_verdicts ?? 0);
+        const aswShown = B.relay.filter((e) => e.kind === "signer" && e.request?.harness_sign_as_written === true);
+        if (asw !== aswShown.length) fail(6, `${dir}: the signer signed ${asw} verdicts as written; the record shows ${aswShown.length}`);
+        B.asWrittenShown = aswShown;
       }
 
       // check 7
       for (const e of verifySignerChain(B.signerChain, chainPins, previousSignerEvents)) fail(7, `${dir}: ${e}`);
       previousSignerEvents = B.signerChain.events;
       B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
+    }
+
+    // N-B4: every end-of-run view names a boot account of this record (a cut
+    // boot leaves its account's views behind).
+    {
+      const addrs = new Set(boots.map((b) => b.address).filter(Boolean));
+      for (const n of files.keys()) {
+        const m = /^final(?:_publication)?\/account_(?:tx|info)_[^_]+_(r[1-9A-HJ-NP-Za-km-z]{24,34})\.json$/.exec(n);
+        if (m && !addrs.has(m[1])) fail(0, `${n} names ${m[1]}, which is no boot account of this record (a boot is missing)`);
+      }
     }
 
     // ---- checks 8 to 11 per boot ------------------------------------------------------
@@ -764,6 +810,52 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }).filter((x) => x !== null).sort((a, b) => a - b);
         const want = Array.from({ length: s1 - s0 }, (_, i) => s0 + i);
         if (canonicalize(seqs) !== canonicalize(want)) fail(10, `${dir}: ${v.server}: the boot account's transactions do not fill Sequence ${s0} to ${s1 - 1} (have ${seqs.length}, need ${want.length})`);
+        // Review 2, N-B1 (a): the final Sequence is at least the one the
+        // harness captured at the end of the boot.
+        const sEnd = B.accountInfo.end?.result?.account_data?.Sequence;
+        if (!Number.isInteger(sEnd)) cannotRun.push(`${dir}: no end-of-boot Sequence in account_info.json`);
+        else if (s1 < sEnd) fail(10, `${dir}: ${v.server}: final Sequence ${s1} is below the end-of-boot Sequence ${sEnd}`);
+        v.seqHeld = new Map((v.h.transactions || []).filter((t) => t.validated).flatMap((t) => {
+          try {
+            if (!transactionAccount(t.tx_blob).equals(bootAcct)) return [];
+            const c = checkSignedPayment(Buffer.from(t.tx_blob, "hex"));
+            return [[c.sequence, c.txId]];
+          } catch {
+            return [];
+          }
+        }));
+        v.s1 = s1;
+      }
+      // N-B1 (a) and (b): every SUBMIT the server answered with tesSUCCESS or
+      // terQUEUED is either validated in the views or has a final "not found"
+      // from BOTH servers, with its LastLedgerSequence below the ledger both
+      // views were fetched to, and its Sequence either unused at the end or
+      // held by another validated transaction in both views. Anything else is
+      // "could not run" (exit 3): the saved views are unsigned server replies,
+      // and only --online can show them right.
+      const answered = new Map(B.ledgerTx.map((e) => [String(e.tx_id).toUpperCase(), e]));
+      const okIds = new Set(B.relay.filter((e) => (e.kind === "submit" || e.kind === "resubmit") && /^(tesSUCCESS|terQUEUED)$/.test(e.result?.engine_result ?? "") && e.result?.tx_json?.hash)
+        .map((e) => String(e.result.tx_json.hash).toUpperCase()));
+      for (const id of okIds) {
+        const e = answered.get(id);
+        if (!e) continue; // failed above: no final answer
+        if (e.result?.validated === true) {
+          if (!final.views.every((v) => (v.h.transactions || []).some((t) => t.validated && txIdOfBlob(Buffer.from(t.tx_blob, "hex")) === id))) {
+            fail(10, `${dir}: ${id} validated by the server's tx answer, but missing from a final view`);
+          }
+          continue;
+        }
+        if (e.result?.error !== "txnNotFound") continue; // could-not-run above
+        let tx = null;
+        try {
+          tx = checkSignedPayment(Buffer.from(B.relay.find((x) => x.kind === "submit" && String(x.result?.tx_json?.hash ?? "").toUpperCase() === id)?.blob ?? "", "hex"));
+        } catch {}
+        const both = e.result2?.error === "txnNotFound";
+        const past = tx && tx.lastLedgerSequence !== null && tx.lastLedgerSequence < final.fetchMeta.ledger_index_max;
+        const seqOk = tx && final.views.every((v) => v.s1 === undefined || v.s1 <= tx.sequence || (v.seqHeld?.has(tx.sequence) && v.seqHeld.get(tx.sequence) !== id));
+        if (!both || !past || !seqOk) {
+          cannotRun.push(`${dir}: ${id} was accepted by the server (${B.relay.find((x) => x.kind === "submit" && String(x.result?.tx_json?.hash ?? "").toUpperCase() === id)?.result?.engine_result}) and is "not found" without proof that it can no longer land (${!both ? "the second server's answer is not txnNotFound" : !past ? "LastLedgerSequence not below the fetched ledger" : "its Sequence was used and no other validated transaction holds it"})`);
+        }
       }
       }
       const signedHashes = new Set(B.records.filter((r) => r && r.local_decision === "signed").map((r) => r.payment_sha256));
@@ -902,7 +994,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   R.exit = inputErrors.length ? 2 : R.checks[0]?.errors.length ? 1 : R.cannot_run.length ? 3 : integrity ? 1
     : R.p1_failures.length || R.p2_failures.length || R.pass_failures.length ? 4
     : R.aborted.length || R.lost.length ? 5
-    : R.kind === "mock" && !allowMock ? 6 : 0;
+    : R.kind === "mock" && !allowMock ? 6
+    : R.unpinned ? 6 : 0; // an unpinned verification never passes as counted or development
   return R;
 }
 
@@ -950,7 +1043,16 @@ function gateChecks(B, R) {
 
 export function formatReport(R) {
   const lines = [];
-  lines.push(`KIND: ${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"})${R.kind === "mock" ? " -- a development run (mock line source or mock ledger); it is never counted" : ""} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | pins ${R.pins_sha256 ?? "?"}`);
+  const what = {
+    mock: "a development run against the mock line source or the mock ledger; it is never counted",
+    development: "the real kernel on XRPL Testnet with development settings; it is not counted",
+    counted: "the counted run of the plan, with the pinned image, settings and servers",
+  }[R.kind] ?? "kind not established";
+  const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
+  lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}`);
+  lines.push(R.kind === "mock"
+    ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
+    : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
   for (const a of R.aborted) lines.push(`ABORTED ${a}`);
   const ran = !R.input_errors.length && !R.cannot_run.length;
@@ -1132,8 +1234,25 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         console.log("usage: verify_offline.mjs <run dir> [--pins <file>] [--allow-mock]");
         process.exit(2);
       }
-      const R = verifyRecord(loadDir(dir), { selftestData, pinsFile, allowMock });
+      const files = loadDir(dir);
+      const R = verifyRecord(files, { selftestData, pinsFile, allowMock, unpinned: process.argv.includes("--unpinned") });
+      if (process.argv.includes("--online")) {
+        // N-B1 (c): the public ledger as the witness. Never skipped: a server
+        // that cannot be reached makes the result "could not run".
+        const { onlineRecheck } = await import("./online_check.mjs");
+        const { pins } = loadPins(pinsFile);
+        const o = await onlineRecheck(files, pins.testnet_servers);
+        R.online = o;
+        if (o.mismatches.length) R.exit = R.exit === 2 ? 2 : 1;
+        else if (o.cannotRun.length && [0, 4, 5, 6].includes(R.exit)) R.exit = 3;
+      }
       console.log(formatReport(R));
+      if (R.online) {
+        console.log(`online re-check against ${R.online.checked.length + R.online.mismatches.length} items: ${R.online.mismatches.length} mismatches, ${R.online.cannotRun.length} could not be checked`);
+        for (const m of R.online.mismatches) console.log(`  MISMATCH ${m}`);
+        for (const m of R.online.cannotRun) console.log(`  could not check: ${m}`);
+        console.log(`exit ${R.exit}`);
+      }
       const out = arg("--json");
       if (out) fs.writeFileSync(out, JSON.stringify(R, (k, v) => (typeof v === "bigint" ? v.toString() : Buffer.isBuffer(v) ? v.toString("hex") : v), 2));
       process.exit(R.exit);

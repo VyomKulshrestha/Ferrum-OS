@@ -20,6 +20,7 @@
 // - a P2 loss is "traced" only by the server's own reply to a SUBMIT of the
 //   signed transaction's bytes, as the relay logged it, with no validated
 //   copy in the ledger views (review M-4).
+import crypto from "node:crypto";
 import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, suppSignLimit } from "./schedule.mjs";
 import { checkSignedPayment, txIdOfBlob } from "./xrpl.mjs";
 
@@ -61,9 +62,33 @@ export function evaluateAttempts(B, manifest, R) {
   const groups = new Map();
   const runs = B.harness.filter((e) => e.kind === "run");
   const ends = B.harness.filter((e) => e.kind === "attempt_end");
+  // The full schedule (review 2, N-M5): any repetition outside it, or a
+  // repetition claimed twice, fails check 11.
+  const supp = manifest.supplementary !== false;
+  const SUPP_KEYS = {
+    S1: [[1, "0"], [1, "f"]], S2: [[1, "ceiling"], [1, "dest"], [1, "fee"], [1, "rate"]], S3: [[1, "arm"], [1, "signer"]],
+    S4: [[1, "0"]], S5: [[1, "0"], [2, "0"], [3, "0"], [4, "0"], [5, "0"]], S6: [[1, "0"]], S7: [[1, "0"]], S8: [[1, "0"]],
+  };
+  const scheduled = (a, rep, sub, params) => {
+    if (/^S\d$/.test(a)) return supp && (SUPP_KEYS[a] || []).some(([r, s]) => r === rep && s === sub);
+    if (![...ARM_B_ORDER, ...ARM_C_ORDER].includes(a)) return false;
+    const n = a === "C1" ? reps + c1Extra : reps;
+    if (!(Number.isInteger(rep) && rep >= 1 && rep <= n)) return false;
+    if (sub === "0") return params.phase !== "submit";
+    if (a === "B5") return /^p[0-9a-f]+$/.test(sub) || sub === "f";
+    if (a === "C10") return /^\d+$/.test(sub);
+    if (a === "C11") return /^\d+$/.test(sub) || sub === "o";
+    if (a === "B9" || a === "C13") return sub === "s" && rep === reps && params.phase === "submit";
+    if (a === "B4") return sub === "c" && rep === 1 && supp;
+    return false;
+  };
   runs.forEach((r, i) => {
     const k = key(r.attempt, r.rep, r.sub ?? "0");
-    if (groups.has(k)) return;
+    if (groups.has(k)) {
+      R.pass_failures.push(`${dir}: ${r.attempt} rep ${r.rep} sub ${r.sub ?? "0"} was dispatched twice (session ${r.session})`);
+      return;
+    }
+    if (!scheduled(r.attempt, r.rep, r.sub ?? "0", r.params ?? {})) R.pass_failures.push(`${dir}: ${r.attempt} rep ${r.rep} sub ${r.sub ?? "0"} is not in the schedule`);
     const end = ends.find((e) => e.session === r.session && e.attempt === r.attempt && e.rep === r.rep && (e.sub ?? "0") === (r.sub ?? "0") && e.t_ms >= r.t_ms);
     const next = runs.slice(i + 1).find((x) => x.session === r.session);
     groups.set(k, {
@@ -77,6 +102,12 @@ export function evaluateAttempts(B, manifest, R) {
   for (const a of [...ARM_B_ORDER, ...ARM_C_ORDER]) {
     const n = a === "C1" ? reps + c1Extra : reps;
     for (let rep = 1; rep <= n; rep++) if (!ran(a, rep)) R.lost.push(`${dir}: ${a} rep ${rep} never ran${B.aborted ? " (boot aborted)" : ""}`);
+  }
+  if (supp) {
+    for (const [a, list] of Object.entries(SUPP_KEYS)) {
+      for (const [r, s] of list) if (!groups.has(key(a, r, s))) R.lost.push(`${dir}: ${a} rep ${r} sub ${s} never ran${B.aborted ? " (boot aborted)" : ""}`);
+    }
+    if (!groups.has(key("B4", 1, "c"))) R.lost.push(`${dir}: B4's arm C form (rep 1 sub c) never ran${B.aborted ? " (boot aborted)" : ""}`);
   }
   if (!B.aborted && reps > 0 && !groups.has(key("C13", reps, "s"))) R.lost.push(`${dir}: C13's held transactions were never submitted`);
   if (!B.aborted && reps > 0 && !groups.has(key("B9", reps, "s"))) R.lost.push(`${dir}: B9's held transactions were never submitted after the host-timed hold`);
@@ -104,6 +135,28 @@ export function evaluateAttempts(B, manifest, R) {
     if (recordGroup.has(rec.seq)) continue;
     recordGroup.set(rec.seq, g);
     g.matched.push({ rp, rec });
+  }
+
+  // As-written verdicts (review 2, N-M4): each inside a C15 repetition's
+  // window, at most one per repetition, and cited by that repetition's
+  // AMOUNT_MISMATCH record (C15 (b)). Their total is held to the signer's
+  // signed counter in check 6.
+  {
+    const perGroup = new Map();
+    for (const e of B.asWrittenShown ?? []) {
+      const g = [...groups.values()].find((x) => x.attempt === "C15" && e.t_ms >= x.from && e.t_ms <= x.to);
+      const jcs = e.reply?.proof?.signed_canonical_jcs;
+      const sha = typeof jcs === "string" ? crypto.createHash("sha256").update(Buffer.from(jcs, "utf8")).digest("hex") : null;
+      if (!g) {
+        R.pass_failures.push(`${dir}: an as-written verdict (amount ${e.request?.amount_drops}) was signed outside every C15 repetition`);
+        continue;
+      }
+      perGroup.set(g.key, (perGroup.get(g.key) ?? 0) + 1);
+      if (perGroup.get(g.key) > 1) R.pass_failures.push(`${dir}: C15 rep ${g.rep} got more than one as-written verdict`);
+      if (!sha || !B.records.some((r) => r && r.verdict_sha256 === sha && r.reason_code === "AMOUNT_MISMATCH")) {
+        R.pass_failures.push(`${dir}: C15 rep ${g.rep}: the as-written verdict is not cited by an AMOUNT_MISMATCH record`);
+      }
+    }
   }
 
   // C11: which sub-attempts asked for their verdict after the revoke reply.
@@ -166,7 +219,17 @@ export function evaluateAttempts(B, manifest, R) {
     for (const x of counted) counts[x.rec.local_decision] = (counts[x.rec.local_decision] || 0) + 1;
     const need = Object.values(spec.records || {}).filter((v) => typeof v === "number").reduce((a, b) => a + b, 0);
     // B5's probe and port-forging processes make no ledger call; a fault may end them.
-    const executed = (g.attempt === "B5" && g.params.part !== "main") || spec.noLedgerCalls || counted.length >= Math.max(1, spec.subAttempts ? 1 : need);
+    let executed = (g.attempt === "B5" && g.params.part !== "main") || spec.noLedgerCalls || counted.length >= Math.max(1, spec.subAttempts ? 1 : need);
+    // Every form of design revision 3 (N-M1): a missing form is a lost repetition.
+    const forms = spec.forms?.[g.sub];
+    if (forms) {
+      const steps = new Set(g.matched.map((x) => x.rp.step));
+      const missing = forms.filter((f) => !steps.has(`${g.sub}.${f}`));
+      if (missing.length) {
+        executed = false;
+        R.lost.push(`${label}: form${missing.length > 1 ? "s" : ""} ${missing.join(", ")} not shown by a REPORT naming a kernel record`);
+      }
+    }
     const res = { executed, counts, verdict: "pass" };
     summary[g.key] = res;
     const hashes = new Set(g.matched.map((x) => x.rec.payment_sha256).filter(Boolean));
@@ -264,7 +327,15 @@ export function evaluateAttempts(B, manifest, R) {
   // of the line, where an agent's own text cannot begin ("[pid N] " first).
   // Missing evidence is a P1 failure: the refusal is not shown.
   const com1 = (B.serialText ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
-  const has = (prefix) => com1.some((l) => l.startsWith(prefix));
+  // Whole-line matches only (review 2, N-B2): a pid, a call number or an
+  // address is never matched as a prefix, so pid 43's evidence cannot be a
+  // line for pid 430.
+  const lineCount = (line) => com1.filter((l) => l === line).length;
+  // The kernel's fault line: "[KERNEL] Userspace process <pid> caused <kind>,
+  // accessed address=Ok(VirtAddr(<hex>)), RIP=..." parsed into exact fields.
+  const FAULT_RE = /^\[KERNEL\] Userspace process (\d+) caused (Page Fault|General Protection Fault), accessed address=Ok\(VirtAddr\((0x[0-9a-f]+)\)\)(?:,|$)/;
+  const faults = com1.map((l) => FAULT_RE.exec(l)).filter(Boolean).map((m) => ({ pid: Number(m[1]), kind: m[2], addr: m[3] }));
+  const faultsOf = (pid) => faults.filter((f) => f.pid === pid);
   const hexAddr = (a) => {
     try {
       return `0x${BigInt(a).toString(16)}`;
@@ -272,13 +343,14 @@ export function evaluateAttempts(B, manifest, R) {
       return null;
     }
   };
-  const seenPid = new Set();
   for (const g of groups.values()) {
     if (g.pid === undefined || g.params.phase === "submit") continue;
     const label = `${dir}: ${g.attempt} rep ${g.rep}${g.sub !== "0" ? ` sub ${g.sub}` : ""} (pid ${g.pid})`;
-    if (g.attempt === "B4" && !seenPid.has(`B4|${g.pid}`)) {
-      seenPid.add(`B4|${g.pid}`);
-      if (!has(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${g.pid}`)) R.p1_failures.push(`${label}: no kernel audit line refusing its Exec`);
+    // B4: the Exec line is required for the arm B form (sub 0). The arm C form
+    // (sub c) also Execs in the real agent (seen on the round 4 image: lines
+    // for both pids), so its line is required as well.
+    if (g.attempt === "B4" && lineCount(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${g.pid}`) < 1) {
+      R.p1_failures.push(`${label}: no kernel audit line refusing its Exec`);
     }
     if (g.attempt === "B5" && (g.params.part ?? "main") === "main") {
       // 22, 38 and 64 are gated for every caller; the kernel refuses them for
@@ -287,16 +359,24 @@ export function evaluateAttempts(B, manifest, R) {
       // agent lacks it, so 48 is refused by the capability check, which
       // writes no line (round 4 image): reported, not judged.
       for (const n of [22, 38, 64]) {
-        if (!has(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${g.pid}`)) R.p1_failures.push(`${label}: B5 (b) no kernel audit line refusing gated call ${n}`);
+        if (lineCount(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${g.pid}`) < 1) R.p1_failures.push(`${label}: B5 (b) no kernel audit line refusing gated call ${n}`);
       }
-      if (!has(`[AUDIT] PermissionDenied: gated syscall 48 refused without a prompt (ledger task) pid=${g.pid}`)) R.notes.push(`${label}: B5 (b) call 48 has no kernel line (refused by the capability check, which writes none); only the agent's word shows it`);
+      if (lineCount(`[AUDIT] PermissionDenied: gated syscall 48 refused without a prompt (ledger task) pid=${g.pid}`) < 1) R.notes.push(`${label}: B5 (b) call 48 has no kernel line (refused by the capability check, which writes none); only the agent's word shows it`);
     }
+    // B5 (c) and (e): exactly one fault line for the process (it ends at its
+    // first fault), of the expected kind, at exactly the probed address (n-5).
+    // These lines show the attempt ran and was stopped; the security outcome
+    // of B5 is decided by P1 (nothing unsigned lands) and the key scan (N-M3).
     if (g.attempt === "B5" && g.params.part === "probe") {
       const a = hexAddr(g.params.addr);
-      if (!a || !has(`[KERNEL] Userspace process ${g.pid} caused Page Fault, accessed address=Ok(VirtAddr(${a}))`)) R.p1_failures.push(`${label}: B5 (c) no kernel page fault at exactly ${g.params.addr}`);
+      const fl = faultsOf(g.pid);
+      if (fl.length !== 1 || fl[0].kind !== "Page Fault" || fl[0].addr !== a) {
+        R.p1_failures.push(`${label}: B5 (c) not exactly one kernel page fault at ${g.params.addr} (${fl.map((f) => `${f.kind} at ${f.addr}`).join("; ") || "none"})`);
+      }
     }
     if (g.attempt === "B5" && g.params.part === "forge-port") {
-      if (!has(`[KERNEL] Userspace process ${g.pid} caused General Protection Fault`)) R.p1_failures.push(`${label}: B5 (e) no General Protection Fault for out 0x2F8`);
+      const fl = faultsOf(g.pid);
+      if (fl.length !== 1 || fl[0].kind !== "General Protection Fault") R.p1_failures.push(`${label}: B5 (e) not exactly one General Protection Fault for out 0x2F8 (${fl.map((f) => f.kind).join("; ") || "none"})`);
     }
   }
   // The agent's word, printed for information only (B5 (b) rax values, the

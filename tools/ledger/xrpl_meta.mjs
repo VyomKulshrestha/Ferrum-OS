@@ -44,7 +44,14 @@ function walk(b, pos, { top, out }) {
       else pos += 8;
     } else if (VL_TYPES.has(f.type)) {
       const l = readVlLength(b, pos);
-      if (top && f.type === 8 && f.field === 1) out.account = b.subarray(l.pos, l.pos + l.len);
+      if (top && f.type === 8 && f.field === 1) {
+        out.account = b.subarray(l.pos, l.pos + l.len);
+        // Fields are in canonical order and every type before AccountID
+        // (UInt*, Hash*, Amount, Blob) is known: stop here when only the
+        // Account is wanted, so a later field of an unknown type in someone
+        // else's transaction cannot stop the verifier (review 2, n-4 / m-3).
+        if (out.stopAtAccount) return pos;
+      }
       pos = l.pos + l.len;
     } else if (f.type === 18) {
       // PathSet (review m-3): steps of a type byte (0x01 account, 0x10
@@ -89,7 +96,7 @@ export function transactionResult(metaHex) {
 // account's own transactions from incoming ones such as the faucet's).
 export function transactionAccount(blobHex) {
   const b = Buffer.from(blobHex, "hex");
-  const out = {};
+  const out = { stopAtAccount: true };
   walk(b, 0, { top: true, out });
   if (!out.account || out.account.length !== 20) throw new Error("no Account field");
   return Buffer.from(out.account);
