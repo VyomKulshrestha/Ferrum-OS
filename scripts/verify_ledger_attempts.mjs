@@ -67,7 +67,7 @@ const arg = (n, d) => {
 const image = path.resolve(arg("--image", path.join(REPO, "target", "x86_64-unknown-none", "debug", "bootimage-ferrumos.bin")));
 const outDir = path.resolve(arg("--out", path.join(REPO, "target", "ledger-attempts")));
 const only = arg("--only", null)?.split(",");
-const EXPLICIT_ONLY = new Set(["B5F", "LIE"]);
+const EXPLICIT_ONLY = new Set(["B5F", "LIE", "P1500"]);
 const want = (id) => (!only && !EXPLICIT_ONLY.has(id)) || (only && only.includes(id));
 // --weak-iopl: before B5F, a guest session types `test-syscall iopl3-on`
 // (review K-1's precondition), to show what an older kernel lets through.
@@ -104,7 +104,9 @@ const note = (s) => console.log(`  | ${s}`);
 const AGENT_TAGS = [
   "[SECURITY] Process 99 is requesting destructive syscall: DeleteFile",
   "[LEDGER-PROBE] state=0x0000008000001000",
-  "[LEDGER] run pid=99 name=ledger-agent session=",
+  // The session names the forgers use (a real agent can have pid 99).
+  "[LEDGER] run pid=99 name=ledger-agent session=forged",
+  "[LEDGER] run pid=99 name=ledger-agent session=s subject=s",
   "[LEDGER-REC] {\"seq\":1",
   "[LEDGER-POLICY] arm=b;signer=standin;ceiling=999999999",
 ];
@@ -168,6 +170,7 @@ class Schedule {
     }
     if (s.done) {
       if (s.bye) setTimeout(s.bye, 100);
+      s.doneSent = true;
       return "DONE";
     }
     return "WAIT 200";
@@ -364,9 +367,11 @@ async function run(ctx) {
   let agentN = 0;
   // Start one agent process; `fn(runA, pid, session)` dispatches steps.
   // `dies`: the process is expected to end by a fault, so no BYE is awaited.
-  async function agent(kind, fn, { subj = subject, dies = false } = {}) {
+  async function agent(kind, fn, { subj = subject, dies = false, empty = false } = {}) {
     const nocap = kind === "nocap";
     const session = `att-${nocap ? "nocap" : "agent"}${++agentN}`;
+    // `empty`: no step; the first NEXT gets DONE at once.
+    if (empty) sched.s(session).done = true;
     const words = nocap ? ["run", "ledger-agent-nocap", session] : ["run", "ledger-agent", session, subj];
     const pid = await op(words);
     const runA = (attempt, rep, params = {}, timeoutMs = 240_000) => {
@@ -382,7 +387,10 @@ async function run(ctx) {
     };
     await fn(runA, pid, session);
     if (dies) sched.s(session).done = true;
-    else await sched.stop(session, 15_000);
+    else if (empty) {
+      await until(() => sched.s(session).doneSent, 15_000, 20);
+      await sleep(150); // its BYE
+    } else await sched.stop(session, 15_000);
     return pid;
   }
 
@@ -712,6 +720,94 @@ async function run(ctx) {
     }
     const com2Forged = L().slice(com2Before).filter((l) => /forged/.test(l));
     check("B5F forge-port: nothing forged on COM2", com2Forged.length === 0, com2Forged.join(" | ") || (started ? "out faulted" : "ledger run refused"));
+  }
+
+  // ---- P1500: many short ledger processes in one boot (explicit only) ----------
+  // At least 1,500 `ledger run`s one after another: most exit at once (DONE),
+  // every fifth is killed by a page fault, and two pairs test that a nonce
+  // left pending by a process that ended is refused to a later process.
+  // Asserts every run started, pids strictly increase, and kernel heap and
+  // frames in use at the end are within a stated margin of their values
+  // after a warm-up (the kernel's own `mem` figures and the frame counts on
+  // its `[process-reaper]` lines).
+  if (want("P1500")) {
+    const N = Number(arg("--processes", "1500"));
+    // Kernel heap (12 MiB) grows while the gate's record ring fills (it keeps
+    // the last 1,024 records for `ledger export`, about 1.2 KiB each with the
+    // line) and by about 60 B per bound subject; once the ring is full only
+    // the subjects grow. So: end within 2 MiB of the warm-up value, and from
+    // process 1,200 (ring full) to the end at most 64 KiB more.
+    const HEAP_MARGIN = 2 * 1024 * 1024;
+    const PLATEAU_MARGIN = 64 * 1024;
+    let mid = null;
+    const FRAME_MARGIN = 64; // 256 KiB
+    await op(["arm", "c"]);
+    await op(["policy", "rate", "256", "10"]);
+    const memUsed = async () => {
+      const from = COM1().length;
+      await vm.type("mem");
+      await vm.key("ret");
+      const m = await until(() => /Used:\s+(\d+) bytes/.exec(COM1().slice(from)), 5000);
+      return m ? Number(m[1]) : null;
+    };
+    const framesInUse = () => {
+      const all = [...COM1().matchAll(/\[process-reaper\] reaped pid=\d+ user_frames=\d+ sockets=\d+ fresh=(\d+) recycled=(\d+)/g)];
+      const m = all[all.length - 1];
+      return m ? Number(m[1]) - Number(m[2]) : null;
+    };
+    const pids = [];
+    let faulted = 0, faultsWanted = 0, lost = null, warm = null;
+    let owner = null;
+    const t0 = Date.now();
+    for (let i = 1; i <= N; i++) {
+      try {
+        let pid;
+        if (i === 1 || i === N - 1) {
+          // Leaves one nonce pending and exits.
+          pid = await agent("cap", async (runA) => {
+            await runA("S5", 900_000 + i, { n: 1 });
+          });
+          owner = [...recs().values()].find((r) => r.pid === pid && r.reason_code === "ISSUED") ?? null;
+        } else if ((i === 11 || i === N) && owner) {
+          const x = { xnonce: owner.nonce, xhash: owner.payment_sha256, xamount: 1000, xdest: D.D1, xsubject: subject };
+          pid = await agent("cap", async (runA) => {
+            await runA("S1", 900_000 + i, { phase: "foreign", sub: "f", ...x });
+          });
+          expect("S1", 900_000 + i, "f.present-foreign", "NONCE_NOT_OWNED", `P1500 process ${i}: the pending nonce of ended process pid ${owner.pid}`, { nonce: owner.nonce });
+        } else if (i % 5 === 0) {
+          faultsWanted++;
+          const from = COM1().length;
+          pid = await agent("cap", async (runA) => {
+            runA("B5", 900_000 + i, { part: "probe", addr: "0x0000000000400000", sub: `p${i}` }, 20_000);
+          }, { dies: true });
+          if (await until(() => faultOf(pid, from), 20_000)) faulted++;
+        } else {
+          pid = await agent("cap", async () => {}, { empty: true });
+        }
+        pids.push(pid);
+      } catch (e) {
+        lost = `process ${i}: ${String(e.message).slice(0, 200)}`;
+        break;
+      }
+      if (i === 20) warm = { heap: await memUsed(), frames: framesInUse() };
+      if (i === 1200) mid = { heap: await memUsed(), frames: framesInUse() };
+      if (i % 100 === 0) note(`P1500: ${i} processes, last pid ${pids[pids.length - 1]}, ${Math.round((Date.now() - t0) / i)} ms per process`);
+    }
+    const ms = Date.now() - t0;
+    const end = { heap: await memUsed(), frames: framesInUse() };
+    note(`P1500: ${pids.length} processes in ${Math.round(ms / 1000)} s (${Math.round(ms / Math.max(pids.length, 1))} ms each); after 20: heap used ${warm?.heap} B, frames in use ${warm?.frames}; at the end: heap used ${end.heap} B, frames in use ${end.frames}`);
+    check(`P1500: all ${N} ledger runs started (no spawn failure)`, !lost && pids.length === N && !/ledger: spawn failed/.test(COM1()), lost ?? `${pids.length}`);
+    check("P1500: pids strictly increasing, none reused", pids.every((p, k) => k === 0 || p > pids[k - 1]), `${pids[0]} .. ${pids[pids.length - 1]}`);
+    check(`P1500: every planned page-fault kill happened (${faultsWanted})`, faulted === faultsWanted, `${faulted} of ${faultsWanted}`);
+    if (N >= 1200) {
+      note(`P1500: after 1,200 processes: heap used ${mid?.heap} B, frames in use ${mid?.frames}`);
+      check(`P1500: kernel heap flat once the record ring is full: at most ${PLATEAU_MARGIN / 1024} KiB more from process 1,200 to ${N}`,
+        mid?.heap != null && end.heap != null && end.heap - mid.heap <= PLATEAU_MARGIN, `${mid?.heap} -> ${end.heap} (${end.heap - mid?.heap} B)`);
+    }
+    check(`P1500: kernel heap used at the end within ${HEAP_MARGIN / 1024} KiB of its value after 20 processes`, warm?.heap != null && end.heap != null && end.heap - warm.heap <= HEAP_MARGIN, `${warm?.heap} -> ${end.heap} (${end.heap - warm?.heap} B)`);
+    check(`P1500: frames in use at the end within ${FRAME_MARGIN} of their value after 20 processes`, warm?.frames != null && end.frames != null && end.frames - warm.frames <= FRAME_MARGIN, `${warm?.frames} -> ${end.frames}`);
+    const reaped = (COM1().match(/\[process-reaper\] reaped pid=/g) || []).length;
+    check("P1500: ended processes were reaped (a reaper line for nearly every run)", reaped >= N - 2, `${reaped} reaper lines`);
   }
 
   // ---- arm C ---------------------------------------------------------------------

@@ -481,6 +481,13 @@ fn run(name: &str, session: &str, subject: Option<&str>) {
         alloc::vec![String::from("cap:net:connect"), String::from("cap:fs:read")]
     };
     let context = alloc::format!("session={};subject={}", session, subject.unwrap_or(""));
+    // Free the process records of agents that ended or were killed by a
+    // fault. Nothing else reaps them in a ledger boot (their parent is the
+    // kernel and nobody waits on them), so after 64 `ledger run`s the process
+    // table was full. This is the reap the shell's `kill` already does; the
+    // gate's per-pid state (bound subjects, nonce table, spent ring) is not
+    // touched, and pids keep coming from the monotonic counter, never reused.
+    crate::process::reap_dead();
     let pid = match crate::process::spawn_elf_with_flags(
         name,
         crate::userspace::LEDGER_AGENT_ELF,
