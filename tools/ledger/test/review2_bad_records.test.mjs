@@ -9,9 +9,10 @@
 // 5 a lost or aborted repetition; 6 a mock without --allow-mock, or an
 // unpinned verification at best.
 //
-// Records: a clean 1-boot dry run, and a 2-boot dry run whose first boot
-// fails at funding (fault `faucet`: it ends before any agent runs, the early
-// abort of N-B4) and whose second boot runs in full.
+// Records: a clean 1-boot dry run, and the reviewer's N-B4 record: a 2-boot
+// dry run whose first boot aborts at `ledger arm c` (fault `armc1`: the
+// keystroke is eaten in the first boot only) and whose second boot runs in
+// full.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -19,13 +20,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { formatReport, loadDir, verifyRecord } from "../verify_offline.mjs";
 import { signEnvelope } from "../envelope.mjs";
+import { editor } from "../testlib/record_edits.mjs";
 import { caught, dryRun, edit, edited, reportText, strippedWithWeakPins, verify } from "../testlib/review2_helpers.mjs";
 
 const runs = {};
 let base;
 before(async () => {
   runs.base = await dryRun("bad-base");
-  runs.faucet = await dryRun("bad-faucet", { boots: 2, faults: ["faucet"] });
+  runs.armc1 = await dryRun("bad-armc1", { boots: 2, faults: ["armc1"] });
   base = loadDir(runs.base.out);
 }, { timeout: 1_800_000 });
 
@@ -43,14 +45,23 @@ const resign = (obj, keys) => {
   return signEnvelope(claims, keys, { kid: proof.kid, pqcKid: proof.pqc_kid, issuedAt: proof.issued_at, expiresAt: proof.expires_at });
 };
 
-test("baseline: both records verify as the design expects (clean: exit 0; faucet: exit 5, boot 1 aborted)", () => {
+test("baseline: both records verify as the design expects (clean: exit 0; armc1: exit 5, boot 1 aborted)", () => {
   assert.equal(runs.base.report.exit, 0, reportText(runs.base.report).slice(0, 3000));
-  caught(runs.faucet.report, 5, /ABORTED boot-1: aborted: lost run: funding the boot account failed/);
+  caught(runs.armc1.report, 5, /ABORTED boot-1: aborted: operator command not confirmed: ledger arm c/);
+  assert.doesNotMatch(reportText(runs.armc1.report), /ABORTED boot-2/);
 });
 
 // ---- N-B1 (row 29) ------------------------------------------------------------------
-test("N-B1 row 29: the last landed transaction hidden from every view, txnNotFound, final Sequence lowered: exit 1 (below the end-of-boot Sequence)", () => {
-  caught(verify(edited(base, "hide-last-tx", "boot-1")), 1, /boot-1: mock[12]: final Sequence \d+ is below the end-of-boot Sequence \d+/);
+test("N-B1 row 29: the last landed transaction hidden from every view, txnNotFound, final Sequence lowered: caught (below the end-of-boot Sequence)", () => {
+  const e = editor(base);
+  const id = e.apply("hide-last-tx", "boot-1");
+  const R = verify(e.files);
+  // Integrity (exit 1). When the hidden transaction's LastLedgerSequence lies
+  // above the fetched ledger (the dry run's last transaction may), the
+  // verifier also cannot show it can no longer land, and "could not run"
+  // ranks first (exit 3); nothing else may be in the way.
+  for (const c of R.cannot_run) assert.match(c, new RegExp(id), `unrelated could-not-run: ${c}`);
+  caught(R, R.cannot_run.length ? 3 : 1, /boot-1: mock[12]: final Sequence \d+ is below the end-of-boot Sequence \d+/);
 });
 test("N-B1: the same with the end-of-boot Sequence lowered too, and only one server's txnNotFound: exit 3 (no proof it can no longer land)", () => {
   const f = edit(edited(base, "hide-last-tx", "boot-1"), ({ txt, put, jl, putJl }) => {
@@ -102,11 +113,14 @@ test("N-B3: the mock line source's banner alone, or a missing QEMU launch alone,
 
 // ---- N-B4 (row 36) ------------------------------------------------------------------
 test("N-B4 row 36: an early-aborted boot cut out and the later boot renumbered: exit 1 (the signer's signed counters)", () => {
-  caught(verify(edited(loadDir(runs.faucet.out), "discard-boot", "boot-1")), 1, /boot-1: the signer did not start fresh before the first boot \(\d+ POSTs, \d+ chain events\): a boot before it is missing from the record/);
+  caught(verify(edited(loadDir(runs.armc1.out), "discard-boot", "boot-1")), 1, [
+    /boot-1: the signer did not start fresh before the first boot \(\d+ POSTs, \d+ chain events\): a boot before it is missing from the record/,
+    /final\/\S+ names r\w+, which is no boot account of this record \(a boot is missing\)/,
+  ]);
 });
 test("N-B4: the harness's journal of started boots must match the record (exit 1)", () => {
   // The cut with the journal left as the harness wrote it.
-  const f = edit(loadDir(runs.faucet.out), ({ files, txt, put }) => {
+  const f = edit(loadDir(runs.armc1.out), ({ files, txt, put }) => {
     const m = JSON.parse(txt("manifest.json"));
     assert.ok(Array.isArray(m.boots_started) && m.boots_started.length === 2, "the manifest carries the harness's journal of started boots");
     for (const k of [...files.keys()]) if (/^(arm_a\/)?boot-2\//.test(k)) files.delete(k);
