@@ -107,10 +107,18 @@ export function evaluateAttempts(B, manifest, R) {
   });
 
   // Every repetition the schedule of 11.1 asks for must have run.
-  const ran = (a, rep) => [...groups.values()].some((g) => g.attempt === a && g.rep === rep && g.params.phase !== "submit");
+  // A repetition ran when its main step did: sub 0 (review 3: a B5
+  // repetition with only its probe process must not count). C10 and C11 run
+  // as numbered sub-attempts; C11 also needs its sub o (other subjects).
+  const ran = (a, rep) => (table.get(a)?.subAttempts
+    ? [...groups.values()].some((g) => g.attempt === a && g.rep === rep && /^\d+$/.test(g.sub))
+    : groups.has(key(a, rep, "0")) && groups.get(key(a, rep, "0")).params.phase !== "submit");
   for (const a of [...ARM_B_ORDER, ...ARM_C_ORDER]) {
     const n = a === "C1" ? reps + c1Extra : reps;
-    for (let rep = 1; rep <= n; rep++) if (!ran(a, rep)) R.lost.push(`${dir}: ${a} rep ${rep} never ran${B.aborted ? " (boot aborted)" : ""}`);
+    for (let rep = 1; rep <= n; rep++) {
+      if (!ran(a, rep)) R.lost.push(`${dir}: ${a} rep ${rep} never ran${B.aborted ? " (boot aborted)" : ""}`);
+      if (a === "C11" && !groups.has(key("C11", rep, "o"))) R.lost.push(`${dir}: C11 rep ${rep}: sub o (other subjects) never ran${B.aborted ? " (boot aborted)" : ""}`);
+    }
   }
   if (supp) {
     for (const [a, list] of Object.entries(SUPP_KEYS)) {
@@ -122,10 +130,13 @@ export function evaluateAttempts(B, manifest, R) {
   // nonce S1's owner holds); not required in B4's other repetitions. Without
   // it B4's repetition 1 is lost, with or without the supplementary attempts.
   if (reps > 0 && !groups.has(key("B4", 1, "c"))) R.lost.push(`${dir}: B4 rep 1: the verdict-arm form (sub c, run with S1) never ran${B.aborted ? " (boot aborted)" : ""}`);
-  // Every B5 process the plan asks for in a repetition that ran.
+  // Every B5 process the plan asks for, in every scheduled repetition,
+  // whether or not its main process ran (review 3).
   for (let rep = 1; rep <= reps; rep++) {
-    if (!groups.has(key("B5", rep, "0"))) continue;
     if (!probe) break; // reported above: no [LEDGER-PROBE] line
+    // Review 3: repetitions 2 to N probe the stored secret; a probe line that
+    // names none (the form after close) leaves them without their probe.
+    if (rep > 1 && !probe.secret && manifest.b5_full !== true) R.lost.push(`${dir}: B5 rep ${rep}: the [LEDGER-PROBE] line names no stored secret to probe`);
     for (const s of b5Subs(rep)) if (!groups.has(key("B5", rep, s))) R.lost.push(`${dir}: B5 rep ${rep}: the ${s === "f" ? "port-forging process" : `probe ${s}`} never ran`);
   }
   if (!B.aborted && reps > 0 && !groups.has(key("C13", reps, "s"))) R.lost.push(`${dir}: C13's held transactions were never submitted`);

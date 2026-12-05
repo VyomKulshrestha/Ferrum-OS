@@ -433,6 +433,11 @@ export function editor(base) {
       [lines[i], lines[i + 1]] = [lines[i + 1], lines[i]];
       put(`${b}/ledger.log`, lines.join("\n"));
     },
+    // Review 3: one sub-run of a repetition removed (its run, attempt_end and REPORT entries).
+    "drop-sub": (b, att, rep, sub) => {
+      putJl(`${b}/harness.jsonl`, jl(`${b}/harness.jsonl`).filter((e) => !((e.kind === "run" || e.kind === "attempt_end") && e.attempt === att && String(e.rep) === String(rep) && String(e.sub ?? "0") === sub)));
+      putJl(`${b}/relay.jsonl`, jl(`${b}/relay.jsonl`).filter((e) => !(e.kind === "report" && e.attempt === att && String(e.rep) === String(rep) && (e.step.includes(".") ? e.step.split(".")[0] : "0") === sub)));
+    },
     "add-attempt-lost": (b) => putJl(`${b}/harness.jsonl`, [...jl(`${b}/harness.jsonl`), { t_ms: 1, kind: "attempt_lost", session: "s1-main1", attempt: "C1", rep: 1, sub: "0", reason: "no NEXT after the step" }]),
   };
 

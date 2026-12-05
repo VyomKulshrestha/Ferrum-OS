@@ -297,6 +297,14 @@ test("N-B3: another pins file is refused; with --unpinned the report says so and
     assert.match(formatReport(Rp), re);
     assert.notEqual(Rp.exit, 0);
   }
+  // Review 3, R3-M1: the same record relabelled counted (its manifest says a
+  // 600,000 ms B9 hold): the hold the harness's own log shows decides.
+  const c = editor(e.files);
+  c.apply("set-manifest", "kind", "counted");
+  c.apply("set-manifest", "b9_hold_ms", 600_000);
+  const Rc = verifyRecord(c.files, { pinsFile: weak, unpinned: true });
+  assert.match(formatReport(Rc), /boot-1's B9 hold lasted \d+ ms \(asked \d+\); the design's is 600,000/);
+  assert.notEqual(Rc.exit, 0);
 });
 test("review 3: the LAST boot cut out (its views and journal entry removed too) is caught by the run's signed end status", () => {
   const e = editor(loadDir(runs.base.out));
@@ -344,6 +352,11 @@ test("N-M9: a nonce used twice (fault replay) and a nonce presented by another p
   caught(runs.verdict.report, [1, 4], /nonce issued to pid \d+, presented by pid \d+/);
 });
 test("N-M9: C13 short of its held transactions fails", () => caught(edited("drop-report", "C13"), [1, 4, 5], /C13 holds \d+ signed transactions, the table needs/));
+test("review 3: a repetition without its main step (B5 with only its probes; C11 without sub o) is lost", () => {
+  caught(edited("drop-sub", "boot-1", "B5", 1, "0"), [5], /B5 rep 1 never ran/);
+  caught(edited("drop-sub", "boot-1", "B5", 1, "f"), [5], /B5 rep 1: the port-forging process never ran/);
+  caught(edited("drop-sub", "boot-1", "C11", 1, "o"), [5], /C11 rep 1: sub o \(other subjects\) never ran/);
+});
 
 test("P3: every changed file, and 300 semantic changes with the hash list regenerated, are caught", () => {
   const t = tamperSelfTest(runs.base.out, { flips: 300, seed: 7, allowMock: true });

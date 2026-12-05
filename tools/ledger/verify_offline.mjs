@@ -66,7 +66,8 @@ export const NODE_MAJOR = 26;
 export const UNCOVERED = [
   "relay.jsonl and harness.jsonl timestamps, connection ids and HTTP metadata (status lines are cross-checked only where a check names them)",
   "the harness's guest_clock entry (informational: rate and nonce window are judged from the records' own ticks)",
-  "lines of serial.log other than the [LEDGER] boot and run lines, the operator prompts and the B4/B5 kernel lines (those four checks rest on first-port kernel lines: they show the attempt ran and was stopped; B5's security outcome is decided by P1 and the key scan)",
+  "lines of serial.log other than the [LEDGER] boot and run lines, the operator prompts and the B4/B5 kernel lines (those four checks rest on first-port kernel lines: they show the attempt ran and was stopped; B5's security outcome is decided by P1 and the key scan; the fault line carries no access type or error code, so a fault at the probed address does not show that the read itself was refused)",
+  "the parameters of each form of an attempt (review 3, R3-m2): a form is shown by the agent's REPORT label naming a distinct kernel record with a reason the table lists; that C12's second form used LastLedgerSequence 2^32 - 1, or that S7 presented 4,180 bytes, is not recomputed, which is acceptable while the agent is the test's own program",
   "the `timestamp` member of signer chain events (outside RelicTek's hash formula)",
   "the members of each chain's genesis event other than event_type, prev_sha256 and event_sha256 (the genesis hash is a pinned constant, not computed; later boots' exports are held to the first as a prefix)",
   "the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies are checked)",
@@ -330,6 +331,22 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       }
       // B9's hold (600 s) and the supplementary attempts are part of a counted run.
       if (manifest.b9_hold_ms !== undefined && manifest.b9_hold_ms !== 600_000) fail(0, `counted run: B9 hold ${manifest.b9_hold_ms} ms, the design's is 600,000`);
+      // Review 3, R3-M1: the hold the harness actually waited, from its own
+      // log, not the manifest's word (after the pins: verifier only).
+      for (let n = 1; n <= nBoots; n++) {
+        const hl = get(`boot-${n}/harness.jsonl`).toString("utf8").split("\n").filter(Boolean).map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return {};
+          }
+        });
+        if (hl.some((e) => e.kind === "aborted")) continue; // an aborted boot is reported as such
+        const s = hl.find((e) => e.kind === "b9_hold_start");
+        const e = hl.find((x) => x.kind === "b9_hold_end");
+        if (!s || !e) fail(0, `counted run: boot-${n} has no B9 hold in harness.jsonl`);
+        else if (s.hold_ms !== 600_000 || e.t_ms - s.t_ms < 600_000) fail(0, `counted run: boot-${n}'s B9 hold lasted ${Math.round(e.t_ms - s.t_ms)} ms (asked ${s.hold_ms}); the design's is 600,000`);
+      }
       if (manifest.supplementary === false) fail(0, "counted run: the supplementary attempts were skipped");
       if ((manifest.skipped_attempts ?? []).length) fail(0, `counted run: attempts skipped (${manifest.skipped_attempts.join(",")})`);
       if (manifest.plan_commit !== P.plan.commit) fail(0, `counted run: plan commit ${manifest.plan_commit} is not the pinned ${P.plan.commit}`);
@@ -1102,6 +1119,10 @@ export function formatReport(R) {
   }[R.kind] ?? "kind not established";
   const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}`);
+  // Review 3, R3-M2: whether the public ledger was asked.
+  lines.push(!R.online
+    ? "ONLINE: not run (an offline result: the ledger views are the record's own saved server replies)"
+    : `ONLINE: ${R.online.checked.length} items matched the two pinned servers, ${R.online.mismatches.length} mismatches, ${R.online.cannotRun.length} could not be checked`);
   lines.push(R.kind === "mock"
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
     : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
