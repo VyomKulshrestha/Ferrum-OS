@@ -18,6 +18,7 @@ const servers = [{ label: "one", url: "x" }, { label: "two", url: "y" }];
 const view = (txs) => ({ complete: true, ledger_index_max: 500, transactions: txs.map(([b, l]) => ({ tx_blob: b, ledger_index: l, validated: true })) });
 const record = () => new Map([
   ["final/fetch.json", Buffer.from(JSON.stringify({ ledger_index_max: 500 }))],
+  ["manifest.json", Buffer.from(JSON.stringify({ run_accounts: { first_validated_ledger: 300 } }))],
   ["boot-1/ledger.log", Buffer.from(`${bootLine({ pub, address, kernelBuild: "unknown" })}\n`)],
   ["boot-1/ledger_tx.jsonl", Buffer.from(`${JSON.stringify({ tx_id: idA, final: true, result: { validated: true, ledger_index: 400 } })}\n`)],
   ...servers.map((s) => [`final/account_tx_${s.label}_${address}.json`, Buffer.from(JSON.stringify(view([[blobA, 400]])))]),
@@ -39,4 +40,17 @@ test("--online: a record that agrees with both servers passes; an extra landed t
 
   const down = await onlineRecheck(record(), servers, { makeClient: () => ({ accountTxAll: async () => { throw new Error("connect ECONNREFUSED"); }, rpc: async () => { throw new Error("connect ECONNREFUSED"); } }) });
   assert.ok(down.cannotRun.length >= 2, "an unreachable server is never skipped");
+
+  // Review 3, R3-M2: a server whose history is pruned is "could not check", not a mismatch.
+  let asked = null;
+  const pruned = await onlineRecheck(record(), servers, { makeClient: () => ({
+    accountTxAll: async (a, o) => {
+      asked = o;
+      throw new Error("one: complete_ledgers 450-600 does not cover 300-500");
+    },
+    rpc: async () => ({ validated: true, ledger_index: 400 }),
+  }) });
+  assert.equal(asked.minIndex, 300, "the run's first ledger bounds the history asked for");
+  assert.deepEqual(pruned.mismatches, []);
+  assert.match(pruned.cannotRun.join("\n"), /does not cover 300-500/);
 });
