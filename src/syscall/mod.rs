@@ -248,7 +248,36 @@ pub fn dispatch(number: u64, args: [u64; 6]) -> SyscallResult {
     dispatch_with_context(number, args, &held_capabilities, caller_pid)
 }
 
+/// Who is making a call through `dispatch_for_process`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    /// The process itself, trapped in `int 0x80`. On `Blocked` the interrupt
+    /// layer saves its frame and rewinds RIP, so the call runs again when the
+    /// task is woken.
+    Trapped,
+    /// The root shell's `syscall <pid> <n>`, acting with `pid`'s authority.
+    /// There is no trapped frame: nothing would save, rewind or resume the
+    /// call, and `pid` may be a task that never ran (a `spawn` bookkeeping
+    /// task has no kernel stack and no saved context).
+    Operator,
+}
+
+/// A syscall trapped from ring 3 by the running process `pid`.
 pub fn dispatch_for_process(pid: u64, number: u64, args: [u64; 6]) -> SyscallResult {
+    dispatch_gated(pid, number, args, Caller::Trapped)
+}
+
+/// The root shell's `syscall <pid> <n>`: the call runs with `pid`'s
+/// capabilities but never blocks `pid`. A gated call that would need the
+/// operator's prompt is refused without one, and a pending answer the
+/// process itself is owed is neither read nor consumed (kernel review 3,
+/// R3-4: blocking a `spawn` task here and waking it with a key or the
+/// timeout switched to a task with no stack, a double fault).
+pub fn dispatch_as_operator(pid: u64, number: u64, args: [u64; 6]) -> SyscallResult {
+    dispatch_gated(pid, number, args, Caller::Operator)
+}
+
+fn dispatch_gated(pid: u64, number: u64, args: [u64; 6], caller: Caller) -> SyscallResult {
     // Real ELF processes (loaded via `ring3` or `sys_exec`) live in the
     // scheduler, not in the simulated userspace model registry, so fall
     // back to the scheduler task's capability set for them.
@@ -274,6 +303,7 @@ pub fn dispatch_for_process(pid: u64, number: u64, args: [u64; 6]) -> SyscallRes
     let mut is_denied = false;
     let mut confirmation_needed = false;
     let mut refused_while_pending = false;
+    let mut refused_operator_call = false;
 
     {
         let mut sched = crate::scheduler::SCHEDULER.lock();
@@ -326,7 +356,13 @@ pub fn dispatch_for_process(pid: u64, number: u64, args: [u64; 6]) -> SyscallRes
                     .iter()
                     .any(|c| c == "cap:confirmation:bypass");
 
-            if is_gated && !is_bypass {
+            if is_gated && !is_bypass && caller == Caller::Operator {
+                // Only a trapped call can wait for the prompt and run again.
+                // The process's own approval or denial stays for its own
+                // re-executed call.
+                is_denied = true;
+                refused_operator_call = true;
+            } else if is_gated && !is_bypass {
                 let is_approved = task.confirmation_approved;
                 is_denied = task.confirmation_denied;
 
@@ -369,6 +405,13 @@ pub fn dispatch_for_process(pid: u64, number: u64, args: [u64; 6]) -> SyscallRes
     if refused_while_pending {
         crate::println!(
             "\n[SECURITY] Process {} refused without a prompt: {} (another confirmation is pending)",
+            pid,
+            confirmation_subject(number, args)
+        );
+    }
+    if refused_operator_call {
+        crate::println!(
+            "\n[SECURITY] Process {} refused without a prompt: {} (the shell's syscall command cannot wait for confirmation)",
             pid,
             confirmation_subject(number, args)
         );

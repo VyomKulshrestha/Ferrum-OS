@@ -360,6 +360,18 @@ impl Scheduler {
             initialized: false,
         }
     }
+
+    /// True when `tasks[idx]` has something `resume_task` can switch to. Every
+    /// ring-3 process and kernel task is registered with a kernel stack and
+    /// gets its context seeded right after; a task made by `spawn` and the
+    /// `kernel` stub have no stack and an all-zero context, so switching to
+    /// one loaded RSP 0 and ended in a double fault (kernel review 3, R3-4).
+    /// Such a task may still change state (a self-test parks and wakes one),
+    /// but it is never put in a run queue or picked by `schedule_next`.
+    fn can_resume(&self, idx: usize) -> bool {
+        let task = &self.tasks[idx];
+        !task.is_bookkeeping_stub && task.kernel_stack_top != 0
+    }
 }
 
 pub(crate) static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
@@ -766,6 +778,7 @@ pub fn tick() {
         // to collect the pids in a fresh `Vec` on every tick that woke a
         // task, an allocation from interrupt context.
         for index in 0..sched.tasks.len() {
+            let resumable = sched.can_resume(index);
             let task = &mut sched.tasks[index];
             if task.state != TaskState::Blocked || task.wake_at > now {
                 continue;
@@ -779,7 +792,7 @@ pub fn tick() {
             }
             let pid = task.id;
             let pri = task.priority.index();
-            if !sched.run_queues[pri].contains(&pid) {
+            if resumable && !sched.run_queues[pri].contains(&pid) {
                 sched.run_queues[pri].push_back(pid);
             }
         }
@@ -872,9 +885,11 @@ pub fn schedule_next() -> Option<u64> {
         let mut idx = 0;
         while idx < sched.run_queues[qi].len() {
             let pid = sched.run_queues[qi][idx];
-            if let Some(task) = sched.tasks.iter().find(|t| t.id == pid) {
-                if task.state != TaskState::Ready {
-                    // Discard dead/blocked task from the queue
+            if let Some(task_idx) = sched.tasks.iter().position(|t| t.id == pid) {
+                let task = &sched.tasks[task_idx];
+                // Discard dead/blocked tasks, and tasks with nothing to
+                // switch to (see `can_resume`).
+                if task.state != TaskState::Ready || !sched.can_resume(task_idx) {
                     sched.run_queues[qi].remove(idx);
                     continue;
                 }
@@ -1427,7 +1442,7 @@ fn wake_waiting_parent(child_pid: u64, parent_pid: u64, code: u32) -> bool {
 
         let pri = sched.tasks[idx].priority.index();
         let pid = sched.tasks[idx].id;
-        if !sched.run_queues[pri].contains(&pid) {
+        if sched.can_resume(idx) && !sched.run_queues[pri].contains(&pid) {
             sched.run_queues[pri].push_back(pid);
         }
         let mut deferred = DEFERRED_REAPS.lock();
@@ -1792,21 +1807,25 @@ fn wake_confirmation_waiters_locked(sched: &mut Scheduler, key: u8, pressed_at: 
     }
     
     if let Some(idx) = task_idx {
+        // Only a trapped ring-3 call blocks here (`syscall::dispatch_gated`),
+        // so a waiter should always be resumable. If one is not, answer it as
+        // a denial and leave it out of the run queues (see `can_resume`).
+        let resumable = sched.can_resume(idx);
         let task = &mut sched.tasks[idx];
         task.state = TaskState::Ready;
         task.blocked_on_confirmation = false;
         task.wake_at = u64::MAX;
-        
-        let approved = key == b'y' || key == b'Y';
+
+        let approved = resumable && (key == b'y' || key == b'Y');
         if approved {
             task.confirmation_approved = true;
         } else {
             task.confirmation_denied = true;
         }
-        
+
         let pri = task.priority.index();
         let pid = task.id;
-        if !sched.run_queues[pri].contains(&pid) {
+        if resumable && !sched.run_queues[pri].contains(&pid) {
             sched.run_queues[pri].push_back(pid);
         }
         woken_any = true;

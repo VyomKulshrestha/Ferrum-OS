@@ -1059,7 +1059,9 @@ fn cmd_syscall(args: &[&str]) {
         .and_then(|arg| arg.parse::<u64>().ok())
         .unwrap_or(0);
 
-    let result = crate::syscall::dispatch_for_process(pid, number, [arg0, 0, 0, 0, 0, 0]);
+    // Never `dispatch_for_process`: that is the trapped path, which may block
+    // `pid` until the operator answers and expects to resume its saved frame.
+    let result = crate::syscall::dispatch_as_operator(pid, number, [arg0, 0, 0, 0, 0, 0]);
     println!("syscall result: {:?} value={}", result.status, result.value);
 }
 
