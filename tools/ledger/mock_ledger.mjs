@@ -186,8 +186,10 @@ export class MockLedger {
         // is used once; it answers before the request is processed.
         const method = req.url.endsWith("/accounts") ? "faucet" : body.method;
         const p0 = (body.params || [])[0] ?? {};
+        // `every: n` fails only each n-th matching request.
         const fi = (this.faults ??= []).findIndex((f) => f.method === method && (!f.prefix || req.url.startsWith(f.prefix))
-          && Object.entries(f.params ?? {}).every(([k, v]) => p0[k] === v));
+          && Object.entries(f.params ?? {}).every(([k, v]) => p0[k] === v)
+          && (!f.every || (f.seen = (f.seen ?? 0) + 1) % f.every === 0));
         if (fi >= 0) {
           const f = this.faults[fi];
           if (!(f.count > 1)) this.faults.splice(fi, 1);

@@ -117,6 +117,25 @@ test("budget exhausted: the caller sees what a single try gave (bad_reply return
   inject();
 });
 
+test("C13: an agent STATE answered 25 s after the harness's read still holds the submit step until the true bound; nothing lands", { timeout: 600_000 }, async () => {
+  const out = path.join(REPO, "target", "ledger-runs", "test-retry-c13");
+  const skip = ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "C14", "C15"];
+  const r = await runHarness({
+    mock: true, runId: "test-retry-c13", out, boots: 1, reps: 2, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false, skipAttempts: skip,
+    ledgerFaults: { early: [{ method: "account_info", params: { ledger_index: "current" }, kind: "hang", ms: 25_000 }] },
+  });
+  const R = verifyRecord(loadDir(r.out), { allowMock: true });
+  assert.deepEqual(R.p1_failures, [], formatReport(R).slice(0, 3000));
+  const harness = fs.readFileSync(path.join(out, "boot-1", "harness.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const bound = harness.find((e) => e.kind === "c13_bound_passed")?.max_lls_bound;
+  const relay = fs.readFileSync(path.join(out, "boot-1", "relay.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const signed = relay.filter((e) => e.kind === "signer" && e.reply?.proof?.signed_canonical_jcs && e.request?.subject && !e.request.action)
+    .map((e) => JSON.parse(e.reply.proof.signed_canonical_jcs).ledger_bound?.max_ledger_index).filter(Number.isInteger);
+  assert.ok(signed.length >= 1);
+  assert.ok(bound >= Math.max(...signed), `bound ${bound} below a verdict's max_ledger_index ${Math.max(...signed)}`);
+  assert.ok(relay.some((e) => e.kind === "submit" && e.attempt === "C13" && /tefMAX_LEDGER|tefPAST_SEQ/.test(e.result?.engine_result ?? "")), "the held transactions were refused as expired");
+});
+
 test("the stand-in: a ledger that hangs 12 s gets the unsigned 503 to the relay inside 10 s, and check 6 agrees", { timeout: 600_000 }, async () => {
   const out = path.join(REPO, "target", "ledger-runs", "test-retry-hang");
   const r = await runHarness({

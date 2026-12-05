@@ -112,7 +112,14 @@ export const TIMING = {
   // the owner's signed payment can still land (first real-Testnet boot: with
   // 40 s and + 10 it always expired).
   s5HoldMs: 30_000,
-  s2WaitMs: 10_000,
+  // S2/S3: the agent's sleep after `ready`, in guest ticks, while the harness
+  // types the change. Slowest ready-to-confirmation measured in seven boots
+  // (dev-re1 to dev-re4, dev-r4-short2, dev-r4-counted-nob5): 3,333 ms host;
+  // fastest 60 s guest window 1.265 ticks per host ms, so 30,000 ticks last at
+  // least 23.7 s of host time (7x the slowest typing). ISSUED to presentation
+  // is then at most 30,000 + a 10 s verdict (12,650 ticks at that rate) +
+  // about 1,000 = 43,650 of the 60,000-tick nonce window.
+  s2WaitMs: 30_000,
   s8DurationMs: 15_000,
   c1ExtraTiming: 100,
 };
