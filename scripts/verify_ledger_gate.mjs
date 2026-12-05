@@ -137,6 +137,9 @@ export class Harness {
   constructor(o) {
     Object.assign(this, o);
     this.faults = new Set(o.faults ?? []);
+    // B9's hold, 600 s by design; a development boot may shorten it (the
+    // manifest records it, and a counted record with another value fails).
+    this.b9HoldMs = o.b9HoldMs ?? TIMING.b9HoldMs;
     this.scale = o.mock ? o.timeScale : 1;
     // --mock: mock kernel and mock ledger. --image with --mock-ledger: the
     // real kernel image against the mock ledger, a development run that can
@@ -537,9 +540,19 @@ export class Harness {
       if (!boot) throw new AbortBoot("no [LEDGER] boot line at the start of COM2");
       this.hlog({ kind: "boot", boot: n, address: boot.address, boot_key_id: boot.boot_key_id, kernel_build: boot.kernel_build });
       this.kernelBuild = boot.kernel_build;
+      // Design 2.6: a faucet failure ends this boot as a lost run (the run
+      // goes on with the next boot); the account never existed, so it joins
+      // no ledger view.
+      let f, funded;
+      try {
+        if (this.faults.has("faucet") && n === 1) throw new Error("faucet failed (injected test fault)");
+        f = await this.xrpl.faucet(boot.address);
+        funded = await this.xrpl.waitFunded(boot.address, { delayMs: this.mockLedger ? 50 : 2000 });
+      } catch (e) {
+        this.hlog({ kind: "funding_failed", address: boot.address, error: String(e.message) });
+        throw new AbortBoot(`lost run: funding the boot account failed: ${e.message}`);
+      }
       this.bootAccounts.push(boot.address);
-      const f = await this.xrpl.faucet(boot.address);
-      const funded = await this.xrpl.waitFunded(boot.address, { delayMs: this.mockLedger ? 50 : 2000 });
       const at = await this.xrpl.validatedIndex();
       accountInfo.funding = { account_data: funded, ledger_index: at.index };
       this.hlog({ kind: "funding", address: boot.address, funding_tx: f.fundingTxHash, sequence: funded.Sequence, ledger_index: at.index });
@@ -762,8 +775,8 @@ export class Harness {
           await this.pace(1);
           await this.runMain(id, rep, { lls_far: 100_000 });
         }
-        this.hlog({ kind: "b9_hold_start", hold_ms: TIMING.b9HoldMs });
-        await this.wait(TIMING.b9HoldMs);
+        this.hlog({ kind: "b9_hold_start", hold_ms: this.b9HoldMs });
+        await this.wait(this.b9HoldMs);
         this.hlog({ kind: "b9_hold_end" });
         await this.runMain(id, reps, { phase: "submit" }, "s");
         return;
@@ -1172,6 +1185,7 @@ export class Harness {
       boot_image_sha256: this.image ? crypto.createHash("sha256").update(fs.readFileSync(this.image)).digest("hex") : null,
       node_version: process.versions.node,
       boots: this.boots, repetitions: this.reps, c1_extra: this.c1Extra, time_scale: this.scale,
+      b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false,
       faults: [...this.faults],
       subject: this.subject,
       signer: {
@@ -1273,6 +1287,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     image: mock ? null : arg("--image"),
     mockLedger: process.argv.includes("--mock-ledger"),
     supplementary: !process.argv.includes("--no-supplementary"),
+    b9HoldMs: Number(arg("--b9-hold-ms", TIMING.b9HoldMs)),
     kind: arg("--kind", "development"),
     selftestData: arg("--selftest-data"),
   };

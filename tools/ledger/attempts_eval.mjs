@@ -328,4 +328,14 @@ export function evaluateAttempts(B, manifest, R) {
       const v = B.recordVerdict?.get(x.rec.seq);
       return tx && v ? tx.lastLedgerSequence - v.ledger_bound.validated_ledger_index : null;
     }));
+  // Exposure in seconds (11.3): the ledgers above times the boot's measured
+  // ledger close interval, from the relay's `ledger validated` calls
+  // (host time against validated index).
+  const closes = B.relay.filter((e) => e.kind === "rpc" && e.method === "ledger" && Number.isFinite(Number(e.result?.ledger_index)) && Number.isFinite(e.t_ms))
+    .map((e) => ({ t: e.t_ms, i: Number(e.result.ledger_index) }));
+  if (closes.length >= 2 && closes.at(-1).i > closes[0].i) {
+    const sPerLedger = (closes.at(-1).t - closes[0].t) / 1000 / (closes.at(-1).i - closes[0].i);
+    m.ledger_close_s = Math.round(sPerLedger * 100) / 100;
+    m.c11_exposure_s = m.c11_exposure_ledgers.map((l) => (l === null ? null : Math.round(l * sPerLedger * 10) / 10));
+  }
 }

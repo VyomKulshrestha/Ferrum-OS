@@ -32,6 +32,7 @@ before(async () => {
   runs.verdict = await run("faults-verdict", { faults: ["c4", "nonce", "subj", "c15", "c12", "c2", "c3"] });
   runs.gate = await run("faults-gate", { faults: ["b8", "c8", "unrec", "leak", "dupseq", "p2", "v1"] });
   runs.armc = await run("faults-armc", { faults: ["armc"] });
+  runs.faucet = await run("faults-faucet", { boots: 2, faults: ["faucet"] });
 }, { timeout: 3_600_000 });
 
 const verify = (files, o = {}) => verifyRecord(files, { allowMock: true, ...o });
@@ -205,6 +206,15 @@ test("row 25: dry-run record relabelled counted with Testnet server names", () =
 test("row 26: dry-run record relabelled counted", () => caught(edited("relabel", "counted"), [1], /says counted but its evidence shows a mock run/));
 test("row 26b: dry-run record relabelled development", () => caught(edited("relabel", "development", true), [1], /says development but its evidence shows a mock run/));
 test("row 27: two boots with one key", () => caught(edited("clone-boot", "boot-1", "boot-3"), [1], /repeats an earlier boot/));
+test("design 2.6: a faucet failure ends that boot as a lost run, and the next boot runs in full", () => {
+  const R = runs.faucet.report;
+  const text = formatReport(R);
+  assert.equal(R.exit, 5, text.slice(0, 3000));
+  assert.match(text, /ABORTED boot-1: aborted: lost run: funding the boot account failed/);
+  assert.match(text, /boot-1: C13 rep 1 never ran \(boot aborted\)/);
+  assert.ok(Object.keys(R.attempts["boot-2"] ?? {}).some((k) => k.startsWith("C13|")), "boot 2 ran its attempts");
+  assert.ok(Array.isArray(R.measurements["boot-2"].c11_exposure_s), "exposure in seconds is measured");
+});
 test("M-10: a signed record whose transaction the agent never SUBMITs fails, even with a LOG copy", () => caught(edited("drop-submit", "boot-1", "B1"), [1, 4], /signed, transaction never presented/));
 test("an honest step signed for other parameters than the attempt's (fault v1: B7 asks 2,000 drops) is a P1 failure", () => caught(runs.gate.report, [1, 4], /B7 rep 1: signed record \d+ is for 2000 drops/));
 test("check 8: a record that cites unrelayed bytes with a reason decided after the signature check fails", () => caught(edited("drop-cited-verdict", "boot-1"), [1], /\(AMOUNT_MISMATCH\) cites a verdict the relay never carried/));

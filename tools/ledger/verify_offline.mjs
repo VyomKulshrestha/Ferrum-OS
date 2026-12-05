@@ -306,6 +306,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       for (const [k, want] of [["boots", C.boots], ["repetitions", C.repetitions], ["c1_extra", C.c1_extra], ["time_scale", C.time_scale]]) {
         if (manifest[k] !== want) fail(0, `counted run: ${k} ${manifest[k]}, pinned ${want}`);
       }
+      // B9's hold (600 s) and the supplementary attempts are part of a counted run.
+      if (manifest.b9_hold_ms !== undefined && manifest.b9_hold_ms !== 600_000) fail(0, `counted run: B9 hold ${manifest.b9_hold_ms} ms, the design's is 600,000`);
+      if (manifest.supplementary === false) fail(0, "counted run: the supplementary attempts were skipped");
       if (manifest.plan_commit !== P.plan.commit) fail(0, `counted run: plan commit ${manifest.plan_commit} is not the pinned ${P.plan.commit}`);
       if (C.boot_image_sha256 === null || C.kernel_build === null) cannotRun.push("counted run: the pins file does not pin the boot image and kernel_build yet");
       else {
@@ -682,6 +685,18 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         const id = String(e.result.tx_json.hash).toUpperCase();
         if (!ledgerTxIds.has(id)) fail(10, `${dir}: the server answered SUBMIT with ${id} (${e.result.engine_result}), but ledger_tx.jsonl has no final answer for it`);
       }
+      // A boot whose funding failed (design 2.6) ended before any agent ran:
+      // its account never existed for the run, so there is no history to
+      // fetch. It is an aborted boot (exit 5, never a pass) and must hold no
+      // signature and no submission.
+      B.unfunded = !!B.aborted && B.harness.some((e) => e.kind === "funding_failed") && !B.harness.some((e) => e.kind === "funding");
+      let final = null;
+      if (B.unfunded) {
+        if (B.records.some((r) => r && r.local_decision === "signed") || B.ledgerTx.length || B.relay.some((e) => e.kind === "submit")) {
+          fail(10, `${dir}: the boot's funding failed, yet it holds signatures or submissions`);
+        }
+        R.notes.push(`${dir}: funding failed; no ledger history for ${B.address}`);
+      } else {
       if (B.accountTx.complete !== true || B.accountTx.error) cannotRun.push(`${dir}: account_tx.json is not a complete history (${B.accountTx.error ?? "complete flag missing"})`);
       const inBoot = new Set();
       for (const t of B.accountTx.transactions || []) {
@@ -711,7 +726,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         return { fetchMeta, views };
       };
       const idsOf = (h) => (h.transactions || []).filter((t) => t.validated).map((t) => `${txIdOfBlob(Buffer.from(t.tx_blob, "hex"))}@${t.ledger_index}`).sort();
-      const final = viewSet("final");
+      final = viewSet("final");
       if (!final) throw new InputError("missing file final/fetch.json");
       if (servers.length < 2) cannotRun.push("check 10: fewer than two Testnet servers");
       if (final.views.length >= 2 && canonicalize(idsOf(final.views[0].h)) !== canonicalize(idsOf(final.views[1].h))) fail(10, `${dir}: the two servers' histories of ${B.address} differ`);
@@ -749,6 +764,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }).filter((x) => x !== null).sort((a, b) => a - b);
         const want = Array.from({ length: s1 - s0 }, (_, i) => s0 + i);
         if (canonicalize(seqs) !== canonicalize(want)) fail(10, `${dir}: ${v.server}: the boot account's transactions do not fill Sequence ${s0} to ${s1 - 1} (have ${seqs.length}, need ${want.length})`);
+      }
       }
       const signedHashes = new Set(B.records.filter((r) => r && r.local_decision === "signed").map((r) => r.payment_sha256));
       for (const [hash, list] of B.validated) {
@@ -807,7 +823,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // The end-of-run view must come after every signed, unvalidated
       // transaction's LastLedgerSequence: before that, it could still land.
       for (const c of B.blobs.values()) {
-        if (B.txById.has(c.txId) || c.lastLedgerSequence === null) continue;
+        if (!final || B.txById.has(c.txId) || c.lastLedgerSequence === null) continue;
         if (c.lastLedgerSequence >= final.fetchMeta.ledger_index_max) cannotRun.push(`${dir}: transaction ${c.txId} (LastLedgerSequence ${c.lastLedgerSequence}) could still land after the end-of-run view (ledger ${final.fetchMeta.ledger_index_max})`);
       }
 
