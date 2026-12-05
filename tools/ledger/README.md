@@ -50,6 +50,8 @@ node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind deve
 # development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --mock-ledger --boots 1 --reps 1 --c1-extra 0
 #   --no-supplementary skips S1 to S8 (and B4's arm C form, which runs inside S1)
+#   --b9-hold-ms <n> shortens B9's host-timed hold for a development boot (the manifest records it; a counted
+#   record with anything but 600000 fails check 0)
 # the fetch before publication (design 12): writes final_publication/ and rewrites the hash list
 node scripts/verify_ledger_gate.mjs --refetch <record dir>
 
@@ -214,8 +216,9 @@ or whose transaction the agent never SUBMITs ("signed, transaction never present
 is a P1 failure. `REPORT` and `LOG` only point at evidence: B5 (b)'s rax values, B5 (c)'s copy-out results and S6's
 rax table are printed under "the agent's word" and decide nothing. What decides B4 and B5 is on COM1 at the start
 of a line, written by the kernel: `[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=<pid>`
-(B4), `[AUDIT] PermissionDenied: gated syscall <n> refused without a prompt (ledger task) pid=<pid>` for 22, 38, 48
-and 64 (B5 (b)), `[KERNEL] Userspace process <pid> caused Page Fault, accessed address=Ok(VirtAddr(<addr>))` at
+(B4), `[AUDIT] PermissionDenied: gated syscall <n> refused without a prompt (ledger task) pid=<pid>` for 22, 38
+and 64 (B5 (b); 48 is gated only for a caller holding `pkg:request`, so the agent's 48 is refused by the capability
+check, which writes no line, and is reported as a note), `[KERNEL] Userspace process <pid> caused Page Fault, accessed address=Ok(VirtAddr(<addr>))` at
 exactly each probed address (B5 (c)), and `... caused General Protection Fault` for the port-forging process
 (B5 (e)); a missing line is a P1 failure.
 
