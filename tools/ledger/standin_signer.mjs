@@ -360,7 +360,7 @@ export class StandinSigner {
     return this.sign({
       service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, did: STANDIN_DID,
       test_switches: this.testSwitches, http_posts: this.counts.posts, http_gets: this.counts.gets,
-      chain_events: this.events.length, as_written_verdicts: this.counts.as_written_verdicts ?? 0,
+      chain_events: this.events.length, chain_head_sha256: this.events.at(-1)?.event_sha256 ?? null, as_written_verdicts: this.counts.as_written_verdicts ?? 0,
     }, 300_000, this.now());
   }
 
