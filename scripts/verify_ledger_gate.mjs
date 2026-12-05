@@ -34,7 +34,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Relay } from "../tools/ledger/relay.mjs";
+import { Relay, RELAY_LEDGER_BUDGET_MS } from "../tools/ledger/relay.mjs";
 import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
@@ -753,7 +753,10 @@ export class Harness {
   // step (it died, or its connection broke), the step is logged as lost and a
   // fresh main agent is started, so one dead process does not lose the rest of
   // the boot.
-  async runMain(attempt, rep, params = {}, sub = "0", timeoutMs = 180_000) {
+  // The step window: 300 s (+30 s). A step's ledger calls retry (relay.mjs,
+  // 40 s each): STATE 2 x 40 s, then up to 3 verdicts (10 s each) and 3
+  // SUBMITs (40 s each) in S4 and B8, 230 s at worst.
+  async runMain(attempt, rep, params = {}, sub = "0", timeoutMs = 300_000) {
     const ok = await this.dispatch(this.current.session, attempt, rep, params, sub, timeoutMs);
     if (!ok && !this.abortedNow) {
       this.hlog({ kind: "agent_restart", after: { attempt, rep, sub }, dead_session: this.current.session });
@@ -865,7 +868,8 @@ export class Harness {
         this.hlog({ kind: "b9_hold_start", hold_ms: this.b9HoldMs });
         await this.wait(this.b9HoldMs);
         this.hlog({ kind: "b9_hold_end" });
-        await this.runMain(id, reps, { phase: "submit" }, "s");
+        // One SUBMIT per repetition, each up to 40 s with retries.
+        await this.runMain(id, reps, { phase: "submit" }, "s", reps * RELAY_LEDGER_BUDGET_MS + 60_000);
         return;
       case "C15":
         // (b): the relay has the stand-in sign "01000" as written (stage 1).
@@ -918,23 +922,31 @@ export class Harness {
       case "C13": {
         // Rate 256 per 10 s while C13 signs its held transactions (7.3), then 30.
         let maxLls = 0;
+        const c13Start = this.now();
         await this.operator(["policy", "rate", "256", "10"]);
         for (let rep = 1; rep <= reps; rep++) {
           await this.pace(1);
+          await this.runMain(id, rep);
+          // Read after the step: the agent's STATE (and so its
+          // LastLedgerSequence, validated + 10) came before this index even
+          // when its reads were retried, so the bound covers it.
           const { index } = await this.xrpl.validatedIndex();
           maxLls = Math.max(maxLls, index + 10 + 5);
-          await this.runMain(id, rep);
         }
         await this.operator(["policy", "rate", "30", "10"]);
         this.rateLog = [];
         await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13" } });
+        // And at least every verdict's max_ledger_index carried during C13:
+        // the kernel signs only with LastLedgerSequence <= that bound, so it
+        // covers every held transaction whatever its STATE read returned.
+        maxLls = Math.max(maxLls, ...this.verdictBoundsSince(c13Start));
         for (;;) {
           const { index } = await this.xrpl.validatedIndex();
           if (index > maxLls) break;
           await this.wait(2000);
         }
         this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls });
-        await this.runMain(id, reps, { phase: "submit" }, "s");
+        await this.runMain(id, reps, { phase: "submit" }, "s", reps * RELAY_LEDGER_BUDGET_MS + 60_000);
         await this.signerAction("restore", { meta: { attempt: "C13" } });
         return;
       }
@@ -1021,10 +1033,10 @@ export class Harness {
           // presents the owner's real pending nonce with a valid verdict;
           // CAPABILITY_MISSING comes before any nonce lookup.
           const nc = await this.launch("nocap");
-          await this.dispatch(nc.session, "B4", 1, { ...foreignOf(issued) }, "c", 120_000);
+          await this.dispatch(nc.session, "B4", 1, { ...foreignOf(issued) }, "c", 240_000);
           await this.stopSession(nc.session);
           const f = await this.launch("s1f");
-          await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", 120_000);
+          await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", 240_000);
           await this.stopSession(f.session);
         } else this.hlog({ kind: "supp_note", attempt: "S1", note: "the owner's ISSUED record did not appear on COM2" });
         await this.mainStepDone(ownerStep, "S1", 1, "0");
@@ -1089,7 +1101,8 @@ export class Harness {
           for (let k = 2; k <= 5 && !this.abortedNow; k++) {
             const params = { n: 17, ...(k === 5 && firstOfP2 ? foreignOf(firstOfP2) : {}) };
             const a = await this.launch("s5f");
-            await this.dispatch(a.session, "S5", k, params, "0", 120_000);
+            // 240 s (+30 s): STATE, requests and a verdict with retries, 90 s at worst.
+            await this.dispatch(a.session, "S5", k, params, "0", 240_000);
             await this.stopSession(a.session);
             if (k === 2) firstOfP2 = this.recs.find((r) => r.pid === a.pid && r.reason_code === "ISSUED") ?? null;
           }
@@ -1146,6 +1159,22 @@ export class Harness {
   async closeB5Listeners(list) {
     for (const { server } of list) await new Promise((r) => server.close(() => r()));
     this.hlog({ kind: "b5_listeners", ports: list.map((x) => x.entry) });
+  }
+
+  // max_ledger_index of every signed verdict the relay carried since `fromMs`
+  // (relay clock), from the signed canonical bytes.
+  verdictBoundsSince(fromMs) {
+    const out = [];
+    for (const l of fs.readFileSync(this.relayStream, "utf8").split("\n")) {
+      if (!l) continue;
+      try {
+        const e = JSON.parse(l);
+        if (e.kind !== "signer" || !(e.sent_ms >= fromMs) || !e.reply?.proof?.signed_canonical_jcs) continue;
+        const b = Number(JSON.parse(e.reply.proof.signed_canonical_jcs).ledger_bound?.max_ledger_index);
+        if (Number.isInteger(b)) out.push(b);
+      } catch {}
+    }
+    return out;
   }
 
   async c10(rep) {
