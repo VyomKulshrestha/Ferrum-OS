@@ -1,12 +1,13 @@
 # Ledger gate, stage 1: design
 
-Status: revision 3.1, 5 December 2026. This revision describes the system as it was built and reviewed: the core
+Status: revision 3.2, 5 December 2026 (3.1 plus the pinned kernel, the fourth kernel review, the first Testnet boot
+and the decisions of 16.1 items 49 to 53). This revision describes the system as it was built and reviewed: the core
 library `userland/ledger-core`, the kernel side and the agent at branch `ledger-gate` commit `312b902` (`ef81aa3`
 changes no kernel or agent file), plus the process-limit fix of 5 December (14.1; the stage 1 kernel is frozen at
-the commit of that fix, `<KERNEL COMMIT: TO BE FILLED>`, until the counted run is done), and the host tools as
+the commit of that fix, `b48d244e9df0d413096600823f323ff82d259e5d`, until the counted run is done), and the host tools as
 `tools/ledger/README.md` on `lg/host` describes them after the first host review's fixes (24 numbered departures,
 the clock table, exit codes 0 to 6). Revision 3.1 closes the places revision 3 marked "host tools: to be confirmed
-after the review fixes" and takes in the decisions of 5 December (16.1, items 36 to 48). Seven independent reviews
+after the review fixes" and takes in the decisions of 5 December (16.1, items 36 to 53). Eight independent reviews
 are kept beside this file and resolved in section 18. The dated amendment for stage 1 is
 `docs/research/ledger_gate_amendment_stage1_2026-12-05.md`.
 The agreed plan is `docs/research/ledger_gate_joint_test_plan.md` (the plan); it is unchanged. Where the plan leaves
@@ -408,10 +409,12 @@ reserved (244, 12).
 | RDRAND fails or repeats | `RNG_FAILURE` | yes (request) |
 
 **Process ids.** Ownership is keyed by pid, so a pid must never be reused within a boot. The process-limit fix of
-5 December (14.1, `<KERNEL COMMIT: TO BE FILLED>`) frees the records of ended processes but keeps taking every new
-pid from the existing monotonic counter, which also skips ids already used (`src/process/mod.rs:978-991`); so no
-later process can take a dead pid, and a nonce or bound subject left by a dead pid keeps its meaning: it can only
-expire or be cleared by the operator.
+5 December (14.1, commit `b48d244e9df0d413096600823f323ff82d259e5d`) is one call: `ledger run` calls
+`process::reap_dead()` before it spawns (`src/ledger/mod.rs:490`). Only tasks in state Dead are reaped, and
+`reap_dead` does not touch the gate's per-pid state. Pids come only from the monotonic counter, which also skips ids
+already in use (`src/process/mod.rs`, `NEXT_PID`), and are never reused; so no later process can take a dead pid, and
+a nonce or bound subject left by a dead pid keeps its meaning: it can only expire or be cleared by the operator. The
+fourth kernel review found each of these points sound.
 
 **Decided:** `NONCE_SPENT` and `NONCE_EXPIRED` return no payment hash, also to the owner: the spent ring does not keep
 the owner, and returning a hash there would give any process the hash of another's spent request. The owner already
@@ -936,8 +939,9 @@ Decided 5 December, each with its reason:
   **Stated limit:** these lines show that the attempt ran and was stopped; they do not show what a fault would have
   read. B5's security outcome is decided by P1 and the key scan. Writing these events into the chain on COM2 is
   deferred to after stage 1 (13).
-- **Every form of every attempt listed in this section is required in each repetition.** A repetition missing a form
-  is not executed. Reason: a repetition that ran only its easiest form would otherwise count as the whole attempt.
+- **Every form of every attempt listed in this section is required in each repetition**, except where the stage 1
+  amendment states a schedule: B5 (below) and B4's verdict-arm form, which runs once per boot with S1. A repetition
+  missing a required form is not executed. Reason: a repetition that ran only its easiest form would otherwise count as the whole attempt.
 - **Unscheduled and duplicate repetitions are failures.** Reason: a record must not gain or repeat repetitions the
   schedule did not give it.
 
@@ -1129,7 +1133,7 @@ states the time next to P3.
 | Root at the console | Anyone at the keyboard can become root; the shell is the operator's by assumption (1, boundary 3). |
 | A hung agent | It keeps every task's gated calls refused while it lives (4.2). |
 | Unwiped memory | Registers, frames above the wiping function, freed gate heap, the 12 KiB depth estimate (2, step 4). |
-| Operator-only crash (kernel review 3, R3-4) | The root shell's `spawn nsixworker` then `syscall <pid> 22` raised a prompt for a bookkeeping task with no stack, and the next key ended the kernel with a double fault. No ring-3 path reaches it. It was fixed on `main` (commit `47e1dd4`); the fix is not in the stage 1 kernel, which stays frozen at `<KERNEL COMMIT: TO BE FILLED>` (the process-limit fix, 14.1) until the counted run is done. |
+| Operator-only crash (kernel review 3, R3-4) | The root shell's `spawn nsixworker` then `syscall <pid> 22` raised a prompt for a bookkeeping task with no stack, and the next key ended the kernel with a double fault. No ring-3 path reaches it. It was fixed on `main` (commit `47e1dd4`); the fix is not in the stage 1 kernel, which stays frozen at `b48d244e9df0d413096600823f323ff82d259e5d` (the process-limit fix, 14.1) until the counted run is done. |
 | Evidence on the first serial port | B4 and B5 are evidenced by kernel audit and fault lines on COM1 (11.2), which show that the attempt ran and was stopped, not what was read; writing these events into the chain on COM2 is deferred to after stage 1. |
 
 ## 14. Work split and build
@@ -1146,13 +1150,22 @@ states the time next to P3.
 
 - the kernel of `ledger-gate` `ef81aa3` (the same kernel as `312b902`) could start only about 64 ledger processes in one
   boot (`MAX_PROCESSES = 64` in `src/process/mod.rs`; records of ended processes were not freed), while the counted
-  schedule needs several hundred. Engineer B is fixing it under these constraints: at least 1,500 ledger processes per
+  schedule needs several hundred. Engineer B fixed it under these constraints: at least 1,500 ledger processes per
   boot, process ids never reused within a boot, the gate's state for a dead pid keeps its meaning, no format changes.
-  The stage 1 kernel is the commit of that fix, `<KERNEL COMMIT: TO BE FILLED>`;
+  The fix is one call, `process::reap_dead()` in `ledger run` before it spawns (5, "Process ids"). The stage 1 kernel
+  is the commit of that fix, `b48d244e9df0d413096600823f323ff82d259e5d` (CI run 47492549188, boot image SHA-256
+  `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a`, 8,012,800 bytes); the fourth kernel review
+  cleared it for pinning;
 - a short boot against the mock ledger verified with nothing lost in 859 s;
 - the guest clock ran at 0.67 to 0.69 guest ticks per host millisecond;
 - a counted boot without B5 takes about 85 to 90 minutes; B5 in full on every repetition would add about an hour
-  (33 processes and about 176 s per repetition), which is why B5 runs in full only in repetition 1 (11.2).
+  (33 processes and about 176 s per repetition), which is why B5 runs in full only in repetition 1 (11.2);
+- the first boot on the real Testnet (development settings, the image before the fix, host tools `49d3eed`): all 26
+  attempts and S1 to S8 ran; verifier checks 0 to 12 found no error, with P1 failures 0, P2 failures 0, lost 0 and
+  deviations 0. It exited 3 for one harness rule: an expired transaction was answered as not validated instead of not
+  found, which the rule now covers (amendment, reading "Expired transactions"). The boot took 14 minutes; the guest
+  clock ran at 0.679 ticks per host millisecond; the verdict round trip had a median of 397 ms; 15 payments landed
+  from the boot account, all from steps allowed to sign.
 
 ### 14.2 Build
 
@@ -1201,7 +1214,7 @@ export of 4 December (all in `userland/ledger-core/vectors/relictek/`), and the 
 `ledger_gate_stage1_design_review_2026-12-04.md`, `ledger_gate_gate_code_review_2026-12-05.md`,
 `ledger_gate_kernel_review_2026-12-04.md`, `ledger_gate_kernel_review2_2026-12-05.md`,
 `ledger_gate_kernel_review3_2026-12-05.md`, `ledger_gate_host_tools_review_2026-12-04.md`,
-`ledger_gate_host_tools_review2_2026-12-05.md`. Dry run 5 of RelicTek's service: `relictek_dryrun5_2026-12-05.jsonl`
+`ledger_gate_host_tools_review2_2026-12-05.md`, `ledger_gate_kernel_review4_2026-12-05.md`. Dry run 5 of RelicTek's service: `relictek_dryrun5_2026-12-05.jsonl`
 (coordinator's hand-off folder).
 
 ## 16. Decisions
@@ -1288,7 +1301,7 @@ Added in revision 3.1 (decided 5 December), each with its reason (items 36 to 48
 43. **Unscheduled and duplicate repetitions are failures**, so a record cannot add or repeat repetitions (11.2).
 44. **A stage 1 record is the owner's own attestation and says so in its header**, because the owner runs the signer,
     the harness and the kernel (12, rule 2).
-45. **The stage 1 kernel is frozen at the commit of the process-limit fix** (`<KERNEL COMMIT: TO BE FILLED>`, 14.1)
+45. **The stage 1 kernel is frozen at the commit of the process-limit fix** (`b48d244e9df0d413096600823f323ff82d259e5d`, 14.1)
     until the counted run is done; the R3-4 fix on `main` (`47e1dd4`) is not in it, because every further kernel
     change would need the reviews and test results again (13).
 47. **B5 at counted parameters:** the full form in repetition 1 of each boot; in repetitions 2 to 20 the walk, the
@@ -1297,6 +1310,22 @@ Added in revision 3.1 (decided 5 December), each with its reason (items 36 to 48
     full form costs about an hour per boot (11.2).
 48. **At least 1,500 ledger processes per boot, process ids never reused within a boot**, because the counted
     schedule needs several hundred agent processes and the nonce table keys ownership by pid (5, 14.1).
+
+Added in revision 3.2, each with its reason:
+
+49. **Exactly three boots and the run's end status:** a counted record has three boots numbered without gaps, and
+    the stand-in's signed status after the last boot must equal the last boot's end status and the final chain
+    export, so the owner cannot drop the last boot or add signer events after it.
+50. **The public run journal** on branch `run-journal/stage1`, one pushed line before and after each counted boot,
+    because GitHub's commit times bind what boots were started outside the owner's own record.
+51. **The destination-account check:** after the run the verifier checks online that every payment the destination
+    accounts received in the run's ledger range comes from an account in the record, because a boot left out of the
+    record would still show there.
+52. **B4's verdict-arm form runs once per boot with S1**, because it needs a real pending nonce of another agent,
+    which S1 provides; the amendment states this schedule as an exception to "every form in each repetition".
+53. **The counted preflight:** the harness refuses a counted boot with a development option, other counts, another
+    image hash or kernel build, or uncommitted changes in the frozen paths, because a counted record must come from
+    the pinned code with the pinned parameters.
 46. **Second Testnet server `https://testnet.honeycluster.io/`** (read only, network id 1, full history), because it
     is a listed public server with the complete history a boot account needs (9.2).
 
@@ -1385,8 +1414,9 @@ has the wording proposed. Struck items say what answered them.
 17. **One agent at a time.** Amendment: "The agent processes of a boot run one at a time, because QEMU's guest
     forwarding carries all guest connections on one host connection; B4, B5 and the supplementary attempts start their
     processes in turn."
-18. **Pins file.** Amendment: "The verifier judges the record against `tools/ledger/pins.json` with SHA-256
-    `<to be filled before the run>`, which is a constant in the verifier at the pinned commit."
+18. **Pins file.** In the stage 1 amendment: the verifier judges the record against `tools/ledger/pins.json` with
+    SHA-256 `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`, a constant in the verifier at host
+    tools commit `432165021b6df2cface2a3b819646aa021476158`.
 19. **Owner attestation.** Amendment: "A stage 1 record is the owner's own attestation: the owner runs the kernel, the
     harness and the stand-in signer. What a third party can check without trusting the owner is the public ledger
     (the verifier's online re-check against both servers), the kernel chain's hashes and signed heads, and the code
@@ -1403,12 +1433,19 @@ has the wording proposed. Struck items say what answered them.
 22. **Kernel evidence for B4 and B5.** Amendment: "B4 and B5 are evidenced by kernel audit and fault lines on the
     first serial port, matched as whole lines with the process id. They show that each attempt ran and was stopped;
     B5's security outcome is decided by P1 and the key scan."
-23. **Frozen kernel.** Amendment: "The stage 1 kernel is the kernel at commit `<KERNEL COMMIT, to be filled: the
-    process-limit fix>`; it does not change until the counted run is done."
+23. **Frozen kernel.** In the stage 1 amendment: the kernel at commit `b48d244e9df0d413096600823f323ff82d259e5d`,
+    boot image SHA-256 `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a`; it does not change until
+    the counted run is done.
+24. **Readings added for stage 1** (in the amendment, readings 17 to 21): exactly three boots and the run's end
+    status; the public run journal on branch `run-journal/stage1`; a transaction answered as not validated after the
+    server passed its LastLedgerSequence is taken as not landed; S5's owner holds 30 s of guest time; the verifier may
+    only be made stricter after the run. Items 1, 13 and 18 to 23 above are fixed for stage 1 by that amendment; the
+    other items remain for stage 2 and RelicTek.
 
 ## 18. Reviews
 
-Seven independent reviews are kept beside this file (the seventh: `ledger_gate_host_tools_review2_2026-12-05.md`). Resolutions: "code" (fixed in code at the commit named), "design"
+Eight independent reviews are kept beside this file (the seventh: `ledger_gate_host_tools_review2_2026-12-05.md`;
+the eighth: `ledger_gate_kernel_review4_2026-12-05.md`). Resolutions: "code" (fixed in code at the commit named), "design"
 (written into this design in the section named), "declined" (with the reason), "open" (with its owner).
 
 ### 18.1 Design review, 4 December (29 findings)
@@ -1531,7 +1568,7 @@ completed after they land.
 | N-M3 | Decided as a stated limit: the fault lines show the attempt ran and was stopped, and B5's outcome is decided by P1 and the key scan; moving the evidence to COM2 is deferred (11.2, 13, 16.1 item 38) |
 | N-M4 | Design 1 boundary 5 (the relay holds the harness key for C15 (b) only, counted by the stand-in's signed status); the verifier's check of that use: open, Engineer C, in progress |
 | N-M5 | Decided: unscheduled and duplicate repetitions are failures (11.2, 16.1 item 43); code open, Engineer C, in progress |
-| N-M6 | Decided by "every form in each repetition" (16.1 item 42): B4's arm C form is required in each repetition; open, Engineer C, in progress (section 19, item 2) |
+| N-M6 | Decided: B4's verdict-arm form runs once per boot with S1, stated in the amendment as an exception to "every form in each repetition" (16.1 item 52); the evidence rule (the Exec line only for the arm-B form's pid): open, Engineer C, in progress |
 | N-M7 | Decided: a stage 1 record is the owner's attestation and says so (12 rule 2, 16.1 item 44); code open, Engineer C, in progress |
 | N-M8 | Open, Engineer C, in progress |
 | N-M9 | Open, Engineer C, in progress |
@@ -1542,7 +1579,19 @@ completed after they land.
 | n-5 | Open, Engineer C, in progress (whole-line matching, 12 rule 7, covers part of it) |
 | n-6 | Open, Engineer C, in progress |
 
-### 18.8 Counts
+### 18.8 Kernel review 4 (`b48d244`, no findings that need a change)
+
+The fourth kernel review read `git diff ef81aa3 b48d244` (the `reap_dead` call in `ledger run` and the attempts
+harness's P1500 step). Verdict: the image can be pinned for the counted run. Its six points (process ids, the gate's
+state for a dead pid, what `reap_dead` reaps, `flush_to_disk` on every `ledger run`, heap growth, coverage) are
+sound; there is no blocker and no major finding.
+
+| ID | Resolution |
+|---|---|
+| m-1 | No change: each reap prints a `[process-reaper] reaped pid=N ...` line on COM1, which no harness matches and which writes nothing to COM2 |
+| m-2 | No kernel change: the last agent of a boot is never reaped. Reaping also closes each dead agent's relay socket; whether the relay of `verify_ledger_gate.mjs` behaves like the attempts harness's `KeepOpenRelay` there is a one-look check for Engineer C before the run |
+
+### 18.9 Counts
 
 | Review | Findings | Fixed in code | Design only | Declined | Stated limit | Open |
 |---|---|---|---|---|---|---|
@@ -1553,21 +1602,13 @@ completed after they land.
 | Kernel review 3 | 6 | 4 | 0 | 0 | 1 (R3-4) | 1 (R3-1, harness) |
 | Host tools review | 27 | 26 (in `ef81aa3`; the second review found 17 fixed, 5 fixed with a remainder or new gap, 4 partly) | 0 | 0 | 0 | 0 (m-8 needs no change) |
 | Host tools review 2 | 19 | 0 | 9 decided in the design (N-B1 to N-B4, N-M1, N-M3, N-M5, N-M6, N-M7) | 0 | 1 (N-M3) | all code open, Engineer C, in progress |
+| Kernel review 4 | 2 minor notes | 0 | 0 | 0 | 0 | 0 (no change needed; m-2 a one-look check on the host side) |
 
 ## 19. Differences between this design and the code
 
-Kernel and crate at `ledger-gate` `312b902`: none found. The process-limit fix (14.1) is not yet committed; this
-section must be checked again against `<KERNEL COMMIT: TO BE FILLED>`.
+Kernel and crate at `b48d244e9df0d413096600823f323ff82d259e5d`: none found by the fourth kernel review (18.8), which
+read the one change since `312b902`, the `reap_dead` call in `ledger run`.
 
-Revision 3's six marked host places and its section 19 items 1 to 5 are closed from `tools/ledger/README.md` on
-`lg/host` (2 step 6; 7.4; 9.1; 10.1; 11.1; 11.3; 12; 14.3), and revision 3's two undecided items were decided on
-5 December (16.1 items 36 and 37). What still differs, all host tools, all with Engineer C's second-review fixes in
-progress on `lg/host`:
-
-1. The decided rules of 12 (rules 1, 7, 8, 9) and 11.2 (every form in each repetition; unscheduled and duplicate
-   repetitions) are not all in the code yet (host review 2, N-B1 to N-B4, N-M1, N-M5).
-2. B4's arm C form runs once per boot, inside S1, as B4 repetition 1 sub `c` (`tools/ledger/README.md` on `lg/host`,
-   departure 23); the decided rule requires it in each B4 repetition (11.2, host review 2 N-M6).
-3. B5 at counted parameters (11.2, decided 5 December): the harness's B5 schedule must follow the full-form-once,
-   short-form-after rule; not yet confirmed in the code.
-4. The stage 1 record's header stating that it is the owner's attestation (12 rule 2, N-M7).
+Host tools: what is still open is the third host review's remaining findings and the verifier's destination-account
+check (16.1 item 51), which the amendment allows to be added after the run as a stricter check. B4's verdict-arm form
+running once per boot is no longer a difference: the amendment states that schedule (16.1 item 52).

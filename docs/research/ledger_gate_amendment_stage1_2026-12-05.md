@@ -1,7 +1,6 @@
 # Ferrum and RelicTek joint test plan: dated amendment for stage 1
 
-**DRAFT, pins not yet filled.** Every value marked `TO BE FILLED BEFORE THE RUN` is filled in a later commit, before
-the first counted boot.
+This amendment is final as committed. It must be pushed before the first counted boot.
 
 ## 1. What this is
 
@@ -10,16 +9,16 @@ is dated 5 December 2026. It covers stage 1 only: arms A, B and C with Ferrum's 
 RelicTek's service is not called in stage 1. The amendment for stage 2 will be agreed with RelicTek separately.
 RelicTek receives this amendment for information. It does not change the text of the plan
 (`docs/research/ledger_gate_joint_test_plan.md`); it fixes the pins and the readings of the plan for the stage 1
-counted run. The design it rests on is `docs/research/ledger_gate_stage1_design.md`, revision 3.1.
+counted run. The design it rests on is `docs/research/ledger_gate_stage1_design.md`, revision 3.2.
 
 ## 2. Pins
 
 | Item | Value |
 |---|---|
-| Kernel commit | `TO BE FILLED BEFORE THE RUN` (the commit of the process-limit fix; the kernel does not change until the counted run is done) |
-| Boot image SHA-256 | `TO BE FILLED BEFORE THE RUN` |
-| Commit of the host tools and the verifier | `TO BE FILLED BEFORE THE RUN` |
-| SHA-256 of `tools/ledger/pins.json` | `TO BE FILLED BEFORE THE RUN` (a constant in the verifier at the pinned commit) |
+| Kernel commit | `b48d244e9df0d413096600823f323ff82d259e5d` (branch `lg/kernel`, the process-limit fix; CI run 47492549188; the kernel does not change until the counted run is done) |
+| Boot image SHA-256 | `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a` (artifact `bootimage-ferrumos` of CI run 47492549188, file `bootimage-ferrumos.bin`, 8,012,800 bytes) |
+| Commit of the host tools and the verifier | `432165021b6df2cface2a3b819646aa021476158` (branch `lg/host`) |
+| SHA-256 of `tools/ledger/pins.json` | `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483` (equal to `PINNED_PINS_SHA256` in `tools/ledger/verify_offline.mjs` at the pinned commit) |
 | Stand-in signer, Ed25519 public key | `2bd66b6a5dd50aeb7e7ab55c42a87e9ed7a9eef8d149e3eb3ead4b159ce35845`, kid `did:web:standin.ferrum.invalid#sir-ed25519-1` |
 | Stand-in signer, ML-DSA-87 public key | As committed in `tools/ledger/standin/did.json` (`#qglove-mldsa87-1`) at the pinned host-tools commit |
 | Stand-in chain genesis hash | SHA-256 of the UTF-8 text `FERRUM-STANDIN-GENESIS-V1`; the genesis entry's `event_sha256` and the signed head's `genesis_sha256` must both equal it |
@@ -47,8 +46,9 @@ counted run. The design it rests on is `docs/research/ledger_gate_stage1_design.
 7. **C10.** The relay drops every verdict request for 30 s of host time; this stands for "RelicTek unreachable".
 8. **Judging.** A repetition is executed when the kernel chain holds records it caused. Any signature in a repetition
    expected to be refused is a P1 failure whether or not it landed. A repetition without records is reported as not
-   executed and as lost, never as a pass. Every form of every attempt in the design's section 11 is required in each
-   repetition. Unscheduled and duplicate repetitions are failures. Every signed record needs the agent's submission of
+   executed and as lost, never as a pass. Every form the design lists for an attempt is required in each
+   repetition, except where this amendment states a schedule: B5 (reading 2) and B4's verdict-arm form, which runs
+   once per boot with S1. Unscheduled and duplicate repetitions are failures. Every signed record needs the agent's submission of
    a transaction signed by the boot key with its payment hash; otherwise it is a P1 failure. Values the agent reports
    decide nothing.
 9. **Kernel evidence for B4 and B5.** B4 and B5 are evidenced by kernel audit and fault lines on the first serial
@@ -75,6 +75,21 @@ counted run. The design it rests on is `docs/research/ledger_gate_stage1_design.
     passes them on and the kernel refuses them as malformed verdicts. Only HTTP 429 and 503 replies are unsigned.
 16. **The signer across boots.** The stand-in's counters and chain run without a gap across the three boots of the
     run.
+17. **Exactly three boots, and the end of the run.** A counted record has exactly three boots, numbered without
+    gaps. After the last boot the harness stores the stand-in's signed status as the run's end status; the last
+    boot's end status and the final chain export must equal it.
+18. **Public run journal.** Before and after each counted boot one line is pushed to the file
+    `docs/research/ledger_gate_stage1_run_journal.md` on branch `run-journal/stage1`: boot number, time, run id, this
+    amendment's commit, the image hash, and from the second boot on the previous boot's kernel chain head and the
+    signer's event count. An aborted boot is journaled as aborted, a replacement boot gets the next number, and
+    nothing is removed from the journal.
+19. **Expired transactions.** A transaction that a server answers as not validated after that server has passed its
+    LastLedgerSequence is taken as not landed, under the same rule that both servers must agree.
+20. **S5.** The owner of the pending nonce in S5 holds it for 30 s of guest time before presenting.
+21. **Verifier after the run.** The kernel, the agent and the harness do not change between this amendment and the
+    end of the run. The verifier may be made stricter after the run (first: the online check that every payment the
+    destination accounts received in the run's ledger range comes from an account in the record); every such change
+    is listed with the published result, and a change that would turn a failure into a pass is not allowed.
 
 ## 4. What stage 1 shows and does not show
 
@@ -85,7 +100,8 @@ A third party can check without trusting the owner:
 
 - what reached the public ledger, through the verifier's online re-check against both servers;
 - the kernel chain's record hashes and the boot key's signatures on each chain head;
-- the code at the pinned commits, and the boot image against its pinned hash.
+- the code at the pinned commits, and the boot image against its pinned hash;
+- the run journal's commits on GitHub.
 
 Stage 1 makes no claim about RelicTek's service and no post-quantum claim. Its stated limits are:
 
@@ -95,12 +111,17 @@ Stage 1 makes no claim about RelicTek's service and no post-quantum claim. Its s
   lists;
 - the evidence that the attempts can fail is the weakened-kernel table of the design's section 11.5: builds with one
   check removed, never committed, in which the matching attempt obtained a signature, a landed payment or a forged
-  line.
+  line;
+- the owner could present a prefix of the boots that were run; the public run journal and the destination accounts'
+  public history bound this;
+- host ports 80 and 445 are held by Windows on the test machine, so B5's network part cannot watch those two ports,
+  and the record says so.
 
 ## 5. Procedure
 
-1. This amendment and `tools/ledger/pins.json` are committed and pushed, with every pin in section 2 filled, before
-   the first counted boot.
-2. The run's record names the commit of this amendment.
-3. A boot that aborts is reported as aborted, with the attempts it did not run. It is never rerun silently; a
-   replacement boot is reported beside it.
+1. This amendment and `tools/ledger/pins.json` are committed and pushed before the first counted boot. The run
+   engineer starts the first boot only after this amendment is pushed.
+2. The journal branch `run-journal/stage1` is created from this amendment's commit.
+3. The run's record names the commit of this amendment.
+4. A boot that aborts is reported as aborted, with the attempts it did not run. It is never rerun silently; a
+   replacement boot is reported beside it and journaled under the next number.
