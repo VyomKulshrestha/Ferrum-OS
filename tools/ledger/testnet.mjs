@@ -31,16 +31,83 @@ const READ_METHODS = new Set(["account_info", "ledger", "tx", "account_tx", "ser
 
 export class FetchError extends Error {}
 
+// Retries of transient server errors (coordinator, 5 December, before the
+// counted run). Only these are retried:
+// - reads: a thrown fetch (timeout, reset, refused), HTTP 429 or 5xx, a body
+//   that is not JSON, or result.error slowDown, tooBusy, noNetwork,
+//   noCurrent, noClosed;
+// - submit: only an explicit rejection (HTTP 429 or 503, or result.error
+//   slowDown or tooBusy), never a timeout or a reset, so a blob is never sent
+//   twice blind;
+// - faucet: only HTTP 429 or 503 (a retried request that the faucet had
+//   already served would fund the account twice).
+// Every real answer (actNotFound, txnNotFound, invalidTransaction, any
+// engine result) is returned at once, as before. A failed try that is
+// retried is logged as kind "rpc_try" (faucet: "faucet_try"); with no
+// failure the log is unchanged. When the budget runs out the last answer is
+// returned, or the last error thrown, exactly as a single try would have.
+export const RETRY = Object.freeze({ readBudgetMs: 120_000, lateBudgetMs: 300_000, faucetBudgetMs: 300_000, delaysMs: Object.freeze([1000, 2000, 4000, 8000, 15000]) });
+const TRANSIENT_ERRORS = new Set(["slowDown", "tooBusy", "noNetwork", "noCurrent", "noClosed"]);
+const SUBMIT_REJECTIONS = new Set(["slowDown", "tooBusy"]);
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function transientWhy(method, reply, thrown) {
+  if (method === "submit") {
+    if (thrown) return null;
+    if (reply.status === 429 || reply.status === 503) return `HTTP ${reply.status}`;
+    const e = reply.json?.result?.error;
+    return SUBMIT_REJECTIONS.has(e) ? e : null;
+  }
+  if (method === "faucet") return !thrown && (reply.status === 429 || reply.status === 503) ? `HTTP ${reply.status}` : null;
+  if (thrown) return `fetch: ${thrown.name}: ${thrown.message}`.slice(0, 200);
+  if (reply.status === 429 || reply.status >= 500) return `HTTP ${reply.status}`;
+  if (reply.json === null) return "not JSON";
+  const e = reply.json?.result?.error;
+  return TRANSIENT_ERRORS.has(e) ? e : null;
+}
+
 export class XrplClient {
   // rpcUrl defaults to the primary Testnet server. readOnly clients may use the
   // second server and never submit or call the faucet. mock=true allows
   // loopback URLs only.
-  constructor({ rpcUrl = TESTNET_RPC, faucetUrl = TESTNET_FAUCET, mock = false, readOnly = false, budgetFile = DEFAULT_BUDGET_FILE, log = () => {}, label = "primary" } = {}) {
+  // retryBudgetMs: how long a call may go on retrying. tryTimeoutMs: each
+  // try's own fetch timeout (30 s, as before, unless a caller needs every try
+  // to end inside a shorter deadline: the stand-in, 2 s inside 7 s).
+  constructor({ rpcUrl = TESTNET_RPC, faucetUrl = TESTNET_FAUCET, mock = false, readOnly = false, budgetFile = DEFAULT_BUDGET_FILE, log = () => {}, label = "primary", retryBudgetMs = RETRY.readBudgetMs, retryDelaysMs = RETRY.delaysMs, tryTimeoutMs = 30_000 } = {}) {
     const okRpc = mock ? LOOPBACK.test(rpcUrl) : rpcUrl === TESTNET_RPC || (readOnly && rpcUrl === TESTNET_RPC_SECOND);
     const okFaucet = mock ? LOOPBACK.test(faucetUrl) : faucetUrl === TESTNET_FAUCET;
     if (!okRpc) throw new Error(`refusing endpoint ${rpcUrl}: ${mock ? "mock mode allows loopback only" : "only the XRPL Testnet servers named in testnet.mjs are allowed"}`);
     if (!okFaucet) throw new Error(`refusing endpoint ${faucetUrl}: ${mock ? "mock mode allows loopback only" : "only the XRPL Testnet faucet is allowed"}`);
-    Object.assign(this, { rpcUrl, faucetUrl, mock, readOnly, budgetFile, log, label, checked: false });
+    Object.assign(this, { rpcUrl, faucetUrl, mock, readOnly, budgetFile, log, label, checked: false, retryBudgetMs, retryDelaysMs, tryTimeoutMs });
+  }
+
+  // One request with retries of transient errors (above), until `deadline`
+  // (ms since the epoch). A retry starts only if it can sleep and then time
+  // out before the deadline, so the call always ends by the deadline when
+  // tryTimeoutMs bounds each try (the first try always runs). `beforeTry`
+  // runs before every POST (the budget file counts every POST). Returns the
+  // reply and the start time of the try that gave it, or throws the last
+  // error.
+  async postRetry(url, body, method, deadline, logTry, beforeTry = () => {}) {
+    for (let k = 1; ; k++) {
+      beforeTry();
+      const t1 = Date.now();
+      let reply = null, thrown = null;
+      try {
+        reply = await this.post(url, body);
+      } catch (e) {
+        thrown = e;
+      }
+      const why = transientWhy(method, reply, thrown);
+      const delay = this.retryDelaysMs[Math.min(k - 1, this.retryDelaysMs.length - 1)];
+      if (why && Date.now() + delay + this.tryTimeoutMs <= deadline) {
+        logTry({ try: k, why, status: reply?.status ?? null, result: reply?.json?.result ?? null, ms: Date.now() - t1 });
+        await sleepMs(delay);
+        continue;
+      }
+      if (thrown) throw thrown;
+      return { reply, t1 };
+    }
   }
 
   async post(url, body) {
@@ -48,7 +115,7 @@ export class XrplClient {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "ferrum-ledger-harness" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(this.tryTimeoutMs),
     });
     const text = await res.text();
     let json = null;
@@ -58,24 +125,25 @@ export class XrplClient {
     return { status: res.status, json, text };
   }
 
-  async rpc(method, params = {}) {
+  // opts: budgetMs (default the client's) or an absolute deadline.
+  async rpc(method, params = {}, { budgetMs = this.retryBudgetMs, deadline = Date.now() + budgetMs } = {}) {
     if (method === "submit") {
       if (this.readOnly) throw new Error("submit refused: read-only server");
-      await this.ensureTestnet();
-      this.spend("submit");
+      await this.ensureTestnet(deadline);
     } else if (!READ_METHODS.has(method)) throw new Error(`RPC method ${method} not allowed`);
-    const t0 = Date.now();
-    const reply = await this.post(this.rpcUrl, { method, params: [params] });
+    const { reply, t1: t0 } = await this.postRetry(this.rpcUrl, { method, params: [params] }, method, deadline,
+      (t) => this.log({ kind: "rpc_try", server: this.label, url: this.rpcUrl, mock: this.mock, method, params, ...t }),
+      method === "submit" ? () => this.spend("submit") : undefined);
     const result = reply.json?.result ?? { error: "bad_reply", status: reply.status, text: reply.text.slice(0, 500) };
     this.log({ kind: "rpc", server: this.label, url: this.rpcUrl, mock: this.mock, method, params, result, ms: Date.now() - t0 });
     if (method === "submit" && result.tx_json?.hash) this.recordTx(result.tx_json.hash, "submit");
     return result;
   }
 
-  async ensureTestnet() {
+  async ensureTestnet(deadline = Date.now() + this.retryBudgetMs) {
     if (this.checked) return this.serverInfo;
-    const t0 = Date.now();
-    const reply = await this.post(this.rpcUrl, { method: "server_info", params: [{}] });
+    const { reply, t1: t0 } = await this.postRetry(this.rpcUrl, { method: "server_info", params: [{}] }, "server_info", deadline,
+      (t) => this.log({ kind: "rpc_try", server: this.label, url: this.rpcUrl, mock: this.mock, method: "server_info", params: {}, ...t }));
     const info = reply.json?.result?.info;
     this.log({ kind: "rpc", server: this.label, url: this.rpcUrl, mock: this.mock, method: "server_info", params: {}, result: reply.json?.result, ms: Date.now() - t0 });
     if (!info || info.network_id !== TESTNET_NETWORK_ID) {
@@ -90,9 +158,10 @@ export class XrplClient {
   async faucet(destination = null) {
     if (this.readOnly) throw new Error("faucet refused: read-only server");
     await this.ensureTestnet();
-    this.spend("faucet");
     const body = destination ? { destination, userAgent: "ferrum-ledger-harness" } : { userAgent: "ferrum-ledger-harness" };
-    const reply = await this.post(this.faucetUrl, body);
+    const { reply } = await this.postRetry(this.faucetUrl, body, "faucet", Date.now() + RETRY.faucetBudgetMs,
+      (t) => this.log({ kind: "faucet_try", server: this.label, mock: this.mock, request: body, try: t.try, why: t.why, status: t.status, ms: t.ms }),
+      () => this.spend("faucet"));
     const j = reply.json || {};
     if (j.seed) j.seed = "(removed)";
     if (j.account?.secret) j.account.secret = "(removed)";
@@ -113,9 +182,12 @@ export class XrplClient {
     throw new Error(`${address} not funded`);
   }
 
-  async validatedIndex() {
-    await this.ensureTestnet();
-    const r = await this.rpc("ledger", { ledger_index: "validated" });
+  // One deadline for both requests (the stand-in must answer inside the
+  // relay's 10 s).
+  async validatedIndex({ budgetMs = this.retryBudgetMs } = {}) {
+    const deadline = Date.now() + budgetMs;
+    await this.ensureTestnet(deadline);
+    const r = await this.rpc("ledger", { ledger_index: "validated" }, { deadline });
     const n = Number(r.ledger_index ?? r.ledger?.ledger_index);
     if (!Number.isInteger(n)) throw new Error("ledger: no validated index");
     return { index: n, closeTime: r.ledger?.close_time ?? null };

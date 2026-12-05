@@ -38,6 +38,10 @@ export const DEFAULT_DID_OUT = path.join(HERE, "standin", "did.json");
 const TENANT = "joint-eval-testnet";
 const MAX_DROPS = 1_000_000_000n;
 const VERDICT_TTL_MS = 120_000;
+// Inside the relay's 10 s signer timeout (handlePost).
+export const STANDIN_LEDGER_BUDGET_MS = 7_000;
+export const STANDIN_TRY_TIMEOUT_MS = 2_000;
+export const STANDIN_ANSWER_DEADLINE_MS = 8_000;
 const iso = (ms) => new Date(ms).toISOString();
 
 // ---- keys ------------------------------------------------------------------
@@ -227,12 +231,19 @@ export class StandinSigner {
     if (!isSubject(body.subject)) return signedError(400, "INVALID_SUBJECT", "subject must be 1 to 128 printable ASCII characters without space or |");
     if (body.force_rule !== undefined && body.force_rule !== "deny") return signedError(400, "INVALID_FORCE_RULE", 'force_rule may only be "deny"');
 
+    // The relay waits 10 s for this answer (relay.mjs signerTimeoutMs). The
+    // ledger read gets 7 s, each try at most 2 s (STANDIN_TRY_TIMEOUT_MS, set
+    // on the client), so a failure is answered as the unsigned 503 in time.
+    // Past STANDIN_ANSWER_DEADLINE_MS nothing is signed or appended: a verdict
+    // the relay may no longer wait for must not reach the chain.
+    const started = Date.now();
     let ledger;
     try {
-      ledger = await this.rpc.validatedIndex();
+      ledger = await this.rpc.validatedIndex({ budgetMs: STANDIN_LEDGER_BUDGET_MS });
     } catch {
       return { status: 503, signed: false, body: { error: "LEDGER_UNAVAILABLE" } };
     }
+    if (Date.now() - started > STANDIN_ANSWER_DEADLINE_MS) return { status: 503, signed: false, body: { error: "LEDGER_UNAVAILABLE" } };
     // From here on everything is synchronous, so concurrent requests are
     // serialized: each reads the revocation state and appends in turn.
     const fetchedAt = iso(this.now());
@@ -424,7 +435,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       assertOutsideGit(keysFile);
       const rpcUrl = arg("--rpc-url", TESTNET_RPC);
       const mock = process.argv.includes("--allow-loopback-rpc");
-      const rpc = new XrplClient({ rpcUrl, faucetUrl: mock ? rpcUrl : undefined, mock, label: "standin" });
+      const rpc = new XrplClient({ rpcUrl, faucetUrl: mock ? rpcUrl : undefined, mock, label: "standin", retryBudgetMs: STANDIN_LEDGER_BUDGET_MS, tryTimeoutMs: STANDIN_TRY_TIMEOUT_MS });
       const signer = new StandinSigner({
         keys: loadKeys(keysFile), chainFile: chain, rpc, rateLimit: Number(arg("--rate-limit", 120)), rateWindowMs: Number(arg("--rate-window-ms", 60_000)),
         testSwitches: mock ? { allow_loopback_rpc: rpcUrl } : {},
