@@ -42,8 +42,7 @@ import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, seria
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
-import { STAGE2_LIMITS, armALosses, checkStage2, stage2PinErrors, subjectErrors } from "./stage2.mjs";
-import { STAGE2_READINGS } from "./attempts_eval.mjs";
+import { STAGE2_LIMITS, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -214,9 +213,28 @@ const scannerFor = (pub) => {
 // the new hash goes into the dated amendment (README, "Pins").
 export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483";
 
+// Stage 2's pinned inputs (design g.4 VS2): tools/ledger/pins_stage2.json,
+// held by its own SHA-256 so that pins.json (published in the stage-1
+// amendment) stays byte-identical. Read only on the stage-2 path.
+export const DEFAULT_PINS_STAGE2 = path.join(HERE, "pins_stage2.json");
+export const PINNED_PINS_STAGE2_SHA256 = "7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7";
+// The signer values the verifier takes from pins_stage2.json (flat keys, the
+// names the harness reads too).
+export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
+// A harness key-scan hit: the harness writes this marker and no manifest; the
+// folder is not a record.
+export const SECRET_MARKER = "DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt";
+export function loadPinsStage2(file = DEFAULT_PINS_STAGE2) {
+  const bytes = fs.readFileSync(file);
+  return { pins: JSON.parse(bytes.toString("utf8")), sha256: sha256hex(bytes), file };
+}
+
 // reading3FirstRun: tests only; digests added to reading 3's first-run list
 // (it can only add: the constant list always applies).
-export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined } = {}) {
+// stage2Pins: tests only (never a command-line option): a stage-2 pins
+// object in place of the file, e.g. to switch N1 or N2; the verification is
+// then unpinned (never a pass) unless the object equals the pinned file.
+export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined, stage2PinsFile = DEFAULT_PINS_STAGE2, stage2Pins = undefined } = {}) {
   const R = {
     kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile, unpinned: false,
     checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], pass_failures: [], lost: [], aborted: [], deviations: [], notes: [],
@@ -249,6 +267,11 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   });
 
   try {
+    // A folder where the harness's key scan found a copy of the harness key
+    // (amendment reading 17): it wrote the marker and no manifest; not a
+    // record. (Stage 1 never writes the marker, so no stage-1 record is
+    // affected.)
+    if (files.has(SECRET_MARKER)) throw new InputError(`${SECRET_MARKER} is present: the harness's key scan found a copy of the harness key in this folder, so it is not a record (no manifest was written) and must not be published`);
     const { pins: P, sha256: pinsSha } = loadPins(pinsFile);
     R.pins_sha256 = pinsSha;
     if (pinsSha !== PINNED_PINS_SHA256) {
@@ -280,7 +303,33 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
 
     // ---- check 0: the record against the pins and the verifier's own table ---------
     const stage = String(manifest.stage ?? "");
-    const SP = P.signers[stage];
+    let SP = P.signers[stage];
+    // Stage 2: the signer pins and the readings switches come from
+    // pins_stage2.json, held by its own SHA-256 (design g.4 VS2); its values
+    // replace pins.json's signers.2 entry, which stays as published.
+    let READ2 = null;
+    if (stage === "2" && SP) {
+      let P2;
+      if (stage2Pins) {
+        P2 = stage2Pins;
+        const file = loadPinsStage2(stage2PinsFile).pins;
+        if (canonicalize(P2) !== canonicalize(file)) R.unpinned = true;
+        R.stage2_pins_sha256 = "(a pins object given by a test)";
+      } else {
+        const l = loadPinsStage2(stage2PinsFile);
+        P2 = l.pins;
+        R.stage2_pins_sha256 = l.sha256;
+        if (l.sha256 !== PINNED_PINS_STAGE2_SHA256) {
+          if (!unpinned) throw new InputError(`the stage-2 pins file ${stage2PinsFile} (SHA-256 ${l.sha256}) is not the pinned one (${PINNED_PINS_STAGE2_SHA256}); give --unpinned to verify against it anyway`);
+          R.unpinned = true;
+        }
+      }
+      SP = { ...SP, ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in P2).map((k) => [k, P2[k]])) };
+      const rd = P2.readings ?? {};
+      if (typeof rd.n1_signer_trace !== "boolean" || typeof rd.n2_node_lag !== "boolean") throw new CannotRun("the stage-2 pins file does not set readings.n1_signer_trace and readings.n2_node_lag");
+      READ2 = { N1: rd.n1_signer_trace, N2: rd.n2_node_lag };
+      R.stage2_readings_switches = READ2;
+    }
     if (!SP) {
       // A record without a stage, or with a stage the pins do not know, has no
       // path to be judged on (review of 58bd8cd: it used to crash later on
@@ -401,6 +450,17 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     if (stage === "2") {
       R.stage = stage;
       for (const e of subjectErrors(manifest)) fail(0, e);
+      // Amendment reading 5: N1 on needs RelicTek's written agreement in the
+      // record.
+      for (const e of readingsErrors(READ2, files)) fail(0, e);
+      // Amendment reading 15: a run the harness stopped (signer_changed, a 401
+      // to a keyed request, a non-extending export) is sealed with
+      // manifest.stopped = { reason, at, boot }; it is checked in full but
+      // never passes.
+      if (manifest.stopped !== undefined) {
+        R.stopped = manifest.stopped;
+        fail(0, `stage 2: the run was stopped (amendment reading 15): reason ${JSON.stringify(manifest.stopped?.reason ?? null)}, at ${JSON.stringify(manifest.stopped?.at ?? null)}, boot ${JSON.stringify(manifest.stopped?.boot ?? null)}; a stopped run never verifies as a pass`);
+      }
       // No stand-in in a stage-2 record.
       for (const n of files.keys()) {
         if (/^boot-\d+\/signer_status_(start|end)\.json$|^signer\/run_end_status\.json$/.test(n)) fail(0, `stage 2: ${n} is a stand-in file`);
@@ -673,6 +733,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         subject: manifest.subject,
         chainPins, envPins, sp,
         verdictEventTypes: P.verdict_event_types,
+        // The harness scales the silence rule only in a mock run
+        // (verify_ledger_gate.mjs silenceNote: max(scale, 0.05)).
+        silenceScale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
       });
       for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
       for (const x of s2.notes) note(0, x);
@@ -1059,7 +1122,17 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // ---- check 11: attempts ----
       // Reading 3 (amendment 7.4): whether this record is one it applies to.
       R.reading3 ??= reading3Scope(files, manifest, { extraFirstRun: reading3FirstRun ?? [] });
-      evaluateAttempts(B, manifest, R, { arms: files });
+      evaluateAttempts(B, manifest, R, stage === "2" ? { arms: files, stage2Readings: READ2 } : { arms: files });
+    }
+
+    // Amendment reading 6, P2 in doubt (stage 2): C1 losses traced under
+    // readings 3, 4 and 6, for the run; above 5 % of the run's C1
+    // repetitions P2 is stated as not shown (neither held nor failed). The
+    // losses themselves already keep the exit at 5 or worse.
+    if (stage === "2" && R.c1_traced_losses) {
+      const t = R.c1_traced_losses;
+      const traced = t.n1 + t.n2 + t.relay;
+      if (t.c1_repetitions > 0 && traced / t.c1_repetitions > 0.05) R.p2_not_shown = { ...t, traced, share: Math.round((traced / t.c1_repetitions) * 1000) / 10 };
     }
 
     // Arm A, the reference: reported, not under P1; decoded, not trusted.
@@ -1199,7 +1272,7 @@ export function formatReport(R) {
   const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
   const s2 = R.stage === "2";
   // Stage 2 (design f.4): the first line says the record is joint.
-  const joint = s2 ? ` | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings switched by this verifier's code (amendment readings 3 and 4): N1 ${STAGE2_READINGS.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${STAGE2_READINGS.N2 ? "ON" : "OFF"}` : "";
+  const joint = s2 ? ` | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings from the pinned stage-2 inputs (pins_stage2.json ${R.stage2_pins_sha256 ?? "?"}; amendment readings 3 to 5): N1 ${R.stage2_readings_switches?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${R.stage2_readings_switches?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}${joint}`);
   // Review 3, R3-M2: whether the public ledger was asked.
   // What the online re-check covers and what it cannot (after the first run).
@@ -1221,10 +1294,18 @@ export function formatReport(R) {
       for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
       lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
       // Late events on their own lines (a healthy run has none).
+      if (x.agent_restores) {
+        lines.push(`stage 2 agent restores through the relay (C14; amendment reading 14): ${x.agent_restores.signed_401} got the signed 401 (tested refusal), ${x.agent_restores.other_reply} got another reply without an event, ${x.agent_restores.unanswered} got no reply (their C14 repetitions are lost, no failure)`);
+        for (const t of x.agent_restores.lines ?? []) lines.push(`  - ${t}`);
+      }
+      if (x.accounted_by_tries) lines.push(`stage 2 events accounted for by tries without a signed reply (amendment reading 13): ${x.accounted_by_tries.total} (verdicts ${x.accounted_by_tries.verdict}, revokes and restores ${x.accounted_by_tries.revoke_restore})`);
+      for (const d of x.disagreements ?? []) lines.push(`stage 2 DISAGREEMENT: ${d}`);
       lines.push(`stage 2 late events (accepted: a signed reply in that boot's log names each; none expected): ${x.late.length}`);
       for (const t of x.late) lines.push(`  - LATE ${t}`);
       for (const t of [...x.substitutions, ...x.gave_up_answered]) lines.push(`  - ${t}`);
     }
+    if (R.c1_traced_losses) lines.push(`stage 2 C1 losses traced (amendment readings 3, 4, 6): N1 ${R.c1_traced_losses.n1}, N2 ${R.c1_traced_losses.n2}, our relay ${R.c1_traced_losses.relay}, of ${R.c1_traced_losses.c1_repetitions} C1 repetitions`);
+    if (R.p2_not_shown) lines.push(`P2 NOT SHOWN (amendment reading 6): ${R.p2_not_shown.traced} traced C1 losses are ${R.p2_not_shown.share} % of ${R.p2_not_shown.c1_repetitions} C1 repetitions, above 5 %: P2 is neither held nor failed`);
     for (const t of R.stage2_readings ?? []) lines.push(`stage 2 reading: ${t}`);
     lines.push("stage 2 limits (stated, not checked):");
     for (const t of STAGE2_LIMITS) lines.push(`  - ${t}`);

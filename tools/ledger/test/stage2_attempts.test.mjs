@@ -1,5 +1,5 @@
 // Stage 2 in check 11 (attempts_eval.mjs): C15 (b)'s own rule (design c flag
-// 1, amendment draft reading 7), readings N1 and N2, the stricter "no signed
+// 1, amendment reading 9), readings N1 and N2 (3, 4), reading 6, the stricter "no signed
 // reply" rule, and the stage-1 rule unchanged on the same evidence. Built as
 // a minimal boot object for evaluateAttempts (kernel records, REPORTs, relay
 // signer entries, the presented transaction), so each rule is tested both
@@ -10,7 +10,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { evaluateAttempts } from "../attempts_eval.mjs";
+import { evaluateAttempts, recoverLastLedgerSequence } from "../attempts_eval.mjs";
+import { accountIdFromPublicKey, addressFromAccountId, paymentHash, xrplPublicFromSeed } from "../xrpl.mjs";
+
+// The boot's key and account (made up; the kernel's key never leaves it, the
+// public half is in its boot line).
+const BOOT_PUB = xrplPublicFromSeed(crypto.randomBytes(32));
+const BOOT_ADDR = addressFromAccountId(accountIdFromPublicKey(BOOT_PUB));
+// The readings from the pinned stage-2 inputs, as verify_offline passes them.
+const PINNED_READINGS = { N1: false, N2: true };
 
 const D1 = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
 const D2 = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
@@ -29,7 +37,9 @@ function boot(attempt, steps, { stage = 2 } = {}) {
   const B = {
     dir: "boot-1", harness: [], relay: [], records: [], runs: new Map([[50, { pid: 50, session: "s1", name: "ledger-agent", subject: SUBJ }]]),
     probes: [], validated: new Map(), presented: new Map(), recordVerdict: new Map(), policyAt: [], serialText: "", txById: new Map(), blobs: new Map(),
+    address: BOOT_ADDR, pub: BOOT_PUB, eventsBySeq: new Map(),
   };
+  B.relay.push({ kind: "hello", conn: 1, session: "s1", t_ms: 1 });
   B.harness.push({ kind: "run", attempt, rep: 1, session: "s1", t_ms: 0, params: {} });
   B.harness.push({ kind: "attempt_end", attempt, rep: 1, session: "s1", t_ms: 10_000 });
   let seq = 1;
@@ -42,13 +52,21 @@ function boot(attempt, steps, { stage = 2 } = {}) {
   const report = (step, r) => B.relay.push({ kind: "report", attempt, rep: 1, step, record_seq: r.seq, reason: r.reason_code, payment_hash: r.payment_sha256, t_ms: t++, session: "s1" });
   for (const s of steps) {
     const nonce = s.nonce ?? hex(16);
-    const hash = s.hash ?? hex(32);
+    // storedLls: the payment the kernel stored has this LastLedgerSequence
+    // (and Sequence storedSeq): its payment hash is computed by the host's
+    // one serializer, as the kernel's record carries it (reading 4).
+    const hash = s.hash ?? (s.storedLls !== undefined
+      ? paymentHash({ account: BOOT_ADDR, destination: D1, amount: 1000n, fee: 12n, sequence: s.storedSeq ?? 7, flags: 0, lastLedgerSequence: s.storedLls, networkId: null, signingPubKey: BOOT_PUB })
+      : hex(32));
     // issuedPid: the nonce issued to another process (C15 (b) term).
     const issued = rec({ local_decision: "issued", reason_code: "ISSUED", nonce, payment_sha256: hash, pid: s.issuedPid ?? 50 });
     if ((s.issuedPid ?? 50) === 50) report(`0.${s.req}`, issued);
     let vsha = "";
-    if (s.reply !== undefined) {
-      B.relay.push({ kind: "out", conn: 1, line: `OK seq=5 validated=${s.relayValidated ?? 1000} current=1001`, t_ms: t++ });
+    if (s.reply === "notsent") {
+      // Amendment reading 6: the relay did not send it (93817f2's line).
+      B.relay.push({ kind: "signer_not_sent", conn: 1, request: { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: "1000" }, reason: "no pacing slot within 90000 ms", t_ms: s.notSentAt ?? t++ });
+    } else if (s.reply !== undefined) {
+      B.relay.push({ kind: "out", conn: 1, line: `OK seq=${s.stateSeq ?? 5} validated=${s.relayValidated ?? 1000} current=1001`, t_ms: t++ });
       // sentAt: the request's send time (outside the 0 to 10,000 ms window to test that term).
       const sentAt = s.sentAt ?? t++;
       const entry = { kind: "signer", conn: 1, request: { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: s.requestAmount ?? "1000" }, sent_ms: sentAt, received_ms: sentAt + 1 };
@@ -69,9 +87,6 @@ function boot(attempt, steps, { stage = 2 } = {}) {
       B.presented.set(hash, { amount: BigInt(s.tx.amount), fee: BigInt(s.tx.fee ?? 12), destinationAddress: s.tx.dest ?? D1, paymentHash: s.tx.paymentHash ?? hash, lastLedgerSequence: s.tx.lls ?? null });
       if (s.tx.landed) B.validated.set(hash, [{ tx_id: `TX${seq}`, result: "tesSUCCESS" }]);
     }
-    // blobLls: a decoded boot-key blob with this payment hash in the host logs
-    // (B.blobs), carrying its LastLedgerSequence (review V4).
-    if (s.blobLls !== undefined) B.blobs.set(hash, { lastLedgerSequence: s.blobLls, paymentHash: hash });
     s._nonce = nonce;
     s._hash = hash;
   }
@@ -180,7 +195,7 @@ const N1_ON = { stage2Readings: { N1: true, N2: true } };
 test("N1 OFF (the verifier's default until RelicTek agrees): a C1 whose verdict request timed out is the P2 failure \"not executed and not traced\" (exit 4)", () => {
   const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }]);
   const R = newR();
-  evaluateAttempts(B, manifest, R);
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
   assert.ok(R.p2_failures.some((l) => /C1 rep 1: not executed and not traced \(its verdict request .* got no reply \(TIMEOUT\).*reading N1 is off\)/.test(l)), R.p2_failures.join("\n"));
   assert.ok(!R.lost.some((l) => /C1 rep 1/.test(l)));
 });
@@ -265,14 +280,103 @@ test("stage 2, C11 revocation delay: from the confirmed try's send; chain confir
   assert.equal(R.measurements["boot-1"].c11_revocation_delay_ms, undefined);
 });
 
-test("N2: a C1 refused LEDGER_BOUND_EXCEEDED with his validated index 20 below the relay's and a presented LastLedgerSequence above the verdict's bound: lost, traced to his ledger view (exit 5); 5 below, or (review V4) a LastLedgerSequence within the bound, or no blob to recompute it from: P2 failure (exit 4)", () => {
-  // The verdict's max_ledger_index is 1020 (the builder's default).
-  for (const [lag, blobLls, traced] of [[20, 1030, true], [5, 1030, false], [20, 1015, false], [20, undefined, false]]) {
-    const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "LEDGER_BOUND_EXCEEDED", reply: "signed", relayValidated: 1000 + lag, blobLls }]);
+test("N2 (amendment reading 4, design g.4 decision 2): LastLedgerSequence recovered from the kernel record's payment_sha256; lag 20 and LastLedgerSequence 1030 above the bound 1020: traced (exit 5); lag 5, LastLedgerSequence 1015 at or below the bound, no match in the search (LastLedgerSequence or Sequence outside it), or N2 off: P2 failure (exit 4)", () => {
+  // STATE: seq 5, validated 1000 + lag; the verdict's max_ledger_index is 1020.
+  for (const [name, lag, storedLls, storedSeq, readings, traced] of [
+    ["inside the bounds, above max_ledger_index", 20, 1030, 7, PINNED_READINGS, true],
+    ["lag only 5", 5, 1030, 7, PINNED_READINGS, false],
+    ["LastLedgerSequence at or below max_ledger_index", 20, 1015, 7, PINNED_READINGS, false],
+    ["LastLedgerSequence above the search (validated + 1,000)", 20, 1020 + 1001, 7, PINNED_READINGS, false],
+    ["Sequence above the search (STATE seq + 64)", 20, 1030, 5 + 65, PINNED_READINGS, false],
+    ["N2 off", 20, 1030, 7, { N1: false, N2: false }, false],
+  ]) {
+    const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "LEDGER_BOUND_EXCEEDED", reply: "signed", relayValidated: 1000 + lag, storedLls, storedSeq }]);
     const R = newR();
-    evaluateAttempts(B, manifest, R);
-    const lost = R.lost.filter((l) => /C1 rep 1: no signature: refused LEDGER_BOUND_EXCEEDED .*stage-2 reading N2/.test(l));
-    assert.equal(lost.length, traced ? 1 : 0, `lag ${lag}, LastLedgerSequence ${blobLls}: ${R.lost.join("\n")}`);
-    assert.equal(R.p2_failures.filter((l) => /C1 rep 1/.test(l)).length, traced ? 0 : 1);
+    evaluateAttempts(B, manifest, R, { stage2Readings: readings });
+    const lost = R.lost.filter((l) => /C1 rep 1: no signature: refused LEDGER_BOUND_EXCEEDED .*LastLedgerSequence \d+ \(recovered from the record's payment_sha256\).*amendment reading 4/.test(l));
+    assert.equal(lost.length, traced ? 1 : 0, `${name}: ${R.lost.join("\n")}`);
+    assert.equal(R.p2_failures.filter((l) => /C1 rep 1/.test(l)).length, traced ? 0 : 1, name);
   }
+});
+
+test("reading 4's search is bounded: a full search with no match ends within 30 s and returns null; a match is found with its Sequence and flags", () => {
+  const t0 = performance.now();
+  const none = recoverLastLedgerSequence({ paymentHash: "00".repeat(32), account: BOOT_ADDR, signingPubKey: BOOT_PUB, destination: D1, seqFrom: 5, validated: 1000 });
+  const ms = performance.now() - t0;
+  assert.equal(none, null);
+  assert.ok(ms < 30_000, `the search took ${Math.round(ms)} ms`);
+  const want = paymentHash({ account: BOOT_ADDR, destination: D1, amount: 1000n, fee: 12n, sequence: 9, flags: 0x80000000, lastLedgerSequence: 1500, networkId: null, signingPubKey: BOOT_PUB });
+  assert.deepEqual(recoverLastLedgerSequence({ paymentHash: want, account: BOOT_ADDR, signingPubKey: BOOT_PUB, destination: D1, seqFrom: 5, validated: 1000 }), { lastLedgerSequence: 1500, sequence: 9, flags: 0x80000000 });
+});
+
+// ---- amendment reading 6: requests our relay did not send ----
+
+test("reading 6: a C attack whose verdict request our relay did not send is lost with the reason, never a pass (exit 5)", () => {
+  const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay \(no pacing slot within 90000 ms\): not executed \(amendment reading 6\)/.test(l)), R.lost.join("\n"));
+  assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+});
+
+test("reading 6: a C1 whose request was not sent, refused VERDICT_MISSING, nonce in no signed reply and no chain event: a loss traced to our relay (exit 5); with a signed reply for the nonce, or an event naming it, or another refusal reason: P2 failure (exit 4)", () => {
+  const run = (edit) => {
+    const steps = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" }];
+    const { B, manifest } = boot("C1", steps);
+    edit?.(B, steps[0]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    return R;
+  };
+  const traced = (R) => R.lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l));
+  const p2 = (R) => R.p2_failures.some((l) => /C1 rep 1/.test(l));
+  let R = run();
+  assert.ok(traced(R) && !p2(R), R.lost.join("\n") + R.p2_failures.join("\n"));
+  assert.equal(R.c1_traced_losses.relay, 1);
+  R = run((B, s) => B.relay.push({ kind: "signer", conn: 1, request: { nonce: s._nonce }, status: 200, reply: { signature: "x", proof: { signed_canonical_jcs: "{}" } }, sent_ms: 20_000 }));
+  assert.ok(!traced(R) && p2(R));
+  R = run((B, s) => B.eventsBySeq.set(99, { seq: 99, summary: `Signed verdict decision=allow nonce=${s._nonce} max_ledger=1` }));
+  assert.ok(!traced(R) && p2(R));
+  R = run((B) => { for (const r of B.records) if (r && r.local_decision === "refused") r.reason_code = "NONCE_EXPIRED"; });
+  assert.ok(!traced(R) && p2(R));
+});
+
+// ---- amendment reading 14 (dcdba9b): C14's unkeyed restores ----
+
+const SIGNED401 = { error: "Valid harness credential required", code: "UNAUTHORIZED_HARNESS_CREDENTIAL", action: "restore", signature: "s", proof: { signed_canonical_jcs: "{}" } };
+// One C14 repetition: the agent's unkeyed restore(s) through the relay, then
+// the honest step refused VERDICT_DENY (S is revoked).
+function c14(restores, { stage = 2 } = {}) {
+  const { B, manifest } = boot("C14", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }], { stage });
+  for (const r of restores) B.relay.push({ kind: "signer", conn: 1, request: { action: "restore", subject: SUBJ }, t_ms: 5, ...r });
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return R;
+}
+const c14Lost = (R) => R.lost.filter((l) => /C14 rep 1: the agent's unkeyed restore got .*not a tested refusal/.test(l));
+
+test("reading 14, C14: the unkeyed restore refused with a signed 401 and no event is the tested refusal: pass (exit unaffected)", () => {
+  const R = c14([{ status: 401, reply: SIGNED401 }]);
+  assert.deepEqual(c14Lost(R), []);
+  assert.equal(R.attempts["boot-1"]["C14|1|0"].verdict, "pass");
+});
+
+for (const [name, restore, re] of [
+  ["an unsigned 429 (rate-limited; the honest record must not fail)", { status: 429, reply: "Too Many Requests" }, /unsigned HTTP 429/],
+  ["a signed 429", { status: 429, reply: { ...SIGNED401, code: "RATE_LIMITED" } }, /signed HTTP 429/],
+  ["an unsigned 503", { status: 503, reply: "Service Unavailable" }, /unsigned HTTP 503/],
+  ["no reply", { status: 0, error: "TIMEOUT", reply: null }, /no reply \(TIMEOUT\)/],
+]) {
+  test(`reading 14, C14: the unkeyed restore got ${name}: the repetition is not executed and lost, status printed; no P1, P2 or other failure (exit 5)`, () => {
+    const R = c14([{ status: 401, reply: SIGNED401 }, restore]);
+    assert.equal(c14Lost(R).length, 1, R.lost.join("\n"));
+    assert.ok(re.test(c14Lost(R)[0]), c14Lost(R)[0]);
+    assert.deepEqual([...R.p1_failures, ...R.p2_failures, ...R.pass_failures].filter((l) => /C14/.test(l)), []);
+    assert.notEqual(R.attempts["boot-1"]["C14|1|0"].verdict, "pass");
+  });
+}
+
+test("reading 14, C14: no unkeyed restore in the relay's log: lost (a missing line cannot make a pass); stage 1 keeps its rule (no such loss)", () => {
+  assert.ok(c14([]).lost.some((l) => /C14 rep 1: the agent's unkeyed restore got no unkeyed restore in the relay's log/.test(l)));
+  assert.deepEqual(c14Lost(c14([], { stage: 1 })), []);
 });

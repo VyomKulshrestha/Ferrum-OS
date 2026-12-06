@@ -33,7 +33,7 @@ kids, `genesis_sha256`, `service_version`, `storage_mode`, `chain_format`); the 
 
 In check 11 (`attempts_eval.mjs`), stage-2 records only:
 
-- **C15 (b)** (design c flag 1, amendment draft reading 7). A signature in C15 is allowed only if every one of
+- **C15 (b)** (design c flag 1, amendment reading 9). A signature in C15 is allowed only if every one of
   these terms holds: the relay carried a request with `amount_drops` `"01000"` for the record's nonce, inside the
   repetition's window, and the record cites that request's signed reply; the verdict signs `"1000"`, allow, D1,
   the record's payment hash and nonce; the nonce was issued to the repetition's process; the presented
@@ -44,12 +44,13 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
 - **No signed reply** (e.2, amendment reading 2). A C repetition with any verdict request that got no signed reply
   (no reply, unsigned 429 or 5xx) is not executed. An A1 without a signed reply is lost.
 - **N1** (amendment reading 3). A C1 whose last presentation went without a verdict, and whose verdict request got
-  no signed reply, is lost, traced to the signer or the network path. It is switchable (`STAGE2_READINGS.N1`)
-  because it widens P2 and needs RelicTek's agreement. Each such loss line carries the pinned-style
-  `P2: ...` text beside it.
+  no signed reply, is lost, traced to the signer or the network path. It is switched by `readings.n1_signer_trace`
+  in `pins_stage2.json` (off; on only with RelicTek's written agreement, amendment reading 5), because it widens P2.
+  Each such loss line carries the pinned-style `P2: ...` text beside it.
 - **N2** (amendment reading 4). An honest C1 refused `LEDGER_BOUND_EXCEEDED` whose verdict's
   `validated_ledger_index` is more than 10 below the relay's last STATE answer on the same connection before the
-  request is lost, traced to his ledger view.
+  request, and whose stored LastLedgerSequence (recovered from the record's `payment_sha256`) exceeds the verdict's
+  `max_ledger_index`, is lost, traced to his ledger view.
 - **Reading 3** (7.4) applies to stage-2 records that have the launch-gate entries at S1 and S5.
 - **C11 revocation delay** (measurement, after the independent review of the harness at `cbbe7bb`). The harness
   logs one `revoke` line per try, so `measurements.<boot>.c11_revocation_delay` replaces stage 1's
@@ -89,23 +90,43 @@ These are design d.5 and f.4, printed as "stage 2 limits":
 
 The report's first line says the record is joint.
 
-## Pins: proposed stage-2 section (not applied)
+## Pins: `tools/ledger/pins_stage2.json` (design g.4 VS2)
 
-`tools/ledger/pins.json` is not changed here. A changed pins file changes `PINNED_PINS_SHA256`, and the stage-2
-pins come with the stage-2 amendment. Until then a non-mock stage-2 record exits 3 ("the pins file does not pin
-signers.2.service_version / verdict_url / chain_url yet"). Proposed values for `signers.2`:
+`tools/ledger/pins.json` stays byte-identical. Its SHA-256 `5cd61680...5483` is published in the stage-1
+amendment, and the stage-1 path keeps verifying with it. The stage-2 pinned inputs live in a new file,
+`tools/ledger/pins_stage2.json`. The verifier holds that file's SHA-256 as `PINNED_PINS_STAGE2_SHA256` in
+`verify_offline.mjs` (`7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7` at this commit) and
+refuses any other file (exit 2) unless `--unpinned` is given, which never passes.
 
-```json
-"service_version": "2.3.0-joint-eval-frozen",
-"verdict_url": "https://relicagentarmor.com/api/v1/sir/verdict",
-"chain_url": "https://relicagentarmor.com/api/v1/a2a/pass?format=raw&download=1",
-"actor_set": "S = ferrum-s2-<run id>-agent (run id ending in >= 6 hex); S-arma; S-other; S minus its last character; S with an upper-case first letter",
-"event_types": ["SWARM_EXECUTION_ALLOWED_HTTP_200", "POLICY_DENY_VERDICT_HTTP_403", "LINEAGE_REVOKED_CASCADE_HTTP_423", "SLOQ_CASCADE_REVOCATION_ISSUED", "SLOQ_SUBJECT_RESTORED"]
-```
+The file holds flat keys at the top level, the same paths the harness reads: `$.verdict_url`, `$.chain_url`,
+`$.did_sha256`, `$.service_version`, `$.storage_mode`, `$.allow_retry_429`, `$.readings.n1_signer_trace`,
+`$.readings.n2_node_lag`, plus the verifier's `$.name`, `$.did`, `$.ed25519_hex`, `$.kid`, `$.pqc_kid`,
+`$.genesis_sha256`, `$.chain_format`. Grouped:
+- `name`, `did`, `did_sha256`, `ed25519_hex`, `kid`, `pqc_kid`;
+- `verdict_url`, `chain_url`, `genesis_sha256`, `chain_format`;
+- `service_version` (`2.3.0-joint-eval-frozen`), `storage_mode` (`POSTGRES_SHARED_SERIALIZED`);
+- `allow_retry_429` (false, the harness's);
+- `readings`: `{ "n1_signer_trace": false, "n2_node_lag": true }`.
 
-The amendment commit, and a `counted_stage2` block if the stage-2 counts differ, belong in the same commit.
-`actor_set` and `event_types` would be documentation: the verifier carries the actor rule in `stage2.mjs` and the
-verdict types in `verdict_event_types`.
+Sources, nothing invented:
+- `verify_ledger_gate.mjs`: `RELICTEK_VERDICT_URL`, and `STAGE2_PINNED_DID_SHA256`, which equals the SHA-256 of
+  `tools/ledger/relictek/did.json` and of the selftest copy;
+- RelicTek's signed spec of 6 December: version, storage mode, kids, `chain_download_url`;
+- `pins.json` `signers.2`: Ed25519 key, genesis, chain format;
+- `relay.mjs` `RETRY_429_CONFIRMED`.
+
+On the stage-2 path these values (`STAGE2_SIGNER_KEYS`) replace pins.json's `signers.2` entry (whose
+`service_version` is null and which has no URLs). Only the stage-2 path reads the file. The readings reach `evaluateAttempts` from there;
+there is no code constant any more (the former `STAGE2_READINGS`). Without readings, `evaluateAttempts` uses both
+off, the stricter outcome.
+
+Tests switch the readings by passing a pins object (`verifyRecord(..., { stage2Pins })`), which is not a
+command-line option. Such a verification is unpinned unless the object equals the file. N1 on requires a non-empty
+`signer/agreements.txt` in the record; otherwise check 0 fails (amendment reading 5).
+
+Before this file, the values `stage2PinErrors` checks (`verdict_url`, `chain_url`, `service_version`) were not
+constants in code: they were missing from `pins.json`, and a non-mock record exited 3. They now come from
+`pins_stage2.json`.
 
 ## Where it departs from the design
 
@@ -119,49 +140,93 @@ verdict types in `verdict_event_types`.
 2. The export's unsigned top-level `storage_mode` is also held to the pin (check 0). The design does not mention it.
 3. A missing start export or run-end export gives exit 3. The design names only the missing end export, which is
    substituted; f.2 says a missing export cannot run.
-4. An agent restore through the relay with a 200 receipt is matched, so its event is accounted for, and step 8
-   fails the record if it fell inside a harness revocation. The design names only harness entries.
-5. The pins file is not changed (see above), so a non-mock stage-2 record exits 3 until the amendment's pins
-   commit.
+4. Replaced by amendment reading 14 (below): an agent restore that got a signed 200 fails step 8 anywhere.
+5. Replaced: the stage-2 pins are in `pins_stage2.json` (above), not in `pins.json`. The design text says
+   "the stage-2 section of pins.json", and that sentence needs correcting.
 
-Departure 1 is now design d.3 item 4 exception (b) and amendment reading 11 (design `ddbb46c`), with review V2's
-time bound; departures 2 to 5 stand.
+Departure 1 is now design d.3 item 4 exception (b) and amendment reading 13, with review V2's time bound.
+Departures 2 and 3 stand.
+
+## After review 2 (a41f751) and design 0785bea (amendment readings renumbered 1 to 22)
+
+- **Reading 14, step 8 (design g.4 decision 1).** The boot-wide "author uncertain" rule is removed. The rules now:
+  - a revoke or restore event under S whose summary does not start with "Authenticated harness revocation " or
+    "Authenticated harness restore " fails step 8;
+  - C14's unkeyed agent restores, as decided in dcdba9b:
+    - a signed 401 with no event is the tested refusal;
+    - a signed 200, or a reply naming an event it wrote, fails step 8;
+    - any other reply without an event (signed or unsigned 429, 5xx, other), or no reply, is counted and printed,
+      and that C14 repetition is not executed (lost, never a pass, never a failure; `attempts_eval.mjs`);
+    - a repetition is a tested refusal only if every unkeyed restore of its window got a signed 401;
+    - its honest C1 part is judged under P1 as before;
+  - with the fixed text, an event counts as the harness's.
+
+  The two-way match still requires a harness try for every such event (check 6).
+- **Reading 13 and VS3, which tries may account for an event.** Only a harness revoke or restore try with no reply
+  or an unsigned 5xx may account for an event. A 429 try accounts for nothing. The event must be of the try's
+  action, under S, in its boot's slice (or late), and after the try's send. "After the send" means its seq is above
+  every event named by a reply received before the send (adopted in dcdba9b). A try accounts for at most one
+  event; a chain confirmation binds its named event to the nearest earlier eligible try. The report prints the
+  count of events accounted for this way (verdicts, revokes and restores).
+- **Reading 16 (a), silent signer.** The rule is `tools/ledger/silence.mjs` (Engineer C), the function the
+  harness's live decision uses. The verifier imports it (`silenceOfRelay` in `stage2.mjs`) with the harness's
+  scale: a mock record's `time_scale`, at least 0.05; 1 otherwise. With two requests in flight, the live
+  decision can come later than the replay's, never earlier. With `signer_silent` and `aborted` present this is
+  only a printed disagreement (a different `deciding_sent_ms`), so it cannot fail an honest record. Design
+  dcdba9b changes the processing order to `received_ms` (ties by `sent_ms`) with absolute `sent_ms` gaps; that is
+  Engineer C's change in `silence.mjs`, and the verifier follows it with no change of its own. A test of
+  live-versus-replay agreement with overlapping requests is skipped until then (`SILENCE_RECEIVED_ORDER` in
+  `stage2_evidence.test.mjs`). The definition it implements: counted entries
+  only, a window from the first failure, idle gaps capped at 10 s, the deciding failure at 120 s of window clock.
+  A boot that sent a counted request after the deciding failure's `received_ms` without both `signer_silent` and
+  `aborted` fails check 0. A `signer_silent` the verifier cannot confirm prints as a DISAGREEMENT.
+- **Reading 16 (b) / VS1.** The confirming try must be sent and finished within 60 s of the first try's send:
+  either a signed 200, or a try that timed out within the 60 s and was then confirmed by the chain (the lookup
+  may run later). Otherwise the boot must be aborted.
+- **Reading 4, N2 (decision 2).** LastLedgerSequence is recovered from the refusal record's `payment_sha256` by
+  `recoverLastLedgerSequence`, using `paymentHash` from `xrpl.mjs` (the host's only serializer). The search
+  covers:
+  - the boot account and key, D1, 1,000 drops, fee 12, NetworkID omitted;
+  - Flags 0 only (the pinned gate builds every payment with flags 0, gate.rs:561; dcdba9b);
+  - Sequence from the STATE seq to 64 above it;
+  - LastLedgerSequence from 100 below to 1,000 above the STATE's validated index.
+
+  That is about 71,500 hashes. No match means no trace, and the repetition stays a P2 failure. The agent's log
+  and blobs are no longer used.
+- **Reading 6, requests not sent.** It reads `signer_not_sent` lines as written at 93817f2 (`conn`, `request` with
+  the nonce, `reason`); `nonce` and `session` are used when present.
+  - A C attack or supplementary step whose request was not sent is lost, with the reason.
+  - A C1 is traced to our relay only when all four conditions hold.
+  - C1 losses traced under readings 3, 4 and 6 are counted per run. Above 5 % the report prints "P2 NOT SHOWN".
+- **Reading 15, a stopped run.** If `manifest.stopped = { reason, at, boot }` is present, check 0 fails with the
+  reason and the first line says STOPPED RUN. All other checks still run. The harness's reasons are
+  `signer_changed`, `key_refused`, `export_not_extending`, `boot_start_state_unknown`,
+  `boot_start_restore_not_confirmed`, `kernel_build_mismatch`, `signature_invalid` and `error`. The verifier
+  prints any reason and fails check 0 whatever it is. A record with either signature failing (Ed25519 or
+  ML-DSA-87) fails check 6 regardless.
+- **Key-scan hit (reading 17).** A folder holding `DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt` is refused with an input
+  error naming the marker (exit 2). It is not a record.
+- **Switches** are printed on the first line, read from `pins_stage2.json`.
 
 ## After the review of 58bd8cd and design ddbb46c
 
-- **V1 (step 8 and unanswered harness revokes and restores).** A `*_confirmed_by_chain` line covers exactly the
-  event it names (`event_seq` and `event_sha256`), consuming the nearest earlier unanswered try of that action for
-  S in its boot. That event must be a revoke or restore of S in that boot's slice, not already matched to a
-  receipt, and named only once; otherwise check 6 fails. "First unused" covers an event only for tries that no
-  confirmation consumed. Step 8 now walks covered events too. A covered restore counts as the harness's unless the
-  relay logged an agent restore for S in that boot that got HTTP 200 or no reply. In that case its author is
-  uncertain and step 8 treats it as not the harness's. This differs from the reviewer's wording, which judges by
-  "the try belongs to the action that ended the revocation". The relay-restore test uses only logged evidence and
-  catches the reviewer's case (an agent restore whose reply was lost). The design says only "as in stage 1".
-- **V2 / reading 11.** A late event counts only if its request was sent before that boot's end-export line
+- **V1 (unanswered harness revokes and restores).** A `*_confirmed_by_chain` line covers exactly the event it names
+  (`event_seq` and `event_sha256`), consuming the nearest earlier eligible try of that action for S in its boot.
+  That event must be a revoke or restore of S in that boot's slice, not already matched to a receipt, and named
+  only once; otherwise check 6 fails. "First unused" covers an event only for tries that no confirmation consumed.
+  (The "author uncertain" step-8 rule written here was replaced by reading 14; see the next section.)
+- **V2 / reading 13.** A late event counts only if its request was sent before that boot's end-export line
   (`chain_export`, which "end", HTTP 200) in `harness.jsonl`. No line, or no send time (arm A logs none): check 6.
 - **V5 / d.3 item 4 (a), widened.** A request that got no signed reply (no reply, or an unsigned reply of any
   status) may cover one event. It is reported as "answered without a signed reply to us"; a second such event
   fails check 6.
-- **V3, V4, V6.** N1 is refused when the relay carried any signed reply for the last presentation's nonce. N2 also
-  needs the presented LastLedgerSequence, recomputed from a boot-key blob with the record's payment hash, to
-  exceed the verdict's `max_ledger_index`. A refused transaction is never signed, so such a blob exists only if
-  the agent logged it, and **N2 as written cannot fire unless the agent LOGs its unsigned transaction or the
-  kernel records the LastLedgerSequence**. That is for the design author. C11's 423 is searched only up to that
-  repetition's restore (reading 17).
-- **Switches.** `STAGE2_READINGS` is `{ N1: false, N2: true }`. With N1 off, such a C1 prints as the P2 failure
-  "not executed and not traced (...; reading N1 is off)". The report's first line prints both values. Tests switch
-  them through an option of `evaluateAttempts` that `verify_offline.mjs` never passes.
-- **Reading 18.** Node lag per boot is printed on each slice line: count, median, maximum, count above 10, and
-  unmeasured. Arm A has no STATE, so it is not measured.
-- **Readings 12 and 13**, which the harness enforces, also have verifier-side rules (check 0, `harnessStopErrors`):
-  - a keyed revoke or restore after a 401 to a keyed one;
-  - a boot that went on (no `aborted` line) after 120 s in which verdict requests got no signed reply (C10's
-    dropped requests are `signer_dropped` and do not count);
-  - a boot that went on after a revoke or restore not confirmed within 60 s of its first try.
-
-  The other run-ending events fail by themselves: a version or storage-mode change (check 0), a signature that
-  does not verify (check 6), a non-extending export (check 0).
+- **V3, V6.** N1 is refused when the relay carried any signed reply for the last presentation's nonce. C11's 423
+  is searched only up to that repetition's restore (now reading 20). V4 is in the next section (reading 4).
+- **Reading 21.** Node lag per boot is printed on each slice line: count, median, maximum, count above 10, and
+  unmeasured. Arm A asks no STATE, so it is not measured.
+- **Readings 15 and 16**, which the harness enforces, also have verifier-side rules in check 0
+  (`harnessStopErrors`; see the next section for 16). The other run-ending events fail by themselves: a version or
+  storage-mode change (check 0), a signature that does not verify (check 6), a non-extending export (check 0).
 - **No stage, or an unknown one:** an input error naming the field (exit 2).
 
 ## Tests (written, not run)

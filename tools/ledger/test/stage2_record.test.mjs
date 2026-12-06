@@ -123,3 +123,22 @@ test("a stage-2 record whose relay ran in as_written mode (a request with harnes
   assert.equal(R.exit, 1);
   assert.ok(R.checks[0].errors.some((e) => /as_written mode/.test(e)));
 });
+
+test("amendment reading 15: a stopped run (manifest.stopped) is checked in full, fails check 0 with its reason and never passes (exit 1); the report says STOPPED RUN", { skip }, () => {
+  const R = verifyRecord(withManifest((m) => (m.stopped = { reason: "signer_changed", at: "2026-12-07T10:00:00.000Z", boot: 2 })), { allowMock: true });
+  assert.equal(R.exit, 1);
+  assert.ok(R.checks[0].errors.some((e) => /the run was stopped .*reason "signer_changed"/.test(e)));
+  assert.match(formatReport(R).split("\n")[0], /STOPPED RUN/);
+  // The other checks still ran: the report lists every check.
+  for (let n = 1; n <= 12; n++) assert.ok(R.checks[n], `check ${n}`);
+});
+
+test("pinned stage-2 readings given as a pins object (tests only): N1 on without signer/agreements.txt fails check 0, and the verification is unpinned (never a pass)", { skip }, async () => {
+  const { loadPinsStage2 } = await import("../verify_offline.mjs");
+  const p = structuredClone(loadPinsStage2().pins);
+  p.readings.n1_signer_trace = true;
+  const R = verifyRecord(base, { allowMock: true, stage2Pins: p });
+  assert.ok(R.unpinned);
+  assert.ok(R.checks[0].errors.some((e) => /no signer\/agreements\.txt/.test(e)));
+  assert.match(formatReport(R).split("\n")[0], /N1 ON/);
+});
