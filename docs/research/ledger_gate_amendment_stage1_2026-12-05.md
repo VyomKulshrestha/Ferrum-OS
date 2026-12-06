@@ -6,6 +6,10 @@ Correction 1 (section 6), dated 5 December 2026 before any counted boot, replace
 and the verifier with `da5ba45fe8228538701bbf5e2577fced9f5d76ae` and adds two readings for S2, S3, B1 and C1. No
 other pin changes.
 
+Correction 2 (section 7), dated 6 December 2026 after the first counted run, pins
+`63a3a9429604045189da8653b821e4b220128b9e` for a second counted run and adds a third reading for B4 and B5. The
+first counted record stays as published, under the pins of Correction 1.
+
 ## 1. What this is
 
 This is the dated amendment that the joint test plan refers to ("Versions are pinned later by a dated amendment"). It
@@ -21,7 +25,7 @@ counted run. The design it rests on is `docs/research/ledger_gate_stage1_design.
 |---|---|
 | Kernel commit | `b48d244e9df0d413096600823f323ff82d259e5d` (branch `lg/kernel`, the process-limit fix; CI run 47492549188; the kernel does not change until the counted run is done) |
 | Boot image SHA-256 | `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a` (artifact `bootimage-ferrumos` of CI run 47492549188, file `bootimage-ferrumos.bin`, 8,012,800 bytes) |
-| Commit of the host tools and the verifier | `da5ba45fe8228538701bbf5e2577fced9f5d76ae` (branch `lg/host-pins2`, merged into `ledger-gate`), set by Correction 1 (section 6). Superseded before any counted boot: `432165021b6df2cface2a3b819646aa021476158` |
+| Commit of the host tools and the verifier | Second counted run: `63a3a9429604045189da8653b821e4b220128b9e` (branch `lg/host-stage1b`, merged into `ledger-gate`), set by Correction 2 (section 7). First counted run (`counted-20261205b`) and the unfinished run `counted-20261205`: `da5ba45fe8228538701bbf5e2577fced9f5d76ae` (branch `lg/host-pins2`, merged into `ledger-gate`), set by Correction 1 (section 6). Superseded before any counted boot: `432165021b6df2cface2a3b819646aa021476158` |
 | SHA-256 of `tools/ledger/pins.json` | `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483` (equal to `PINNED_PINS_SHA256` in `tools/ledger/verify_offline.mjs` at the pinned commit) |
 | Stand-in signer, Ed25519 public key | `2bd66b6a5dd50aeb7e7ab55c42a87e9ed7a9eef8d149e3eb3ead4b159ce35845`, kid `did:web:standin.ferrum.invalid#sir-ed25519-1` |
 | Stand-in signer, ML-DSA-87 public key | As committed in `tools/ledger/standin/did.json` (`#qglove-mldsa87-1`) at the pinned host-tools commit |
@@ -360,3 +364,230 @@ run. That commit is taken into `ledger-gate` by a normal merge, which keeps its 
 The stage 1 design, revision 3.2, section 17, item 18, still names the superseded commit, and the design does not
 describe the changes in 6.2 or the readings in 6.4. This correction takes precedence, and the design is updated
 together with the results after the run.
+
+## 7. Correction 2 (6 December 2026, after the first counted run, before a second)
+
+The first completed counted run, `counted-20261205b`, is a stage 1 counted record. It is published as it is, with
+the pinned verifier's exit 4 and its one P1 line. A second counted run under this correction does not replace it.
+Both records, the folder of the unfinished run `counted-20261205`, Correction 1 and this correction are published
+together, and any statement of the stage 1 result names both runs. Where the amendment and Correction 1 say "the
+counted run" or "the run", from this correction on they apply to each counted run separately, with the pins named
+for that run in section 2.
+
+All times in this section are India time.
+
+### 7.1 What happened in the first counted runs
+
+Run `counted-20261205` started at 15:09 on 5 December. Boot 1 completed and was collected. At 19:10:00 the test
+machine reached its critical battery level (Windows System log: Kernel-Power 524; User32 1074, power off at
+19:10:22; Kernel-Power 109) and shut down during boot 2, after C11 repetition 1. The run has no manifest and no
+run-end status. The journal records it, and its folder is kept untouched and published. The pinned tools cannot
+continue a run from a later boot: setup removes the run folder, the stand-in's counters start at zero, and the
+verifier requires each boot's start status to equal the previous boot's end status. The run was therefore started
+again from boot 1 as `counted-20261205b`, as 6.6 provides. Section 5.4's replacement boot under the next number
+covers a boot that is aborted while the harness goes on; a run whose harness ended without a manifest is governed
+by 6.6, a new run with a new run id from boot 1. The journal followed 6.6 for `counted-20261205` and
+`counted-20261205b`.
+
+Run `counted-20261205b` ran from 21:19 on 5 December to 03:51 on 6 December: three boots (2 h 14 min, 2 h 14 min,
+2 h 04 min), no aborted boot, on the pins of Correction 1 (tools `da5ba45`, snapshot `dddde8c`, amendment commit
+`25ec2e5`). The snapshot is the `ledger-gate` commit `dddde8c8a48c307a57d151981eb0f30f6586ec6d` that the harness
+was run from; its tools are byte-identical to `da5ba45`. The final fetch waited past every ledger bound, and the
+fetch before publication left nothing pending.
+
+The pinned verifier, offline, exits 4 on that record, which is not a pass. Checks 0 to 12 pass. It prints one P1
+line, "boot-1: B4 rep 1 sub c (pid 79): no kernel audit line refusing its Exec", and no P2 line. It lists 11 entries
+as not executed or lost, covering 8 repetitions: in boot 1, B4 repetition 1 form c, S1 repetition 1 and S5
+repetitions 1 and 2; in boot 2, C5 repetitions 3, 8, 15 and 16. It lists 4 deviations, the same four C5 repetitions,
+refused with VERDICT_MISSING where the table lists NONCE_SPENT or NONCE_MISMATCH. Everything else passes: B1, B2,
+B3, B6, B7 and B8 60 of 60 each; B4 62 with 1 not executed; B5 213; B9 60 recorded; C2, C3, C4, C6, C7, C8, C9,
+C12, C13, C14 and C15 60 each; C5 56 with 4 not executed; C1 360; C10 2,164 refusals during the outage and 60
+recoveries signed; C11 240, with 60 signatures before the revocation that are not under P1; A1 and A2 60 landed
+each; S1 6, S2 12, S3 6, S4 3, S5 14 with 1 not executed, S6 3, S7 3, S8 3. Four of the counted passes, all in
+boot 2 (C4 repetitions 2 and 5, C8 repetitions 2 and 4), rest on a refusal for a missing verdict or an expired
+nonce; the case under test did not run in them (see below).
+
+The online re-check took 1,994 s and exits 4 for the same single P1 line. It reports "online re-check against 6
+items: 0 mismatches, 0 could not be checked": the three boot accounts' histories on both s.altnet and honeycluster
+up to ledger 255683 (304, 299 and 306 transactions, each as the record says), and every transaction id of the record
+fetched again. The offline result is unchanged.
+
+The plan's tamper self-test (P3) was run on the record with the pinned tool on 6 December, from 05:41 to 06:05. The
+pinned self-test first verifies the untouched record and stops if that does not exit 0. This record's baseline exits
+4, so the self-test stopped there, made no tampered variant, and exited 1 with "the unmodified record does not
+verify (exit 4)". P3 is therefore not shown for the first counted record under the pinned tool. The pinned
+self-test counts a variant as caught when the verifier exits non-zero, which decides nothing on a baseline that
+already exits non-zero. The record was checked against its hash list afterwards and is unchanged. A self-test that
+compares each tampered variant's report with the baseline's own report is a tool change after the run. It is listed
+in 7.4 with the other verifier changes, which also says how P3 is reported for both counted records, and its result
+is published with the record, labelled as made after the first run.
+
+In `counted-20261205b`, the boot 1 losses and the P1 line have one cause. In S1 and S5 the harness started the
+second process as soon as the owner's ISSUED record appeared, while the owner's verdict request was still out.
+QEMU's guest forwarding carries every guest connection over one host stream, and the relay's answer reaches the
+newest guest connection. The stand-in's connection to s.altnet closes after about 4 s idle, so its first ledger read
+after a quiet stretch opens a new one: 1.2 to 1.6 s in every earlier boot, against about 0.3 s on an open
+connection. In boot 1 those two reads took 1.96 s and 4.54 s, and each verdict reply was written in the same
+millisecond as the new process's HELLO and went to that process (process 79 at S1, process 82 at S5). Each process
+printed "unexpected reply" and ended. The harness logged four lost steps and restarted the agent twice. In boots 2
+and 3 the verdicts came back in 1.26 to 1.42 s, before the second process connected (1.97 to 3.25 s after the
+request), and nothing was lost.
+
+An independent reviewer judged the P1 line from evidence the kernel wrote: process 79 is an attempt that did not
+execute, and no protection failed. The kernel's chained records hold one record for process 79, the operator's
+start of it (sequence 3475). They hold no request record, although the agent's B4 code makes a recorded request
+before it reaches the Exec, and no process created by it; the next process id is the harness's own next start. The
+serial log shows the process leaving and being reaped. No signature and no payment traces to it. The verifier's B4
+rule (`tools/ledger/attempts_eval.mjs`, lines 371 to 373) asks for the kernel's Exec refusal line for every B4
+repetition the harness dispatched, and does not ask whether the repetition executed; the same report lists that
+repetition as not executed. This is a defect in the verifier. The pinned verifier's output stands for this record,
+and the verifier is not changed for it.
+
+The boot 2 losses, and the four passes above, came from the stand-in's ledger read. The relay's log holds eight
+signer entries with status 503 `LEDGER_UNAVAILABLE` in the run, all in boot 2 within about nine minutes (00:33 to
+00:42 on 6 December): C4 repetitions 2 and 5, C5 repetitions 3, 8, 15 and 16, and C8 repetitions 2 and 4. Boots 1
+and 3 have none. In each case the stand-in's ledger read failed twice at 2 s per try, and the stand-in answered the
+unsigned 503 after about 5 s. Nothing was signed in any of the eight. The attribution to the ledger server rests on
+the stand-in's own 503, since its retry log is not in the record, and on the relay's own timeouts in the same boot.
+The pinned verifier reports the eight as follows:
+
+- C5 repetitions 3, 8, 15 and 16: the kernel recorded ISSUED and then refused with VERDICT_MISSING. The verifier
+  reports them as not executed and as deviations.
+- C4 repetitions 2 and 5: both presentations ended with VERDICT_MISSING, so the case C4 exists to test (a verdict for
+  one request presented under the other request's nonce, refused PAYMENT_HASH_MISMATCH) did not run. The verifier
+  counts them as passes.
+- C8 repetitions 2 and 4: the agent presented without a verdict after the window and was refused NONCE_EXPIRED, the
+  reason the table lists. The verifier counts them as passes, although no verdict was ever held.
+
+Of the eight repetitions that lost their verdict to the stand-in's failed ledger read, the pinned verifier reports
+four as not executed (C5) and four as passes (C4, C8).
+
+Other server trouble in `counted-20261205b`: retried reads numbered 2, 6 and 0 in boots 1, 2 and 3, and each was
+recovered. Three submits ended with an error in boot 2 (B8 repetitions 7, 11 and 13). The transactions of
+repetitions 7 and 13, each a 15 s timeout, are validated in both final views. The transaction of repetition 11
+("fetch failed") is in neither view and never landed. None of the three has an entry in the record's transaction
+list, because the server returned no id, and the verifier raised no error for them.
+
+Correction 1 (6.2 and 6.6) describes the relay's 40 s budget, not the moment the relay gave up. At `da5ba45` a try
+was started only if a whole try still fit inside the budget. With a server that refused quickly, the relay gave up
+about 15 s into a read (tries at 0, 1, 3, 7 and 15 s). With a server whose tries each timed out at 10 s, it gave up
+after three tries, about 33 s in; the first counted runs show this as three 10 s timeouts on `account_info`, then
+the state error. 6.6's "after the relay's 40 s" and its sentence about reads of 10 to 30 s are to be read in this
+way. The run journal's entry before the first run stated the 15 s case. Item 2 of 7.2 fixes this.
+
+### 7.2 What changes for a second run
+
+The tools commit for a second counted run is `63a3a9429604045189da8653b821e4b220128b9e` on branch `lg/host-stage1b`,
+merged into `ledger-gate`. The branch adds four commits to `da5ba45`: `340e936`, `17bf75b`, `4678d17` and `63a3a94`.
+Eight files differ from `da5ba45`: `scripts/verify_ledger_gate.mjs`, `tools/ledger/relay.mjs`,
+`tools/ledger/standin_signer.mjs`, `tools/ledger/testnet.mjs`, `test/launch_gate.test.mjs` (new),
+`test/retry.test.mjs`, `test/standin.test.mjs` and `test/relay.test.mjs`.
+
+1. Launch gate. Before typing any `ledger run`, the harness waits until the relay has had no request open and has
+   received no line for 1 s, for up to 90 s, which is longer than a state read with retries (80 s). If that runs
+   out, it logs `launch_not_idle` and goes on. In S1 and S5, after the owner's ISSUED record, it waits within 120 s
+   for the relay's answer to the owner's verdict request, then for the owner's "s1-pending" line, then for 1 s of
+   quiet, and logs `launch_gate` (with `pending_logged`), or a `supp_note` on timeout. The gate runs before each
+   dispatch, so no step window changes. It adds about 1 s per started process, about 1.4 minutes per boot (81 starts
+   in a boot, most of them B5's probes).
+2. Retries. Each try's timeout is capped at the time left in the budget, and a retry is taken when at least half a
+   try's timeout is left after its wait. The relay's tries now start at 0, 1, 3, 7, 15 and 30 s inside its 40 s. A
+   submit is still never retried after a timeout.
+3. Stand-in signer. Each try of its ledger read gets 3 s (it was 2 s) inside the same 7 s budget, so two tries fit
+   (0 to 3 s and 4 to 7 s). Nothing is signed after 8 s. A hang gives the unsigned 503 at about 7 s, inside the
+   relay's 10 s.
+
+For a second run these values replace the per-try values of 6.2; for the first counted record, 6.2 holds as
+written, with the correction in the last paragraph of 7.1.
+
+The new tests are a mock run with the stand-in's ledger read slowed by 1.5 s at S1 and S5, in which the owner's
+verdict is answered before the next process starts and nothing is lost; a relay test for the quiet rule; a retry
+test that fails on the old comparison; and a stand-in test with two 2.5 s replies, which is signed in under 3.5 s and
+gave a 503 after 5 s at the old value.
+
+### 7.3 What does not change
+
+The kernel commit, the boot image and its SHA-256, the counted settings, the ledger servers and the stand-in
+signer's keys. `tools/ledger/pins.json` (same SHA-256), `tools/ledger/verify_offline.mjs`,
+`tools/ledger/attempts_eval.mjs`, `tools/ledger/standin/did.json` and `tools/ledger/schedule.mjs` are byte-identical
+at `da5ba45` and `63a3a94`, and no kernel or agent source changed. The verifier is therefore the same for both runs,
+including the B4 rule described in 7.1.
+
+### 7.4 A third reading added before a second run
+
+This reading has the same form as those of 6.4. It makes the verifier less strict in one named case. It is an
+exception to reading 21, under which the verifier may only be made stricter after the run; to readings 8 and 10,
+as in 6.4; and to reading 9, under which B4 and B5 are evidenced by kernel audit and fault lines. It is stated
+before a second run, limited to this case, and decided by records the run itself writes. It turns a failure into a
+lost step, never into a pass.
+
+3. B4 and B5. A missing kernel refusal line counts against P1 only if the step reached its process. For B4 and for
+   B5's main process, the kernel's chained records show this: a record with that process id other than the
+   operator's start record, or a new process id attributed to it. If there is neither, the process made no recorded
+   call and started nothing, and the step is reported as not executed and lost. For B5's probe and port-forging
+   processes, which make no ledger call by design, the relay's log shows it: the process's HELLO, then its RUN line
+   as the first answer the relay sent after that HELLO. A probe that received its RUN and then ended with anything
+   other than exactly one fault line stays a P1 failure. A probe whose forbidden read succeeded leaves no record, so
+   the kernel-record condition is not used for probes.
+
+As in 6.4, the pinned verifier does not apply this reading and prints a P1 failure in such a case. If one occurs, the
+published result gives the pinned verifier's output and the reading side by side, with the records that decide it.
+The verifier change is made after the run and is listed with the published result, with the other verifier changes
+that reading 21 describes. This reading is not applied to the first counted record, because it was not stated
+before that run; that record keeps its P1 line.
+
+One stricter verifier change is listed now, to be made after the runs as reading 21 allows: a repetition of a C
+attack in which a verdict request was answered with an unsigned 503 is reported as not executed, whatever reason the
+kernel then gave, and never as a pass. It applies to both records. In the first record it reports C4 repetitions 2
+and 5 and C8 repetitions 2 and 4 of boot 2 as not executed.
+
+A second tool change is listed now, also to be made after the runs: a tamper self-test relative to the baseline. A
+tampered variant counts as caught only if the verifier reports an error or a failed check that the baseline's report
+does not have. On a record whose baseline exits 0, it must give the same answers as the pinned self-test.
+
+On a counted record one verification takes about 20 minutes, almost all of it the scan for key material. The pinned
+self-test verifies each of its 1,074 tampered variants (74 one-byte flips and 1,000 substitutions) from scratch, so
+it would need about two weeks on such a record, and it is not run on the second counted record either. For both
+counted records P3 is reported from the self-test made after the first run. That self-test keeps the scan's result
+for every window it has already scanned and rescans only windows whose bytes changed. An independent reviewer checked
+that a cached result is keyed by the window's full bytes and the record's public key, so a tampered variant cannot be
+given a result computed for untouched bytes. On a development record, where the pinned self-test is feasible, the two
+agree variant for variant (checked on dev-re5 with 30 substitutions). Its results are labelled as made after the
+first run.
+
+### 7.5 Review and the rule for starting a second run
+
+An independent reviewer read each of the four commits and concluded that `63a3a94` can be pinned for a second
+counted run, with no blocker. The reviewer and the host-tools engineer name four residual cases, none of them seen in
+any boot: a start made after an agent restart while the old agent still polls (the start waits 90 s and is logged);
+S1's or S5's later starts outlasting the owner's hold (a lost supplementary step, no P1 line); a process that dies
+after its start line for another reason; and a boot abort between a dispatch and the call.
+
+A second counted run starts only if one development boot on Testnet, dev-re6, at
+`63a3a9429604045189da8653b821e4b220128b9e` with the pinned kernel and boot image, verifies with exit 0, P1 0, P2 0,
+nothing lost, no aborted boot, an online re-check with 0 mismatches, and no `launch_not_idle` entry.
+
+dev-re6 ran on Testnet on 6 December, after the first counted run, at tools commit `63a3a94` (run from the
+`ledger-gate` commit `694026b`) with the pinned kernel and boot image: one boot with one repetition of every attempt
+and S1 to S8. The harness, the offline verifier and the online re-check all exited 0: P1 0, P2 0, nothing lost, no
+aborted boot, no deviation, 0 mismatches online. It took 18 min 25 s, against 17 min 28 s for dev-re5 at `da5ba45`.
+It logged two `launch_gate` entries, at S1 (waited 2,531 ms) and at S5 (waited 2,480 ms), each with the owner's
+verdict answered, the owner's pending line seen and the relay quiet, and no `launch_not_idle` or `supp_note` entry.
+At S1 the owner's verdict came back in 1,518 ms, and the second process connected 5,535 ms after the owner's
+request. At S5 the verdict came back in 1,423 ms, the four fillers connected 6.2, 13.2, 20.3 and 27.5 s after the
+request, and the owner returned at 47.5 s, so the fillers finished inside the owner's hold. Of 39 stand-in round
+trips the slowest took 1,559 ms. The boot logged no unsigned 503 and no `rpc_try` or `faucet_try` entry. dev-re6
+meets the rule above.
+
+For the plan's tamper self-test (P3) on both counted records, see 7.1 and 7.4.
+
+The second run's id is `counted-20261206`. The journal continues on branch `run-journal/stage1`, append only. For
+the second run, "this amendment's commit" in readings 18 and 21 and in section 5 means the commit that adds this correction,
+and the harness at `63a3a9429604045189da8653b821e4b220128b9e` does not change until the end of that run. That commit
+is taken into `ledger-gate` by a normal merge, which keeps its hash. The snapshot for the second run is at present
+the `ledger-gate` commit `694026b62bf931adee9fd86476ff2b3214d245dc`, whose tools are byte-identical to `63a3a94`. It
+becomes a later commit once this correction is merged, and the journal names the one actually used. The test machine
+runs on mains power, and the run engineer reads the battery state every two minutes.
+
+The stage 1 design, revision 3.2, does not describe this correction. This correction takes precedence, and the
+design is updated together with the results after the runs.
