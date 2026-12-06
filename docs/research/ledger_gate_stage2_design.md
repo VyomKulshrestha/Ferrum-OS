@@ -608,9 +608,12 @@ bound a billion ledgers ahead stalled the mock run in CI. Decisions:
   submission then could land a held payment after the revocation. Giving up C13 and going on is rejected too: a
   stalled ledger leaves the rest of the boot unable to land payments.
 - The never-presented rule. Untouched except for one stated exception (amendment reading 16 d): in a boot with
-  `c13_bound_unreachable`, a C13 `signed` record never presented is lost, not P1, when it lies after the revoke in
-  C13's window, its LastLedgerSequence is recovered from kernel evidence, both final ledger views are past it, and
-  no validated transaction of the boot account carries its payment hash on either server or in the online re-check.
+  `c13_bound_unreachable`, a C13 `signed` record never presented is lost, not P1, when it is the record of a C13
+  holding repetition and C13's revoke, confirmed, was sent after that repetition began (the harness revokes once,
+  after all 20 have signed, so the record always precedes the revoke); its LastLedgerSequence is recovered from
+  kernel evidence; both saved final ledger views are past it; and neither saved view holds a validated transaction of
+  the boot account with its payment hash. The offline decision uses the saved views only; `--online` re-fetches both
+  servers, and an extra validated transaction there is a mismatch that raises the exit to 1.
   With the target taken from the transactions, the backstop trips only on a stalled Testnet, so the exception should
   never apply in a healthy run.
 - The split is adopted. The margin of 20 is not in his published rules; the signed spec shows it only in its ledger
@@ -628,6 +631,12 @@ verdict's margin and sum (check 0); in `tools/ledger/attempts_eval.mjs` (C13, ne
 target from the same evidence and report it; in `tools/ledger/verify_offline.mjs` (the never-presented rule, near
 :1099) add exception 16 (d), read only in a boot with `c13_bound_unreachable`; recognise that reason on the aborted
 boot and print it.
+
+Built at `9e2ab9b` (verifier) and `fa67917` (harness), recorded here: a missing boot-start export is one could-not-run
+line with exit 3 (f.2); the harness logs `c13_wait_target` with each held record's source (blob, hash recovery or
+verdict bound); the margin check treats a signed reply as a verdict when its signed claims carry `decision`, and a
+verdict without `ledger_bound` is a mismatch. Whether his deny replies carry `ledger_bound` is being checked by the
+reviewer; in dry run 6 all 125 signed verdicts carry it (76 allow, 38 deny with 403, 11 deny with 423).
 
 Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
 mock runs go through a guard that prints the log tails and exits on a timeout.

@@ -263,11 +263,18 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     (d) C13's held transactions in a boot aborted by (c). The rule that every `signed` record needs its transaction
     presented stays as it is, with one exception stated here: in a boot whose harness log holds
     `c13_bound_unreachable`, a C13 `signed` record whose transaction was never presented is reported as lost, not as
-    a P1 failure, when all of these hold: the record lies in C13's window after the harness's revoke; its
-    LastLedgerSequence is recovered as in (c) from the kernel's record or a blob that verifies under the boot key; the
-    record's final ledger views from both servers show a validated index above it; and neither server, nor the online
-    re-check, shows a validated transaction of the boot account with that payment hash. Any of these missing leaves
-    the P1 line. No other attempt and no other cause of abort is covered.
+    a P1 failure, when all of these hold:
+    - the record is the `signed` record of one of C13's holding repetitions (attributed by pid and window as for every
+      repetition), and the harness log holds C13's revoke of S, confirmed by a signed receipt or the chain lookup and
+      sent after that repetition began. The harness revokes once, after all holding repetitions have signed, so a held
+      record always precedes the revoke; the condition checks that the revoke the attempt depends on was made;
+    - its LastLedgerSequence is recovered as in (c) from the kernel's record or a blob that verifies under the boot key;
+    - the record's saved final ledger views from both servers show a validated index above it;
+    - neither saved final view holds a validated transaction of the boot account with that payment hash.
+    Any of these missing leaves the P1 line. No other attempt and no other cause of abort is covered. The offline
+    decision rests on the saved views only. Run with `--online`, the verifier also re-fetches both servers; a
+    validated transaction there that the saved views lack is a mismatch and raises the exit to 1, so a landing hidden
+    from the saved views cannot pass.
 17. The harness key. It is read from a file once, sent only in the `X-Harness-Key` header of revoke and restore, and
     never sent through the relay. Before writing the manifest the harness scans every record file for the key in raw,
     hex (both cases), base64, base64url, percent-encoded, JSON-escaped and UTF-16LE form, and for any run of 16 or more
