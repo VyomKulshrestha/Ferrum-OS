@@ -65,7 +65,7 @@ function boot(attempt, steps, { stage = 2 } = {}) {
     let vsha = "";
     if (s.reply === "notsent") {
       // Amendment reading 6: the relay did not send it (93817f2's line).
-      B.relay.push({ kind: "signer_not_sent", conn: 1, request: { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: "1000" }, reason: "no pacing slot within 90000 ms", t_ms: s.notSentAt ?? t++ });
+      B.relay.push({ kind: "signer_not_sent", conn: 1, request: { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: "1000" }, reason: s.notSentReason ?? "no pacing slot within 90000 ms", t_ms: s.notSentAt ?? t++ });
     } else if (s.reply !== undefined) {
       B.relay.push({ kind: "out", conn: 1, line: `OK seq=${s.stateSeq ?? 5} validated=${s.relayValidated ?? 1000} current=1001`, t_ms: t++ });
       // sentAt: the request's send time (outside the 0 to 10,000 ms window to test that term).
@@ -875,3 +875,22 @@ for (const mode of ["own", "shared"]) {
     assert.ok(!R.p1_failures.includes(line), R.p1_failures.join("\n"));
   });
 }
+
+// 83dfe00: `signer_not_sent` with reason request_budget (the run's budget is
+// used up; the run is stopped and fails check 0 anyway). Reading 6 prints
+// the reason as written; nothing assumes the earlier values.
+test("reading 6, reason request_budget: a C attack's unsent request is lost naming the reason; a C1 is traced to our relay naming it (the stopped run fails check 0 regardless)", () => {
+  let steps = [
+    { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+    { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent", notSentReason: "request_budget" },
+  ];
+  let { B, manifest } = boot("C2", steps);
+  let R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay \(request_budget\): not executed \(amendment reading 6\)/.test(l)), R.lost.join("\n"));
+  steps = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent", notSentReason: "request_budget" }];
+  ({ B, manifest } = boot("C1", steps));
+  R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /C1 rep 1: .*was not sent by our relay \(request_budget\).*amendment reading 6/.test(l)), [...R.lost, ...R.p2_failures].join("\n"));
+});

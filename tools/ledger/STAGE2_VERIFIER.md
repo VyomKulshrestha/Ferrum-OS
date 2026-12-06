@@ -291,8 +291,20 @@ Departures 2 and 3 stand.
   - (c) `c13_bound_unreachable`: target and validated index; `c13_bound_unknown`: the held records and target;
   - (e) `launch_not_idle` with `aborted: true`: the bound (`bound_ms`), the process it held back, pending count.
     The same kind without `aborted: true` is stage 1's log-and-launch and is never taken as a reason;
+  - the run stops of 83dfe00 that also end the boot in progress: `operator_stop` (source: stop file or signal;
+    requests to the signer so far; budget) and `request_budget` (budget, requests sent, source, what was refused).
+    The run's own line prints `manifest.stopped.reason` and check 0 fails, as for every stopped run;
   - none of these: the line says so, and the harness's error text is the only reason.
   Exit (5) and check outcomes do not change. Stage 1 prints the error only, as before.
+- **Stopped runs and the request budget (83dfe00).** A `signer_not_sent` line with reason `request_budget` is read
+  like any other: a C attack or supplementary step is lost naming the reason; a C1 meeting reading 6's four
+  conditions is a loss traced to our relay naming `request_budget`. That cannot matter: such a run is stopped, so
+  check 0 fails (exit 1) and the record never passes. `over_budget: true` on `chain_export`, `revoke` and `restore`
+  lines, the `revoke_not_sent` line and the `<out>.work/harness.pid` file change no check: export continuity reads
+  each export's bytes and its line's which, boot, status and sha256; the two-way match and readings 15 and 16 (b)
+  read `revoke` and `restore` lines by kind, subject, attempt, reply and times (an over-budget restore is an
+  ordinary keyed action with its receipt or lookup), and a revoke that was never sent has no event to match; the
+  key scan and the hash list cover the record folder, and `.work` is not in it.
 - **"In C13's window after the revoke".** The harness revokes S after all C13 repetitions have signed, so the
   records themselves precede the revoke. The design now words the condition as above (e5eae4f); the verifier uses
   "the confirmed revoke was sent at or after the repetition ended".
