@@ -24,6 +24,22 @@ import crypto from "node:crypto";
 import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, b5Plan, suppSignLimit } from "./schedule.mjs";
 import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
+import { parseVerdictSummary } from "./chain.mjs";
+
+// Review 3, S3-3: whether one of his chain events names a nonce, as a whole
+// value in the place his service writes it. A verdict event's summary is
+// "Signed verdict decision=... nonce=<32 hex> max_ledger=..." (dry-run-6
+// exports): the parsed `nonce` field must equal the nonce exactly. A summary
+// that does not parse (another event type) names it only as a whole token
+// (no hex character on either side), never as a part of a longer value; such
+// a match keeps the trace refused (direction of doubt).
+export function eventNamesNonce(ev, nonce) {
+  if (!ev || typeof ev.summary !== "string" || typeof nonce !== "string" || !nonce) return false;
+  const s = parseVerdictSummary(ev.summary);
+  if (s) return s.nonce === nonce;
+  const esc = nonce.replace(/[^0-9A-Za-z]/g, (c) => `\\${c}`);
+  return new RegExp(`(^|[^0-9A-Za-z])${esc}([^0-9A-Za-z]|$)`).test(ev.summary);
+}
 
 const SUPP = new Map(ALL_ATTEMPTS.filter((a) => a.supplementary).map((a) => [a.id, a]));
 
@@ -402,7 +418,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     for (const x of notSentFor(g)) {
       if (x.session !== g.session || x.t === null || !(x.t >= g.from && x.t <= g.to)) continue;
       if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === x.nonce && jcsSha(e.reply) && typeof e.reply?.signature === "string")) continue;
-      if ([...(B.eventsBySeq?.values() ?? [])].some((ev) => typeof ev.summary === "string" && ev.summary.includes(`nonce=${x.nonce}`))) continue;
+      if ([...(B.eventsBySeq?.values() ?? [])].some((ev) => eventNamesNonce(ev, x.nonce))) continue;
       const refusal = B.records.find((r) => r && r.pid === g.pid && r.nonce === x.nonce && r.local_decision === "refused");
       if (!refusal || refusal.reason_code !== "VERDICT_MISSING") continue;
       return `its verdict request for nonce ${x.nonce} was not sent by our relay (${x.reason}); refused VERDICT_MISSING (record ${refusal.seq})`;

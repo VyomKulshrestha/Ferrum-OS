@@ -694,3 +694,19 @@ test("Stage2Run builds exports that pass 10.5 under the test keys and the pinned
   run.verdict(1);
   assert.deepEqual(verifySignerChain(exportOf(run.events, signer), signer.chainPins), []);
 });
+
+// ---- review 3, S3-4: the UNPINNED line names the file that failed ----
+test("review 3 S3-4: the first report line names the pins file that failed its hash (pins_stage2.json alone, or both); a stage-1 report's text is unchanged", async () => {
+  const { formatReport, PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256 } = await import("../verify_offline.mjs");
+  const base = {
+    kind: "mock", stated_kind: "mock", exit: 6, lost: [], aborted: [], checks: {}, attempts: {}, measurements: {}, notes: [], input_errors: [], cannot_run: [],
+    p1_failures: [], p2_failures: [], pass_failures: [], deviations: [], uncovered: [], kind_evidence: [],
+  };
+  const only2 = formatReport({ ...base, unpinned: true, stage2_unpinned: true, stage: "2", pins_sha256: PINNED_PINS_SHA256, stage2_pins_sha256: "ab".repeat(32) }).split("\n")[0];
+  assert.match(only2, new RegExp(`pins\\.json ${PINNED_PINS_SHA256} \\(the pinned file\\); pins_stage2\\.json ${"ab".repeat(32)} UNPINNED \\(not the pinned ${PINNED_PINS_STAGE2_SHA256}\\)`));
+  assert.match(only2, /^KIND: UNPINNED MOCK .*\| exit 6 \|/);
+  const both = formatReport({ ...base, unpinned: true, stage2_unpinned: true, stage: "2", pins_sha256: "cd".repeat(32), stage2_pins_sha256: "ab".repeat(32) }).split("\n")[0];
+  assert.match(both, new RegExp(`pins\\.json ${"cd".repeat(32)} UNPINNED .*pins_stage2\\.json ${"ab".repeat(32)} UNPINNED`));
+  const stage1 = formatReport({ ...base, unpinned: true, pins_sha256: "cd".repeat(32) }).split("\n")[0];
+  assert.match(stage1, new RegExp(`\\| pins ${"cd".repeat(32)} UNPINNED \\(not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup\\)$`));
+});

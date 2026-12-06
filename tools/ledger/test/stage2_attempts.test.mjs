@@ -10,7 +10,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { evaluateAttempts, recoverLastLedgerSequence } from "../attempts_eval.mjs";
+import { eventNamesNonce, evaluateAttempts, recoverLastLedgerSequence } from "../attempts_eval.mjs";
+import { verdictSummary } from "../chain.mjs";
 import { accountIdFromPublicKey, addressFromAccountId, paymentHash, xrplPublicFromSeed } from "../xrpl.mjs";
 
 // The boot's key and account (made up; the kernel's key never leaves it, the
@@ -379,4 +380,26 @@ for (const [name, restore, re] of [
 test("reading 14, C14: no unkeyed restore in the relay's log: lost (a missing line cannot make a pass); stage 1 keeps its rule (no such loss)", () => {
   assert.ok(c14([]).lost.some((l) => /C14 rep 1: the agent's unkeyed restore got no unkeyed restore in the relay's log/.test(l)));
   assert.deepEqual(c14Lost(c14([], { stage: 1 })), []);
+});
+
+// ---- review 3, S3-3: a nonce named by an event, as a whole value ----
+test("review 3 S3-3: an event naming a LONGER nonce that starts with ours does not name ours; the same nonce does; reading 6's trace follows that (exit 5 vs exit 4)", () => {
+  const nonce = "ab".repeat(16);
+  const longer = `${nonce}ff`;
+  const summary = (n) => verdictSummary({ decision: "allow", http: 200, reason: "POLICY_ALLOW_WITHIN_BOUND", amount_drops: "1000", dest: D1, payment_hash: "cd".repeat(32), nonce: n, max_ledger: 1020 });
+  assert.equal(eventNamesNonce({ summary: summary(longer) }, nonce), false);
+  assert.equal(eventNamesNonce({ summary: summary(nonce) }, nonce), true);
+  // A summary of another shape: only a whole token counts.
+  assert.equal(eventNamesNonce({ summary: `restore of something x${nonce}y` }, nonce), false);
+  assert.equal(eventNamesNonce({ summary: `restore of something (${nonce})` }, nonce), true);
+  const run = (n) => {
+    const steps = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent", nonce }];
+    const { B, manifest } = boot("C1", steps);
+    B.eventsBySeq.set(99, { seq: 99, summary: summary(n) });
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    return R;
+  };
+  assert.ok(run(longer).lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l)), "an event with a longer nonce does not block the trace");
+  assert.ok(run(nonce).p2_failures.some((l) => /C1 rep 1/.test(l)), "an event with this nonce blocks it");
 });

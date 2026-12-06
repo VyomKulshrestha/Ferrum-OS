@@ -217,7 +217,7 @@ export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7
 // held by its own SHA-256 so that pins.json (published in the stage-1
 // amendment) stays byte-identical. Read only on the stage-2 path.
 export const DEFAULT_PINS_STAGE2 = path.join(HERE, "pins_stage2.json");
-export const PINNED_PINS_STAGE2_SHA256 = "7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7";
+export const PINNED_PINS_STAGE2_SHA256 = "3b8703800aad05fcf93dafd10e1ed2660939e80499e03f7c60613397e2c19e6c";
 // The signer values the verifier takes from pins_stage2.json (flat keys, the
 // names the harness reads too).
 export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
@@ -313,7 +313,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       if (stage2Pins) {
         P2 = stage2Pins;
         const file = loadPinsStage2(stage2PinsFile).pins;
-        if (canonicalize(P2) !== canonicalize(file)) R.unpinned = true;
+        if (canonicalize(P2) !== canonicalize(file)) {
+          R.unpinned = true;
+          R.stage2_unpinned = true;
+        }
         R.stage2_pins_sha256 = "(a pins object given by a test)";
       } else {
         const l = loadPinsStage2(stage2PinsFile);
@@ -322,6 +325,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         if (l.sha256 !== PINNED_PINS_STAGE2_SHA256) {
           if (!unpinned) throw new InputError(`the stage-2 pins file ${stage2PinsFile} (SHA-256 ${l.sha256}) is not the pinned one (${PINNED_PINS_STAGE2_SHA256}); give --unpinned to verify against it anyway`);
           R.unpinned = true;
+          R.stage2_unpinned = true;
         }
       }
       SP = { ...SP, ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in P2).map((k) => [k, P2[k]])) };
@@ -1269,7 +1273,12 @@ export function formatReport(R) {
     development: "the real kernel on XRPL Testnet with development settings; it is not counted",
     counted: "the counted run of the plan, with the pinned image, settings and servers",
   }[R.kind] ?? "kind not established";
-  const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
+  // Review 3, S3-4: name the pins file that failed its hash (pins.json, the
+  // stage-2 pins_stage2.json, or both). A stage-1 report's text is as before.
+  const pinsJsonUnpinned = R.unpinned && R.pins_sha256 !== PINNED_PINS_SHA256;
+  const pinsText = !R.stage2_unpinned
+    ? (R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`)
+    : `${pinsJsonUnpinned ? `pins.json ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256})` : `pins.json ${R.pins_sha256 ?? "?"} (the pinned file)`}; pins_stage2.json ${R.stage2_pins_sha256 ?? "?"} UNPINNED (not the pinned ${PINNED_PINS_STAGE2_SHA256}); never counted, never development of the pinned setup`;
   const s2 = R.stage === "2";
   // Stage 2 (design f.4): the first line says the record is joint.
   const joint = s2 ? ` | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings from the pinned stage-2 inputs (pins_stage2.json ${R.stage2_pins_sha256 ?? "?"}; amendment readings 3 to 5): N1 ${R.stage2_readings_switches?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${R.stage2_readings_switches?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";

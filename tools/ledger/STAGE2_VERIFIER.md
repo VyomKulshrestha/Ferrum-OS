@@ -95,7 +95,8 @@ The report's first line says the record is joint.
 `tools/ledger/pins.json` stays byte-identical. Its SHA-256 `5cd61680...5483` is published in the stage-1
 amendment, and the stage-1 path keeps verifying with it. The stage-2 pinned inputs live in a new file,
 `tools/ledger/pins_stage2.json`. The verifier holds that file's SHA-256 as `PINNED_PINS_STAGE2_SHA256` in
-`verify_offline.mjs` (`7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7` at this commit) and
+`verify_offline.mjs` (`3b8703800aad05fcf93dafd10e1ed2660939e80499e03f7c60613397e2c19e6c` at this commit; only the
+file's `note` text changed from `7c857137...`) and
 refuses any other file (exit 2) unless `--unpinned` is given, which never passes.
 
 The file holds flat keys at the top level, the same paths the harness reads: `$.verdict_url`, `$.chain_url`,
@@ -108,12 +109,13 @@ The file holds flat keys at the top level, the same paths the harness reads: `$.
 - `allow_retry_429` (false, the harness's);
 - `readings`: `{ "n1_signer_trace": false, "n2_node_lag": true }`.
 
-Sources, nothing invented:
-- `verify_ledger_gate.mjs`: `RELICTEK_VERDICT_URL`, and `STAGE2_PINNED_DID_SHA256`, which equals the SHA-256 of
-  `tools/ledger/relictek/did.json` and of the selftest copy;
-- RelicTek's signed spec of 6 December: version, storage mode, kids, `chain_download_url`;
+Where the values were taken from on 6 December 2026 (nothing invented):
+- the verdict URL and the DID document hash as the stage-2 harness then held them. The hash is the SHA-256 of
+  `tools/ledger/relictek/did.json` (his DID document as served) and of the selftest copy. The harness now reads
+  both from this file;
+- RelicTek's signed spec of that day: version, storage mode, both kids, the chain download path;
 - `pins.json` `signers.2`: Ed25519 key, genesis, chain format;
-- `relay.mjs` `RETRY_429_CONFIRMED`.
+- `allow_retry_429` false, because RelicTek had not confirmed that a 429 writes no chain event.
 
 On the stage-2 path these values (`STAGE2_SIGNER_KEYS`) replace pins.json's `signers.2` entry (whose
 `service_version` is null and which has no URLs). Only the stage-2 path reads the file. The readings reach `evaluateAttempts` from there;
