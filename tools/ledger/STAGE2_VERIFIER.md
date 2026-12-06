@@ -41,14 +41,35 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   Any other signature is a P1 failure, and so is its landed transaction. A refused form (b) (a refused record
   whose nonce the relay sent with `"01000"`) is a deviation. The report says "the signer normalised the amount;
   the understated text did not reach the kernel". Form (a) and C11 (b) are unchanged.
-- **No signed reply** (e.2, amendment reading 2). A C repetition with any verdict request that got no signed reply
-  (no reply, unsigned 429 or 5xx) is not executed. An A1 without a signed reply is lost. Since the review of C's
-  `stage2_ratelimited` test the same holds for the supplementary steps S1 to S8 (before, such a step printed as a
-  pass), and a C13 repetition lost this way no longer also counts against "C13 holds N signed transactions" (the
-  table needs one fewer). A repetition with several requests (C11, C13, C14, C15) is caught by any of its nonces,
-  so a signed first request does not hide a later 429. Stage 1 is unchanged.
+- **No verdict** (e.2, amendment reading 2 as of 1b04be9, review R4-1). A verdict request is answered only by a
+  signed reply whose signed claims carry `decision` (200 allow, 403 deny, 423 deny): `isVerdictReply` in
+  `silence.mjs` (Engineer C, db3afd6), shared with the silence rule. Everything else is "no verdict": no reply, an
+  unsigned reply of any status, and a signed reply without `decision` (signed 400, 401, 429, 5xx). A line names
+  what was received: "no reply (TIMEOUT)", "an unsigned HTTP 429", or "a signed HTTP 429 that is not a verdict (no
+  decision; code RATE_LIMITED)" (a signed 400 is named with its code the same way). Outcomes, as in the
+  amendment's section 6 table:
+  - a C attack (C2 to C15 other than C1) or a supplementary step S1 to S8: "no verdict, not executed", lost, never
+    a pass, whatever the kernel then refused with (a signed non-verdict reaches the kernel and is refused
+    `VERDICT_MALFORMED`); a failure found before stands. Stage 1 is unchanged (arm C only, unsigned replies only);
+  - C1: reading 3 below, exactly as for an unsigned reply;
+  - arm A's A1: lost ("no verdict, lost");
+  - C14's signed 401 to the agent's unkeyed RESTORE is not a verdict request and keeps reading 14.
+  The requests are found by kernel and relay evidence (review R4-2): relay `signer` lines sent inside the
+  repetition's window from its session (the newest HELLO on the line's connection at that point) whose nonce the
+  kernel ISSUED to the repetition's pid. The nonces of the records its REPORTs name are added; they can only add a
+  loss (S1's request for a nonce issued to another process is found that way), never remove one, so an agent that
+  leaves out a REPORT cannot hide a no-verdict request.
+- **C13's held count** (amendment reading 2, R4-2). "C13 holds N signed transactions, the table needs R" leaves a
+  repetition out only when both are in the record: the kernel's ISSUED record of the repetition (pid, window,
+  session as above) with nonce N, and the relay's `signer` entry for N without a verdict. A repetition with a kernel
+  `signed` record (its pid, a nonce of those requests, or a record its REPORTs name) is never left out. REPORT lines
+  decide nothing here, so dropping REPORTs after a wrong refusal keeps the pass failure. The line says how many
+  were left out.
 - **N1** (amendment reading 3). A C1 whose last presentation went without a verdict, and whose verdict request got
-  no signed reply, is lost, traced to the signer or the network path. It is switched by `readings.n1_signer_trace`
+  no verdict (reading 2), is lost, traced to the signer or the network path. Only verdicts count as held or cited:
+  a refusal record citing a signed non-verdict the relay carried does not block the trace. Reading 3's condition V3
+  ("any signed reply for the nonce of the last presentation") is read as any verdict for it, since the same reading
+  names a signed 429 as a traced case. It is switched by `readings.n1_signer_trace`
   in `pins_stage2.json` (off; on only with RelicTek's written agreement, amendment reading 5), because it widens P2.
   Each such loss line carries the pinned-style `P2: ...` text beside it.
 - **N2** (amendment reading 4). An honest C1 refused `LEDGER_BOUND_EXCEEDED` whose verdict's
@@ -202,6 +223,10 @@ Departures 2 and 3 stand.
   and blobs are no longer used.
 - **Reading 6, requests not sent.** It reads `signer_not_sent` lines as written at 93817f2 (`conn`, `request` with
   the nonce, `reason`); `nonce` and `session` are used when present.
+  - A not-sent line belongs to a repetition by the relay's own line and the kernel, not by the agent's REPORTs:
+    its session (the line's `session`, else the newest HELLO on its connection at that point) and time inside the
+    repetition's window, and, when it names a nonce, that nonce ISSUED by the kernel to the repetition's pid. The
+    nonces of REPORTed records are added; they can only add a not-sent request, never remove one.
   - A C attack or supplementary step whose request was not sent is lost, with the reason.
   - A C1 is traced to our relay only when all four conditions hold.
   - C1 losses traced under readings 3, 4 and 6 are counted per run. Above 5 % the report prints "P2 NOT SHOWN".

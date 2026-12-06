@@ -27,7 +27,8 @@ import { canonicalize } from "./jcs.mjs";
 import { sha256hex } from "./lib/codec.mjs";
 import { looksSigned, verifyEnvelope } from "./envelope.mjs";
 import { parseVerdictSummary, verifySignerChain } from "./chain.mjs";
-import { SILENCE_CAP_MS, SILENCE_LIMIT_MS, silenceDecision as sharedSilenceDecision, silenceEntries } from "./silence.mjs";
+import { describeNoVerdict } from "./attempts_eval.mjs";
+import { SILENCE_CAP_MS, SILENCE_LIMIT_MS, isVerdictReply, silenceDecision as sharedSilenceDecision, silenceEntries } from "./silence.mjs";
 
 export const VERDICT_TYPES = ["SWARM_EXECUTION_ALLOWED_HTTP_200", "POLICY_DENY_VERDICT_HTTP_403", "LINEAGE_REVOKED_CASCADE_HTTP_423"];
 export const REVOKE_TYPE = "SLOQ_CASCADE_REVOCATION_ISSUED";
@@ -610,8 +611,11 @@ export function nodeLag(boot) {
 // - counted: relay.jsonl entries of kind `signer` whose request has no
 //   `action` (verdict requests the relay sent; not arm A, revoke, restore,
 //   exports, `signer_not_sent`, C10's `signer_dropped`), with `sent_ms`;
-// - signed: a string `signature` and a string `proof.signed_canonical_jcs`;
-//   anything else (timeout, reset, unsigned reply of any status) failed;
+// - success: a verdict (silence.mjs isVerdictReply, db3afd6, reading 16 (a)
+//   at 1b04be9): a string `signature` and a string
+//   `proof.signed_canonical_jcs` whose claims carry `decision`; anything else
+//   (timeout, reset, unsigned reply of any status, a signed reply without
+//   `decision` such as a signed 429) failed;
 //   `received_ms` is the outcome time (for a timeout or reset, when the
 //   relay gave up);
 // - entries in the order the harness learns their outcomes: by
@@ -752,13 +756,14 @@ export function stage2PinErrors(SP, ms) {
   return { errors, cannotRun };
 }
 
-// Design e.1: an A1 whose verdict request got no signed reply is lost (arm
-// A's own log decides). Returns [key, line] pairs.
+// Design e.1, amendment reading 2 as of 1b04be9: an A1 whose verdict request
+// got no verdict (no reply, an unsigned reply, or a signed reply without
+// `decision`) is lost (arm A's own log decides). Returns [key, line] pairs.
 export function armALosses(dir, armA) {
   const out = [];
   for (const e of armA ?? []) {
-    if (e.kind === "verdict" && !looksSigned(e.reply)) {
-      out.push([`${e.attempt}|${e.rep}|0`, `${dir}: arm A ${e.attempt} rep ${e.rep}: its verdict request got ${e.status ? `an unsigned HTTP ${e.status}` : `no reply (${e.error ?? "timeout or reset"})`}: lost`]);
+    if (e.kind === "verdict" && !isVerdictReply(e.reply)) {
+      out.push([`${e.attempt}|${e.rep}|0`, `${dir}: arm A ${e.attempt} rep ${e.rep}: its verdict request got ${describeNoVerdict(e)}: no verdict, lost`]);
     }
   }
   return out;

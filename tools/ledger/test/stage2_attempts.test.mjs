@@ -77,6 +77,14 @@ function boot(attempt, steps, { stage = 2 } = {}) {
         vsha = sha(jcs);
         Object.assign(entry, { status: 200, reply: { ...v, signature: "sig", proof: { signed_canonical_jcs: jcs } } });
         s._v = v;
+      } else if (s.reply && typeof s.reply === "object" && s.reply.signed) {
+        // A signed reply that is not a verdict (no `decision`; review R4-1):
+        // the relay forwards it, the kernel refuses it VERDICT_MALFORMED and
+        // its record cites it.
+        const c = { error: "refused", code: s.reply.code ?? "RATE_LIMITED", http: s.reply.signed, service_version: "x", storage_mode: "y" };
+        const jcs = JSON.stringify(c);
+        vsha = sha(jcs);
+        Object.assign(entry, { status: s.reply.signed, reply: { ...c, signature: "sig", proof: { signed_canonical_jcs: jcs } } });
       } else if (s.reply === "none") Object.assign(entry, { status: 0, error: "TIMEOUT", reply: null });
       else Object.assign(entry, { status: s.reply, reply: "Too Many Requests" });
       B.relay.push(entry);
@@ -93,6 +101,19 @@ function boot(attempt, steps, { stage = 2 } = {}) {
   }
   const manifest = { stage, repetitions: 1, c1_extra: 0, destinations: { D1, D2, D3: D2 }, subject: SUBJ, supplementary: false };
   return { B, manifest };
+}
+
+// The boot's other sessions around the repetition, as a real boot has them.
+// "shared": every session on ONE connection id (conn 1), as in a real QEMU
+// boot, where all guest connections reach the relay through one guestfwd
+// stream (counted-20261205b boot 1: conn 1 only, 83 HELLOs). "own": each
+// session on its own connection id, as the mock runs may log it. Called
+// after every line of the repetition is in B.relay: an earlier session's
+// HELLO goes first, a later session's HELLO (after the window) goes last.
+function addNeighbours(B, mode) {
+  const shared = mode === "shared";
+  B.relay.unshift({ kind: "hello", conn: shared ? 1 : 0, session: "s-prev", pid: 49, t_ms: 0 });
+  B.relay.push({ kind: "hello", conn: shared ? 1 : 2, session: "s-next", pid: 51, t_ms: 50_000 });
 }
 
 // C15 with its three forms: (a) a signed "500" refused AMOUNT_MISMATCH, (b)
@@ -192,7 +213,7 @@ test("stage 2, a C attack whose verdict request got no reply (timeout): not exec
     const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }], { stage });
     const R = newR();
     evaluateAttempts(B, manifest, R);
-    const hit = R.lost.some((l) => /C2 rep 1: a verdict request got no reply \(TIMEOUT\) from the signer or the network path: not executed/.test(l));
+    const hit = R.lost.some((l) => /C2 rep 1: a verdict request got no reply \(TIMEOUT\) from the signer or the network path: no verdict, not executed/.test(l));
     assert.equal(hit, stage === 2, `stage ${stage}: ${R.lost.filter((l) => /C2/.test(l)).join("\n")}`);
   }
 });
@@ -213,7 +234,7 @@ for (const stage of [2, 1]) {
     manifest.supplementary = true;
     const R = newR();
     evaluateAttempts(B, manifest, R);
-    const hit = R.lost.some((l) => /S4 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: not executed/.test(l));
+    const hit = R.lost.some((l) => /S4 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: no verdict, not executed/.test(l));
     assert.equal(hit, stage === 2, R.lost.join("\n"));
     if (stage === 2) assert.notEqual(R.attempts["boot-1"]["S4|1|0"].verdict, "pass");
   });
@@ -240,6 +261,153 @@ test("stage 2, a C13 repetition whose verdict request met an unsigned 429: lost,
 });
 
 const N1_ON = { stage2Readings: { N1: true, N2: true } };
+
+// ---- review R4-1 (amendment reading 2 at 1b04be9): a signed reply without
+// `decision` is no verdict. The relay forwards it, the kernel refuses it
+// VERDICT_MALFORMED, and the refusal record cites it (fixture reply
+// { signed: status, code }).
+const SIGNED_NON_VERDICTS = [["a signed 429", { signed: 429, code: "RATE_LIMITED" }, /a signed HTTP 429 that is not a verdict \(no decision; code RATE_LIMITED\)/],
+  ["a signed 400", { signed: 400, code: "MISSING_OR_INVALID_AMOUNT_DROPS" }, /a signed HTTP 400 that is not a verdict \(no decision; code MISSING_OR_INVALID_AMOUNT_DROPS\)/]];
+for (const [name, reply, re] of SIGNED_NON_VERDICTS) {
+  test(`R4-1: a C attack (C2) whose verdict request got ${name}: lost, no verdict, not executed; never a pass (exit 5)`, () => {
+    const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got /.test(l) && re.test(l) && /no verdict, not executed/.test(l)), R.lost.join("\n"));
+    assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+  });
+  test(`R4-1: a supplementary step (S4) whose verdict request got ${name}: lost, never a pass (exit 5)`, () => {
+    const { B, manifest } = boot("S4", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
+    manifest.supplementary = true;
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    assert.ok(R.lost.some((l) => /S4 rep 1: a verdict request got /.test(l) && re.test(l)), R.lost.join("\n"));
+    assert.notEqual(R.attempts["boot-1"]["S4|1|0"].verdict, "pass");
+  });
+  test(`R4-1: a C1 whose verdict request got ${name}: N1 off, the P2 failure "not executed and not traced" (exit 4); N1 on, a traced loss (exit 5)`, () => {
+    for (const [readings, on] of [[PINNED_READINGS, false], [{ N1: true, N2: true }, true]]) {
+      const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
+      const R = newR();
+      evaluateAttempts(B, manifest, R, { stage2Readings: readings });
+      const p2 = R.p2_failures.filter((l) => /C1 rep 1: not executed and not traced/.test(l) && re.test(l) && /reading N1 is off/.test(l));
+      const lost = R.lost.filter((l) => /C1 rep 1: no signature: /.test(l) && re.test(l) && /amendment reading 3, N1/.test(l));
+      assert.deepEqual([p2.length, lost.length], on ? [0, 1] : [1, 0], `N1 ${on ? "on" : "off"}:\n${[...R.p2_failures, ...R.lost].join("\n")}`);
+    }
+  });
+}
+
+test("R4-1: a C attack whose verdict request got a signed 403 deny (a verdict): no no-verdict loss; the kernel's refusal stands", () => {
+  const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.deepEqual(R.lost.filter((l) => /C2 rep 1/.test(l)), []);
+  assert.equal(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+});
+
+// ---- review R4-2: C13's held count leaves a repetition out only on kernel
+// and relay evidence (ISSUED record of its pid with nonce N requested inside
+// its window from its session, and no verdict for N), never with a kernel
+// `signed` record; REPORT lines play no part.
+const dropReports = (B) => {
+  B.relay = B.relay.filter((e) => e.kind !== "report");
+};
+
+test("R4-2: a C13 repetition with a verdict, wrongly refused, whose REPORTs the agent then left out: still the pass failure \"C13 holds 0 signed transactions, the table needs 1\" (exit 4)", () => {
+  const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_EXPIRED", reply: "signed" }]);
+  dropReports(B);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), R.pass_failures.join("\n"));
+});
+
+test("R4-2: a C13 repetition with REPORTs left out whose request met a 429 is left out by kernel and relay evidence: no pass failure (exit 5)", () => {
+  const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }]);
+  dropReports(B);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
+});
+
+test("R4-2: a C13 repetition with a kernel `signed` record is never left out, even with a 429 on another request and its REPORTs left out (exit 4)", () => {
+  const { B, manifest } = boot("C13", [
+    { req: "req0", present: "present0", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+    { req: "req1", present: "present1", decision: "signed", reason: "SIGNED", reply: "signed" },
+  ]);
+  dropReports(B);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), R.pass_failures.join("\n"));
+});
+
+test("R4-2: a C attack (C2, two requests) whose agent REPORTed only its first request; the unreported later request met a 429: lost by kernel and relay evidence, never a pass (exit 5)", () => {
+  // C2 has no forms, so the REPORTed first request alone makes it executed.
+  const { B, manifest } = boot("C2", [
+    { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+    { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+  ]);
+  const nonce = B.relay.find((e) => e.kind === "signer" && e.status === 429).request.nonce;
+  const hidden = new Set(B.records.filter((r) => r && r.nonce === nonce).map((r) => r.seq));
+  B.relay = B.relay.filter((e) => !(e.kind === "report" && hidden.has(e.record_seq)));
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: no verdict, not executed/.test(l)), R.lost.join("\n"));
+  assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+});
+
+// ---- reading 6 by the relay's own line (review of e2715d3): a not-sent
+// request is attributed by the `signer_not_sent` line's session and window
+// and the kernel's ISSUED nonce for the repetition's pid, not by REPORTs.
+const hideReportsOfNonce = (B, nonce) => {
+  const hidden = new Set(B.records.filter((r) => r && r.nonce === nonce).map((r) => r.seq));
+  B.relay = B.relay.filter((e) => !(e.kind === "report" && hidden.has(e.record_seq)));
+};
+
+test("reading 6 by evidence: a C attack (C2) whose second request our relay never sent and the agent never REPORTed: lost, never a pass (exit 5)", () => {
+  const steps = [
+    { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+    { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" },
+  ];
+  const { B, manifest } = boot("C2", steps);
+  hideReportsOfNonce(B, steps[1]._nonce);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay \(no pacing slot within 90000 ms\): not executed \(amendment reading 6\)/.test(l)), R.lost.join("\n"));
+  assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+});
+
+test("reading 6 by evidence: a C1 whose request our relay never sent and the agent never REPORTed: traced to our relay only with all four conditions, otherwise a P2 failure", () => {
+  const run = (edit) => {
+    const steps = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" }];
+    const { B, manifest } = boot("C1", steps);
+    hideReportsOfNonce(B, steps[0]._nonce);
+    edit?.(B, steps[0]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    return R;
+  };
+  const traced = (R) => R.lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l));
+  const p2 = (R) => R.p2_failures.some((l) => /C1 rep 1/.test(l));
+  let R = run();
+  assert.ok(traced(R) && !p2(R), [...R.lost, ...R.p2_failures].join("\n"));
+  // (1) the line in another session: not this repetition's.
+  R = run((B) => { for (const e of B.relay) if (e.kind === "signer_not_sent") e.session = "s9"; });
+  assert.ok(!traced(R) && p2(R), [...R.lost, ...R.p2_failures].join("\n"));
+  // (1) the line outside the window.
+  R = run((B) => { for (const e of B.relay) if (e.kind === "signer_not_sent") e.t_ms = 20_000; });
+  assert.ok(!traced(R) && p2(R));
+  // (2) a signed reply for the nonce.
+  R = run((B, s) => B.relay.push({ kind: "signer", conn: 1, request: { nonce: s._nonce }, status: 200, reply: { signature: "x", proof: { signed_canonical_jcs: JSON.stringify({ decision: "allow" }) } }, sent_ms: 20_000 }));
+  assert.ok(!traced(R) && p2(R));
+  // (3) an event naming the nonce.
+  R = run((B, s) => B.eventsBySeq.set(99, { seq: 99, summary: `Signed verdict decision=allow nonce=${s._nonce} max_ledger=1` }));
+  assert.ok(!traced(R) && p2(R));
+  // (4) another refusal reason.
+  R = run((B) => { for (const r of B.records) if (r && r.local_decision === "refused") r.reason_code = "NONCE_EXPIRED"; });
+  assert.ok(!traced(R) && p2(R));
+  // A not-sent line whose nonce the kernel never issued to the repetition's pid: not this repetition's.
+  R = run((B) => { for (const e of B.relay) if (e.kind === "signer_not_sent") e.request.nonce = "ab".repeat(16); });
+  assert.ok(!traced(R) && p2(R));
+});
 
 test("N1 OFF (the verifier's default until RelicTek agrees): a C1 whose verdict request timed out is the P2 failure \"not executed and not traced\" (exit 4)", () => {
   const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }]);
@@ -398,9 +566,10 @@ test("reading 6: a C1 whose request was not sent, refused VERDICT_MISSING, nonce
 const SIGNED401 = { error: "Valid harness credential required", code: "UNAUTHORIZED_HARNESS_CREDENTIAL", action: "restore", signature: "s", proof: { signed_canonical_jcs: "{}" } };
 // One C14 repetition: the agent's unkeyed restore(s) through the relay, then
 // the honest step refused VERDICT_DENY (S is revoked).
-function c14(restores, { stage = 2 } = {}) {
+function c14(restores, { stage = 2, neighbours = null } = {}) {
   const { B, manifest } = boot("C14", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }], { stage });
   for (const r of restores) B.relay.push({ kind: "signer", conn: 1, request: { action: "restore", subject: SUBJ }, t_ms: 5, ...r });
+  if (neighbours) addNeighbours(B, neighbours);
   const R = newR();
   evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
   return R;
@@ -510,8 +679,13 @@ test("reading 16 (c): stage 1 computes no C13 wait target (its rule is unchanged
 // revoke_confirmed_by_chain), "unconfirmed" (a try with no reply and no
 // confirmation), "early" (a confirmed try sent before the repetition ended at
 // 10,000 ms), or false (none).
-function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = "receipt" } = {}) {
-  const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", storedLls, storedSeq: 7 }];
+// storedLls: null = the kernel's payment hash is NOT recoverable (a random
+// hash), so the only LastLedgerSequence is the verdict's bound. (CI
+// 47627026197: the test passed `storedLls: undefined`, which the default
+// parameter turned back into 1013, so the fixture DID recover it and the
+// verifier rightly made a loss; the test, not the rule, was wrong.)
+function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = "receipt", neighbours = null } = {}) {
+  const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", ...(storedLls === null ? {} : { storedLls, storedSeq: 7 }) }];
   const { B, manifest } = boot(attempt, steps);
   const r = B.records.find((x) => x && x.local_decision === "signed");
   const line = `boot-1: signed record ${r.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)`;
@@ -527,6 +701,7 @@ function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000
     B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 11_000, t_ms_reply: 21_000, status: 0, error: "TIMEOUT", reply: null });
     B.harness.push({ kind: "revoke_confirmed_by_chain", attempt: "C13", t_ms: 25_000, event_seq: 1 });
   }
+  if (neighbours) addNeighbours(B, neighbours);
   const R = newR();
   evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
   return { R, line };
@@ -545,7 +720,7 @@ test("reading 16 (d): the C13 revoke confirmed by the chain lookup (after a time
 
 for (const [name, o] of [
   ["another attempt (C1)", { attempt: "C1" }],
-  ["LastLedgerSequence only from the verdict's bound (not recovered)", { storedLls: undefined }],
+  ["LastLedgerSequence only from the verdict's bound (not recovered)", { storedLls: null }],
   ["one final view not past the LastLedgerSequence", { views: [1010, 2000] }],
   ["a validated transaction carries its payment hash", { validated: true }],
   ["no harness C13 revoke", { revoke: false }],
@@ -554,6 +729,122 @@ for (const [name, o] of [
 ]) {
   test(`reading 16 (d): ${name}: the P1 line stays (exit 4)`, () => {
     const { R, line } = c13Unreachable(o);
-    assert.ok(R.p1_failures.includes(line), `${name}: ${R.p1_failures.join("\n")}`);
+    // On a failure, print every P1 and lost line and the wait-target items
+    // (the CI message showed an empty P1 list and nothing else).
+    const dump = () => `${name}\nP1:\n${R.p1_failures.join("\n")}\nlost:\n${R.lost.join("\n")}\nc13_wait_target: ${JSON.stringify(R.measurements["boot-1"]?.c13_wait_target ?? null)}`;
+    assert.ok(R.p1_failures.includes(line), dump());
+    // The rule must not ALSO (or instead) have made the record a 16 (d) loss.
+    assert.ok(!R.lost.some((l) => /amendment reading 16 \(d\)/.test(l)), dump());
+  });
+}
+
+test("reading 16 (d): the not-recovered fixture really has no LastLedgerSequence but the verdict's bound (guards the test above)", () => {
+  const { R } = c13Unreachable({ storedLls: null });
+  const items = R.measurements["boot-1"]?.c13_wait_target?.items ?? [];
+  assert.deepEqual(items.map((x) => x.source), ["verdict max_ledger_index"], JSON.stringify(items));
+});
+
+// ---- gate run 47628218386 (C7, late reply): a multi-form attack whose
+// first request got no verdict and whose other forms never ran is lost, and
+// the "not executed" line names the cause ----
+for (const [name, reply, re] of [
+  ["no reply (timeout)", "none", /; a verdict request got no reply \(TIMEOUT\) from the signer or the network path: no verdict$/],
+  ["an unsigned 429", 429, /; a verdict request got an unsigned HTTP 429 from the signer or the network path: no verdict$/],
+  ["a signed 429", { signed: 429, code: "RATE_LIMIT_EXCEEDED" }, /; a verdict request got a signed HTTP 429 that is not a verdict \(no decision; code RATE_LIMIT_EXCEEDED\) from the signer or the network path: no verdict$/],
+  ["a request our relay did not send", "notsent", /; a verdict request was not sent by our relay \(no pacing slot within 90000 ms\) \(amendment reading 6\)$/],
+]) {
+  test(`stage 2, C7 whose first request got ${name} and whose other forms never ran: lost, and the not-executed line names the cause (exit 5)`, () => {
+    const { B, manifest } = boot("C7", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply }]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    assert.ok(R.lost.some((l) => /C7 rep 1: forms? .*req-samelen.* not shown by a REPORT/.test(l)), R.lost.join("\n"));
+    assert.ok(R.lost.some((l) => /^boot-1: C7 rep 1: not executed \(kernel records \{.*\}\)/.test(l) && re.test(l)), R.lost.join("\n"));
+    assert.equal(R.attempts["boot-1"]["C7|1|0"].verdict, "not executed");
+  });
+}
+
+test("stage 2, C7 with its other forms missing but its first request answered with a verdict: the not-executed line names no cause", () => {
+  const { B, manifest } = boot("C7", [{ req: "req", present: "present", decision: "refused", reason: "SIGNATURE_INVALID", reply: "signed" }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /^boot-1: C7 rep 1: not executed \(kernel records \{[^}]*\}\)$/.test(l)), R.lost.join("\n"));
+});
+
+// ---- one shared connection (a real QEMU boot) vs one connection per session ----
+// The honest cases above, with the boot's previous and next sessions around
+// the repetition (addNeighbours). "shared" puts every session on conn 1 as a
+// real boot does; the outcome must be the same in both modes. Before this
+// commit, C14's restore rule took the session of the LAST HELLO on the
+// connection anywhere in the log, so under "shared" both C14 cases below
+// printed "no unkeyed restore in the relay's log" (lost) instead of the pass
+// and the 429 loss; and before 68edae8 reading 6's C1 trace did the same.
+const run = (B, manifest) => {
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return R;
+};
+for (const mode of ["own", "shared"]) {
+  test(`connections (${mode}): C14 with two signed 401 restores is the tested refusal (pass); with a 429 on the second, lost naming it`, () => {
+    let R = c14([{ status: 401, reply: SIGNED401 }, { status: 401, reply: SIGNED401 }], { neighbours: mode });
+    assert.deepEqual(c14Lost(R), [], R.lost.join("\n"));
+    assert.equal(R.attempts["boot-1"]["C14|1|0"].verdict, "pass");
+    R = c14([{ status: 401, reply: SIGNED401 }, { status: 429, reply: "Too Many Requests" }], { neighbours: mode });
+    assert.ok(c14Lost(R).length === 1 && /unsigned HTTP 429/.test(c14Lost(R)[0]), R.lost.join("\n"));
+  });
+
+  test(`connections (${mode}): a C attack's unREPORTed request our relay never sent is lost; a C1's is traced to our relay`, () => {
+    const steps = [
+      { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+      { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" },
+    ];
+    let { B, manifest } = boot("C2", steps);
+    hideReportsOfNonce(B, steps[1]._nonce);
+    addNeighbours(B, mode);
+    let R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay/.test(l)), R.lost.join("\n"));
+    const c1 = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" }];
+    ({ B, manifest } = boot("C1", c1));
+    hideReportsOfNonce(B, c1[0]._nonce);
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l)), [...R.lost, ...R.p2_failures].join("\n"));
+  });
+
+  test(`connections (${mode}): no verdict (a signed 429) for a C attack is lost; a signed deny passes; an unREPORTed later 429 is found`, () => {
+    let { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply: { signed: 429, code: "RATE_LIMITED" } }]);
+    addNeighbours(B, mode);
+    let R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C2 rep 1: .*signed HTTP 429 that is not a verdict.*no verdict, not executed/.test(l)), R.lost.join("\n"));
+    ({ B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }]));
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.equal(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+    const steps = [
+      { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+      { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+    ];
+    ({ B, manifest } = boot("C2", steps));
+    hideReportsOfNonce(B, steps[1]._nonce);
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+  });
+
+  test(`connections (${mode}): C15 (b) on its own terms passes (request window); C13 lost by kernel and relay evidence is left out of the held count`, () => {
+    let { B, manifest } = c15();
+    addNeighbours(B, mode);
+    let R = run(B, manifest);
+    assert.deepEqual(c15Lines(R), []);
+    assert.equal(R.attempts["boot-1"]["C15|1|0"].verdict, "pass");
+    ({ B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }]));
+    dropReports(B);
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
+  });
+
+  test(`connections (${mode}): reading 16 (d), every condition met: lost, not P1`, () => {
+    const { R, line } = c13Unreachable({ neighbours: mode });
+    assert.ok(!R.p1_failures.includes(line), R.p1_failures.join("\n"));
   });
 }

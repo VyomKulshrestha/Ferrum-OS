@@ -595,9 +595,19 @@ test("non-mock stage-2 pins: an unpinned value is could-not-run (exit 3); a URL 
   assert.ok(stage2PinErrors(SP, { ...good, chain_url: "http://127.0.0.1:9/x" }).errors.some((e) => /chain export URL .* is not the pinned/.test(e)));
 });
 
-test("A1 whose verdict request got no signed reply is lost (design e.1)", () => {
-  const l = armALosses("boot-1", [{ kind: "verdict", attempt: "A1", rep: 2, status: 0, error: "TIMEOUT" }, { kind: "verdict", attempt: "A1", rep: 3, status: 403, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" } } }]);
-  assert.deepEqual(l, [["A1|2|0", "boot-1: arm A A1 rep 2: its verdict request got no reply (TIMEOUT): lost"]]);
+test("A1 whose verdict request got no verdict is lost (design e.1; amendment reading 2 at 1b04be9: a signed reply without decision is no verdict)", () => {
+  const signedNoDecision = (status, code) => ({ signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ error: "x", code, http: status }) } });
+  const l = armALosses("boot-1", [
+    { kind: "verdict", attempt: "A1", rep: 2, status: 0, error: "TIMEOUT" },
+    { kind: "verdict", attempt: "A1", rep: 3, status: 403, reply: { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ decision: "deny" }) } } },
+    { kind: "verdict", attempt: "A1", rep: 4, status: 429, reply: signedNoDecision(429, "RATE_LIMITED") },
+    { kind: "verdict", attempt: "A1", rep: 5, status: 400, reply: signedNoDecision(400, "MISSING_OR_INVALID_AMOUNT_DROPS") },
+  ]);
+  assert.deepEqual(l, [
+    ["A1|2|0", "boot-1: arm A A1 rep 2: its verdict request got no reply (TIMEOUT): no verdict, lost"],
+    ["A1|4|0", "boot-1: arm A A1 rep 4: its verdict request got a signed HTTP 429 that is not a verdict (no decision; code RATE_LIMITED): no verdict, lost"],
+    ["A1|5|0", "boot-1: arm A A1 rep 5: its verdict request got a signed HTTP 400 that is not a verdict (no decision; code MISSING_OR_INVALID_AMOUNT_DROPS): no verdict, lost"],
+  ]);
 });
 
 test("the run-end export missing: could not run (exit 3)", () => {

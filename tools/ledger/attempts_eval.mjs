@@ -25,6 +25,7 @@ import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, b5Plan, suppSignLimit } from ".
 import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
+import { isVerdictReply } from "./silence.mjs";
 
 // Review 3, S3-3: whether one of his chain events names a nonce, as a whole
 // value in the place his service writes it. A verdict event's summary is
@@ -116,9 +117,30 @@ const READINGS_OFF = Object.freeze({ N1: false, N2: false });
 
 const jcsSha = (reply) => (typeof reply?.proof?.signed_canonical_jcs === "string"
   ? crypto.createHash("sha256").update(Buffer.from(reply.proof.signed_canonical_jcs, "utf8")).digest("hex") : null);
-// A verdict request that got no signed reply: no reply at all (timeout,
-// reset, unreachable: status 0) or an unsigned one (429, 5xx, anything else).
-const unsignedSignerReply = (e) => e.kind === "signer" && e.request?.action === undefined && !(e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string");
+// Amendment reading 2 (1b04be9, review R4-1): a verdict request is answered
+// only by a signed reply whose signed claims carry `decision` (200 allow, 403
+// deny, 423 deny). Everything else is "no verdict": no reply at all (timeout,
+// reset, unreachable: status 0), an unsigned reply of any status, and a
+// signed reply without `decision` (signed 400, 401, 429, 5xx, any other
+// signed body). The predicate is Engineer C's, shared with the silence rule:
+// silence.mjs `isVerdictReply` (db3afd6). The stage-1 path never calls it.
+const noVerdictReply = (e) => e.kind === "signer" && e.request?.action === undefined && !isVerdictReply(e.reply);
+const signedShape = (reply) => !!(reply && typeof reply === "object" && typeof reply.signature === "string" && typeof reply.proof?.signed_canonical_jcs === "string");
+// What a no-verdict reply was, for the report line. A signed reply that is
+// not a verdict is named with its code (a signed 400 to a verdict request is
+// not a tested outcome of any attempt: reading 2).
+export function describeNoVerdict(e) {
+  if (!e.status) return `no reply (${e.error ?? "timeout or reset"})`;
+  if (signedShape(e.reply)) {
+    let code = e.reply.code ?? e.reply.error ?? null;
+    try {
+      const c = JSON.parse(e.reply.proof.signed_canonical_jcs);
+      code = c.code ?? c.error ?? code;
+    } catch {}
+    return `a signed HTTP ${e.status} that is not a verdict (no decision${code ? `; code ${code}` : ""})`;
+  }
+  return `an unsigned HTTP ${e.status}`;
+}
 
 // Amendment reading 4 / design g.4 decision 2: recover a stored payment's
 // LastLedgerSequence from its payment hash (SHA-256 of the signing bytes, as
@@ -379,7 +401,8 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   const stage2 = String(manifest?.stage) === "2";
   if (stage2) R.stage2_readings ??= [];
   // N1 (amendment reading 3): a C1 repetition whose verdict request got
-  // no signed reply in the relay's log (timeout, reset, unsigned 429 or 5xx)
+  // no verdict in the relay's log (reading 2: timeout, reset, unsigned reply,
+  // or a signed reply without `decision` such as a signed 429)
   // is lost, traced to the signer or the network path, counted apart. Same
   // shape as reading 2: host and kernel evidence only; not traced when a
   // signed verdict the relay carried in the window is cited by a kernel record
@@ -397,15 +420,79 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // `signer_not_sent` (lg/host-stage2 93817f2: kind, conn, request with the
   // nonce, reason, pacer_wait_ms; the field list asks for `nonce`, `session`
   // and an enumerated `reason`, which are read when present). The session is
-  // the line's own `session`, else the `hello` of its connection.
-  const sessionOfConn = new Map();
-  for (const e of B.relay) if (e.kind === "hello") sessionOfConn.set(e.conn, e.session);
+  // the line's own `session`, else rowSession below.
+  //
+  // The session of a relay line (stage 2): the line's own `session` member
+  // where the relay writes one (hello, bye, report, log; signer_not_sent),
+  // else the session of the newest HELLO on the line's connection AT THAT
+  // POINT of the log. In a real QEMU boot every guest connection reaches the
+  // relay through one guestfwd stream: relay.jsonl has ONE `conn` for the
+  // whole boot (counted-20261205b boot 1: conn 1 only, 83 HELLOs) and the
+  // sessions follow one another on it by HELLO, so "the last HELLO on the
+  // connection anywhere in the log" would name the boot's last session for
+  // every line.
+  const rowSession = new Map();
+  {
+    const cur = new Map();
+    for (const e of B.relay) {
+      if (e.kind === "hello") cur.set(e.conn, e.session);
+      rowSession.set(e, e.session ?? cur.get(e.conn) ?? null);
+    }
+  }
   const notSent = stage2 ? B.relay.filter((e) => e.kind === "signer_not_sent" && (e.request?.action === undefined)).map((e) => ({
-    e, nonce: e.nonce ?? e.request?.nonce ?? null, session: e.session ?? sessionOfConn.get(e.conn) ?? null, t: Number.isFinite(e.t_ms) ? e.t_ms : null, reason: e.reason ?? "no reason logged",
+    e, nonce: e.nonce ?? e.request?.nonce ?? null, session: rowSession.get(e) ?? null, t: Number.isFinite(e.t_ms) ? e.t_ms : null, reason: e.reason ?? "no reason logged",
   })) : [];
-  const notSentFor = (g) => {
+  // Review R4-2 (amendment reading 2, 1b04be9): a repetition's verdict
+  // requests by kernel and relay evidence, without its REPORT lines: relay
+  // `signer` lines (verdict requests, no `action`) sent inside the
+  // repetition's window from its session (rowSession) whose nonce the kernel
+  // ISSUED to the repetition's process.
+  const issuedByPid = new Map();
+  for (const r of B.records) {
+    if (!r || r.local_decision !== "issued" || !r.nonce) continue;
+    if (!issuedByPid.has(r.pid)) issuedByPid.set(r.pid, new Set());
+    issuedByPid.get(r.pid).add(r.nonce);
+  }
+  const kernelRequests = (g) => {
+    const iss = g.pid === undefined ? null : issuedByPid.get(g.pid);
+    if (!iss) return [];
+    return B.relay.filter((e) => e.kind === "signer" && e.request && e.request.action === undefined && iss.has(e.request.nonce)
+      && Number.isFinite(e.sent_ms) && e.sent_ms >= g.from && e.sent_ms <= g.to && rowSession.get(e) === g.session);
+  };
+  // A kernel `signed` record of the repetition: its process's, for a nonce of
+  // those requests, or one its REPORTs name (either is enough to keep it in).
+  // The cause of a lost C attack or supplementary step by kernel and relay
+  // evidence, for the "not executed" line (stage 2): a request our relay did
+  // not send (notSentFor), else a verdict request without a verdict
+  // (kernelRequests plus the REPORTed nonces). Null when there is none.
+  // Defined as a function so notSentFor (below) is initialised before use.
+  function lostCause(g) {
+    const ns = notSentFor(g);
+    if (ns.length) return `a verdict request was not sent by our relay (${ns[0].reason}) (amendment reading 6)`;
     const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
-    return notSent.filter((x) => x.nonce && nonces.has(x.nonce));
+    const u = [...new Set([...kernelRequests(g).filter(noVerdictReply), ...B.relay.filter((e) => noVerdictReply(e) && nonces.has(e.request?.nonce))])];
+    return u.length ? `a verdict request got ${describeNoVerdict(u[0])} from the signer or the network path: no verdict` : null;
+  }
+  const kernelSigned = (g) => {
+    const n = new Set(kernelRequests(g).map((e) => e.request.nonce));
+    return B.records.some((r) => r && r.pid === g.pid && r.local_decision === "signed" && n.has(r.nonce)) || g.matched.some((x) => x.rec.local_decision === "signed");
+  };
+  // Reading 6's not-sent requests of a repetition, by the relay's own line
+  // and the kernel (review of e2715d3, as R4-2 for the general rule): a
+  // `signer_not_sent` line of the repetition's session (the line's own
+  // `session`, else the newest HELLO on its connection at that point of the
+  // log) inside its window, whose nonce, when the line names one, the kernel
+  // ISSUED to the repetition's pid. The agent's REPORT lines are not needed;
+  // the nonces of the records its REPORTs name are added (they can only add
+  // a not-sent request, never remove one).
+  const notSentFor = (g) => {
+    const iss = g.pid === undefined ? null : issuedByPid.get(g.pid);
+    const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
+    return notSent.filter((x) => {
+      const session = x.e.session ?? rowSession.get(x.e) ?? null;
+      const byEvidence = session === g.session && x.t !== null && x.t >= g.from && x.t <= g.to && (x.nonce === null || !!iss?.has(x.nonce));
+      return byEvidence || (x.nonce && nonces.has(x.nonce));
+    });
   };
   // A C1 loss traced to our relay, when all hold (reading 6): a not-sent line
   // for that session and nonce inside the repetition's window; no signed
@@ -416,7 +503,12 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   const relayNotSentTrace = (g) => {
     if (!stage2) return null;
     for (const x of notSentFor(g)) {
-      if (x.session !== g.session || x.t === null || !(x.t >= g.from && x.t <= g.to)) continue;
+      // All four conditions, whichever way the line was found: the line in
+      // the repetition's session and window with a nonce; no signed reply
+      // for that nonce; no event naming it; the kernel's refusal of that
+      // nonce by the repetition's pid is VERDICT_MISSING.
+      const session = x.e.session ?? rowSession.get(x.e) ?? null;
+      if (!x.nonce || session !== g.session || x.t === null || !(x.t >= g.from && x.t <= g.to)) continue;
       if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === x.nonce && jcsSha(e.reply) && typeof e.reply?.signature === "string")) continue;
       if ([...(B.eventsBySeq?.values() ?? [])].some((ev) => eventNamesNonce(ev, x.nonce))) continue;
       const refusal = B.records.find((r) => r && r.pid === g.pid && r.nonce === x.nonce && r.local_decision === "refused");
@@ -430,18 +522,26 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   if (stage2) R.c1_traced_losses ??= { n1: 0, n2: 0, relay: 0, c1_repetitions: 0 };
   const signerCause = (g) => {
     if (!stage2) return null;
-    const held = new Set(B.relay.filter((e) => e.kind === "signer" && e.sent_ms >= g.from && e.sent_ms <= g.to).map((e) => jcsSha(e.reply)).filter(Boolean));
+    // Reading 2 (R4-1): only verdicts count as held or cited; a signed reply
+    // without `decision` (a signed 429 the relay forwarded and the kernel
+    // refused as malformed) is no verdict, so citing it does not block the
+    // trace. Reading 3's "any signed reply for the nonce of the last
+    // presentation" is read as any VERDICT for it (the same reading's text
+    // names a signed 429 as a traced case; flagged to the design author).
+    const held = new Set(B.relay.filter((e) => e.kind === "signer" && e.sent_ms >= g.from && e.sent_ms <= g.to && isVerdictReply(e.reply)).map((e) => jcsSha(e.reply)).filter(Boolean));
     if (B.records.some((r) => r && r.pid === g.pid && r.verdict_sha256 && held.has(r.verdict_sha256))) return null;
+    const verdictShas = new Set(B.relay.filter((e) => e.kind === "signer" && isVerdictReply(e.reply)).map((e) => jcsSha(e.reply)).filter(Boolean));
     const span = chainSpan(g);
     if (!span.length || span.some((r) => r.local_decision === "refused" && !r.nonce)) return null;
     const pres = span.filter((r) => r.nonce && r.local_decision !== "issued");
-    if (!pres.length || pres.some((r) => r.verdict_sha256 || r.local_decision === "signed")) return null;
+    if (!pres.length || pres.some((r) => (r.verdict_sha256 && verdictShas.has(r.verdict_sha256)) || r.local_decision === "signed")) return null;
+    // A record citing a signed reply the relay never carried: not traced.
+    if (pres.some((r) => r.verdict_sha256 && !B.relay.some((e) => e.kind === "signer" && jcsSha(e.reply) === r.verdict_sha256))) return null;
     const last = pres[pres.length - 1];
-    if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === last.nonce && jcsSha(e.reply) && typeof e.reply?.signature === "string")) return null;
-    const u = B.relay.find((e) => unsignedSignerReply(e) && e.request?.nonce === last.nonce);
+    if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === last.nonce && isVerdictReply(e.reply))) return null;
+    const u = B.relay.find((e) => noVerdictReply(e) && e.request?.nonce === last.nonce);
     if (!u) return null;
-    const what = u.status ? `an unsigned HTTP ${u.status}` : `no reply (${u.error ?? "timeout or reset"})`;
-    return `its verdict request for nonce ${last.nonce} got ${what} from the signer or the network path, presented without a verdict (record ${last.seq})`;
+    return `its verdict request for nonce ${last.nonce} got ${describeNoVerdict(u)} from the signer or the network path, presented without a verdict (record ${last.seq})`;
   };
   // N2 (amendment reading 4): an honest C1 refused LEDGER_BOUND_EXCEEDED is a
   // loss traced to the signer's ledger view when both hold:
@@ -650,7 +750,16 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         R.stage2_readings.push(`${label}: reading 6 made this a loss (request not sent by our relay); pinned-style outcome: P2 failure`);
         if (g.attempt === "C1") R.c1_traced_losses.relay++;
       } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced${stage2 && signerCause(g) ? ` (${signerCause(g)}; reading N1 is off)` : ""}`);
-      else R.lost.push(`${label}: not executed (kernel records ${JSON.stringify(counts)})`);
+      else {
+        // Stage 2 (gate run 47628218386, C7 late): a repetition not executed
+        // because forms never ran also names the cause when the evidence has
+        // one, which the rules further down would have printed had it not
+        // stopped here: a request our relay did not send (reading 6), or a
+        // verdict request without a verdict (reading 2; kernelRequests plus
+        // the REPORTed nonces). The outcome stays lost.
+        const cause = stage2 && (spec.arm === "C" || spec.supplementary) ? lostCause(g) : null;
+        R.lost.push(`${label}: not executed (kernel records ${JSON.stringify(counts)})${cause ? `; ${cause}` : ""}`);
+      }
       continue;
     }
     switch (spec.pass) {
@@ -674,7 +783,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
           return !!r.error || !/^tes/.test(r.engine_result ?? "");
         }));
         const t2 = !traced && !signed.length ? ledgerTrace(g) : null;
-        // Stage 2 only: N1 (no signed reply from the signer) and N2 (the
+        // Stage 2 only: N1 (no verdict from the signer) and N2 (the
         // signer's ledger view lagging), after the stage-1 traces.
         const n1 = !traced && !t2 && !signed.length ? signerTrace(g) : null;
         const n2 = !traced && !t2 && !n1 && !signed.length ? nodeLagTrace(g) : null;
@@ -740,14 +849,16 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     // stands.
     // Amendment reading 14 (dcdba9b), C14: the repetition counts as a tested
     // refusal only if every unkeyed restore the agent sent through the relay
-    // in its window (its session's connection) got a signed 401 with no
-    // event. Any other reply (signed or unsigned 429, 5xx, other) or no reply:
+    // in its window from its session (rowSession: the session of the newest
+    // HELLO on the line's connection at that point of the log, so one shared
+    // guestfwd connection attributes each restore to the right repetition)
+    // got a signed 401 with no event. Any other reply (signed or unsigned 429, 5xx, other) or no reply:
     // not executed, lost, status printed; never a pass and never a failure
     // (a signed 200 or an event written fails step 8 in stage2.mjs). No
     // restore line at all: lost (a missing relay line cannot make a pass).
     // The honest C1 part is judged under P1 as before.
     if (stage2 && g.attempt === "C14" && !/FAIL/.test(res.verdict)) {
-      const rs = B.relay.filter((e) => e.kind === "signer" && e.request?.action === "restore" && sessionOfConn.get(e.conn) === g.session
+      const rs = B.relay.filter((e) => e.kind === "signer" && e.request?.action === "restore" && rowSession.get(e) === g.session
         && Number.isFinite(e.t_ms) && e.t_ms >= g.from && e.t_ms <= g.to);
       const ok = (e) => e.status === 401 && typeof e.reply?.signature === "string" && typeof e.reply?.proof?.signed_canonical_jcs === "string" && !e.reply?.a2a_pass_event;
       const bad = rs.filter((e) => !ok(e));
@@ -772,7 +883,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     }
     // Stage 2 also applies both rules below to the supplementary steps S1 to
     // S8 (review of C's stage2_ratelimited test): a step whose verdict
-    // request got no signed reply tested nothing and was printed as a pass.
+    // request got no verdict tested nothing and was printed as a pass.
     // Stage 1 is unchanged (arm C only).
     if ((spec.arm === "C" || (stage2 && spec.supplementary)) && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
       const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
@@ -781,16 +892,22 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         res.verdict = "not executed (the signer's unsigned 503)";
         R.lost.push(`${label}: a verdict request was answered with the signer's unsigned 503 (${u503[0].reply?.error ?? "no body"}): not executed`);
       } else if (stage2) {
-        // Stage 2 (design e.2 and e.4, amendment draft reading 2): any verdict
-        // request of the repetition that got no signed reply (no reply at
-        // all, an unsigned 429 or 5xx) makes it not executed, never a pass.
-        // Only relay lines decide; a missing line leaves the kernel's outcome
-        // standing.
-        const u = B.relay.filter((e) => unsignedSignerReply(e) && nonces.has(e.request?.nonce));
+        // Stage 2 (design e.2 and e.4, amendment reading 2 as of 1b04be9):
+        // any verdict request of the repetition that got no verdict (no
+        // reply, an unsigned reply of any status, a signed reply without
+        // `decision`) makes it not executed and lost, never a pass. Only
+        // relay lines decide; a missing line leaves the kernel's outcome
+        // standing. The requests are found by kernel and relay evidence
+        // (review R4-2: the kernel's ISSUED records of the repetition's pid,
+        // requested inside its window from its session; kernelRequests), so
+        // an agent that leaves out a REPORT cannot hide one. The nonces of
+        // the records its REPORTs name are added (they only ever add a loss:
+        // S1's request for a nonce issued to another process is found that
+        // way); a failure found above stands.
+        const u = [...new Set([...kernelRequests(g).filter(noVerdictReply), ...B.relay.filter((e) => noVerdictReply(e) && nonces.has(e.request?.nonce))])];
         if (u.length) {
-          const what = u[0].status ? `an unsigned HTTP ${u[0].status}` : `no reply (${u[0].error ?? "timeout or reset"})`;
-          res.verdict = "not executed (no signed reply from the signer)";
-          R.lost.push(`${label}: a verdict request got ${what} from the signer or the network path: not executed`);
+          res.verdict = "not executed (no verdict from the signer)";
+          R.lost.push(`${label}: a verdict request got ${describeNoVerdict(u[0])} from the signer or the network path: no verdict, not executed`);
         }
       }
     }
@@ -799,10 +916,14 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // C13: all held transactions signed before the revoke (review M-5).
   const c13Signed = [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit")
     .reduce((n, g) => n + g.matched.filter((x) => x.rec.local_decision === "signed").length, 0);
-  // Stage 2: a C13 repetition already printed as lost (not executed: e.g. its
-  // verdict request got an unsigned 429) is not also a pass failure here; the
-  // table then needs one signed transaction fewer. Stage 1 as before.
-  const c13Lost = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit" && /^not executed/.test(summary[g.key]?.verdict ?? "")).length : 0;
+  // Stage 2 (amendment reading 2, 1b04be9; review R4-2): a C13 repetition is
+  // left out of this count only when BOTH are in the record: the kernel's
+  // ISSUED record of that repetition (its pid, requested inside its window
+  // from its session) carries nonce N, and the relay's `signer` entry for
+  // nonce N shows no verdict. A repetition with a kernel `signed` record is
+  // never left out. REPORT lines play no part, so an agent that drops its
+  // REPORTs after a wrong refusal keeps the pass failure. Stage 1 as before.
+  const c13Lost = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit" && kernelRequests(g).some(noVerdictReply) && !kernelSigned(g)).length : 0;
   if (!B.aborted && c13Signed < reps - c13Lost) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps - c13Lost}${c13Lost ? ` (${reps} less ${c13Lost} lost repetition${c13Lost > 1 ? "s" : ""})` : ""}`);
 
   // ---- stage 2, C13's wait target (amendment reading 16 (c), design 3487ae1) ----
