@@ -53,15 +53,22 @@ export function reportDryRun(out, { label = "dry run", redact = (t) => t } = {})
   } catch {}
 }
 
-export async function runGuarded(run, { out, limitMs, label = "dry run", redact = (t) => t, cleanup = async () => {}, exitAfterMs = 15_000 } = {}) {
-  let timer;
+// `expected(e)`: an error the test expects (a RunStop): passed on as it is,
+// with no report, no cleanup and no exit timer (a later test of the same
+// file may still run).
+export async function runGuarded(run, { out, limitMs, label = "dry run", redact = (t) => t, cleanup = async () => {}, exitAfterMs = 15_000, expected = () => false } = {}) {
+  let timer, timedOut = false;
   const t0 = Date.now();
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} did not return within ${Math.round(limitMs / 1000)} s`)), limitMs);
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error(`${label} did not return within ${Math.round(limitMs / 1000)} s`));
+    }, limitMs);
   });
   try {
     return await Promise.race([run(), timeout]);
   } catch (e) {
+    if (!timedOut && expected(e)) throw e;
     console.log(redact(`${label} failed after ${Math.round((Date.now() - t0) / 1000)} s: ${e?.stack ?? e}`));
     reportDryRun(out, { label, redact });
     try {
