@@ -630,6 +630,8 @@ export class Harness {
         if (res.status !== 200) {
           // Not saved: a failed try names no file.
           e.error = `HTTP ${res.status}`;
+          // Review R2-4: a redirect names where it pointed (never followed).
+          if (res.status >= 300 && res.status < 400) e.error = `HTTP ${res.status} redirect to ${res.headers.get("location") ?? "(no Location)"}, not followed`;
           e.file = null;
           const retry = (res.status === 429 || res.status === 503) && performance.now() + delays[Math.min(k, 4)] < deadline;
           this.hlog(e);
@@ -826,18 +828,29 @@ export class Harness {
     });
   }
   // --dev-fault: the fault, if any, for this verdict request: the first one
-  // the relay carries for the step that names it, once in the run; logged as
-  // one `dev_fault` line before the request goes out.
+  // the relay SENDS for the step that names it, once in the run. The relay
+  // calls apply() only once the pacer has granted the slot and the request
+  // is about to go out (review R2-2): then the fault counts as injected
+  // (manifest.dev_faults) and one `dev_fault` line is logged. A request
+  // that is not sent leaves the fault for the step's next request.
   devFaultFor(conn, body) {
     const st = this.sessions?.get(conn.hello?.session)?.current;
     if (!st) return null;
     const f = (this.devFaultList ?? []).find((x) => !x.applied && x.attempt === st.attempt && x.rep === Number(st.rep));
     if (!f) return null;
-    f.applied = true;
-    const entry = { fault: f.kind, boot: this.bootN ?? null, attempt: f.attempt, rep: f.rep, nonce: body?.nonce ?? null };
-    (this.devFaultsInjected ??= []).push(entry);
-    this.hlog({ kind: "dev_fault", ...entry, sub: st.sub });
-    return { kind: f.kind };
+    return {
+      kind: f.kind,
+      // True on the call that applies the fault, false on any later call
+      // (review R3-1: only that request is marked and changed).
+      apply: () => {
+        if (f.applied) return false;
+        f.applied = true;
+        const entry = { fault: f.kind, boot: this.bootN ?? null, attempt: f.attempt, rep: f.rep, nonce: body?.nonce ?? null };
+        (this.devFaultsInjected ??= []).push(entry);
+        this.timerSafe("dev_fault_line", () => this.hlog({ kind: "dev_fault", ...entry, sub: st.sub }));
+        return true;
+      },
+    };
   }
   // PB-1: run a timer callback so that nothing it throws leaves it.
   timerSafe(name, fn) {

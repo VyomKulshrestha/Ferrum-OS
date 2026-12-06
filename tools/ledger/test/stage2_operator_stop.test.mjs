@@ -20,7 +20,12 @@ import { fileURLToPath } from "node:url";
 import { Harness, KEY_FOUND_MARKER, RunStop, expectedSignerRequests, liveHarness, liveMarkerPath, parseDevFaults, planRun, restoreSubject, runHarness, signalPolicy, stage2CountedProblems, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay } from "../relay.mjs";
 import { XrplClient } from "../testnet.mjs";
+import * as VO from "../verify_offline.mjs";
 import { loadDir, verifyRecord } from "../verify_offline.mjs";
+
+// Whether the verifier in this tree reads manifest.dev_faults.
+const HAS_DEV_FAULT_VERIFIER = Array.isArray(VO.DEV_FAULT_KINDS);
+let devFaultRecord = null;
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { ATTEMPTS, C11_MAX_STEPS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
@@ -240,14 +245,28 @@ test("R5-4: signals: a counted run ignores Ctrl+C, Ctrl+Break and SIGTERM (only 
 });
 
 // ---- --max-signer-requests ---------------------------------------------------------------
-test("--max-signer-requests n: the run stops at exactly n requests (request_budget), sealed; a revoked S is still restored", { timeout: 600_000 }, async () => {
+test("--max-signer-requests n: the run stops at exactly n requests (request_budget), sealed; a revoked S is still restored", { timeout: 600_000 }, async (t) => {
   const runId = "test-budget-e6f7a8";
   const out = path.join(REPO, "target", "ledger-runs", "test-stage2-budget");
-  const n = 6;
-  let h = null, err = null;
+  // The budget runs out, by rule, right after C11's keyed revoke is
+  // confirmed (S revoked): the test sets it to the count at that moment, so
+  // the next request is refused and the closing restore must go out over it.
+  let h = null, err = null, n = null;
   const posts0 = mock.counts.posts, gets0 = mock.counts.gets;
+  const onHarness = (x) => {
+    h = x;
+    const orig = x.remoteSignerAction.bind(x);
+    x.remoteSignerAction = async (action, extra) => {
+      const r = await orig(action, extra);
+      if (action === "revoke" && extra?.meta?.attempt === "C11" && n === null) {
+        n = x.pacer.taken;
+        x.pacer.budget = n;
+      }
+      return r;
+    };
+  };
   try {
-    await runGuarded(() => runHarness({ ...base(runId, out), maxSignerRequests: n, onHarness: (x) => (h = x) }), { out, limitMs: 540_000, label: "stage2 budget dry run", redact, cleanup: () => {}, expected: (e) => e instanceof RunStop });
+    await runGuarded(() => runHarness({ ...base(runId, out), maxSignerRequests: 1000, onHarness }), { out, limitMs: 540_000, label: "stage2 budget dry run", redact, cleanup: () => {}, expected: (e) => e instanceof RunStop });
   } catch (e) {
     err = e;
   }
@@ -271,14 +290,17 @@ test("--max-signer-requests n: the run stops at exactly n requests (request_budg
   }
   const notSent = rd(path.join(out, "boot-1", "relay.jsonl")).filter((e) => e.kind === "signer_not_sent");
   assert.ok(notSent.every((e) => e.reason === "request_budget" || e.reason === "stopped"), JSON.stringify(notSent));
-  // S is not left revoked.
-  assert.notEqual(lastOf(h.subject)?.event_type, REVOKE);
+  // S was revoked when the budget ran out (by rule, above), and is not left
+  // revoked: the closing restore went out over the budget.
+  assert.ok(n !== null, "the budget was set at C11's revoke");
   const revokedAtHit = (() => {
     let r = false;
     for (const e of H.slice(0, bi)) if ((e.kind === "revoke" || e.kind === "restore") && e.status === 200) r = e.kind === "revoke";
     return r;
   })();
-  if (revokedAtHit) assert.ok(H.slice(bi).some((e) => e.kind === "restore" && e.status === 200 && e.over_budget === true), "the restore went out over the budget");
+  assert.equal(revokedAtHit, true);
+  assert.ok(H.slice(bi).some((e) => e.kind === "restore" && e.status === 200 && e.over_budget === true), "the restore went out over the budget");
+  assert.notEqual(lastOf(h.subject)?.event_type, REVOKE);
 });
 
 // ---- C11's step limit (amendment efa6a5a) -------------------------------------------------
@@ -373,6 +395,13 @@ test("--dev-fault in a one-boot mock run: give_up_before_reply on C2 rep 1 and s
   // Injected requests are paced and counted like any other.
   assert.ok(Number.isInteger(g.pacer_window) && Number.isInteger(b.pacer_window));
   assert.ok(h.pacer.taken <= 120);
+  // R2-1: the given-up request's late outcome, one line, not a `signer` line.
+  const late = R.filter((e) => e.kind === "dev_fault_late_reply");
+  assert.equal(late.length, 1);
+  assert.deepEqual([late[0].nonce, late[0].fault, late[0].settled, late[0].status], [gf.nonce, "give_up_before_reply", true, 403]);
+  assert.ok(late[0].received_ms >= late[0].sent_ms);
+  assert.equal(R.filter((e) => e.kind === "signer" && e.request?.nonce === gf.nonce).length, 1, "one signer line for it, the TIMEOUT");
+  console.log(`example dev_fault_late_reply line: ${JSON.stringify(late[0])}`);
   // The verifier: each costs one lost repetition and nothing else. The
   // signed-400 and dev_faults rules are the stage-2 verifier's (lg/verifier-
   // stage2, d4ef2d5 and earlier); with an older verifier in the tree only the
@@ -384,10 +413,18 @@ test("--dev-fault in a one-boot mock run: give_up_before_reply on C2 rep 1 and s
   // because this run skipped C13).
   assert.deepEqual([...V.p1_failures, ...V.p2_failures, ...V.pass_failures].filter((l) => /\bC2\b|\bC4\b/.test(l)), []);
   assert.deepEqual([...V.p1_failures, ...V.p2_failures], []);
-  if (V.dev_faults) {
-    assert.equal(V.dev_faults.length, 2);
-    assert.ok(V.lost.some((l) => l.startsWith("boot-1: C4 rep 1") && /signed HTTP 400/.test(l)), V.lost.join("\n"));
-  }
+  devFaultRecord = out;
+});
+
+// The verifier's side of the dev-fault record: its own test, SKIPPED (and
+// reported as skipped) when the verifier in this tree has no DEV_FAULT_KINDS
+// export (manifest.dev_faults, lg/verifier-stage2 d4ef2d5 and later), never
+// silently passed.
+test("--dev-fault record, the verifier's side: dev_faults read, C4's signed 400 is a lost repetition", { skip: HAS_DEV_FAULT_VERIFIER ? false : "the verifier in this tree has no DEV_FAULT_KINDS export (needs lg/verifier-stage2 d4ef2d5 or later)" }, () => {
+  assert.ok(devFaultRecord, "the dev-fault run above produced its record");
+  const V = verifyRecord(loadDir(devFaultRecord), { allowMock: true });
+  assert.equal(V.dev_faults.length, 2);
+  assert.ok(V.lost.some((l) => l.startsWith("boot-1: C4 rep 1") && /signed HTTP 400/.test(l)), V.lost.join("\n"));
 });
 
 // ---- redirects are never followed --------------------------------------------------------
@@ -424,6 +461,8 @@ test("a 3xx from the signer or a Testnet server is never followed: verdict, keye
     // The chain export.
     const x = await h.chainExport(null, "lookup", null, { save: false, maxMs: 2000 });
     assert.equal(x.events, null);
+    // R2-4: its line names the Location.
+    assert.ok(rd(h.harnessStream).some((e) => e.kind === "chain_export" && e.status === 307 && /^HTTP 307 redirect to http:\/\/127\.0\.0\.1:\d+\/api\/v1\/a2a\/pass\?format=raw&download=1, not followed$/.test(e.error ?? "")));
     // JSON-RPC to a Testnet server.
     const c = new XrplClient({ rpcUrl: `${red}/`, faucetUrl: `${red}/accounts`, mock: true });
     const p = await c.post(`${red}/`, { method: "server_info", params: [{}] }, 2000);
@@ -436,4 +475,79 @@ test("a 3xx from the signer or a Testnet server is never followed: verdict, keye
     target.close();
     redirector.close();
   }
+});
+
+test("R3-1: the harness offers a step's fault to each of its requests until one applies it; apply() is true once, so only that request is marked and changed (signed_400_malformed_request)", async () => {
+  const { SignerPacer } = await import("../relay.mjs");
+  const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: url, runId: "dev-r31-a1b2c3", quiet: true });
+  Object.assign(h, { harnessStream: path.join(tmp, "r31-harness.jsonl"), bootN: 1, devFaultList: [{ kind: "signed_400_malformed_request", attempt: "C4", rep: 1, applied: false }] });
+  h.sessions = new Map([["s", { current: { attempt: "C4", rep: 1, sub: "0" }, queue: [] }]]);
+  const conn = { id: 1, sock: { destroyed: false, write: () => {} }, hello: { session: "s", pid: 1 } };
+  const bodies = [];
+  const rows = [];
+  const r = new Relay({
+    signerUrl: url, xrpl: null, log: (e) => rows.push(e), onNext: () => "WAIT 1", signerTimeoutMs: 2000, stage2: true, onVerdictResult: () => {},
+    pacer: new SignerPacer({ perWindow: 100, windowMs: 3000 }), devFaultFor: (c, b) => h.devFaultFor(c, b),
+    fetchImpl: (u, o) => {
+      bodies.push(JSON.parse(o.body));
+      return Promise.resolve(new Response("{}", { status: 400 }));
+    },
+  });
+  const v = (k) => ["ferrum-s2-x-agent", `${k}`.padStart(64, "a"), `${k}`.padStart(32, "b"), "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"];
+  await r.verdict(conn, v(1));
+  await r.verdict(conn, v(2));
+  assert.deepEqual(bodies.map((b) => b.amount_drops), ["0", "1000"], "only the first request of the repetition is malformed");
+  const S = rows.filter((e) => e.kind === "signer");
+  assert.deepEqual(S.map((e) => e.dev_fault ?? null), ["signed_400_malformed_request", null]);
+  assert.equal(h.devFaultsInjected.length, 1);
+  assert.equal(rd(h.harnessStream).filter((e) => e.kind === "dev_fault").length, 1);
+});
+
+// ---- review R2-1 and R2-2 (relay, with a stub fetch) --------------------------------------
+test("R2-1: a given-up request stays in flight until it settles (a verdict sent meanwhile is a signer_overlap), then one dev_fault_late_reply line; R2-2: a fault is applied only when its request is sent", { timeout: 30_000 }, async () => {
+  const { SignerPacer } = await import("../relay.mjs");
+  const reply = (status) => new Response(JSON.stringify({ x: 1 }), { status, headers: { "content-type": "application/json" } });
+  // Each call answers after 300 ms.
+  const fetchImpl = () => new Promise((r) => setTimeout(() => r(reply(403)), 300));
+  const rows = [], sent = [];
+  // As the harness does: the same fault is offered to every request of the
+  // step until it is applied; apply() is true once (review R3-1).
+  let applied = 0;
+  const fault = { kind: "give_up_before_reply", apply: () => (applied++ === 0) };
+  const pacer = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: null });
+  const r = new Relay({
+    signerUrl: "http://127.0.0.1:9/api/v1/sir/verdict", xrpl: null, log: (e) => rows.push(e), onNext: () => "WAIT 1", signerTimeoutMs: 2000, stage2: true,
+    onVerdictResult: () => {}, fetchImpl, pacer,
+    devFaultFor: () => fault,
+  });
+  const conn = { id: 1, sock: { destroyed: false, write: (x) => sent.push(x.toString()) }, hello: { session: "s", pid: 1 } };
+  const v = (k) => ["ferrum-s2-x-agent", `${k}`.padStart(64, "a"), `${k}`.padStart(32, "b"), "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"];
+  // R2-2: a first request refused by the pacer (stopped) does not apply the fault.
+  pacer.stopped = true;
+  await r.verdict(conn, v(1));
+  assert.equal(applied, 0, "not applied: the request was not sent");
+  assert.ok(rows.some((e) => e.kind === "signer_not_sent"));
+  pacer.stopped = false;
+  // The given-up request, then at once a second verdict while his first answer is still on its way.
+  await r.verdict(conn, v(2));
+  assert.equal(applied, 1);
+  const g = rows.find((e) => e.kind === "signer" && e.request.nonce === `${2}`.padStart(32, "b"));
+  assert.deepEqual([g.status, g.error, g.dev_fault], [0, "TIMEOUT", "give_up_before_reply"]);
+  await r.verdict(conn, v(3));
+  // R3-1: the second request of the same step was offered the fault again,
+  // but only the first was faulted: the second is an ordinary request.
+  assert.ok(applied >= 2, "apply() was called for the second request too");
+  const second = rows.find((e) => e.kind === "signer" && e.request.nonce === `${3}`.padStart(32, "b"));
+  assert.deepEqual([second.status, second.error ?? null, "dev_fault" in second, second.request.amount_drops], [403, null, false, "1000"]);
+  const ov = rows.find((e) => e.kind === "signer_overlap");
+  assert.ok(ov, "the second verdict overlapped the given-up one");
+  assert.equal(ov.open[0].nonce, `${2}`.padStart(32, "b"));
+  // relay.stop() waits for the late reply.
+  await r.stop();
+  const late = rows.filter((e) => e.kind === "dev_fault_late_reply");
+  assert.equal(late.length, 1);
+  assert.deepEqual([late[0].settled, late[0].status, late[0].nonce], [true, 403, `${2}`.padStart(32, "b")]);
+  // No guest connection got the late reply: the guest's answers are one per request.
+  assert.equal(sent.filter((x) => /^ERR TIMEOUT 0/.test(x)).length, 1);
+  assert.equal(r.inFlight.size, 0);
 });
