@@ -42,7 +42,8 @@ import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, seria
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
-import { STAGE2_LIMITS, checkStage2, subjectErrors } from "./stage2.mjs";
+import { STAGE2_LIMITS, armALosses, checkStage2, stage2PinErrors, subjectErrors } from "./stage2.mjs";
+import { STAGE2_READINGS } from "./attempts_eval.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -280,7 +281,13 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // ---- check 0: the record against the pins and the verifier's own table ---------
     const stage = String(manifest.stage ?? "");
     const SP = P.signers[stage];
-    if (!SP) fail(0, `stage ${manifest.stage} has no signer pin`);
+    if (!SP) {
+      // A record without a stage, or with a stage the pins do not know, has no
+      // path to be judged on (review of 58bd8cd: it used to crash later on
+      // SP.did_sha256, also exit 2). It never passes.
+      fail(0, `stage ${manifest.stage} has no signer pin`);
+      throw new InputError(`manifest.stage is ${manifest.stage === undefined ? "missing" : JSON.stringify(manifest.stage)}: the record names no stage the pins know (1 or 2), so neither path can judge it`);
+    }
     const relay0 = [];
     const bootDirs = new Set([...files.keys()].map((n) => /^(boot-\d+)\//.exec(n)?.[1]).filter(Boolean));
     const nBoots = manifest.boots;
@@ -405,14 +412,12 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       if (R.kind !== "mock") {
         // Values a stage-2 record is judged against that the pins file does
         // not hold yet make the check impossible (f.2): exit 3, never a pass.
-        for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256"]) {
-          if (SP?.[k] === null || SP?.[k] === undefined) cannotRun.push(`stage 2: the pins file does not pin signers.2.${k} yet`);
-        }
         // Every signer request to the pinned URL: the relay, the harness's
         // revoke and restore and arm A all post to manifest.signer.url (one
         // URL per run in the harness), held here to the pin.
-        if (SP?.verdict_url && ms.url !== SP.verdict_url) fail(0, `stage 2: the signer URL ${ms.url} is not the pinned ${SP.verdict_url}`);
-        if (SP?.chain_url && ms.chain_url !== SP.chain_url) fail(0, `stage 2: the chain export URL ${ms.chain_url} is not the pinned ${SP.chain_url}`);
+        const pe = stage2PinErrors(SP, ms);
+        for (const e of pe.errors) fail(0, e);
+        cannotRun.push(...pe.cannotRun);
       } else if (typeof ms.url !== "string") fail(0, "stage 2: the manifest names no signer URL");
     }
 
@@ -1077,11 +1082,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // is a lost A1 repetition (arm A's own log decides; a missing line
       // leaves the repetition as recorded).
       if (stage === "2") {
-        for (const e of B.armA ?? []) {
-          if (e.kind === "verdict" && !looksSigned(e.reply)) {
-            R.lost.push(`${B.dir}: arm A ${e.attempt} rep ${e.rep}: its verdict request got ${e.status ? `an unsigned HTTP ${e.status}` : `no reply (${e.error ?? "timeout or reset"})`}: lost`);
-            if (out[`${e.attempt}|${e.rep}|0`]) out[`${e.attempt}|${e.rep}|0`].verdict = "lost (no signed reply)";
-          }
+        for (const [k, line] of armALosses(B.dir, B.armA)) {
+          R.lost.push(line);
+          if (out[k]) out[k].verdict = "lost (no signed reply)";
         }
       }
     }
@@ -1196,7 +1199,7 @@ export function formatReport(R) {
   const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
   const s2 = R.stage === "2";
   // Stage 2 (design f.4): the first line says the record is joint.
-  const joint = s2 ? " | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone" : "";
+  const joint = s2 ? ` | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings switched by this verifier's code (amendment readings 3 and 4): N1 ${STAGE2_READINGS.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${STAGE2_READINGS.N2 ? "ON" : "OFF"}` : "";
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}${joint}`);
   // Review 3, R3-M2: whether the public ledger was asked.
   // What the online re-check covers and what it cannot (after the first run).
@@ -1215,7 +1218,7 @@ export function formatReport(R) {
     const x = R.stage2;
     if (x) {
       lines.push(`stage 2 actor set: ${x.actor_set.join(", ")}`);
-      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered after we gave up, ${sl.late} LATE (after the boot's end export)`);
+      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
       lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
       // Late events on their own lines (a healthy run has none).
       lines.push(`stage 2 late events (accepted: a signed reply in that boot's log names each; none expected): ${x.late.length}`);

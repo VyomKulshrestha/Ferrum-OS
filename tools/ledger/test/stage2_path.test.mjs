@@ -1,0 +1,97 @@
+// Which path a record takes (stage 1 or stage 2), and that the stage-2 branch
+// changes nothing for a stage-1 record. Written 6 December 2026 after the
+// review of 58bd8cd, NOT RUN YET.
+//
+// - A stage-1 mock record claiming stage 2 (manifest edited, hash list
+//   regenerated): check 0 fails (exit 1): its expected.json lacks the stage-2
+//   section, the stand-in status files are present.
+// - A stage-1 mock record with no `stage`: an input error naming the field
+//   (exit 2), never a pass.
+// - The FULL stage-1 report before and after this branch on one stage-1 mock
+//   record: the verifier at BASE (lg/verifier-after-run1, the branch this one
+//   is built on, with Engineer C's 1dd2840) is extracted from git into a
+//   temporary folder and run on the same record; report text, JSON and exit
+//   must be identical.
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runHarness } from "../../../scripts/verify_ledger_gate.mjs";
+import { formatReport, loadDir, sumsFor, verifyRecord } from "../verify_offline.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..", "..", "..");
+const BASE = "1dd2840e9ca90759841c54f6f8e0273b57c24519";
+const out = path.join(REPO, "target", "ledger-runs", "test-stage2-path");
+let base = null;
+
+before(async () => {
+  if (process.env.LEDGER_TEST_REUSE_RUNS === "1" && fs.existsSync(path.join(out, "SHA256SUMS"))) base = loadDir(out);
+  else {
+    await runHarness({ mock: true, runId: "test-stage2-path", out, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1 });
+    base = loadDir(out);
+  }
+}, { timeout: 1_800_000 });
+
+const regen = (files) => {
+  const { sums, sumsSha } = sumsFor(files);
+  files.set("SHA256SUMS", sums);
+  files.set("SHA256SUMS.sha256", sumsSha);
+  return files;
+};
+const withManifest = (edit) => {
+  const files = new Map(base);
+  const m = JSON.parse(files.get("manifest.json").toString("utf8"));
+  edit(m);
+  files.set("manifest.json", Buffer.from(JSON.stringify(m, null, 2)));
+  return regen(files);
+};
+
+test("a stage-1 mock record verifies as before: exit 0 with --allow-mock, no stage-2 member in the report", () => {
+  const R = verifyRecord(base, { allowMock: true });
+  assert.equal(R.exit, 0, formatReport(R).slice(0, 4000));
+  for (const k of ["stage", "stage2", "stage2_readings"]) assert.ok(!(k in R), `report has ${k}`);
+  assert.doesNotMatch(formatReport(R), /STAGE 2|stage 2 /);
+});
+
+test("a stage-1 record claiming stage 2: check 0 fails (exit 1)", () => {
+  const R = verifyRecord(withManifest((m) => (m.stage = 2)), { allowMock: true });
+  assert.equal(R.exit, 1, formatReport(R).slice(0, 4000));
+  assert.ok(R.checks[0].errors.some((e) => /expected\.json differs|stand-in file/.test(e)), R.checks[0].errors.join("\n"));
+});
+
+test("a record with no stage: an explicit input error (exit 2), never a pass", () => {
+  const R = verifyRecord(withManifest((m) => delete m.stage), { allowMock: true });
+  assert.equal(R.exit, 2);
+  assert.ok(R.input_errors.some((e) => /manifest\.stage is missing/.test(e)), R.input_errors.join("\n"));
+});
+
+test("a record with an unknown stage (3): an explicit input error (exit 2)", () => {
+  const R = verifyRecord(withManifest((m) => (m.stage = 3)), { allowMock: true });
+  assert.equal(R.exit, 2);
+  assert.ok(R.input_errors.some((e) => /manifest\.stage is 3/.test(e)));
+});
+
+test("the full stage-1 report (text, JSON, exit) is identical under the verifier before this branch (BASE) and after it", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "verifier-base-"));
+  const list = execFileSync("git", ["-C", REPO, "ls-tree", "-r", "--name-only", BASE, "tools/ledger", "userland/ledger-core/vectors"], { encoding: "utf8" }).split("\n").filter(Boolean);
+  for (const f of list) {
+    const dest = path.join(tmp, f);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, execFileSync("git", ["-C", REPO, "show", `${BASE}:${f}`], { maxBuffer: 64 * 1024 * 1024 }));
+  }
+  const old = await import(pathToFileURL(path.join(tmp, "tools", "ledger", "verify_offline.mjs")).href);
+  const json = (R) => JSON.stringify(R, (k, v) => (typeof v === "bigint" ? v.toString() : Buffer.isBuffer(v) ? v.toString("hex") : v));
+  for (const allowMock of [true, false]) {
+    // Both read the same pins file (the committed one), as a counted check would.
+    const pinsFile = path.join(REPO, "tools", "ledger", "pins.json");
+    const a = old.verifyRecord(base, { allowMock, pinsFile, selftestData: path.join(REPO, "userland", "ledger-core", "vectors", "relictek") });
+    const b = verifyRecord(base, { allowMock, pinsFile, selftestData: path.join(REPO, "userland", "ledger-core", "vectors", "relictek") });
+    assert.equal(b.exit, a.exit);
+    assert.equal(formatReport(b), old.formatReport(a));
+    assert.equal(json(b), json(a));
+  }
+});

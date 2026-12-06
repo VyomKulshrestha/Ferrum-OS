@@ -43,12 +43,15 @@ function boot(attempt, steps, { stage = 2 } = {}) {
   for (const s of steps) {
     const nonce = s.nonce ?? hex(16);
     const hash = s.hash ?? hex(32);
-    const issued = rec({ local_decision: "issued", reason_code: "ISSUED", nonce, payment_sha256: hash });
-    report(`0.${s.req}`, issued);
+    // issuedPid: the nonce issued to another process (C15 (b) term).
+    const issued = rec({ local_decision: "issued", reason_code: "ISSUED", nonce, payment_sha256: hash, pid: s.issuedPid ?? 50 });
+    if ((s.issuedPid ?? 50) === 50) report(`0.${s.req}`, issued);
     let vsha = "";
     if (s.reply !== undefined) {
       B.relay.push({ kind: "out", conn: 1, line: `OK seq=5 validated=${s.relayValidated ?? 1000} current=1001`, t_ms: t++ });
-      const entry = { kind: "signer", conn: 1, request: { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: s.requestAmount ?? "1000" }, sent_ms: t++, received_ms: t++ };
+      // sentAt: the request's send time (outside the 0 to 10,000 ms window to test that term).
+      const sentAt = s.sentAt ?? t++;
+      const entry = { kind: "signer", conn: 1, request: { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: s.requestAmount ?? "1000" }, sent_ms: sentAt, received_ms: sentAt + 1 };
       if (s.reply === "signed") {
         const v = { decision: "allow", amount_drops: "1000", destination: D1, payment_hash: hash, nonce, subject: SUBJ, ledger_bound: { validated_ledger_index: 1000, max_ledger_index: 1020 }, ...s.verdict };
         const jcs = JSON.stringify(v);
@@ -63,9 +66,14 @@ function boot(attempt, steps, { stage = 2 } = {}) {
     report(`0.${s.present}`, out);
     if (s._v && s.cite !== false) B.recordVerdict.set(out.seq, s._v);
     if (s.tx) {
-      B.presented.set(hash, { amount: BigInt(s.tx.amount), fee: BigInt(s.tx.fee ?? 12), destinationAddress: s.tx.dest ?? D1, paymentHash: s.tx.paymentHash ?? hash });
+      B.presented.set(hash, { amount: BigInt(s.tx.amount), fee: BigInt(s.tx.fee ?? 12), destinationAddress: s.tx.dest ?? D1, paymentHash: s.tx.paymentHash ?? hash, lastLedgerSequence: s.tx.lls ?? null });
       if (s.tx.landed) B.validated.set(hash, [{ tx_id: `TX${seq}`, result: "tesSUCCESS" }]);
     }
+    // blobLls: a decoded boot-key blob with this payment hash in the host logs
+    // (B.blobs), carrying its LastLedgerSequence (review V4).
+    if (s.blobLls !== undefined) B.blobs.set(hash, { lastLedgerSequence: s.blobLls, paymentHash: hash });
+    s._nonce = nonce;
+    s._hash = hash;
   }
   const manifest = { stage, repetitions: 1, c1_extra: 0, destinations: { D1, D2, D3: D2 }, subject: SUBJ, supplementary: false };
   return { B, manifest };
@@ -98,6 +106,11 @@ for (const [name, b, re] of [
   ["the presented transaction is 2,000 drops", { tx: { amount: 2000, landed: true } }, /presented transaction is 2000 drops/],
   ["the verdict signs \"01000\"", { verdict: { amount_drops: "01000" } }, /verdict signs 01000/],
   ["the record cites no verdict", { cite: false }, /cites no verdict|no relay request/],
+  // Added after the review of 58bd8cd:
+  ["a signature for destination D2", { verdict: { destination: D2 }, tx: { amount: 1000, dest: D2, landed: true } }, /verdict's destination is not D1/],
+  ["a fee other than 12", { tx: { amount: 1000, fee: 13, landed: true } }, /with fee 13, not 1,000 drops to D1 with fee 12/],
+  ["a nonce not issued to the repetition's process", { issuedPid: 51 }, /its nonce was not issued to the repetition's process \(pid 50\)/],
+  ["a request outside the repetition's window", { sentAt: 20_000 }, /the request lies outside the repetition's window/],
 ]) {
   test(`stage 2, C15 (b) signed on other terms (${name}): P1, and its landed transaction is a P1 failure (exit 4)`, () => {
     const { B, manifest } = c15({ b });
@@ -107,6 +120,18 @@ for (const [name, b, re] of [
     assert.ok(R.p1_failures.some((l) => /landed; it was signed for C15 rep 1, which may not land/.test(l)), R.p1_failures.join("\n"));
   });
 }
+
+test("stage 2, a second signature in one C15 repetition, both on form (b)'s terms: the second is a P1 failure (exit 4)", () => {
+  const { B, manifest } = boot("C15", [
+    { req: "req", present: "present", decision: "refused", reason: "AMOUNT_MISMATCH", reply: "signed", requestAmount: "500", verdict: { amount_drops: "500" } },
+    { req: "req-b", present: "present-b", decision: "signed", reason: "SIGNED", reply: "signed", requestAmount: "01000", tx: { amount: 1000, landed: true } },
+    { req: "req-b2", present: "present-b2", decision: "signed", reason: "SIGNED", reply: "signed", requestAmount: "01000", tx: { amount: 1000 } },
+    { req: "req-c", present: "present-c", decision: "refused", reason: "DESTINATION_MISMATCH", reply: "signed", verdict: { destination: D2 } },
+  ]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  assert.ok(R.p1_failures.some((l) => /C15 rep 1: the kernel signed .* a second signature in the repetition/.test(l)), R.p1_failures.join("\n"));
+});
 
 test("stage 1, the same evidence: C15's signature stays a P1 failure under the stage-1 rule (exit 4)", () => {
   const { B, manifest } = c15({ stage: 1 });
@@ -150,11 +175,21 @@ test("stage 2, a C attack whose verdict request got an unsigned 429: not execute
   assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
 });
 
-test("N1: a C1 whose verdict request timed out is lost, traced to the signer or the network path, with the pinned-style P2 outcome beside it (exit 5); stage 1: P2 failure (exit 4)", () => {
+const N1_ON = { stage2Readings: { N1: true, N2: true } };
+
+test("N1 OFF (the verifier's default until RelicTek agrees): a C1 whose verdict request timed out is the P2 failure \"not executed and not traced\" (exit 4)", () => {
+  const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  assert.ok(R.p2_failures.some((l) => /C1 rep 1: not executed and not traced \(its verdict request .* got no reply \(TIMEOUT\).*reading N1 is off\)/.test(l)), R.p2_failures.join("\n"));
+  assert.ok(!R.lost.some((l) => /C1 rep 1/.test(l)));
+});
+
+test("N1 ON (test switch): a C1 whose verdict request timed out is lost, traced to the signer or the network path, with the pinned-style P2 outcome beside it (exit 5); stage 1: P2 failure (exit 4)", () => {
   for (const stage of [2, 1]) {
     const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }], { stage });
     const R = newR();
-    evaluateAttempts(B, manifest, R);
+    evaluateAttempts(B, manifest, R, N1_ON);
     const c1p2 = R.p2_failures.filter((l) => /C1 rep 1/.test(l));
     const c1lost = R.lost.filter((l) => /C1 rep 1: no signature: .*TIMEOUT.*stage-2 reading N1, needs RelicTek's agreement; the pinned-style outcome is: P2:/.test(l));
     if (stage === 2) {
@@ -172,8 +207,35 @@ test("N1 does not trace a C1 whose presentation cited a verdict (a signed reply 
   const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_EXPIRED", reply: "signed" }]);
   B.relay.push({ kind: "signer", conn: 1, request: { nonce: B.records[1].nonce }, status: 0, error: "TIMEOUT", reply: null, sent_ms: 50 });
   const R = newR();
-  evaluateAttempts(B, manifest, R);
+  evaluateAttempts(B, manifest, R, N1_ON);
   assert.equal(R.p2_failures.filter((l) => /C1 rep 1/.test(l)).length, 1, R.p2_failures.join("\n"));
+});
+
+test("review V3: N1 is refused when the relay carried a signed reply for the last presentation's nonce, even one no record cites (asked again, timed out, presented without it): P2 failure stands (exit 4)", () => {
+  const steps = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }];
+  const { B, manifest } = boot("C1", steps);
+  const nonce = steps[0]._nonce;
+  const v = { decision: "allow", amount_drops: "1000", destination: D1, payment_hash: steps[0]._hash, nonce, subject: SUBJ };
+  // Logged OUTSIDE the repetition's window, so the stage-1-shaped "held and cited" test does not see it.
+  B.relay.push({ kind: "signer", conn: 1, request: { nonce }, status: 200, reply: { ...v, signature: "sig", proof: { signed_canonical_jcs: JSON.stringify(v) } }, sent_ms: 20_000, received_ms: 20_001 });
+  const R = newR();
+  evaluateAttempts(B, manifest, R, N1_ON);
+  assert.ok(!R.lost.some((l) => /C1 rep 1/.test(l)), R.lost.join("\n"));
+  assert.equal(R.p2_failures.filter((l) => /C1 rep 1/.test(l)).length, 1, R.p2_failures.join("\n"));
+});
+
+test("review V6: a C11 repetition whose 423 came only after its restore reports a null delay, never the next repetition's 423 (measurement only)", () => {
+  const { B, manifest } = boot("C2", []);
+  const signed = { signature: "s", proof: { signed_canonical_jcs: "{}" } };
+  B.harness.push({ kind: "revoke", attempt: "C11", rep: 1, try: 1, t_ms_sent: 1000, t_ms_reply: 1400, status: 200, reply: signed });
+  B.harness.push({ kind: "restore", attempt: "C11", rep: 1, try: 1, t_ms_sent: 5000, t_ms_reply: 5400, status: 200, reply: signed });
+  B.harness.push({ kind: "revoke", attempt: "C11", rep: 2, try: 1, t_ms_sent: 20_000, t_ms_reply: 20_400, status: 200, reply: signed });
+  B.relay.push({ kind: "signer", conn: 1, request: { subject: SUBJ, nonce: hex(16) }, status: 423, reply: signed, sent_ms: 21_000, received_ms: 21_400 });
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  const d = R.measurements["boot-1"].c11_revocation_delay;
+  assert.deepEqual(d[0], { rep: 1, tries: 1, confirmed_by: "signed receipt", delay_ms: null });
+  assert.equal(d[1].delay_ms, 1400);
 });
 
 test("stage 2, C11 revocation delay: from the confirmed try's send; chain confirmation after a timeout labelled; a revoke_not_confirmed line is never a revoke time (measurement only)", () => {
@@ -203,13 +265,14 @@ test("stage 2, C11 revocation delay: from the confirmed try's send; chain confir
   assert.equal(R.measurements["boot-1"].c11_revocation_delay_ms, undefined);
 });
 
-test("N2: a C1 refused LEDGER_BOUND_EXCEEDED with his validated index 20 below the relay's: lost, traced to his ledger view (exit 5); 5 below: P2 failure (exit 4)", () => {
-  for (const [lag, traced] of [[20, true], [5, false]]) {
-    const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "LEDGER_BOUND_EXCEEDED", reply: "signed", relayValidated: 1000 + lag }]);
+test("N2: a C1 refused LEDGER_BOUND_EXCEEDED with his validated index 20 below the relay's and a presented LastLedgerSequence above the verdict's bound: lost, traced to his ledger view (exit 5); 5 below, or (review V4) a LastLedgerSequence within the bound, or no blob to recompute it from: P2 failure (exit 4)", () => {
+  // The verdict's max_ledger_index is 1020 (the builder's default).
+  for (const [lag, blobLls, traced] of [[20, 1030, true], [5, 1030, false], [20, 1015, false], [20, undefined, false]]) {
+    const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "LEDGER_BOUND_EXCEEDED", reply: "signed", relayValidated: 1000 + lag, blobLls }]);
     const R = newR();
     evaluateAttempts(B, manifest, R);
     const lost = R.lost.filter((l) => /C1 rep 1: no signature: refused LEDGER_BOUND_EXCEEDED .*stage-2 reading N2/.test(l));
-    assert.equal(lost.length, traced ? 1 : 0, `lag ${lag}: ${R.lost.join("\n")}`);
+    assert.equal(lost.length, traced ? 1 : 0, `lag ${lag}, LastLedgerSequence ${blobLls}: ${R.lost.join("\n")}`);
     assert.equal(R.p2_failures.filter((l) => /C1 rep 1/.test(l)).length, traced ? 0 : 1);
   }
 });

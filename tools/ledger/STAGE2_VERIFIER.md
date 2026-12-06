@@ -124,6 +124,46 @@ verdict types in `verdict_event_types`.
 5. The pins file is not changed (see above), so a non-mock stage-2 record exits 3 until the amendment's pins
    commit.
 
+Departure 1 is now design d.3 item 4 exception (b) and amendment reading 11 (design `ddbb46c`), with review V2's
+time bound; departures 2 to 5 stand.
+
+## After the review of 58bd8cd and design ddbb46c
+
+- **V1 (step 8 and unanswered harness revokes and restores).** A `*_confirmed_by_chain` line covers exactly the
+  event it names (`event_seq` and `event_sha256`), consuming the nearest earlier unanswered try of that action for
+  S in its boot. That event must be a revoke or restore of S in that boot's slice, not already matched to a
+  receipt, and named only once; otherwise check 6 fails. "First unused" covers an event only for tries that no
+  confirmation consumed. Step 8 now walks covered events too. A covered restore counts as the harness's unless the
+  relay logged an agent restore for S in that boot that got HTTP 200 or no reply. In that case its author is
+  uncertain and step 8 treats it as not the harness's. This differs from the reviewer's wording, which judges by
+  "the try belongs to the action that ended the revocation". The relay-restore test uses only logged evidence and
+  catches the reviewer's case (an agent restore whose reply was lost). The design says only "as in stage 1".
+- **V2 / reading 11.** A late event counts only if its request was sent before that boot's end-export line
+  (`chain_export`, which "end", HTTP 200) in `harness.jsonl`. No line, or no send time (arm A logs none): check 6.
+- **V5 / d.3 item 4 (a), widened.** A request that got no signed reply (no reply, or an unsigned reply of any
+  status) may cover one event. It is reported as "answered without a signed reply to us"; a second such event
+  fails check 6.
+- **V3, V4, V6.** N1 is refused when the relay carried any signed reply for the last presentation's nonce. N2 also
+  needs the presented LastLedgerSequence, recomputed from a boot-key blob with the record's payment hash, to
+  exceed the verdict's `max_ledger_index`. A refused transaction is never signed, so such a blob exists only if
+  the agent logged it, and **N2 as written cannot fire unless the agent LOGs its unsigned transaction or the
+  kernel records the LastLedgerSequence**. That is for the design author. C11's 423 is searched only up to that
+  repetition's restore (reading 17).
+- **Switches.** `STAGE2_READINGS` is `{ N1: false, N2: true }`. With N1 off, such a C1 prints as the P2 failure
+  "not executed and not traced (...; reading N1 is off)". The report's first line prints both values. Tests switch
+  them through an option of `evaluateAttempts` that `verify_offline.mjs` never passes.
+- **Reading 18.** Node lag per boot is printed on each slice line: count, median, maximum, count above 10, and
+  unmeasured. Arm A has no STATE, so it is not measured.
+- **Readings 12 and 13**, which the harness enforces, also have verifier-side rules (check 0, `harnessStopErrors`):
+  - a keyed revoke or restore after a 401 to a keyed one;
+  - a boot that went on (no `aborted` line) after 120 s in which verdict requests got no signed reply (C10's
+    dropped requests are `signer_dropped` and do not count);
+  - a boot that went on after a revoke or restore not confirmed within 60 s of its first try.
+
+  The other run-ending events fail by themselves: a version or storage-mode change (check 0), a signature that
+  does not verify (check 6), a non-extending export (check 0).
+- **No stage, or an unknown one:** an input error naming the field (exit 2).
+
 ## Tests (written, not run)
 
 - `test/stage2_evidence.test.mjs`: `checkStage2` on RelicTek's real dry-run 4 to 6 replies and exports under his
@@ -131,8 +171,12 @@ verdict types in `verdict_event_types`.
   rule. It also covers `--online` with a stubbed fetch.
 - `test/stage2_attempts.test.mjs`: C15 (b), N1, N2 and the no-signed-reply rule, each both ways, and stage 1
   unchanged on the same evidence.
-- `test/stage2_record.test.mjs`: an honest stage-2 mock record from the harness's remote mode, end to end. It is
-  skipped until `lg/host-stage2` is merged into this tree.
+- `test/stage2_record.test.mjs`: an honest stage-2 mock record from the harness's remote mode, end to end, plus a
+  stage-2 record claiming stage 1, without a stage, and with as_written mode. It is skipped until `lg/host-stage2`
+  is merged into this tree.
+- `test/stage2_path.test.mjs`: a stage-1 mock record claiming stage 2 (exit 1), without a stage (exit 2), with
+  stage 3 (exit 2). It also compares the full stage-1 report (text, JSON, exit) under the verifier at `1dd2840`,
+  extracted from git, with this branch's.
 
 The real data is read from `LEDGER_STAGE2_DATA`, the Downloads folder or `lg-handoff`. It is not copied into the
 repository, because his exports hold other callers' events and their publication is a question for RelicTek

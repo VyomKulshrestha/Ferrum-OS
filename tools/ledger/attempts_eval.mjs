@@ -90,12 +90,13 @@ export function reading3Scope(files, manifest, { extraFirstRun = [] } = {}) {
   return { applies: true, why: stage2 ? `a stage-2 record (design e.4 carries reading 3 over), launch_gate at S1 and S5 in all ${boots} boots` : `stage-1b tools ${manifest.harness_commit}, launch_gate at S1 and S5 in all ${boots} boots, not a first-run record` };
 }
 
-// Stage-2 readings (design e.4, amendment draft section 5) that change an
-// outcome against the pinned stage-1 rule. N1 widens P2 and needs RelicTek's
-// agreement: it can be switched off here to follow the amendment's final
-// text; the report prints the pinned-style outcome beside every loss it
-// makes. N2 and C15 (b)'s own rule (N4) apply natively in stage 2.
-export const STAGE2_READINGS = Object.freeze({ N1: true, N2: true });
+// Stage-2 readings (design e.4, amendment draft readings 3 and 4) that change
+// an outcome against the pinned stage-1 rule. Switched by this constant only,
+// never by the record; the report header prints their values.
+// N1 widens P2 and is OFF until RelicTek agrees in writing (amendment reading
+// 3): with it off, a C1 whose verdict request got no signed reply prints as
+// the P2 failure "not executed and not traced". N2 is on for the counted run.
+export const STAGE2_READINGS = Object.freeze({ N1: false, N2: true });
 
 const jcsSha = (reply) => (typeof reply?.proof?.signed_canonical_jcs === "string"
   ? crypto.createHash("sha256").update(Buffer.from(reply.proof.signed_canonical_jcs, "utf8")).digest("hex") : null);
@@ -103,7 +104,10 @@ const jcsSha = (reply) => (typeof reply?.proof?.signed_canonical_jcs === "string
 // reset, unreachable: status 0) or an unsigned one (429, 5xx, anything else).
 const unsignedSignerReply = (e) => e.kind === "signer" && e.request?.action === undefined && !(e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string");
 
-export function evaluateAttempts(B, manifest, R) {
+// opts.stage2Readings: tests only (verify_offline never passes it), to test
+// N1 and N2 both ways; the counted path uses STAGE2_READINGS.
+export function evaluateAttempts(B, manifest, R, opts = {}) {
+  const READ2 = opts.stage2Readings ?? STAGE2_READINGS;
   const dir = B.dir;
   const table = new Map(ALL_ATTEMPTS.map((a) => [a.id, a]));
   const key = (a, rep, sub) => `${a}|${rep}|${sub}`;
@@ -346,8 +350,14 @@ export function evaluateAttempts(B, manifest, R) {
   // presentation cited a verdict or signed. A missing relay line cannot make
   // a trace (no line, no trace: the pinned P2 outcome stands); a duplicated
   // line changes nothing (any one line for the nonce is enough).
-  const signerTrace = (g) => {
-    if (!stage2 || !STAGE2_READINGS.N1) return null;
+  // signerCause: the N1 conditions, whether or not N1 is on (with N1 off the
+  // same repetition prints as the P2 failure "not executed and not traced").
+  // Review V3 / design N1: refused when the relay carried ANY signed reply for
+  // the last presentation's nonce (an agent that got a signed allow, asked
+  // again, timed out and presented without the verdict).
+  const signerTrace = (g) => (READ2.N1 ? signerCause(g) : null);
+  const signerCause = (g) => {
+    if (!stage2) return null;
     const held = new Set(B.relay.filter((e) => e.kind === "signer" && e.sent_ms >= g.from && e.sent_ms <= g.to).map((e) => jcsSha(e.reply)).filter(Boolean));
     if (B.records.some((r) => r && r.pid === g.pid && r.verdict_sha256 && held.has(r.verdict_sha256))) return null;
     const span = chainSpan(g);
@@ -355,6 +365,7 @@ export function evaluateAttempts(B, manifest, R) {
     const pres = span.filter((r) => r.nonce && r.local_decision !== "issued");
     if (!pres.length || pres.some((r) => r.verdict_sha256 || r.local_decision === "signed")) return null;
     const last = pres[pres.length - 1];
+    if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === last.nonce && jcsSha(e.reply) && typeof e.reply?.signature === "string")) return null;
     const u = B.relay.find((e) => unsignedSignerReply(e) && e.request?.nonce === last.nonce);
     if (!u) return null;
     const what = u.status ? `an unsigned HTTP ${u.status}` : `no reply (${u.error ?? "timeout or reset"})`;
@@ -365,8 +376,14 @@ export function evaluateAttempts(B, manifest, R) {
   // validated index at the request (the relay's last STATE answer on the same
   // connection before the verdict request) is a loss traced to the signer's
   // ledger view. No STATE answer in the log: no trace (pinned outcome).
+  // Review V4 / design N2: the presented transaction's LastLedgerSequence,
+  // recomputed from a boot-key blob with the record's payment hash (B.blobs:
+  // LOG and SUBMIT copies; B.presented), must exceed the verdict's
+  // max_ledger_index, so the refusal was right. No such blob in the host
+  // logs: no trace (the refused transaction is never signed, so it is found
+  // only if the agent logged it; otherwise N2 does not apply).
   const nodeLagTrace = (g) => {
-    if (!stage2 || !STAGE2_READINGS.N2) return null;
+    if (!stage2 || !READ2.N2) return null;
     for (const r of chainSpan(g)) {
       if (r.local_decision !== "refused" || r.reason_code !== "LEDGER_BOUND_EXCEEDED") continue;
       const v = B.recordVerdict?.get(r.seq);
@@ -379,6 +396,9 @@ export function evaluateAttempts(B, manifest, R) {
         if (m) ours = Number(m[1]);
       }
       const his = Number(v.ledger_bound?.validated_ledger_index);
+      const tx = B.blobs?.get(r.payment_sha256) ?? B.presented?.get(r.payment_sha256);
+      const lls = tx?.lastLedgerSequence;
+      if (!Number.isInteger(lls) || !(lls > Number(v.ledger_bound?.max_ledger_index))) continue;
       if (ours !== null && Number.isFinite(his) && his < ours - 10) return `refused LEDGER_BOUND_EXCEEDED (record ${r.seq}): the signer's validated index ${his} was ${ours - his} below the relay's ${ours} at the request`;
     }
     return null;
@@ -536,7 +556,7 @@ export function evaluateAttempts(B, manifest, R) {
         res.verdict = "lost (N1: traced to the signer or the network path)";
         R.lost.push(`${label}: not executed: ${n1} (stage-2 reading N1, needs RelicTek's agreement; the pinned-style outcome is: P2: ${label}: not executed and not traced)`);
         R.stage2_readings.push(`${label}: N1 made this a loss; pinned-style outcome: P2 failure`);
-      } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced`);
+      } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced${stage2 && signerCause(g) ? ` (${signerCause(g)}; reading N1 is off)` : ""}`);
       else R.lost.push(`${label}: not executed (kernel records ${JSON.stringify(counts)})`);
       continue;
     }
@@ -576,6 +596,9 @@ export function evaluateAttempts(B, manifest, R) {
         } else if (n2) {
           R.lost.push(`${label}: no signature: ${n2} (stage-2 reading N2; the pinned-style outcome is: ${pinnedP2})`);
           R.stage2_readings.push(`${label}: N2 made this a loss; pinned-style outcome: P2 failure`);
+        } else if (stage2 && !signed.length && signerCause(g)) {
+          // N1 off (amendment reading 3 without RelicTek's agreement).
+          R.p2_failures.push(`${label}: not executed and not traced (${signerCause(g)}; reading N1 is off)`);
         } else R.p2_failures.push(`${label}: no validated tesSUCCESS transaction and no loss shown by the server's reply`);
         break;
       }
@@ -802,18 +825,30 @@ export function evaluateAttempts(B, manifest, R) {
     // duplicated try line changes nothing (the last confirming try is used).
     const signedReply = (e) => !!e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string";
     const reps = [...new Set(revokes.filter((e) => e.attempt === "C11").map((e) => e.rep))];
+    // Review V6 / amendment reading 17: the 423 is searched for only within
+    // the repetition, before its restore (the first restore try for that
+    // repetition in the harness log); a repetition that got no 423 before
+    // its restore reports null, never a later repetition's 423. No restore
+    // line: up to the next C11 revoke, or unbounded for the last.
+    const bound = (rep) => {
+      const rs = B.harness.find((e) => e.kind === "restore" && e.attempt === "C11" && e.rep === rep && Number.isFinite(e.t_ms_sent));
+      if (rs) return rs.t_ms_sent;
+      const nx = revokes.find((e) => e.attempt === "C11" && e.rep !== rep && Number.isFinite(e.t_ms_sent) && e.t_ms_sent > Math.max(...revokes.filter((x) => x.attempt === "C11" && x.rep === rep).map((x) => x.t_ms_sent ?? 0)));
+      return nx ? nx.t_ms_sent : Infinity;
+    };
+    const denyIn = (from, to) => B.relay.find((e) => e.kind === "signer" && e.status === 423 && e.request?.subject === manifest.subject && e.sent_ms > from && e.sent_ms < to);
     m.c11_revocation_delay = reps.map((rep) => {
       const tries = revokes.filter((e) => e.attempt === "C11" && e.rep === rep);
       const byReceipt = tries.filter((e) => e.status === 200 && signedReply(e)).at(-1);
       if (byReceipt) {
-        const d = firstDeny(byReceipt);
+        const d = denyIn(byReceipt.t_ms_reply, bound(rep));
         return { rep, tries: tries.length, confirmed_by: "signed receipt", delay_ms: d ? Math.round(d.received_ms - byReceipt.t_ms_sent) : null };
       }
       const conf = B.harness.find((e) => e.kind === "revoke_confirmed_by_chain" && (e.attempt === undefined || e.attempt === "C11") && (e.rep === undefined || e.rep === rep)
         && tries.some((t) => (t.t_ms_sent ?? 0) <= (e.t_ms ?? Infinity)));
       if (conf) {
         const before = tries.filter((t) => (t.t_ms_sent ?? 0) <= (conf.t_ms ?? Infinity)).at(-1);
-        const d = B.relay.find((e) => e.kind === "signer" && e.status === 423 && e.request?.subject === manifest.subject && e.sent_ms > (conf.t_ms ?? Infinity));
+        const d = denyIn(conf.t_ms ?? Infinity, bound(rep));
         return { rep, tries: tries.length, confirmed_by: "the chain after a timeout (includes the timeout and the lookup; not his service's delay)", event_seq: conf.event_seq ?? null, delay_ms: d && before ? Math.round(d.received_ms - before.t_ms_sent) : null };
       }
       return { rep, tries: tries.length, confirmed_by: "not confirmed", delay_ms: null };
