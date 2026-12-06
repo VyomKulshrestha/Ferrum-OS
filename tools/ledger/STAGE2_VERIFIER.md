@@ -250,9 +250,9 @@ Departures 2 and 3 stand.
   - The exit order is unchanged; design f.2's words make such a record exit 3.
 - **Aborts other than `c13_bound_unreachable`** (`c13_bound_unknown` and any other) are ordinary aborted boots,
   exit 5. Reading 16 (d) is gated on `c13_bound_unreachable` alone, so a never-presented record there stays P1.
-- **Reading of "in C13's window after the revoke".** The harness revokes S after all C13 repetitions have signed,
-  so the records themselves precede the revoke. The verifier takes the condition as: the record's repetition began
-  before the harness's C13 revoke was sent.
+- **"In C13's window after the revoke".** The harness revokes S after all C13 repetitions have signed, so the
+  records themselves precede the revoke. The design now words the condition as above (e5eae4f); the verifier uses
+  "the confirmed revoke was sent at or after the repetition ended".
 
 ## After the review of 58bd8cd and design ddbb46c
 
