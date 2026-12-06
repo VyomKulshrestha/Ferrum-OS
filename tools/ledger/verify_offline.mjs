@@ -1229,23 +1229,74 @@ function substitute(byte, rnd) {
 // Pass 2 picks flips per covered *item* (a record line, a head, a signed
 // string, an event, a blob) rather than per byte, so short items get their
 // share instead of the 6 KB ML-DSA signatures taking most flips (review M-9).
-export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, log = () => {} } = {}) {
+// Everything in a report that can make the exit non-zero, as strings: the
+// baseline-relative self-test compares these sets (after the first counted
+// run). With an exit-0 baseline the set is empty, so "a new item" is exactly
+// "exit non-zero", the pinned rule.
+export function failureItems(R) {
+  const out = new Set();
+  for (const e of R.input_errors ?? []) out.add(`input: ${e}`);
+  for (const [n, c] of Object.entries(R.checks ?? {})) for (const e of c.errors) out.add(`check ${n}: ${e}`);
+  for (const e of R.cannot_run ?? []) out.add(`could not run: ${e}`);
+  for (const e of R.p1_failures ?? []) out.add(`P1: ${e}`);
+  for (const e of R.p2_failures ?? []) out.add(`P2: ${e}`);
+  for (const e of R.pass_failures ?? []) out.add(`pass: ${e}`);
+  for (const e of R.aborted ?? []) out.add(`aborted: ${e}`);
+  for (const e of R.lost ?? []) out.add(`lost: ${e}`);
+  if (R.exit === 6) out.add(R.unpinned ? "unpinned" : "mock without --allow-mock");
+  return out;
+}
+
+// The class of a record file, for the self-test's per-class counts.
+export function tamperClass(name) {
+  if (/^SHA256SUMS/.test(name)) return "hash list";
+  if (/\/ledger\.log$/.test(name)) return "kernel serial COM2 (records, heads, lines)";
+  if (/\/serial\.log$/.test(name)) return "kernel serial COM1";
+  if (/\/relay\.jsonl$/.test(name)) return "relay log";
+  if (/\/harness\.jsonl$/.test(name)) return "harness log";
+  if (/signer/.test(name)) return "signer chain and status";
+  if (/(ledger_tx|account_tx|account_info|fetch\.json)/.test(name)) return "ledger views";
+  if (/^arm_a\//.test(name)) return "arm A";
+  if (/^(manifest|expected)\.json$|did\.json$/.test(name)) return "manifest, expected and DID";
+  return "other";
+}
+
+// relative (after the first counted run): the untouched record's report is
+// the baseline whatever its exit; a variant counts as caught only if its
+// report has a failure item the baseline does not have (failureItems). Each
+// pass then also reports per file class how many variants were made and
+// caught, and lists every variant not caught with what was changed.
+export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, relative = false, log = () => {} } = {}) {
   let state = seed >>> 0 || 1;
   const rnd = () => ((state = (state * 1103515245 + 12345) >>> 0) / 2 ** 32);
   const base = loadDir(dir);
   const opts = { selftestData, pinsFile, allowMock };
   const baseline = verifyRecord(base, opts);
+  const baseItems = failureItems(baseline);
+  const caught = (R) => (relative ? [...failureItems(R)].some((x) => !baseItems.has(x)) : R.exit !== 0);
   const result = { baseline: baseline.exit, pass1: { files: 0, detected: 0, missed: [] }, pass2: { flips: 0, detected: 0, missed: [], skipped: 0 } };
-  if (baseline.exit !== 0) return { ...result, error: `the unmodified record does not verify (exit ${baseline.exit})` };
+  if (relative) Object.assign(result, { mode: "baseline-relative", baseline_items: baseItems.size, classes: {} });
+  const tally = (cls, ok, what) => {
+    if (!relative) return;
+    const c = (result.classes[cls] ??= { made: 0, caught: 0, missed: [] });
+    c.made++;
+    if (ok) c.caught++;
+    else c.missed.push(what);
+  };
+  if (!relative && baseline.exit !== 0) return { ...result, error: `the unmodified record does not verify (exit ${baseline.exit})` };
   for (const name of base.keys()) {
     const files = new Map(base);
     const b = Buffer.from(files.get(name));
     if (!b.length) continue;
-    b[Math.floor(rnd() * b.length)] ^= 1 + Math.floor(rnd() * 255);
+    const pos = Math.floor(rnd() * b.length);
+    const was = b[pos];
+    b[pos] ^= 1 + Math.floor(rnd() * 255);
     files.set(name, b);
     result.pass1.files++;
-    if (verifyRecord(files, opts).exit !== 0) result.pass1.detected++;
+    const ok = caught(verifyRecord(files, opts));
+    if (ok) result.pass1.detected++;
     else result.pass1.missed.push(name);
+    tally(`pass 1: ${tamperClass(name)}`, ok, `${name}@${pos}: byte 0x${was.toString(16)} -> 0x${b[pos].toString(16)} (hash list not regenerated)`);
   }
   const items = [];
   for (const [name, buf] of base) for (const [s, e] of coveredRanges(name, buf.toString("latin1"))) items.push([name, s, e]);
@@ -1259,6 +1310,7 @@ export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEF
       result.pass2.skipped++;
       continue;
     }
+    const was = b[pos];
     b[pos] = sub;
     const files = new Map(base);
     files.set(name, b);
@@ -1266,8 +1318,10 @@ export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEF
     files.set("SHA256SUMS", sums);
     files.set("SHA256SUMS.sha256", sumsSha);
     result.pass2.flips++;
-    if (verifyRecord(files, opts).exit !== 0) result.pass2.detected++;
+    const ok = caught(verifyRecord(files, opts));
+    if (ok) result.pass2.detected++;
     else result.pass2.missed.push(`${name}@${pos}`);
+    tally(`pass 2: ${tamperClass(name)}`, ok, `${name}@${pos}: '${String.fromCharCode(was)}' -> '${String.fromCharCode(sub)}' (hash list regenerated)`);
     if (result.pass2.flips % 100 === 0) log(`tamper pass 2: ${result.pass2.flips}/${flips}`);
   }
   result.ok = result.pass1.detected === result.pass1.files && result.pass2.detected === result.pass2.flips;
@@ -1299,7 +1353,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.log(errs.length ? `chain fails (${errs.length})` : `chain passes (${exp.events.length} events)`);
       process.exit(errs.length ? 1 : 0);
     } else if (process.argv.includes("--tamper-selftest")) {
-      const r = tamperSelfTest(arg("--tamper-selftest"), { flips: Number(arg("--flips", 1000)), selftestData, pinsFile, allowMock, log: console.log });
+      const r = tamperSelfTest(arg("--tamper-selftest"), { flips: Number(arg("--flips", 1000)), selftestData, pinsFile, allowMock, relative: process.argv.includes("--baseline-relative"), log: console.log });
       console.log(JSON.stringify(r, null, 2));
       process.exit(r.ok ? 0 : 1);
     } else {
