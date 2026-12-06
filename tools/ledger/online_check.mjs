@@ -160,7 +160,7 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
 export async function onlineSignerChain(files, { chainUrl, chainPins, subject, fetchText = defaultFetchText }) {
   const out = { checked: [], mismatches: [], cannotRun: [] };
   if (!chainUrl) {
-    out.cannotRun.push("RelicTek chain: the pins file names no chain export URL (signers.2.chain_url)");
+    out.cannotRun.push("RelicTek chain: no chain export URL (pins_stage2.json chain_url; a mock record: manifest signer.chain_url)");
     return out;
   }
   if (!files.has("signer/run_end_chain.json")) {

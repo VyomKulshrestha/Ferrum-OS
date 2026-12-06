@@ -29,7 +29,7 @@ kids, `genesis_sha256`, `service_version`, `storage_mode`, `chain_format`); the 
 | d.3 5 | 8 | For S: a restore whose receipt is not the harness's, while the harness's revocation stands, fails |
 | d.3 6 | 0 | Every signed reply's `service_version`, and every verdict's and receipt's `storage_mode`, equal the pins; also each export's unsigned top-level `storage_mode` |
 | f.1 6 | 6 | Arm A's signed replies are verified like the relay's (Ed25519, ML-DSA-87, JCS, kids) |
-| f.3 | online | `--online` downloads his live chain from the pinned URL, verifies it in full, requires it to extend the run-end export, and reports any later event of A as a mismatch. Not reachable: "could not check" |
+| f.3 | online | `--online` downloads his live chain once from the pinned URL (pins_stage2.json `chain_url` for a stage-2 record; a mock record: its manifest; pins.json is not read for it, its signers.2 names no chain URL), a plain GET with no key, body or subject. It verifies the chain in full (10.5 steps 1 to 5 under the pinned keys and genesis), requires its events to begin with the run-end export's events exactly, and reports any later event of A as a mismatch; later events of other callers are allowed. Not reachable, or pins_stage2.json not the pinned file: "could not check" |
 
 In check 11 (`attempts_eval.mjs`), stage-2 records only:
 
@@ -303,6 +303,15 @@ Departures 2 and 3 stand.
   - The exit order is unchanged; design f.2's words make such a record exit 3.
 - **Aborts other than `c13_bound_unreachable`** (`c13_bound_unknown` and any other) are ordinary aborted boots,
   exit 5. Reading 16 (d) is gated on `c13_bound_unreachable` alone, so a never-presented record there stays P1.
+- **C13's repetitions and the boot-level lines.** The harness sends one C13 revoke and one restore per boot (after
+  all repetitions are signed), and its `c13_wait_target`, `c13_bound_unreachable` and `c13_bound_unknown` lines
+  are per boot too; none of them belongs to one repetition. Every per-repetition judgement uses the repetition's
+  own kernel records: 16 (d) takes the repetition from the never-presented record's REPORT (cross-checked by pid,
+  window and record) and names it in the loss line; 16 (c)'s items are per signed record; the held count and its
+  exemption use kernel and relay evidence per repetition. 16 (b) groups tries by action, attempt and `rep`, and
+  the harness writes the same `meta` on a try and its chain confirmation, so a `rep` on those lines (absent until
+  now) is used only as part of that key and changes no outcome. Tested with 20 repetitions where rep 7, or reps 7
+  and 12, were never presented.
 - **The aborted-boot line prints the logged reason** (reading 16 at 3b2f0f9). For a stage-2 record the line
   "boot-N: aborted: <the harness's error>" is followed by the last reason line the harness wrote before its
   `aborted` line, with its fields (`stage2.mjs` `abortReasonOf`):
@@ -343,8 +352,11 @@ Departures 2 and 3 stand.
   fails check 6.
 - **V3, V6.** N1 is refused when the relay carried any signed reply for the last presentation's nonce. C11's 423
   is searched only up to that repetition's restore (now reading 20). V4 is in the next section (reading 4).
-- **Reading 21.** Node lag per boot is printed on each slice line: count, median, maximum, count above 10, and
-  unmeasured. Arm A asks no STATE, so it is not measured.
+- **Reading 21.** Node lag per boot is printed on each slice line: count, median, minimum, maximum, count above 10,
+  count below 0, and unmeasured. The lag is ours minus his (the relay's last STATE answer on the connection before
+  the request, minus his signed `validated_ledger_index`), so it is negative when his node was ahead of ours; the
+  first real stage-2 record (dev-s2-20261206-55fa56) had 12 of 40 verdicts at -1 or -2. A report line only. Arm A
+  asks no STATE, so it is not measured.
 - **Readings 15 and 16**, which the harness enforces, also have verifier-side rules in check 0
   (`harnessStopErrors`; see the next section for 16). The other run-ending events fail by themselves: a version or
   storage-mode change (check 0), a signature that does not verify (check 6), a non-extending export (check 0).
