@@ -503,7 +503,7 @@ test("reading 16 (a), two requests in flight (Engineer C's edge): the live harne
 // live decision (made as each request finishes) equals the replay. This case
 // has overlapping requests that finish out of send order; it holds only once
 // tools/ledger/silence.mjs has the received_ms order (Engineer C's change).
-const SILENCE_RECEIVED_ORDER = false; // set true when silence.mjs takes received_ms order
+const SILENCE_RECEIVED_ORDER = true; // silence.mjs takes received_ms order (lg/host-stage2, design dcdba9b)
 test("reading 16 (a), overlapping requests: the live decision (each finished prefix, in received order) and the replay decide on the same entry", { skip: SILENCE_RECEIVED_ORDER ? false : "enable when tools/ledger/silence.mjs takes entries in received_ms order (design dcdba9b)" }, () => {
   const relay = [vr(0, true)];
   // Pairs of failures: a slow one (10 s timeout) and a fast one (reset after 1 s) sent 2 s later.

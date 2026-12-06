@@ -60,7 +60,9 @@ const splitEnvelope = (obj) => {
 // Every check of 12 check 6 except the service_version/storage_mode pins,
 // which the caller applies to the claims. Returns a list of failures (empty
 // when the object verifies).
-export function verifyEnvelope(obj, pins) {
+// `mldsa: false` (the harness's live check, stage 2) skips the ML-DSA-87
+// verification only; the offline verifier calls it with the default.
+export function verifyEnvelope(obj, pins, { mldsa = true } = {}) {
   const errors = [];
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return ["not an object"];
   const { signature, proof, claims } = splitEnvelope(obj);
@@ -89,6 +91,7 @@ export function verifyEnvelope(obj, pins) {
   } catch (e) {
     errors.push(`Ed25519 signature unreadable: ${e.message}`);
   }
+  if (!mldsa) return errors;
   try {
     if (!crypto.verify(null, bytes, mldsa87PublicFromRaw(pins.mldsa87), fromBase64url(proof.mldsa87_signature))) {
       errors.push("ML-DSA-87 signature does not verify");

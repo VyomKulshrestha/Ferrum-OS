@@ -102,7 +102,7 @@ test("without a known baseline a lookup comes first; an earlier repetition's eve
 test("a stopped relay sends nothing more: a handler that has not sent answers ERR NOT_SENT 0 (reading 6) and logs signer_not_sent; stop waits for running handlers", { timeout: 30_000 }, async () => {
   const entries = [];
   const sent = [];
-  const r = new Relay({ signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", signerTimeoutMs: 2000 });
+  const r = new Relay({ signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", signerTimeoutMs: 2000, stage2: true });
   const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s" } };
   // A handler still running when the boot ends: stop() waits for it.
   r.pending = 1;

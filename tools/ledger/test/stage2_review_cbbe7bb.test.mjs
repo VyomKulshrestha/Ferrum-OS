@@ -7,7 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
-  AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, scanDirForKey, signerIdentityPins, stage2CountedProblems, STAGE2_COUNTED_ENABLED, STAGE2_PINNED_SIGNER_URL,
+  AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, loadStage2Pins, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, STAGE2_PINS,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, SignerPacer } from "../relay.mjs";
 import { silenceDecision, silenceEntries } from "../silence.mjs";
@@ -106,7 +106,7 @@ test("3: a verdict that gets no pacing slot within the bound is not sent (ERR NO
   const pacer = new SignerPacer({ perWindow: 1, windowMs: 60_000 });
   assert.equal(await pacer.take(), true);
   const entries = [], sent = [], results = [];
-  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", pacer, pacerMaxWaitMs: 200, onVerdictResult: (x) => results.push(x) });
+  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", stage2: true, pacer, pacerMaxWaitMs: 200, onVerdictResult: (x) => results.push(x) });
   const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s" } };
   await r.verdict(conn, verdictArgs);
   assert.match(sent.at(-1), /^ERR NOT_SENT 0/);
@@ -127,7 +127,7 @@ test("3/7: the pacer wait is abortable: stopping the relay ends a waiting verdic
   const pacer = new SignerPacer({ perWindow: 1, windowMs: 60_000 });
   await pacer.take();
   const entries = [], sent = [];
-  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", pacer, pacerMaxWaitMs: 30_000, signerTimeoutMs: 2000 });
+  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", stage2: true, pacer, pacerMaxWaitMs: 30_000, signerTimeoutMs: 2000 });
   const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s" } };
   const t0 = performance.now();
   const p = r.verdict(conn, verdictArgs);
@@ -209,9 +209,28 @@ test("H2-4: a signed reply whose version or storage mode differs from the PINNED
   h2.pinnedIdentity = { signer: "2", service_version: null, storage_mode: "POSTGRES_SHARED_SERIALIZED" };
   h2.noteSignerReply({ signed: true, json: signedReply("anything") });
   h2.checkSigner();
-  // The pins file's entry is found by the DID document's hash.
-  assert.deepEqual(signerIdentityPins("b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2"), { signer: "2", service_version: null, storage_mode: "POSTGRES_SHARED_SERIALIZED" });
-  assert.equal(signerIdentityPins("0".repeat(64)), null);
+  // The pinned values come from tools/ledger/pins_stage2.json, checked
+  // against the verifier's constant.
+  assert.equal(STAGE2_PINS.pinned, true);
+  assert.equal(STAGE2_PINS.service_version, "2.3.0-joint-eval-frozen");
+  assert.equal(STAGE2_PINS.storage_mode, "POSTGRES_SHARED_SERIALIZED");
+  assert.equal(STAGE2_PINS.did_sha256, "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2");
+  assert.equal(STAGE2_PINS.allow_retry_429, false);
+  // Any other file is not the pinned one.
+  const other = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-pins-")), "pins_stage2.json");
+  fs.writeFileSync(other, fs.readFileSync(STAGE2_PINS.file, "utf8").replace("2.3.0-joint-eval-frozen", "2.3.1"));
+  const P2 = loadStage2Pins(other);
+  assert.equal(P2.pinned, false);
+  assert.ok(stage2CountedProblems({ signerUrl: P2.verdict_url, harnessKeyFile: "x" }, { enabled: true, pins: P2 }).some((p) => /not the pinned/.test(p)));
+});
+
+test("pins_stage2.json: a non-mock stage-2 run with another pins file refuses to start (before any request or file)", async () => {
+  const other = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-pins-")), "pins_stage2.json");
+  fs.writeFileSync(other, fs.readFileSync(STAGE2_PINS.file, "utf8").replace("POSTGRES_SHARED_SERIALIZED", "MEMORY"));
+  const never = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-never-")), "run");
+  const h = new Harness({ mock: false, runId: "dev-x-a1b2c3", out: never, signerUrl: STAGE2_PINS.verdict_url, testStage2Pins: loadStage2Pins(other) });
+  await assert.rejects(h.setup(), /not the pinned/);
+  assert.ok(!fs.existsSync(never), "nothing was written");
 });
 
 // ---- H2-1 / H2-6: the silent signer, amendment reading 16 (a) --------------------------
@@ -271,7 +290,7 @@ test("16 a: live through the relay: the decision is made inside the step, later 
       rows.push(e);
       fs.appendFileSync(h.relayStream, JSON.stringify(e) + "\n");
     },
-    onNext: () => "WAIT 1", signerTimeoutMs: 300, clock: () => h.now(),
+    onNext: () => "WAIT 1", signerTimeoutMs: 300, clock: () => h.now(), stage2: true,
     onVerdictResult: (x) => h.noteSignerReply(x, "relay"),
   });
   h.relay = r;
@@ -296,6 +315,30 @@ test("16 a: live through the relay: the decision is made inside the step, later 
   assert.equal(d.deciding.sent_ms, s.deciding_sent_ms);
   assert.equal(d.deciding.received_ms, s.deciding_received_ms);
   assert.throws(() => h.checkSigner(), AbortBoot);
+});
+
+test("16 a (dcdba9b): two overlapping requests, the earlier-sent one failing after the later-sent one: live and replay name the same deciding entry", () => {
+  // Twelve failures 500 ms apart (window clock 5,500 ms at the twelfth), then
+  // A sent at 5,900 and B at 5,950; B's outcome arrives first (6,000), A's
+  // later (6,400). In received order: B adds |5950-5500| = 450 (5,950), A adds
+  // |5900-5950| = 50 (6,000 = the scaled limit): A decides.
+  const prior = Array.from({ length: 12 }, (_, i) => fail(i * 500, i * 500 + 50));
+  const A = fail(5900, 6400), B = fail(5950, 6000);
+  const h = harness({ seq: 1, revoked: false });
+  h.relay = { signerSilent: false };
+  for (const e of [...prior, B, A]) {
+    h.noteSignerReply({ signed: false, json: null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
+    if (e !== A) assert.equal(h.silentAbort ?? null, null, `no decision before A (at sent ${e.sent_ms})`);
+  }
+  const s = log(h).find((e) => e.kind === "signer_silent");
+  assert.equal(s.deciding_sent_ms, 5900);
+  assert.equal(s.deciding_received_ms, 6400);
+  // Replay from log lines written in another order (sent order here).
+  const rows = [...prior, A, B].map((e) => ({ kind: "signer", request: { nonce: `n${e.sent_ms}` }, sent_ms: e.sent_ms, received_ms: e.received_ms, status: 0, error: "TIMEOUT", reply: null }));
+  const d = silenceDecision(silenceEntries(rows), { capMs: CAP, limitMs: LIMIT });
+  assert.equal(d.deciding.sent_ms, 5900);
+  assert.equal(d.deciding.received_ms, 6400);
+  assert.equal(d.window.failures, 14);
 });
 
 test("16 a: silenceEntries counts only relay verdict lines with both times (not restores, drops or not-sent lines)", () => {
@@ -452,7 +495,7 @@ test("8: the other encoded forms, partial and at any alignment, are found; a cle
 // ---- item 9: the stage-2 counted preflight --------------------------------------------
 test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false; the pins and overrides are checked", () => {
   assert.equal(STAGE2_COUNTED_ENABLED, false);
-  const ok = { signerUrl: STAGE2_PINNED_SIGNER_URL, harnessKeyFile: "x" };
+  const ok = { signerUrl: STAGE2_PINS.verdict_url, harnessKeyFile: "x" };
   assert.ok(stage2CountedProblems(ok).some((p) => /not enabled/.test(p)));
   assert.deepEqual(stage2CountedProblems(ok, { enabled: true }), []);
   const one = (o, re) => assert.ok(stage2CountedProblems({ ...ok, ...o }, { enabled: true }).some((p) => re.test(p)), String(re));
