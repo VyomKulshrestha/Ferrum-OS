@@ -10,6 +10,7 @@ import {
   AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, loadStage2Pins, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, stage2Pins,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, SignerPacer } from "../relay.mjs";
+import { SharedGuestfwd } from "../agent_mock.mjs";
 import { isVerdictReply, silenceDecision, silenceEntries } from "../silence.mjs";
 
 const SUBJ = "ferrum-s2-test-a1b2c3-agent";
@@ -574,4 +575,94 @@ test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false
   const bad = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-did-")), "did.json");
   fs.writeFileSync(bad, "{}");
   assert.ok(stage2CountedProblems(ok, { enabled: true, didFile: bad }).some((p) => /is not the pinned/.test(p)));
+});
+
+// ---- review 4 delta, point 1: no new agent process while a request is open ----
+// Under guestfwd (SharedGuestfwd, the shared-connection mock) a VERDICT still
+// with the signer when a new process says HELLO hands its answer to the new
+// process. launch() waits for the relay to be idle, bounded by the worst
+// honest request; in stage 2 an expired bound aborts the boot.
+const VLINE = (k) => `VERDICT ${SUBJ} ${`${k}`.padStart(64, "a")} ${`${k}`.padStart(32, "b")} 1000 rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh -`;
+async function sharedRelay() {
+  const r = new Relay({ port: 0, signerUrl: url, xrpl: null, log: () => {}, onNext: () => "WAIT 1", signerTimeoutMs: 400, stage2: true, onVerdictResult: () => {} });
+  const port = await r.start();
+  return { r, g: new SharedGuestfwd(port) };
+}
+test("guestfwd: a HELLO sent while another process's VERDICT is open gets that VERDICT's answer (the case launch() must prevent)", { timeout: 30_000 }, async () => {
+  reset({ post: "hang" });
+  const { r, g } = await sharedRelay();
+  try {
+    const A = g.open();
+    await A.line("HELLO 41 ledger-agent sA");
+    const pA = A.request(VLINE(1), { verdict: true });
+    const B = g.open(); // a new process, launched without waiting
+    const [a, b] = await Promise.all([pA, B.line("HELLO 42 ledger-agent sB")]);
+    assert.match(a.line, /^ERR TIMEOUT 0/);
+    assert.equal(b, "OK");
+    // Real guestfwd would have given A's answer to B, the newest connection.
+    assert.deepEqual(g.misrouted.map((m) => [m.guest, m.newest, m.sent]), [[1, 2, "VERDICT"]]);
+  } finally {
+    g.close();
+    await r.stop();
+  }
+});
+
+test("launch() in stage 2 waits until the open VERDICT is answered and the relay is quiet; the new process gets only its own answers", { timeout: 30_000 }, async () => {
+  reset({ post: "hang" });
+  const { r, g } = await sharedRelay();
+  try {
+    const h = harness({ seq: 1, revoked: false });
+    h.relay = r;
+    // Bound: no pacer here, the 400 ms deadline, 20 s scaled (1 s).
+    assert.equal(h.launchIdleBoundMs(), 400 + 1000);
+    h.operator = async () => {
+      const B = g.open();
+      assert.equal(await B.line("HELLO 42 ledger-agent sB"), "OK");
+      return 42;
+    };
+    const A = g.open();
+    await A.line("HELLO 41 ledger-agent sA");
+    const pA = A.request(VLINE(2), { verdict: true });
+    await new Promise((res) => setTimeout(res, 20));
+    const t0 = performance.now();
+    const x = await h.launch("main");
+    assert.equal(x.pid, 42);
+    assert.ok(performance.now() - t0 >= 300, "waited for the VERDICT's deadline");
+    assert.match((await pA).line, /^ERR TIMEOUT 0/);
+    assert.deepEqual(g.misrouted, []);
+    assert.ok(!log(h).some((e) => e.kind === "launch_not_idle"));
+  } finally {
+    g.close();
+    await r.stop();
+  }
+});
+
+test("launch() bound: stage 2 aborts the boot with launch_not_idle when a request stays open past the bound; stage 1 logs and launches as before", async () => {
+  const stuck = { pending: 1, whenIdle: async () => false, signerTimeoutMs: 10_000, pacerMaxWaitMs: 90_000, pacer: { windowMs: 60_000 } };
+  const h = harness({ seq: 1, revoked: false });
+  h.relay = stuck;
+  let launched = 0;
+  h.operator = async () => ++launched;
+  await assert.rejects(h.launch("main"), (e) => e instanceof AbortBoot && /still open/.test(e.message));
+  assert.equal(launched, 0, "no process started into the shared stream");
+  assert.equal(log(h).find((e) => e.kind === "launch_not_idle").aborted, true);
+  // The real run's bound: 90 s pacing + 10 s deadline + 20 s.
+  const real = new Harness({ signerUrl: url });
+  real.relay = stuck;
+  assert.equal(real.launchIdleBoundMs(), 120_000);
+  // A mock run: the scaled pacer window (3 s), the unscaled deadline, 1 s.
+  h.relay = { ...stuck, pacer: { windowMs: 3000 } };
+  assert.equal(h.launchIdleBoundMs(), 3000 + 10_000 + 1000);
+  // Stage 1 (no remote signer): as at 63a3a94, 90 s scaled, logged, launched.
+  const s1 = new Harness({ mock: true, timeScale: 0.02 });
+  s1.harnessStream = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s1-launch-")), "harness.jsonl");
+  s1.relay = stuck;
+  s1.operator = async () => 7;
+  s1.bootN = 1;
+  assert.equal(s1.launchIdleBoundMs(), 4500);
+  assert.equal((await s1.launch("main")).pid, 7);
+  const l1 = log(s1).find((e) => e.kind === "launch_not_idle");
+  assert.equal(l1.role, "main");
+  assert.equal(l1.aborted, undefined);
+  assert.equal(l1.bound_ms, undefined);
 });

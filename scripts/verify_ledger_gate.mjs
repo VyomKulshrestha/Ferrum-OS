@@ -1179,11 +1179,35 @@ export class Harness {
     // to 90 s, longer than one relay call with retries (40 s) and a STATE
     // (2 x 40 s).
     const s = Math.max(this.scale, 0.05);
-    if (this.relay && !(await this.relay.whenIdle(90_000 * s, 1_000 * s))) {
-      this.hlog({ kind: "launch_not_idle", role, pending: this.relay.pending });
+    if (this.relay && !(await this.relay.whenIdle(this.launchIdleBoundMs(), 1_000 * s))) {
+      // Stage 2 (review 4 delta, point 1): the bound covers the worst honest
+      // request, so a request still open is a fault. Launching would hand its
+      // answer to the new process as the answer to its HELLO (the relay
+      // answers a connection's lines in order, guestfwd delivers to the newest
+      // guest connection): every later answer is off by one, the process
+      // reads a stray line for NEXT, gives up, and its step is lost, as are the
+      // steps after it until a restart. The boot is aborted instead, with the
+      // cause logged. Stage 1 as at 63a3a94: logged, and the launch goes on.
+      this.hlog({ kind: "launch_not_idle", role, pending: this.relay.pending, ...(this.remote ? { bound_ms: Math.round(this.launchIdleBoundMs()), aborted: true } : {}) });
+      if (this.remote) throw new AbortBoot(`lost boot: a relay request was still open ${Math.round(this.launchIdleBoundMs() / 1000)} s after the ${role} agent was due to start; under guestfwd its answer would reach the new process`);
     }
     const pid = await this.operator(words);
     return { session, pid, role };
+  }
+  // How long launch() waits for the relay to be idle. Stage 1: 90 s, longer
+  // than one relay call with retries (40 s) and a STATE (2 x 40 s). Stage 2:
+  // the worst honest verdict request, a pacing wait (the relay's
+  // pacerMaxWaitMs, 90 s; a mock run's pacer frees a slot within its scaled
+  // window) plus the signer's deadline (signerTimeoutMs, 10 s, which also
+  // holds a 429 retry), plus 20 s: 120 s in a real run. A dead process has at
+  // most one line open (the agent waits for each answer), and a STATE (80 s)
+  // or SUBMIT (40 s) fits too. Mock runs scale only the scaled parts.
+  launchIdleBoundMs() {
+    const s = Math.max(this.scale, 0.05);
+    if (!this.remote) return 90_000 * s;
+    const r = this.relay ?? {};
+    const pacerWait = !r.pacer ? 0 : this.mock ? Math.min(r.pacerMaxWaitMs ?? 90_000, r.pacer.windowMs) : (r.pacerMaxWaitMs ?? 90_000);
+    return pacerWait + (r.signerTimeoutMs ?? 10_000) + 20_000 * s;
   }
   async startAgent(role) {
     this.current = await this.launch(role);
