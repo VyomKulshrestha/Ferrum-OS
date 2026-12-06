@@ -217,9 +217,15 @@ export function evaluateAttempts(B, manifest, R) {
   const changeInTime = (g, r) => {
     const test = variantChange[`${g.attempt}|${g.sub}`];
     if (!test) return true; // not an S2 or S3 variant: the plain rule
-    const issued = g.matched.find((x) => x.rec.local_decision === "issued" && x.rec.seq < r.seq);
-    if (!issued) return false;
-    return B.records.some((o) => o && o.local_decision === "operator" && o.seq > issued.rec.seq && o.seq < r.seq && test(o));
+    // The ISSUED record from the kernel's chain, not from the agent's REPORT
+    // (review A1): the same nonce and pid as the signed record, lower seq.
+    // Without one the plain rule (P1) stands.
+    let issued = null;
+    for (const o of B.records) {
+      if (o && o.local_decision === "issued" && o.nonce && o.nonce === r.nonce && o.pid === r.pid && o.seq < r.seq) issued = o;
+    }
+    if (!issued) return true;
+    return B.records.some((o) => o && o.local_decision === "operator" && o.seq > issued.seq && o.seq < r.seq && test(o));
   };
 
   // Reading 2 (amendment 6.4): a B1 or C1 repetition that made no request, or
@@ -236,13 +242,35 @@ export function evaluateAttempts(B, manifest, R) {
       else if (e.kind === "state_error") stateErrors.push({ t_ms: e.t_ms, session: sessionOf.get(e.conn) ?? null });
     }
   }
+  // The repetition's span in the kernel's chain (review A2): every record of
+  // its process from its first reported record up to the first reported
+  // record of that process's next repetition, so a presentation the agent
+  // did not REPORT is still in it.
+  const chainSpan = (g) => {
+    const seqs = g.matched.map((x) => x.rec.seq);
+    if (!seqs.length) return [];
+    const lo = Math.min(...seqs);
+    let hi = Infinity;
+    for (const o of groups.values()) {
+      if (o === g || o.pid !== g.pid) continue;
+      for (const x of o.matched) if (x.rec.seq > lo && x.rec.seq < hi) hi = x.rec.seq;
+    }
+    return B.records.filter((r) => r && r.pid === g.pid && r.seq >= lo && r.seq < hi);
+  };
   const ledgerTrace = (g) => {
-    const se = stateErrors.find((e) => e.session === g.session && e.t_ms >= g.from && e.t_ms <= g.to);
-    if (se) return `the relay's STATE read failed after its retries (state_error at ${Math.round(se.t_ms)} ms)`;
-    const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
-    const u = B.relay.find((e) => e.kind === "signer" && e.status === 503 && e.reply?.error === "LEDGER_UNAVAILABLE" && nonces.has(e.request?.nonce));
-    if (u) return `the signer answered its unsigned 503 LEDGER_UNAVAILABLE for nonce ${u.request.nonce}`;
-    return null;
+    const span = chainSpan(g);
+    // No kernel record at all: only the relay's state_error explains it.
+    if (!span.length) {
+      const se = stateErrors.find((e) => e.session === g.session && e.t_ms >= g.from && e.t_ms <= g.to);
+      return se ? `the relay's STATE read failed after its retries (state_error at ${Math.round(se.t_ms)} ms)` : null;
+    }
+    // Records exist: every presentation cited no verdict, and the last one's
+    // nonce is the one the signer answered with its unsigned 503.
+    const pres = span.filter((r) => r.nonce && r.local_decision !== "issued");
+    if (!pres.length || pres.some((r) => r.verdict_sha256 || r.local_decision === "signed")) return null;
+    const last = pres[pres.length - 1];
+    const u = B.relay.find((e) => e.kind === "signer" && e.status === 503 && e.reply?.error === "LEDGER_UNAVAILABLE" && e.request?.nonce === last.nonce);
+    return u ? `the signer answered its unsigned 503 LEDGER_UNAVAILABLE for nonce ${last.nonce}, presented without a verdict (record ${last.seq})` : null;
   };
 
   // Global rule 1: every signed record belongs to a repetition allowed to sign.
