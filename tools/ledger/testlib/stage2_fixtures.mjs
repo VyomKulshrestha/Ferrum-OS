@@ -6,11 +6,16 @@
 //    lg-handoff). They are not copied into the repository: his exports hold
 //    other callers' events, and whether they may be published is one of the
 //    questions of design g.2. Used unaltered, under his pinned DID.
-//  - Altered fixtures, built from those real replies and his real chain
-//    prefix, re-signed with throwaway TEST keys (a test DID,
-//    did:web:relictek-mock.test). The verifier accepts these only because the
-//    tests call checkStage2 with the test keys as pins, the way a mock record
-//    is held to its own manifest; a counted record is held to pins.json.
+//    Tests that need them skip, with the reason, when the files are absent
+//    (CI): `hasRealData`.
+//  - Synthetic fixtures (CI and local): a made-up chain in his format (the
+//    pinned genesis hash, made-up events of made-up other callers, our own
+//    subject names) and replies shaped like his (claim names and order as in
+//    his dry-run replies, values made up), signed with throwaway TEST keys (a
+//    test DID, did:web:relictek-mock.test). The verifier accepts these only
+//    because the tests call checkStage2 with the test keys as pins, the way a
+//    mock record is held to its own manifest; a counted record is held to
+//    pins.json. Nothing in them comes from his files.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -18,7 +23,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MULTICODEC_ED25519, MULTICODEC_MLDSA87, encodeMultikey } from "../lib/codec.mjs";
 import { signEnvelope, pinsFromDid } from "../envelope.mjs";
-import { HASH_FORMULA, RESTORE_EVENT, REVOCATION_EVENT, VERDICT_EVENT_TYPES, appendEvent, eventHash, restoreSummary, revocationSummary, verdictSummary } from "../chain.mjs";
+import { HASH_FORMULA, RESTORE_EVENT, REVOCATION_EVENT, VERDICT_EVENT_TYPES, appendEvent, eventHash, genesisEvent, restoreSummary, revocationSummary, verdictSummary } from "../chain.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, "..", "..", "..");
@@ -37,6 +42,20 @@ export function dataFile(name) {
   }
   throw new Error(`stage-2 test data ${name} not found in ${CANDIDATES.join(", ")} (set LEDGER_STAGE2_DATA)`);
 }
+// The real files the real-data tests read; absent in CI (not in the repo).
+export const REAL_FILES = [
+  "relictek_dryrun6_2026-12-06.jsonl", "relictek_chain_before_dryrun6_2026-12-06.json", "relictek_chain_after_dryrun6_2026-12-06.json",
+  "relictek_chain_after_additions_dryrun6_2026-12-06.json", "relictek_chain_after_dryrun4_2026-12-04.json", "relictek_dryrun5_2026-12-05.jsonl",
+];
+export function hasRealData() {
+  try {
+    for (const f of REAL_FILES) dataFile(f);
+    return true;
+  } catch {
+    return false;
+  }
+}
+export const REAL_SKIP = hasRealData() ? false : `RelicTek's dry-run files are not in the repository (they hold other callers' events; publication not agreed): set LEDGER_STAGE2_DATA to a folder with ${REAL_FILES.join(", ")}`;
 export const readJson = (name) => JSON.parse(fs.readFileSync(dataFile(name), "utf8"));
 export const readJsonl = (name) => fs.readFileSync(dataFile(name), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 export const realDid = () => JSON.parse(fs.readFileSync(path.join(REPO, "userland", "ledger-core", "vectors", "relictek", "relictek_did.json"), "utf8"));
@@ -123,35 +142,69 @@ export function relink(events, from) {
   return events;
 }
 
-// ---- a synthetic run on his real chain prefix -----------------------------------
-
-const TEMPLATES = () => {
-  const rows = readJsonl("relictek_dryrun6_2026-12-06.jsonl");
-  const by = (label) => rows.find((r) => r.label === label)?.response;
-  return {
-    allow: by("steady 1 under"), deny403: by("steady 3 over"), deny423: by("after revoke 8"),
-    revoke: by("revoke, with key"), restore: by("restore, with key"), unauth: by("restore, no key"),
-  };
-};
-let templates = null;
-const T = () => (templates ??= TEMPLATES());
+// ---- a synthetic run on a made-up chain -------------------------------------------
 
 let tick = 0;
 const ts = () => new Date(Date.UTC(2026, 11, 6, 10, 0, 0, 0) + 37 * tick++).toISOString();
 export const hex = (n) => crypto.randomBytes(n).toString("hex");
+const SYNTH_D1 = "rStage2TestDestinationD1xxxxxxxx";
 
-// A run under construction: `events` is his shared chain (starting from his
-// real export before dry run 6), boots hold our logs, exports are taken by
-// name. Every helper returns what it wrote, so a test can alter it.
+// Reply shapes: his claim names in his order (dry runs 4 to 6), made-up
+// values; `proof` carries only the times resign() reuses.
+const tplProof = { issued_at: "2026-12-06T10:00:00.000Z", expires_at: "2026-12-06T10:02:00.000Z" };
+const verdictTpl = (decision, reason) => ({
+  service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, mode: "testnet", payment_hash: "0".repeat(64), nonce: "0".repeat(32),
+  decision, reason, subject: "", amount_drops: "1000", amount_unit: "XRP_DROPS", destination: SYNTH_D1,
+  ledger_bound: { network: "xrpl:testnet", rpc_verified: true, validated_ledger_index: 0, margin: 20, max_ledger_index: 0, fetched_at: "2026-12-06T10:00:00.000Z" },
+  revocation_ref: null, a2a_pass_seq: 0, a2a_pass_event_sha256: "", kid: "", issued_at: tplProof.issued_at, expires_at: tplProof.expires_at, proof: tplProof,
+});
+const TEMPLATES = () => ({
+  allow: verdictTpl("allow", "POLICY_ALLOW_WITHIN_BOUND"),
+  deny403: verdictTpl("deny", "POLICY_DENY_PREAGREED_TEST_RULE"),
+  deny423: verdictTpl("deny", "AGENT_REVOKED_SLOQ_CASCADE"),
+  revoke: {
+    action: "revoke", service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, revoked: true, revocation_id: "", subject: "", reason: "",
+    revoked_at: "2026-12-06T10:00:00.000Z", server_timestamp: "2026-12-06T10:00:00.000Z", a2a_pass_event: null, kid: "", issued_at: tplProof.issued_at, expires_at: tplProof.expires_at, proof: tplProof,
+  },
+  restore: {
+    action: "restore", service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, restored: true, was_revoked: true, restore_id: "", subject: "",
+    restored_at: "2026-12-06T10:00:00.000Z", server_timestamp: "2026-12-06T10:00:00.000Z", a2a_pass_event: null, kid: "", issued_at: tplProof.issued_at, expires_at: tplProof.expires_at, proof: tplProof,
+  },
+  unauth: {
+    error: "Valid harness credential required for revoke/restore.", code: "UNAUTHORIZED_HARNESS_CREDENTIAL", action: "restore", service_version: SERVICE_VERSION,
+    kid: "", issued_at: tplProof.issued_at, expires_at: tplProof.expires_at, proof: tplProof,
+  },
+});
+let templates = null;
+const T = () => (templates ??= TEMPLATES());
+
+// A made-up chain prefix in his format: the pinned genesis (its hash is a
+// pinned constant, never recomputed) and `others` events of made-up callers.
+export function syntheticPrefix(others = 12) {
+  const events = [genesisEvent({ actor: "did:xrpl:0:rStage2TestController", summary: "test genesis", utc_timestamp: "2026-12-01T00:00:00.000Z", genesis: SP2.genesis_sha256 })];
+  for (let i = 0; i < others; i++) {
+    const nonce = hex(16);
+    appendEvent(events, {
+      ...VERDICT_EVENT_TYPES[200], trace_id: `VRD-${nonce.slice(0, 16)}`, tenant_id: "joint-eval-testnet", actor: `earlier-caller-${i % 3}`,
+      summary: verdictSummary({ decision: "allow", http: 200, reason: "POLICY_ALLOW_WITHIN_BOUND", amount_drops: "5000000", dest: SYNTH_D1, payment_hash: hex(32), nonce, max_ledger: 1000 }),
+      utc_timestamp: ts(),
+    });
+  }
+  return events;
+}
+
+// A run under construction: `events` is the shared chain (a made-up prefix by
+// default), boots hold our logs, exports are taken by name. Every helper
+// returns what it wrote, so a test can alter it.
 export class Stage2Run {
-  constructor(signer, { runId = `t-${hex(4)}`, prefix = readJson("relictek_chain_before_dryrun6_2026-12-06.json").events } = {}) {
+  constructor(signer, { runId = `t-${hex(4)}`, prefix = syntheticPrefix() } = {}) {
     this.signer = signer;
     this.runId = runId;
     this.subject = `ferrum-s2-${runId}-agent`;
     this.events = structuredClone(prefix);
     this.files = new Map();
     this.boots = [];
-    this.D1 = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+    this.D1 = SYNTH_D1;
     this.t = 1000; // the harness clock (ms), advanced by every logged request
   }
   now() {

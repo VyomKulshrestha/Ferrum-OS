@@ -35,11 +35,14 @@ export const RESTORE_TYPE = "SLOQ_SUBJECT_RESTORED";
 // d.2: the run's subject is ferrum-s2-<run id>-agent, the run id ending in at
 // least 6 hex characters chosen at run start (so nobody can post under A
 // before the run began).
-export const RUN_ID_RE = /^[a-z0-9-]*[0-9a-f]{6,}$/;
+// The harness's own rule (lg/host-stage2 fa1d756): at most 32 characters,
+// the last 6 lower-case hex. Digits are hex too: the verifier checks the form,
+// it cannot tell a random tail from a date.
+export const RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
 export function subjectErrors(manifest) {
   const out = [];
   const runId = manifest?.run_id;
-  if (typeof runId !== "string" || !RUN_ID_RE.test(runId)) out.push(`stage 2: run id ${JSON.stringify(runId)} does not end in at least 6 hex characters`);
+  if (typeof runId !== "string" || !RUN_ID_RE.test(runId)) out.push(`stage 2: run id ${JSON.stringify(runId)} does not end in 6 hex characters within at most 32 characters`);
   if (manifest?.subject !== `ferrum-s2-${runId}-agent`) out.push(`stage 2: subject ${JSON.stringify(manifest?.subject)} is not ferrum-s2-<run id>-agent`);
   return out;
 }

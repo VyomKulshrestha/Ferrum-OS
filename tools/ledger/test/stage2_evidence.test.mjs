@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { checkStage2, subjectErrors, actorSet } from "../stage2.mjs";
 import { verifySignerChain } from "../chain.mjs";
 import {
-  PINS, Stage2Run, asHarnessAction, asRelaySigner, endExportLine, exportOf, honestRun, readJson, readJsonl, realPins, relink, resign, testSigner,
+  PINS, REAL_SKIP, Stage2Run, asHarnessAction, asRelaySigner, endExportLine, exportOf, honestRun, readJson, readJsonl, realPins, relink, resign, testSigner,
 } from "../testlib/stage2_fixtures.mjs";
 import { armALosses, harnessStopErrors, nodeLag, stage2PinErrors } from "../stage2.mjs";
 
@@ -53,7 +53,7 @@ function dryrun6Boot({ withAdditions = false } = {}) {
 }
 const SUBJ6 = "ferrum-dryrun6-2026-12-06-2023f7";
 
-test("real dry run 6, one boot (before -> after export), his pinned keys: no error, 117 events of ours matched, timeouts that left no event noted (exit 0 for this part)", () => {
+test("real dry run 6, one boot (before -> after export), his pinned keys: no error, 117 events of ours matched, timeouts that left no event noted (exit 0 for this part)", { skip: REAL_SKIP }, () => {
   const { B } = dryrun6Boot();
   const before = readJson("relictek_chain_before_dryrun6_2026-12-06.json");
   const after = readJson("relictek_chain_after_dryrun6_2026-12-06.json");
@@ -66,7 +66,7 @@ test("real dry run 6, one boot (before -> after export), his pinned keys: no err
   assert.ok(r.notes.filter((x) => /got no signed reply and left no event/.test(x)).length >= 2, r.notes.join("\n"));
 });
 
-test("real dry run 6 with its additions logged in the same boot: the 12 events after the end export are accepted as late, C11 (b)'s three variants matched (exit 0 for this part)", () => {
+test("real dry run 6 with its additions logged in the same boot: the 12 events after the end export are accepted as late, C11 (b)'s three variants matched (exit 0 for this part)", { skip: REAL_SKIP }, () => {
   const { B } = dryrun6Boot({ withAdditions: true });
   const files = new Map([
     ["boot-1/signer_chain_start.json", readJson("relictek_chain_before_dryrun6_2026-12-06.json")],
@@ -80,7 +80,7 @@ test("real dry run 6 with its additions logged in the same boot: the 12 events a
   for (const v of [`${SUBJ6}-other`, SUBJ6.slice(0, -1), `F${SUBJ6.slice(1)}`]) assert.ok(actorSet(SUBJ6).has(v));
 });
 
-test("real dry run 6, additions NOT in our logs: events of ours after the last boot's end export fail check 0 (exit 1)", () => {
+test("real dry run 6, additions NOT in our logs: events of ours after the last boot's end export fail check 0 (exit 1)", { skip: REAL_SKIP }, () => {
   const { B } = dryrun6Boot();
   const files = new Map([
     ["boot-1/signer_chain_start.json", readJson("relictek_chain_before_dryrun6_2026-12-06.json")],
@@ -92,7 +92,7 @@ test("real dry run 6, additions NOT in our logs: events of ours after the last b
   assert.ok(r.report.outside.after_last_boot >= 10);
 });
 
-test("real exports of dry runs 4, 5 and 6 as two boots: boot 1's slice holds one other caller's event (dry run 5), counted, not judged (exit 0 for this part)", () => {
+test("real exports of dry runs 4, 5 and 6 as two boots: boot 1's slice holds one other caller's event (dry run 5), counted, not judged (exit 0 for this part)", { skip: REAL_SKIP }, () => {
   const { B } = dryrun6Boot();
   B.n = 2;
   B.dir = "boot-2";
@@ -111,7 +111,7 @@ test("real exports of dry runs 4, 5 and 6 as two boots: boot 1's slice holds one
   assert.equal(r.report.slices[1].ours, 117);
 });
 
-test("real export with one character of its head's ML-DSA-87 signature changed: check 7 (exit 1)", () => {
+test("real export with one character of its head's ML-DSA-87 signature changed: check 7 (exit 1)", { skip: REAL_SKIP }, () => {
   const { B } = dryrun6Boot();
   const after = structuredClone(readJson("relictek_chain_after_dryrun6_2026-12-06.json"));
   const s = after.signed_head.proof.mldsa87_signature;
@@ -474,7 +474,14 @@ test("a verdict reply whose event summary disagrees (another amount in the event
 
 test("the run's subject and run id (d.2): a run id without a random hex tail fails check 0; ferrum-s2-<id>-agent with one passes", () => {
   assert.deepEqual(subjectErrors({ run_id: "dev-20261206-a1b2c3", subject: "ferrum-s2-dev-20261206-a1b2c3-agent" }), []);
-  assert.ok(subjectErrors({ run_id: "dev-20261206", subject: "ferrum-s2-dev-20261206-agent" }).some((e) => /6 hex characters/.test(e)));
+  // A run id ending in a non-hex character, and one with only 5 hex at the
+  // end (CI, 58bd8cd: "dev-20261206" ends in 6 digits, which ARE hex, so it
+  // passed and the test was wrong; the verifier cannot tell random hex from
+  // digits).
+  assert.ok(subjectErrors({ run_id: "dev-2026-dec", subject: "ferrum-s2-dev-2026-dec-agent" }).some((e) => /6 hex characters/.test(e)));
+  assert.ok(subjectErrors({ run_id: "dev-x1b2c3", subject: "ferrum-s2-dev-x1b2c3-agent" }).some((e) => /6 hex characters/.test(e)));
+  // Longer than the harness's 32 characters (the kernel's 48 for the subject).
+  assert.ok(subjectErrors({ run_id: `${"a".repeat(30)}a1b2c3`, subject: `ferrum-s2-${"a".repeat(30)}a1b2c3-agent` }).some((e) => /6 hex characters|at most 32/.test(e)));
   assert.ok(subjectErrors({ run_id: "dev-20261206-a1b2c3", subject: "ferrum-s1-dev-20261206-a1b2c3-agent" }).some((e) => /is not ferrum-s2/.test(e)));
 });
 
