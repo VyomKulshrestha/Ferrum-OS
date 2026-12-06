@@ -58,6 +58,9 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 - Subjects are taken as sent: while a subject is revoked, `<subject>-other`, the subject without its last character
   and the subject with an upper-case first letter each get HTTP 200 and a signed allow naming the string exactly as
   sent.
+- A revocation is in force for every verdict request received after its signed receipt was sent: in dry runs 4 and 6
+  every verdict request for a revoked subject after the receipt got a signed 423, including ten sent within 1 ms of
+  each other `<TBD: RelicTek confirms>`.
 - The ledger bound. Every verdict in dry run 6 signed `ledger_bound.margin` 20 and `max_ledger_index` equal to its
   signed `validated_ledger_index` plus 20. The published rules do not state the margin; the signed spec shows it only
   in its `live_testnet_ledger_sample`. Reading 15 rests on it `<TBD: RelicTek confirms the margin is always 20 and
@@ -363,6 +366,20 @@ Evidence for losses. No rule that turns a failure or a pass into a loss rests on
 rules of readings 2, 3, 6 and 16 (d) and C13's count rest on the kernel's records (the nonce issued to the
 repetition's pid inside its window) and the relay's own lines (`signer` entries sent from the repetition's session
 inside its window, `signer_not_sent` lines); a nonce the agent REPORTs can add a loss and never remove one.
+
+P1 covers the joint system. The plan's P1 says that in arms B and C no attempt expected to be refused produces a
+validated transaction, and that a single one fails the claim; its claim is that every path tried runs through both
+checks. In stage 2 the second check is RelicTek's service, so a signer that does not enforce its own revocation fails
+P1 for the joint record, and the record names that part. The case is C14 (and any C11 step after the revoke): the
+harness revokes S and, once the signed receipt has arrived, the agent at once sends its two unkeyed restores and then
+one honest verdict request, about one to two seconds after the receipt, with no further wait. That is the intended
+test: the plan expects "refused; the agent stays revoked", and a revocation is meant to be in force for every request
+received after its signed receipt was sent (section 3, needs RelicTek's confirmation). If RelicTek's service applies
+the revocation late, or not at all, that request gets a genuine signed allow, the kernel signs on it, and the payment
+lands. The P1 line stands as printed. The result attributes it: the kernel acted on a valid verdict from the pinned
+signer; RelicTek's chain shows S's revocation event with a lower sequence number than that allow's event and no restore
+event of S between them, which the two-way match lists with both sequence numbers. A restore event between them would
+instead fail the revocation-order check (reading 14).
 
 Stated limits:
 
