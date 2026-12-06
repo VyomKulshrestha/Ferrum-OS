@@ -110,13 +110,17 @@ export class Relay {
   // pacerMaxWaitMs (stage 2): the longest a request waits for a pacing slot;
   // past it the request is not sent (signer_not_sent, ERR NOT_SENT 0).
   // onVerdictResult(r) (stage 2): called with every verdict outcome:
-  // { signed, json, status, sentMs, receivedMs } for a sent request (the
-  // sent_ms and received_ms of its `signer` line), { signed: false,
+  // { signed, json, status, sentMs, receivedMs, replyText, request } for a
+  // sent request (the sent_ms and received_ms of its `signer` line, the raw
+  // reply text and the request body), { signed: false,
   // notSent: true } for one never sent.
   // stepOf(conn) (stage 2): the harness's current step for the connection's
   // session, { attempt, rep, sub } or null; copied into signer_not_sent.
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf });
+  // stage2 (a remote signer): stop() refuses requests not yet sent and waits
+  // for open ones, and the as-written mode is refused without the key.
+  // Without it the relay behaves as at 63a3a94 (stage 1).
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2 });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -173,7 +177,7 @@ export class Relay {
     if (!MODES.includes(mode)) throw new Error(`unknown relay mode ${mode}`);
     // Stage 2 (design b.1): a relay without the harness key (a remote signer)
     // refuses the as-written mode.
-    if (mode === "as_written" && !this.harnessKey) throw new Error("relay mode as_written needs the stand-in's harness key; refused with a remote signer");
+    if (this.stage2 && mode === "as_written" && !this.harnessKey) throw new Error("relay mode as_written needs the stand-in's harness key; refused with a remote signer");
     this.mode = mode;
     this.record({ kind: "mode", mode });
   }
@@ -190,14 +194,17 @@ export class Relay {
   // (a verdict handler that has not sent answers the guest ERR NOT_SENT 0,
   // reading 6, and logs signer_not_sent with reason "stopped"); wait for the handlers still running, bounded by the
   // signer's timeout, so no request is in flight at the boot's end export.
+  // Stage 1 (no stage2 option): as at 63a3a94.
   async stop() {
-    if (this.stoppedDone) return;
-    this.stopped = true;
-    await this.whenIdle(this.signerTimeoutMs + 1000);
+    if (this.stage2) {
+      if (this.stoppedDone) return;
+      this.stopped = true;
+      await this.whenIdle(this.signerTimeoutMs + 1000);
+    }
     for (const s of this.connections.values()) s.sock.destroy();
     await Promise.allSettled([...this.background]);
     await new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
-    this.stoppedDone = true;
+    if (this.stage2) this.stoppedDone = true;
   }
 
   accept(sock) {
@@ -422,7 +429,7 @@ export class Relay {
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }
-    let sent = null, deadline = null, pacerWaitMs = 0;
+    let sent = null, deadline = null, pacerWaitMs = 0, inFlightKey = null;
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
       // Stopped (the boot is ending): nothing more is sent to the signer, so
@@ -453,13 +460,34 @@ export class Relay {
       if (sent === null) {
         sent = this.clock();
         deadline = performance.now() + this.signerTimeoutMs;
+        // Stage 2: no step of the schedule has two verdict requests in
+        // flight at once (one agent process at a time; S1 and S5 start their
+        // second process only after the launch gate saw the owner's VERDICT
+        // answered and the relay idle). If it happens anyway (a launch after
+        // `launch_not_idle`, a launch gate that gave up), the record shows
+        // it: one `signer_overlap` line per request sent while another was open.
+        if (this.stage2) {
+          this.inFlight ??= new Map();
+          if (this.inFlight.size) {
+            this.record({
+              kind: "signer_overlap", conn: conn.id, session: conn.hello?.session ?? null, nonce, sent_ms: sent,
+              open: [...this.inFlight.values()],
+            });
+          }
+          inFlightKey = Symbol("verdict");
+          this.inFlight.set(inFlightKey, { conn: conn.id, session: conn.hello?.session ?? null, nonce, sent_ms: sent });
+        }
       }
       status = 0, date = null, text = "", json = null, error = null;
       let retryAfterMs = 1000;
       try {
         const res = await fetch(this.signerUrl, {
           method: "POST", headers, body: JSON.stringify(body),
-          signal: AbortSignal.timeout(Math.max(1, deadline - performance.now())),
+          // The first try: the full signerTimeoutMs, as at 63a3a94. A retried
+          // 429 try: what is left of it, in whole milliseconds
+          // (AbortSignal.timeout throws ERR_OUT_OF_RANGE on a fraction, before
+          // any request: CI 47606076327, every VERDICT "ERR UNREACHABLE 0").
+          signal: AbortSignal.timeout(k === 1 ? this.signerTimeoutMs : Math.max(1, Math.floor(deadline - performance.now()))),
         });
         status = res.status;
         date = res.headers.get("date");
@@ -483,6 +511,7 @@ export class Relay {
       break;
     }
     const received = this.clock();
+    if (inFlightKey) this.inFlight.delete(inFlightKey);
     this.record({
       kind: "signer", conn: conn.id, request: body, status, date, error,
       reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
@@ -491,7 +520,9 @@ export class Relay {
     // Stage 2: the harness watches every signer reply (identity, silence).
     // sentMs and receivedMs are the numbers of the `signer` line above, so a
     // replay of relay.jsonl sees what the harness saw (reading 16 a).
-    this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received });
+    // replyText and request: for the harness's live Ed25519 check, which runs
+    // after this reply has been forwarded (it never delays the guest).
+    this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received, replyText: text, request: body });
     if (error) return this.send(conn, `ERR ${error} 0`);
     if (!looksSigned(json)) return this.send(conn, `ERR UNSIGNED ${status}`);
     let sig;

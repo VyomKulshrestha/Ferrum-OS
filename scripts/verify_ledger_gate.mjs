@@ -42,7 +42,7 @@ import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
 import { MockAgent } from "../tools/ledger/agent_mock.mjs";
 import { runArmA } from "../tools/ledger/arm_a.mjs";
 import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_PQC_KID, SERVICE_VERSION, STORAGE_MODE } from "../tools/ledger/standin_signer.mjs";
-import { looksSigned, pinsFromDid } from "../tools/ledger/envelope.mjs";
+import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
@@ -213,7 +213,8 @@ export class Harness {
   // line written after that goes to the working folder's after_seal.jsonl,
   // never into the record.
   lateLog(stream, line) {
-    if (!this.sealed) return false;
+    // Stage 2 only: stage 1 writes its log lines as at 63a3a94.
+    if (!this.sealed || !this.remote) return false;
     if (this.work) fs.appendFileSync(path.join(this.work, "after_seal.jsonl"), JSON.stringify({ stream: stream ? path.basename(stream) : null, line }) + "\n");
     return true;
   }
@@ -373,7 +374,9 @@ export class Harness {
       const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1 };
       let bytes = null;
       try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.min(30_000, deadline - performance.now()))) });
+        // AbortSignal.timeout takes whole milliseconds only (a fraction
+        // throws ERR_OUT_OF_RANGE before any request; CI 47606076327).
+        const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(30_000, deadline - performance.now())))) });
         bytes = Buffer.from(await res.arrayBuffer());
         const date = res.headers.get("date");
         // His clock against ours (HTTP Date has 1 s resolution; dry run 6:
@@ -507,8 +510,37 @@ export class Harness {
   }
   checkSigner() {
     if (!this.remote) return;
+    if (this.stopSig) throw new RunStop("signature_invalid", this.stopSig);
     if (this.stopRun) throw new RunStop("signer_changed", this.stopRun);
     if (this.silentAbort) throw this.silentAbort;
+  }
+
+  // Amendment reading 15, live part (Ed25519 only): a signed reply the relay
+  // carried, or a signed revoke or restore receipt, is verified against the
+  // pinned Ed25519 key of the run's signer (from its DID document) with the
+  // offline verifier's own function (envelope.mjs verifyEnvelope, ML-DSA-87
+  // skipped: the offline verifier checks it; said once per run in a
+  // `signature_check_scope` line). Relay replies are checked after the reply
+  // has been forwarded to the guest (setImmediate in the relay callback), so
+  // the check never delays or alters what the guest gets. Cost per reply: one
+  // JCS of the claims, one SHA-256 and one Ed25519 verification of about
+  // 1 KB, a fraction of a millisecond (not measured: quiet-machine rule).
+  // A reply that fails: one `signature_invalid` line { where, request,
+  // sent_ms, received_ms, reply_sha256, errors } and the run ends
+  // (RunStop "signature_invalid", sealed by runHarness).
+  checkReplySignature({ json, replyText = null, sentMs = null, receivedMs = null, request = null } = {}, where = "relay") {
+    if (!this.remote || !looksSigned(json) || !this.pins?.ed25519) return true;
+    if (!this.sigScopeLogged) {
+      this.sigScopeLogged = true;
+      this.hlog({ kind: "signature_check_scope", checked: "ed25519 (live, every signed reply and receipt)", mldsa87: "not checked live; left to the offline verifier" });
+    }
+    const errors = verifyEnvelope(json, this.pins, { mldsa: false }).filter((x) => /^Ed25519 signature /.test(x));
+    if (!errors.length) return true;
+    const bytes = Buffer.from(replyText ?? JSON.stringify(json), "utf8");
+    const req = request ? { action: request.action ?? "verdict", subject: request.subject ?? null, nonce: request.nonce ?? null, payment_hash: request.payment_hash ?? null } : null;
+    this.hlog({ kind: "signature_invalid", where, request: req, sent_ms: sentMs, received_ms: receivedMs, reply_sha256: crypto.createHash("sha256").update(bytes).digest("hex"), errors });
+    this.stopSig ??= `run ended: a signed reply (${where}) does not verify under the pinned Ed25519 key: ${errors.join("; ")}`;
+    return false;
   }
 
   // The boot's relay entries, or none before a relay log exists.
@@ -625,15 +657,21 @@ export class Harness {
       if (firstSend !== null && left() < minTry) throw abort("no time left in the 60 s for another try");
       const sent = this.now();
       if (firstSend === null) firstSend = performance.now();
-      const thisTry = Math.min(tryMs, left());
+      // Whole milliseconds (AbortSignal.timeout refuses a fraction).
+      const thisTry = Math.floor(Math.min(tryMs, left()));
       const e = { kind: action, subject: this.subject, ...meta, request: body, try: k + 1, t_ms_sent: sent, timeout_ms: Math.round(thisTry) };
-      let retryable = false, unknown = false;
+      let retryable = false, unknown = false, replyText = null;
       try {
         const res = await fetch(this.signerUrl, {
           method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body),
           signal: AbortSignal.timeout(Math.max(1, thisTry)),
         });
-        const reply = await res.json().catch(() => null);
+        // The raw text is kept for the live signature check's reply_sha256.
+        replyText = await res.text().catch(() => null);
+        let reply = null;
+        try {
+          reply = replyText === null ? null : JSON.parse(replyText);
+        } catch {}
         Object.assign(e, { t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply });
         retryable = res.status === 429 || res.status === 503;
         if (res.status === 401) {
@@ -654,6 +692,11 @@ export class Harness {
       // A signed receipt feeds only the identity check (signer_changed), never
       // the silence rule (reading 16 a counts relay verdicts only).
       if (e.status) this.noteSignerReply({ signed: looksSigned(e.reply), json: e.reply }, action);
+      // Reading 15 (live, Ed25519): a signed receipt that does not verify
+      // ends the run before it is taken as a confirmation.
+      if (e.status && !this.checkReplySignature({ json: e.reply, replyText, sentMs: e.t_ms_sent, receivedMs: e.t_ms_reply, request: body }, action)) {
+        throw new RunStop("signature_invalid", this.stopSig);
+      }
       if (e.status === 200 && e.reply?.proof?.signed_canonical_jcs) {
         const seq = Number(e.reply.a2a_pass_event?.seq);
         this.sState = { seq: Number.isInteger(seq) ? seq : this.sState.seq, revoked: action === "revoke" };
@@ -1056,8 +1099,22 @@ export class Harness {
       // Stage 1 only: the as-written mode (C15 (b)) needs the stand-in's key.
       // A remote signer never gets our key through the relay.
       harnessKey: this.remote ? null : this.keys.harnessKey,
+      // Stage-2 relay behaviour (stop refusal, wait for open requests) only
+      // with a remote signer; stage 1 as at 63a3a94.
+      stage2: this.remote,
       pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? RETRY_429_CONFIRMED),
-      onVerdictResult: this.remote ? (r) => this.noteSignerReply(r, "relay") : null,
+      onVerdictResult: this.remote ? (r) => {
+        this.noteSignerReply(r, "relay");
+        // The relay forwards the reply right after this callback returns; the
+        // signature check runs after that (setImmediate), never before.
+        if (r.signed) setImmediate(() => {
+          try {
+            this.checkReplySignature(r, "relay");
+          } catch (e) {
+            this.hlog({ kind: "signature_check_error", error: String(e.message ?? e) });
+          }
+        });
+      } : null,
       // For signer_not_sent: the step the session is running (point 6).
       stepOf: (c) => {
         const st = this.sessions.get(c.hello?.session)?.current;
@@ -1442,7 +1499,7 @@ export class Harness {
         // event under its own actor name in the shared chain: logged here so
         // a verifier knows every actor of this run.
         const s = this.subject;
-        this.hlog({ kind: "c11_other_subjects", subjects: [`${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)] });
+        if (this.remote) this.hlog({ kind: "c11_other_subjects", subjects: [`${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)] });
         for (let rep = 1; rep <= reps; rep++) await this.c11(rep);
         return;
       }
@@ -1878,16 +1935,24 @@ export class Harness {
   // last boot, written also when the run stops early, so the record cannot
   // end before the run did without the verifier seeing it.
   async writeRunEnd() {
-    // Order (review M5): run-end export, then manifest, then the hash list,
-    // which seals the folder. Never again after that, even if this export
-    // failed inside finish().
+    // Stage 1: exactly as at 63a3a94 (coordinator, CI regression round).
+    if (!this.remote) {
+      if (this.runEndWritten || !this.signerBase) return;
+      try {
+        await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
+        this.runEndWritten = true;
+      } catch {}
+      return;
+    }
+    // Stage 2. Order (review M5): run-end export, then manifest, then the
+    // hash list, which seals the folder. Never again after that, even if this
+    // export failed inside finish().
     if (this.runEndWritten || this.runEndTried || this.sealed || !this.signerBase) return;
     this.runEndTried = true;
     try {
-      // A remote signer: its chain at the run's end, checked to extend the last boot's.
-      // Its log line lands in the last boot's harness.jsonl (the harness's stream at that moment).
-      if (this.remote) await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"), "run_end", null);
-      else await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
+      // Its chain at the run's end, checked to extend the last boot's. Its
+      // log line lands in the last boot's harness.jsonl.
+      await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"), "run_end", null);
       this.runEndWritten = true;
     } catch (e) {
       this.hlog({ kind: "run_end_export_failed", error: String(e.message ?? e) });
@@ -2262,6 +2327,9 @@ export async function runHarness(o) {
       const a = await h.runBoot(n);
       if (a) aborted.push(`boot ${n}: ${a.message}`);
     }
+    // A run-ending finding made after the last boot's last step (a signature
+    // checked after forwarding, an identity change) still stops the run.
+    if (h.remote && (h.stopSig || h.stopRun)) h.checkSigner();
     await h.finish();
     const R = verifyRecord(loadDir(h.out), { selftestData: o.selftestData, allowMock: true });
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));
@@ -2295,7 +2363,8 @@ export async function runHarness(o) {
     // run-end export, or logs that it could not; a run that ended normally
     // has S restored already and makes no request here.
     // Only a run that stopped before finish() sealed the record does more here.
-    if (!h.runEndWritten && !h.sealed) {
+    if (!h.remote) await h.writeRunEnd(); // stage 1: as at 63a3a94
+    else if (!h.runEndWritten && !h.sealed) {
       try {
         await h.relay?.stop();
       } catch {}

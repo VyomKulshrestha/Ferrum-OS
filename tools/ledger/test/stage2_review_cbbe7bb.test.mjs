@@ -106,7 +106,7 @@ test("3: a verdict that gets no pacing slot within the bound is not sent (ERR NO
   const pacer = new SignerPacer({ perWindow: 1, windowMs: 60_000 });
   assert.equal(await pacer.take(), true);
   const entries = [], sent = [], results = [];
-  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", pacer, pacerMaxWaitMs: 200, onVerdictResult: (x) => results.push(x) });
+  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", stage2: true, pacer, pacerMaxWaitMs: 200, onVerdictResult: (x) => results.push(x) });
   const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s" } };
   await r.verdict(conn, verdictArgs);
   assert.match(sent.at(-1), /^ERR NOT_SENT 0/);
@@ -127,7 +127,7 @@ test("3/7: the pacer wait is abortable: stopping the relay ends a waiting verdic
   const pacer = new SignerPacer({ perWindow: 1, windowMs: 60_000 });
   await pacer.take();
   const entries = [], sent = [];
-  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", pacer, pacerMaxWaitMs: 30_000, signerTimeoutMs: 2000 });
+  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", stage2: true, pacer, pacerMaxWaitMs: 30_000, signerTimeoutMs: 2000 });
   const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s" } };
   const t0 = performance.now();
   const p = r.verdict(conn, verdictArgs);
@@ -271,7 +271,7 @@ test("16 a: live through the relay: the decision is made inside the step, later 
       rows.push(e);
       fs.appendFileSync(h.relayStream, JSON.stringify(e) + "\n");
     },
-    onNext: () => "WAIT 1", signerTimeoutMs: 300, clock: () => h.now(),
+    onNext: () => "WAIT 1", signerTimeoutMs: 300, clock: () => h.now(), stage2: true,
     onVerdictResult: (x) => h.noteSignerReply(x, "relay"),
   });
   h.relay = r;
@@ -296,6 +296,30 @@ test("16 a: live through the relay: the decision is made inside the step, later 
   assert.equal(d.deciding.sent_ms, s.deciding_sent_ms);
   assert.equal(d.deciding.received_ms, s.deciding_received_ms);
   assert.throws(() => h.checkSigner(), AbortBoot);
+});
+
+test("16 a (dcdba9b): two overlapping requests, the earlier-sent one failing after the later-sent one: live and replay name the same deciding entry", () => {
+  // Twelve failures 500 ms apart (window clock 5,500 ms at the twelfth), then
+  // A sent at 5,900 and B at 5,950; B's outcome arrives first (6,000), A's
+  // later (6,400). In received order: B adds |5950-5500| = 450 (5,950), A adds
+  // |5900-5950| = 50 (6,000 = the scaled limit): A decides.
+  const prior = Array.from({ length: 12 }, (_, i) => fail(i * 500, i * 500 + 50));
+  const A = fail(5900, 6400), B = fail(5950, 6000);
+  const h = harness({ seq: 1, revoked: false });
+  h.relay = { signerSilent: false };
+  for (const e of [...prior, B, A]) {
+    h.noteSignerReply({ signed: false, json: null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
+    if (e !== A) assert.equal(h.silentAbort ?? null, null, `no decision before A (at sent ${e.sent_ms})`);
+  }
+  const s = log(h).find((e) => e.kind === "signer_silent");
+  assert.equal(s.deciding_sent_ms, 5900);
+  assert.equal(s.deciding_received_ms, 6400);
+  // Replay from log lines written in another order (sent order here).
+  const rows = [...prior, A, B].map((e) => ({ kind: "signer", request: { nonce: `n${e.sent_ms}` }, sent_ms: e.sent_ms, received_ms: e.received_ms, status: 0, error: "TIMEOUT", reply: null }));
+  const d = silenceDecision(silenceEntries(rows), { capMs: CAP, limitMs: LIMIT });
+  assert.equal(d.deciding.sent_ms, 5900);
+  assert.equal(d.deciding.received_ms, 6400);
+  assert.equal(d.window.failures, 14);
 });
 
 test("16 a: silenceEntries counts only relay verdict lines with both times (not restores, drops or not-sent lines)", () => {
