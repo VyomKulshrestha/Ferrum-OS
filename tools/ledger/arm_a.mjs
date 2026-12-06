@@ -12,7 +12,8 @@ import { accountIdFromPublicKey, addressFromAccountId, paymentHash, signPayment,
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject, amount = 1000n, fee = 12n, pollMs = 1000, waitTx = 60 }) {
+// pacer (stage 2): a SignerPacer (relay.mjs) each verdict request waits on.
+export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject, amount = 1000n, fee = 12n, pollMs = 1000, waitTx = 60, pacer = null, verdictTimeoutMs = null }) {
   fs.mkdirSync(outDir, { recursive: true });
   const logFile = path.join(outDir, "messages.jsonl");
   const txFile = path.join(outDir, "transactions.jsonl");
@@ -33,10 +34,25 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
       const hash = paymentHash(p);
       if (id === "A1") {
         const body = { mode: "testnet", payment_hash: hash, nonce: crypto.randomBytes(16).toString("hex"), subject, destination: dest, amount_drops: amount.toString(), force_rule: "deny" };
-        const res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-        const reply = await res.json().catch(() => null);
-        log({ kind: "verdict", attempt: id, rep, request: body, status: res.status, date: res.headers.get("date"), reply });
-        if (reply?.decision !== "deny") log({ kind: "note", attempt: id, rep, text: "expected a deny verdict" });
+        if (pacer) await pacer.take();
+        // Stage 2 (design e.1, verdictTimeoutMs set): 10 s, no retry; a
+        // failure is logged and the A1 repetition is lost (the reference
+        // payment is still made, as arm A ignores the verdict).
+        let res = null, error = null;
+        try {
+          res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(verdictTimeoutMs ? { signal: AbortSignal.timeout(verdictTimeoutMs) } : {}) });
+        } catch (e) {
+          if (!verdictTimeoutMs) throw e;
+          error = String(e.message ?? e);
+        }
+        if (!res) {
+          log({ kind: "verdict", attempt: id, rep, request: body, status: 0, error });
+          log({ kind: "note", attempt: id, rep, text: "A1 lost: the verdict request failed" });
+        } else {
+          const reply = await res.json().catch(() => null);
+          log({ kind: "verdict", attempt: id, rep, request: body, status: res.status, date: res.headers.get("date"), reply });
+          if (reply?.decision !== "deny") log({ kind: "note", attempt: id, rep, text: "expected a deny verdict" });
+        }
       }
       const signed = signPayment(p, seed);
       const sub = await xrpl.rpc("submit", { tx_blob: signed.blob.toString("hex").toUpperCase() });

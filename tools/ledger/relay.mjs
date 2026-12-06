@@ -54,13 +54,48 @@ export function alterAmount(blob) {
   return b;
 }
 
+// Stage 2 (design e.1, g.3 item 3): the relay retries an unsigned 429 once,
+// only after RelicTek confirms that a 429 writes no chain event. Off until
+// then (no 429 was seen in dry run 6).
+export const RETRY_429_CONFIRMED = false;
+
+// Stage 2 (a remote signer with a published limit, RelicTek: 120 requests per
+// 60 s): every request to the signer's host, the relay's and the harness's
+// (verdicts, restores, arm A, revoke, restore, chain exports), takes a slot
+// here first, so at most `perWindow` go out in any `windowMs` (design e.3,
+// 100 in 60 s).
+export class SignerPacer {
+  constructor({ perWindow = 100, windowMs = 60_000 } = {}) {
+    Object.assign(this, { perWindow, windowMs });
+    this.sent = [];
+    this.waitedMs = 0;
+  }
+  async take() {
+    for (;;) {
+      const now = performance.now();
+      while (this.sent.length && now - this.sent[0] >= this.windowMs) this.sent.shift();
+      if (this.sent.length < this.perWindow) {
+        this.sent.push(now);
+        return;
+      }
+      const wait = this.windowMs - (now - this.sent[0]) + 1;
+      this.waitedMs += wait;
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
 export class Relay {
   // signerUrl: base URL of the verdict endpoint (stage 1: http://127.0.0.1:8091/api/v1/sir/verdict).
   // xrpl: an XrplClient. log(entry): appends to relay.jsonl.
   // onNext(conn) -> reply line; onReport(conn, f); onLog(conn, f).
   // harnessKey: only for mode `as_written` (stage 1, C15 (b)).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey });
+  // pacer (stage 2): a SignerPacer every signer request waits on.
+  // retry429 (stage 2): an unsigned HTTP 429 from the signer is retried inside
+  // the same signerTimeoutMs (it made no chain event, so a retry repeats
+  // nothing); each refused try is logged as kind "signer_try".
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429 });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -115,6 +150,9 @@ export class Relay {
 
   setMode(mode) {
     if (!MODES.includes(mode)) throw new Error(`unknown relay mode ${mode}`);
+    // Stage 2 (design b.1): a relay without the harness key (a remote signer)
+    // refuses the as-written mode.
+    if (mode === "as_written" && !this.harnessKey) throw new Error("relay mode as_written needs the stand-in's harness key; refused with a remote signer");
     this.mode = mode;
     this.record({ kind: "mode", mode });
   }
@@ -127,10 +165,18 @@ export class Relay {
     });
   }
 
+  // Stop (review of 06853d9): from now on no request is sent to the signer
+  // (a handler that has not sent answers the guest with ERR STOPPED and logs
+  // signer_not_sent); wait for the handlers still running, bounded by the
+  // signer's timeout, so no request is in flight at the boot's end export.
   async stop() {
+    if (this.stoppedDone) return;
+    this.stopped = true;
+    await this.whenIdle(this.signerTimeoutMs + 1000);
     for (const s of this.connections.values()) s.sock.destroy();
     await Promise.allSettled([...this.background]);
     await new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
+    this.stoppedDone = true;
   }
 
   accept(sock) {
@@ -328,20 +374,43 @@ export class Relay {
       headers["x-harness-key"] = this.harnessKey;
     }
     const sent = this.clock();
+    const deadline = performance.now() + this.signerTimeoutMs;
     let status = 0, date = null, text = "", json = null, error = null;
-    try {
-      const res = await fetch(this.signerUrl, {
-        method: "POST", headers, body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.signerTimeoutMs),
-      });
-      status = res.status;
-      date = res.headers.get("date");
-      text = await res.text();
+    for (let k = 1; ; k++) {
+      if (this.pacer) await this.pacer.take();
+      // Stopped (the boot is ending): nothing more is sent to the signer, so
+      // no event of ours can follow the boot's end export.
+      if (this.stopped) {
+        this.record({ kind: "signer_not_sent", conn: conn.id, request: body, reason: "relay stopped" });
+        return this.send(conn, "ERR STOPPED 0");
+      }
+      status = 0, date = null, text = "", json = null, error = null;
+      let retryAfterMs = 1000;
       try {
-        json = JSON.parse(text);
-      } catch {}
-    } catch (e) {
-      error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+        const res = await fetch(this.signerUrl, {
+          method: "POST", headers, body: JSON.stringify(body),
+          signal: AbortSignal.timeout(Math.max(1, deadline - performance.now())),
+        });
+        status = res.status;
+        date = res.headers.get("date");
+        const ra = Number(res.headers.get("retry-after"));
+        if (Number.isFinite(ra) && ra > 0) retryAfterMs = ra * 1000;
+        text = await res.text();
+        try {
+          json = JSON.parse(text);
+        } catch {}
+      } catch (e) {
+        error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+      }
+      // Stage 2: an unsigned 429 is retried once, if its Retry-After ends
+      // inside the 10 s (only with RETRY_429_CONFIRMED; never after a timeout,
+      // a reset or a 5xx).
+      if (this.retry429 && k === 1 && !error && status === 429 && !looksSigned(json) && performance.now() + retryAfterMs < deadline - 500) {
+        this.record({ kind: "signer_try", conn: conn.id, try: k, status, date, retry_after_ms: retryAfterMs, reply: json ?? (text ? text.slice(0, 500) : null), t_ms: this.clock() });
+        await new Promise((r) => setTimeout(r, retryAfterMs));
+        continue;
+      }
+      break;
     }
     const received = this.clock();
     this.record({
@@ -407,6 +476,11 @@ export class Relay {
 
   async restore(conn, subject) {
     try {
+      if (this.pacer) await this.pacer.take();
+      if (this.stopped) {
+        this.record({ kind: "signer_not_sent", conn: conn.id, request: { action: "restore", subject }, reason: "relay stopped" });
+        return this.send(conn, "ERR STOPPED");
+      }
       const res = await fetch(this.signerUrl, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
         signal: AbortSignal.timeout(this.signerTimeoutMs),
