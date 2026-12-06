@@ -28,8 +28,8 @@ failures. The S1/S5 launch race of the first record did not recur.
 Neither counted record exits 0. The first record's pinned output has one P1 line and exits 4; that output stands,
 and section 3.3 traces the line to a step that never executed: pid 79 made no ledger call and started no process
 before it exited, after a race in the harness (3.4) handed it another process's verdict reply. The second record has
-no P1 or P2 line and exits 5 with 11 lost steps. The tamper self-test relative to a baseline (P3) has not been
-completed on either record. The verifier made after the run has been run on both: on the first record (section 4),
+no P1 or P2 line and exits 5 with 11 lost steps. The tamper self-test relative to a baseline (P3) passed on the
+second record (section 5) and has not yet completed on the first. The verifier made after the run has been run on both: on the first record (section 4),
 and on the second, where it exits 5 with 15 lost steps and no P1 or P2 line (section 5).
 
 ## 2. What was tested
@@ -343,7 +343,13 @@ dev-re6 at `63a3a94`, exit 0, met (amendment, section 7.5).
 - Online re-check: `verify_offline.mjs --online` took 1,990 s and exits 5, as offline. It reports "online re-check
   against 6 items: 0 mismatches, 0 could not be checked": the three boot accounts' histories on both s.altnet and
   honeycluster up to ledger 267846, 306 transactions each, as the record says.
-- Tamper self-test (P3), baseline-relative: not yet run on this record. `TODO-RUN2-TAMPER`
+- Tamper self-test (P3), baseline-relative: run on 6 December (`14:35:12Z` to `19:49:22Z`, 5 h 14 min 09 s) with the
+  after-run verifier at `68b3f03` (`verify_offline.mjs --tamper-selftest <record> --baseline-relative --flips 1000`).
+  Exit 0 (`"ok": true`), against baseline exit 5 with 15 baseline items. Pass 1 detected all 71 of 71 tampered files
+  (0 missed: 6 arm A, 35 ledger views, 3 harness log, 3 kernel serial COM2, 3 other, 3 relay log, 3 kernel serial
+  COM1, 11 signer chain and status, 2 manifest, expected and DID, 2 hash list). Pass 2 detected all 1,000 of 1,000
+  single-byte-flip variants (0 missed, 91 skipped: 157 kernel serial COM2, 555 signer chain and status, 128 other,
+  92 ledger views, 62 relay log, 6 harness log).
 - The verifier made after the run, readings 1 to 3: run on this record (offline and `--online`) from branch
   `lg/verifier-after-run1` at `1dd2840`. The pinned verifier's output (exit 5, lost 11) is the record's result; the
   later verifier is stricter, as the amendment allows, and this list adds what it sees.
@@ -436,7 +442,8 @@ What was not checked for this record:
   failed for every host while the wireless link stayed up) and on the relay's "fetch failed" entries.
 - The cause of the five unsigned 503s rests on the stand-in's own `LEDGER_UNAVAILABLE` reply; its retry log is not
   in the record. The two in boot 3 fell outside both network episodes.
-- The tamper self-test (P3) has not yet completed on this record (see the TODO marker above).
+- The baseline-relative tamper self-test (P3) on `counted-20261206` is done (section 5, `68b3f03`, exit 0), leaving
+  only `counted-20261205b`'s baseline-relative tamper self-test pending in section 4.
 - The S1/S5 timing of each filler process against the owner's hold was not re-derived from the logs for this record;
   the statement above rests on the `launch_gate` entries and on the verifier's S1 and S5 counts.
 
