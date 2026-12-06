@@ -223,7 +223,9 @@ class MockAdapter {
     const pid = this.k.shell(text);
     const w = text.split(" ");
     if (w[1] === "run" && typeof pid === "number") {
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults });
+      // stage2: the mock agent submits what C15 gets signed, as the real
+      // agent always does (only stage 2's signer ever signs a C15 form).
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }

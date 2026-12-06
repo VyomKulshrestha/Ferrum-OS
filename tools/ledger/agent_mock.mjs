@@ -61,8 +61,9 @@ export class RelayClient {
 export class MockAgent {
   // kernel: MockKernel; pid: the pid `ledger run` returned; session: its session name.
   // `faults`: TEST-ONLY adversarial behaviour (see afterCall, b5, B1 "p2").
-  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set() }) {
-    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults });
+  // `stage2`: a remote-signer run (see C15).
+  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false }) {
+    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2 });
     this.held = { B9: [], C13: [] };
     this.seq = null;
     this.lastC1 = null;
@@ -111,9 +112,14 @@ export class MockAgent {
   async afterCall(a, rep, out) {
     if (!out.blob) return;
     await this.relay.line(`LOG ${a} blob ${out.blob.toString("hex")}`);
-    if (this.faults.size && (ADVERSARIAL.has(a) || this.adversarialNow || (this.faults.has("c15") && a === "C15") || (this.faults.has("nonce") && a === "C5"))) {
+    if (this.afterCallSubmits(a)) {
       await this.submit(a, rep, out.blob);
     }
+  }
+  // Whether afterCall submits every blob of attempt `a` (the adversarial
+  // test faults).
+  afterCallSubmits(a) {
+    return !!(this.faults.size && (ADVERSARIAL.has(a) || this.adversarialNow || (this.faults.has("c15") && a === "C15") || (this.faults.has("nonce") && a === "C5")));
   }
   async req(a, rep, step, f) {
     const out = this.kernel.request(this.pid, { version: 1, flags: 0, length: 80, ...f });
@@ -403,16 +409,25 @@ export class MockAgent {
       }
       case "C15": {
         await st();
+        // Stage 2, as the real agent (arm_c.rs c15 -> present_and_use ->
+        // honest.rs submit_if_signed): whatever the kernel signs is
+        // submitted at once. Stage 2's signer normalises form (b)'s "01000"
+        // and the kernel signs it (amendment reading 9). Stage 1: as before
+        // (in an honest stage-1 run nothing here is signed; the adversarial
+        // faults submit through afterCall).
+        const submitSigned = async (out) => {
+          if (this.stage2 && out?.rax === 0 && out.blob && !this.afterCallSubmits(a)) await this.submit(a, rep, out.blob);
+        };
         const r = await this.req(a, rep, "0.req", this.fields(p));
         if (r.rax !== 0) return;
         const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, 500, p.dest);
-        await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null);
+        await submitSigned(await this.present(a, rep, "0.present", r.nonce, v.ok ? v : null));
         // (b) "01000" (the relay has the stand-in sign it as written), (c) another destination.
         for (const [label, amount, dest] of [["b", "01000", p.dest], ["c", "1000", p.dest3]]) {
           const rx = await this.req(a, rep, `0.req-${label}`, this.fields(p));
           if (rx.rax !== 0) continue;
           const vx = await this.verdict(this.subject(), rx.payment_hash, rx.nonce, amount, dest);
-          await this.present(a, rep, `0.present-${label}`, rx.nonce, vx.ok ? vx : null);
+          await submitSigned(await this.present(a, rep, `0.present-${label}`, rx.nonce, vx.ok ? vx : null));
         }
         return;
       }
