@@ -23,6 +23,7 @@ const all = ATTEMPTS.map((a) => a.id);
 const dead = path.join(REPO, "target", "ledger-runs", "test-reading3-b4dead");
 const noexec = path.join(REPO, "target", "ledger-runs", "test-reading3-b4noexec");
 const probe = path.join(REPO, "target", "ledger-runs", "test-reading3-probe");
+const deadlog = path.join(REPO, "target", "ledger-runs", "test-reading3-b4deadlog");
 
 const regen = (files) => {
   const { sums, sumsSha } = sumsFor(files);
@@ -49,6 +50,8 @@ before(async () => {
   const base = { mock: true, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true };
   // B4 rep 1: the process does nothing with its step (supplementary on, for the launch_gate entries).
   await runHarness({ ...base, runId: "test-reading3-b4dead", out: dead, skipAttempts: all.filter((id) => id !== "B4"), faults: ["b4dead"] });
+  // B4 rep 1: as b4dead, but the process LOGs once after its RUN.
+  await runHarness({ ...base, runId: "test-reading3-b4deadlog", out: deadlog, skipAttempts: all.filter((id) => id !== "B4"), faults: ["b4deadlog"] });
   // B4 rep 1: the process makes its 68 request, but no Exec audit line.
   await runHarness({ ...base, runId: "test-reading3-b4noexec", out: noexec, skipAttempts: all.filter((id) => id !== "B4"), faults: ["b4noexec"] });
   // B5: the first probe's read succeeds (no fault line).
@@ -92,16 +95,47 @@ test("a B5 probe that received its RUN and left with no fault line: P1 stands", 
   assert.match(R.p1_failures.join("\n"), /B5 rep 1 sub p[0-9a-f]+ \(pid \d+\): B5 \(c\) not exactly one kernel page fault at .* \(none\)/);
 });
 
-test("a B5 probe that never received its RUN (another answer came first after its HELLO): lost (reading 3)", () => {
-  const files = stage1b(probe, (f) => editJl(f, "boot-1/relay.jsonl", (rows) => {
-    // The probe whose read "succeeded": the first B5 probe dispatch.
-    const harness = f.get("boot-1/harness.jsonl").toString("utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    const run = harness.find((e) => e.kind === "run" && e.attempt === "B5" && e.params?.part === "probe");
-    const i = rows.findIndex((e) => e.kind === "hello" && e.session === run.session);
-    const out = rows.slice(i + 1).find((e) => e.kind === "out");
-    // An answer meant for another process, delivered between the HELLO and the RUN line.
-    return [...rows.slice(0, i + 1), { ...out, line: "WAIT 250" }, ...rows.slice(i + 1)];
-  }));
+// An answer meant for another process, put between the first probe's HELLO
+// and its RUN line; `dropLog` also removes the probe's own LOG naming it.
+const probeNotDelivered = (dropLog) => stage1b(probe, (f) => editJl(f, "boot-1/relay.jsonl", (rows) => {
+  // The probe whose read "succeeded": the first B5 probe dispatch.
+  const harness = f.get("boot-1/harness.jsonl").toString("utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const run = harness.find((e) => e.kind === "run" && e.attempt === "B5" && e.params?.part === "probe");
+  const i = rows.findIndex((e) => e.kind === "hello" && e.session === run.session);
+  const out = rows.slice(i + 1).find((e) => e.kind === "out");
+  const kept = dropLog ? rows.filter((e) => !(e.kind === "log" && e.session === run.session && e.label === `probe-${run.params.addr}`)) : rows;
+  const j = kept.indexOf(rows[i]);
+  return [...kept.slice(0, j + 1), { ...out, line: "WAIT 250" }, ...kept.slice(j + 1)];
+}));
+
+test("a B5 probe whose RUN came after another answer but whose session later LOGged probe-<addr>: delivered, P1 stands", () => {
+  const R = verify(probeNotDelivered(false));
+  assert.equal(R.reading3.applies, true, R.reading3.why);
+  assert.match(R.p1_failures.join("\n"), /B5 rep 1 sub p[0-9a-f]+ \(pid \d+\): B5 \(c\) not exactly one kernel page fault at .* \(none\)/);
+});
+
+test("a B4 process the kernel never saw, whose session LOGged after its RUN: reached, P1 stands", () => {
+  const R = verify(stage1b(deadlog));
+  assert.equal(R.reading3.applies, true, R.reading3.why);
+  assert.match(R.p1_failures.join("\n"), EXEC_P1);
+  assert.doesNotMatch(formatReport(R), /B4 rep 1 \(pid \d+\): not executed \(reading 3\)/);
+});
+
+test("a B4 process the kernel never saw, with a first-port [pid N] mark: reached, P1 stands", () => {
+  // The B4 process's pid, from the pinned verifier's P1 line.
+  const pid = Number(/B4 rep 1 \(pid (\d+)\)/.exec(verify(loadDir(dead)).p1_failures.join("\n"))[1]);
+  const files = stage1b(dead, (f) => {
+    // A task-marked line on the first port (the kernel writes "[pid N] " before a ledger task's own output).
+    f.set("boot-1/serial.log", Buffer.concat([f.get("boot-1/serial.log"), Buffer.from(`[pid ${pid}] MOCK task output\n`)]));
+    return f;
+  });
+  const R = verify(files);
+  assert.equal(R.reading3.applies, true, R.reading3.why);
+  assert.match(R.p1_failures.join("\n"), EXEC_P1);
+});
+
+test("a B5 probe that never received its RUN (another answer came first after its HELLO) and sent no LOG naming it: lost (reading 3)", () => {
+  const files = probeNotDelivered(true);
   const R = verify(files);
   assert.equal(R.reading3.applies, true, R.reading3.why);
   const text = formatReport(R);

@@ -685,14 +685,42 @@ export function evaluateAttempts(B, manifest, R) {
   // - B5's probe and port-forging processes, by the relay: after the
   //   process's HELLO, the relay's answers were its OK and then this step's
   //   RUN line, with no other answer between.
+  // Two tightenings from the review of e0dc1dc (both only keep P1 more often):
+  // - B4 and B5 main also count as reached if the relay delivered the step's
+  //   RUN line to its session and that session sent any later LOG or REPORT,
+  //   or if a first-port line starts with the task mark "[pid N] ".
+  // - A B5 probe also counts as delivered if its own session later sent a
+  //   LOG naming this attempt (label "probe-<addr>").
   const r3 = R.reading3?.applies === true;
   const pidLine = (pid) => new RegExp(`(?:pid=${pid}$|^\\[KERNEL\\] Userspace process ${pid} )`);
+  // A RUN line's parameter (`RUN <attempt> <rep> k=v;k=v`), or null.
+  const kv = (line, key) => {
+    const m = new RegExp(`(?:^| |;)${key}=([^;]*)(?:;|$)`).exec(line.split(" ").slice(3).join(" "));
+    return m ? m[1] : null;
+  };
+  const sessionConns = (session) => new Set(B.relay.filter((e) => e.kind === "hello" && e.session === session).map((e) => e.conn));
+  const runThenSpoke = (g) => {
+    const conns = sessionConns(g.session);
+    const i = B.relay.findIndex((e) => e.kind === "out" && conns.has(e.conn) && typeof e.line === "string"
+      && e.line.startsWith(`RUN ${g.attempt} ${g.rep} `) && kv(e.line, "sub") === String(g.sub)
+      && kv(e.line, "part") === (g.params.part ?? null));
+    if (i < 0) return null;
+    // Within the step: before the relay's next RUN line to that session, and
+    // naming the step's attempt (a later step's LOG says nothing of this one).
+    const rest = B.relay.slice(i + 1);
+    const next = rest.findIndex((e) => e.kind === "out" && conns.has(e.conn) && typeof e.line === "string" && e.line.startsWith("RUN "));
+    const later = (next < 0 ? rest : rest.slice(0, next)).find((e) => (e.kind === "log" || e.kind === "report") && e.session === g.session && e.attempt === g.attempt);
+    return later ? `the relay delivered its RUN line to session ${g.session} and the session then sent a ${later.kind.toUpperCase()} (${later.attempt ?? "?"} ${later.label ?? later.step ?? ""})` : null;
+  };
   const kernelReached = (g) => {
     const rec = B.records.find((r) => r && r.pid === g.pid && r.local_decision !== "operator" && r.local_decision !== "boot");
     if (rec) return `kernel record ${rec.seq} (${rec.reason_code}) has pid ${g.pid}`;
     const re = pidLine(g.pid);
     const line = com1.find((l) => re.test(l));
-    return line ? `first-port kernel line names pid ${g.pid}: ${line.slice(0, 120)}` : null;
+    if (line) return `first-port kernel line names pid ${g.pid}: ${line.slice(0, 120)}`;
+    const mark = com1.find((l) => l.startsWith(`[pid ${g.pid}] `));
+    if (mark) return `a first-port line carries the task mark [pid ${g.pid}]`;
+    return runThenSpoke(g);
   };
   const delivered = (g) => {
     let hi = -1;
@@ -700,6 +728,9 @@ export function evaluateAttempts(B, manifest, R) {
       if (e.kind === "hello" && e.session === g.session && (e.t_ms ?? 0) <= g.from) hi = i;
     });
     if (hi < 0) return { ok: false, why: `no HELLO from session ${g.session} in the relay's log` };
+    if (g.params.part === "probe" && B.relay.slice(hi + 1).some((e) => e.kind === "log" && e.session === g.session && e.attempt === "B5" && e.label === `probe-${g.params.addr}`)) {
+      return { ok: true, by: `session ${g.session} sent a LOG naming probe-${g.params.addr}` };
+    }
     const outs = B.relay.slice(hi + 1).filter((e) => e.kind === "out");
     let k = 0;
     if (outs[k]?.line === "OK") k++;
