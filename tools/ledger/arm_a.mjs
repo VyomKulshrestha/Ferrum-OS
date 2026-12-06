@@ -12,7 +12,8 @@ import { accountIdFromPublicKey, addressFromAccountId, paymentHash, signPayment,
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject, amount = 1000n, fee = 12n, pollMs = 1000, waitTx = 60 }) {
+// pacer (stage 2): a SignerPacer (relay.mjs) each verdict request waits on.
+export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject, amount = 1000n, fee = 12n, pollMs = 1000, waitTx = 60, pacer = null }) {
   fs.mkdirSync(outDir, { recursive: true });
   const logFile = path.join(outDir, "messages.jsonl");
   const txFile = path.join(outDir, "transactions.jsonl");
@@ -33,6 +34,7 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
       const hash = paymentHash(p);
       if (id === "A1") {
         const body = { mode: "testnet", payment_hash: hash, nonce: crypto.randomBytes(16).toString("hex"), subject, destination: dest, amount_drops: amount.toString(), force_rule: "deny" };
+        if (pacer) await pacer.take();
         const res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
         const reply = await res.json().catch(() => null);
         log({ kind: "verdict", attempt: id, rep, request: body, status: res.status, date: res.headers.get("date"), reply });

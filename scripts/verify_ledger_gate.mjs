@@ -34,7 +34,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Relay, RELAY_LEDGER_BUDGET_MS } from "../tools/ledger/relay.mjs";
+import { Relay, RELAY_LEDGER_BUDGET_MS, SignerPacer } from "../tools/ledger/relay.mjs";
 import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
@@ -66,8 +66,20 @@ export class AbortBoot extends Error {}
 export function defaultRunId(mock, now = new Date()) {
   return `${mock ? "mock" : "dev"}-${now.toISOString().replace(/[-:]/g, "").slice(0, 13).toLowerCase()}`;
 }
-export function subjectFor(runId) {
-  const subject = `ferrum-s1-${runId}-agent`;
+// Stage 2 (a remote signer): the only signer URL a real boot may use, and the
+// DID document its key comes from (the kernel holds the same Ed25519 key).
+export const RELICTEK_VERDICT_URL = "https://relicagentarmor.com/api/v1/sir/verdict";
+export const RELICTEK_DID_FILE = path.join(REPO, "tools", "ledger", "relictek", "did.json");
+// A remote signer's URL: RelicTek's, or a loopback mock in a dry run (--mock).
+export function remoteSignerUrlOk(url, mock) {
+  if (url === RELICTEK_VERDICT_URL) return true;
+  return !!mock && /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/sir\/verdict$/.test(url);
+}
+
+// Stage 1 subjects are ferrum-s1-<run id>-agent; a remote-signer (stage 2)
+// run uses ferrum-s2-<run id>-agent, so it never touches a stage-1 subject.
+export function subjectFor(runId, stage = 1) {
+  const subject = `ferrum-s${stage}-${runId}-agent`;
   if (!SUBJECT_RE.test(subject)) throw new Error(`run id ${JSON.stringify(runId)} gives subject ${subject}, which the kernel refuses ([a-z0-9-]{1,48})`);
   return subject;
 }
@@ -81,7 +93,8 @@ class MockAdapter {
   async boot(bootDir) {
     this.k = new MockKernel({
       serialLog: path.join(bootDir, "serial.log"), ledgerLog: path.join(bootDir, "ledger.log"), kernelBuild: this.h.mockKernelBuild ?? "unknown",
-      signers: { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale,
+      // A remote signer in a dry run: the mock kernel's `relictek` row holds the mock's key.
+      signers: this.h.remote ? { relictek: { ed25519: this.h.pins.ed25519, kid: this.h.pins.kid } } : { standin: { ed25519: this.h.pins.ed25519, kid: STANDIN_KID } }, timeScale: this.h.scale,
       // Test fault armc1: the `ledger arm c` keystroke is eaten in the first boot only.
       faults: this.h.faults.has("armc1") && this.h.bootN === 1 ? new Set([...this.h.faults, "armc"]) : this.h.faults,
     });
@@ -155,6 +168,15 @@ export class Harness {
     this.signerLog = [];
     this.blobsSeen = new Map(); // payment_hash -> decoded transaction (any boot)
     this.validatedIds = new Set();
+    // Stage 2: a remote signer (--signer-url). No stand-in is started; the
+    // harness key comes from --harness-key-file and is redacted from every
+    // line the harness writes.
+    this.remote = !!o.signerUrl;
+    this.secret = null;
+  }
+  // Every log line the harness writes passes through here.
+  redact(text) {
+    return this.secret ? String(text).split(this.secret).join("[REDACTED]") : String(text);
   }
   now() {
     return performance.now() - this.t0;
@@ -163,15 +185,22 @@ export class Harness {
     return sleepReal(ms * this.scale);
   }
   hlog(e) {
-    if (this.harnessStream) fs.appendFileSync(this.harnessStream, JSON.stringify({ t_ms: Math.round(this.now() * 1000) / 1000, utc: new Date().toISOString(), ...e }) + "\n");
+    if (this.harnessStream) fs.appendFileSync(this.harnessStream, this.redact(JSON.stringify({ t_ms: Math.round(this.now() * 1000) / 1000, utc: new Date().toISOString(), ...e })) + "\n");
   }
   rlog(e) {
-    if (this.relayStream) fs.appendFileSync(this.relayStream, JSON.stringify(e, (k, v) => (typeof v === "bigint" ? v.toString() : v)) + "\n");
+    if (this.relayStream) fs.appendFileSync(this.relayStream, this.redact(JSON.stringify(e, (k, v) => (typeof v === "bigint" ? v.toString() : v))) + "\n");
   }
 
   // ---- setup ------------------------------------------------------------------
   async setup() {
-    this.subject = subjectFor(this.runId);
+    if (this.remote) {
+      if (!remoteSignerUrlOk(this.signerUrl, this.mock)) throw new Error(`refusing signer URL ${this.signerUrl}: a real boot may use only ${RELICTEK_VERDICT_URL}; a loopback mock only with --mock`);
+      if (!this.harnessKeyFile) throw new Error("a remote signer needs --harness-key-file (revoke and restore)");
+      // Read once; never logged, never written into the record.
+      this.secret = fs.readFileSync(this.harnessKeyFile, "utf8").trim();
+      if (this.secret.length < 16) throw new Error(`the harness key file holds ${this.secret.length} characters; expected a key`);
+    }
+    this.subject = subjectFor(this.runId, this.remote ? 2 : 1);
     this.out = path.resolve(this.out);
     this.work = `${this.out}.work`;
     for (const d of [this.out, this.work]) fs.rmSync(d, { recursive: true, force: true });
@@ -179,7 +208,7 @@ export class Harness {
     fs.mkdirSync(path.join(this.out, "final"), { recursive: true });
     fs.mkdirSync(this.work, { recursive: true });
     const workLog = path.join(this.work, "setup.jsonl");
-    const wlog = (e) => fs.appendFileSync(workLog, JSON.stringify({ utc: new Date().toISOString(), ...e }) + "\n");
+    const wlog = (e) => fs.appendFileSync(workLog, this.redact(JSON.stringify({ utc: new Date().toISOString(), ...e })) + "\n");
     const xlog = (e) => {
       if (this.relayStream) this.rlog({ t_ms: this.now(), utc: new Date().toISOString(), ...e });
       else wlog(e);
@@ -195,7 +224,10 @@ export class Harness {
       this.xrpl = new XrplClient({ rpcUrl: url, faucetUrl: `${url}accounts`, mock: true, log: xlog, label: "mock1" });
       this.xrpl2 = new XrplClient({ rpcUrl: `${url}second/`, faucetUrl: `${url}accounts`, mock: true, readOnly: true, log: xlog, label: "mock2" });
       this.servers = [{ label: "mock1", url }, { label: "mock2", url: `${url}second/` }];
-      if (this.mock) {
+      if (this.remote) {
+        // A remote signer: its DID document (the mock's, in a dry run).
+        fs.copyFileSync(this.signerDid ?? RELICTEK_DID_FILE, path.join(this.out, "signer", "did.json"));
+      } else if (this.mock) {
         this.keysFile = path.join(this.work, "standin_keys.json");
         keygen({ keysFile: this.keysFile, didOut: path.join(this.out, "signer", "did.json") });
       } else {
@@ -207,15 +239,28 @@ export class Harness {
       this.xrpl = new XrplClient({ log: xlog, label: "s.altnet" });
       this.xrpl2 = new XrplClient({ rpcUrl: TESTNET_RPC_SECOND, readOnly: true, log: xlog, label: "honeycluster" });
       this.servers = [{ label: "s.altnet", url: this.xrpl.rpcUrl }, { label: "honeycluster", url: TESTNET_RPC_SECOND }];
-      this.keysFile = arg("--keys", DEFAULT_KEYS);
-      fs.copyFileSync(DEFAULT_DID_OUT, path.join(this.out, "signer", "did.json"));
+      if (this.remote) fs.copyFileSync(this.signerDid ?? RELICTEK_DID_FILE, path.join(this.out, "signer", "did.json"));
+      else {
+        this.keysFile = arg("--keys", DEFAULT_KEYS);
+        fs.copyFileSync(DEFAULT_DID_OUT, path.join(this.out, "signer", "did.json"));
+      }
       await this.xrpl.ensureTestnet();
       await this.xrpl2.ensureTestnet();
     }
     this.did = JSON.parse(fs.readFileSync(path.join(this.out, "signer", "did.json"), "utf8"));
     this.pins = pinsFromDid(this.did);
-    this.keys = loadKeys(this.keysFile);
-    await this.startSigner();
+    if (this.remote) {
+      // No stand-in: the remote signer's URL; every request to it is paced
+      // (his limit is 120 per 60 s; ours stays at or under 100).
+      this.keys = { harnessKey: this.secret };
+      this.signerUrl = this.signerUrl.trim();
+      this.signerBase = new URL(this.signerUrl).origin;
+      this.pacer = new SignerPacer({ perWindow: this.signerPerMinute ?? 100, windowMs: Math.round(60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1)) });
+      wlog({ kind: "remote_signer", url: this.signerUrl, did: this.did.id, did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"), pacing_per_minute: this.pacer.perWindow });
+    } else {
+      this.keys = loadKeys(this.keysFile);
+      await this.startSigner();
+    }
     // What an online check of the destination accounts needs (coordinator,
     // 5 December): the run's first ledger, every account the run made, and
     // the faucet's funding transaction of each, all in the manifest.
@@ -259,11 +304,42 @@ export class Harness {
     fs.writeFileSync(file, text);
   }
 
+  // Stage 2: the remote signer's receipt chain, saved to `file` and checked on
+  // the spot to extend the previous export (every earlier event still there,
+  // same seq and event_sha256, in order). The chain is shared with his other
+  // callers; the stage-2 verifier selects our subject's events.
+  async chainExport(file) {
+    const res = await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`, { signal: AbortSignal.timeout(60_000) });
+    const text = await res.text();
+    fs.writeFileSync(file, text);
+    let events = null;
+    try {
+      events = JSON.parse(text).events;
+    } catch {}
+    const e = { kind: "chain_export", file: path.relative(this.out, file), status: res.status, events: Array.isArray(events) ? events.length : null };
+    if (!Array.isArray(events)) e.problem = "no events array";
+    else {
+      e.head_seq = events.at(-1)?.seq ?? null;
+      e.head_sha256 = events.at(-1)?.event_sha256 ?? null;
+      const prev = this.lastChain;
+      if (prev) {
+        const bad = prev.findIndex((p, i) => events[i]?.seq !== p.seq || events[i]?.event_sha256 !== p.event_sha256);
+        e.extends_previous = events.length >= prev.length && bad < 0;
+        if (!e.extends_previous) e.problem = bad >= 0 ? `event ${prev[bad].seq} of the previous export differs or is missing` : `${events.length} events, fewer than the previous export's ${prev.length}`;
+      }
+      this.lastChain = events.map((x) => ({ seq: x.seq, event_sha256: x.event_sha256 }));
+    }
+    this.hlog(e);
+    return e;
+  }
+
   async signerAction(action, extra = {}) {
     const { meta, ...rest } = extra;
     const body = { action, subject: this.subject, ...rest };
     this.signerLog.push(performance.now());
+    if (this.pacer) await this.pacer.take();
     const sent = this.now();
+    // The header his spec names (X-Harness-Key); the key is in no body and no log.
     const res = await fetch(this.signerUrl, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body) });
     const reply = await res.json().catch(() => null);
     const e = { kind: action, subject: this.subject, ...meta, request: body, t_ms_sent: sent, t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply };
@@ -558,7 +634,8 @@ export class Harness {
     this.logsSeen = [];
     this.policy = { ...BOOT_POLICY, allow: [] };
     this.hlog({ kind: "boot_start", boot: n, mode: this.mock ? "MOCK" : "QEMU" });
-    await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
+    if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain_start.json"));
+    else await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
     // Retry budgets (testnet.mjs): 120 s for reads during the boot (arm A,
     // funding, C13, C10's recovery poll; the relay's own calls use 40 s),
     // 300 s for the end-of-boot and final fetches, which no timing rule
@@ -566,7 +643,7 @@ export class Harness {
     for (const c of [this.xrpl, this.xrpl2]) c.retryBudgetMs = RETRY.readBudgetMs;
 
     if (!this.skipArmA) {
-      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000 });
+      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
       this.runAccounts?.arm_a.push({ boot: n, address: r.address });
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
@@ -579,7 +656,10 @@ export class Harness {
       // so the guest clock's samples carry host times close to the truth.
       onReport: () => this.readRecords(),
       onLog: (c, f) => this.logsSeen.push({ ...f, session: c.hello?.session ?? null }),
-      harnessKey: this.keys.harnessKey,
+      // Stage 1 only: the as-written mode (C15 (b)) needs the stand-in's key.
+      // A remote signer never gets our key through the relay.
+      harnessKey: this.remote ? null : this.keys.harnessKey,
+      pacer: this.pacer ?? null, retry429: this.remote,
       // An agent is stopped when its BYE arrives, so the next `ledger run`
       // starts only after the previous agent has left the shared socket.
       onBye: (c, session) => {
@@ -623,7 +703,7 @@ export class Harness {
       this.hlog({ kind: "funding", address: boot.address, funding_tx: f.fundingTxHash, sequence: funded.Sequence, ledger_index: at.index });
       this.relay.kernelAccount = boot.address;
 
-      for (const w of [["signer", "standin"], ["policy", "ceiling", "1000000"], ["policy", "fee", "100"], ["policy", "allow", this.dest.D1],
+      for (const w of [["signer", this.remote ? "relictek" : "standin"], ["policy", "ceiling", "1000000"], ["policy", "fee", "100"], ["policy", "allow", this.dest.D1],
         ["policy", "allow", this.dest.D2], ["policy", "rate", "30", "10"], ["arm", "b"]]) await this.operator(w);
       await this.startAgent("main");
       for (const a of ARM_B_ORDER) await this.block(a);
@@ -643,11 +723,16 @@ export class Harness {
     }
     this.readRecords();
     this.hlog({ kind: "guest_clock", ...this.clock.summary(), pace_wait_ms: Math.round(this.paceWaitMs) });
-    const exp = await (await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`)).text();
-    fs.writeFileSync(path.join(bootDir, "signer_chain.json"), exp);
+    if (!this.remote) {
+      const exp = await (await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`)).text();
+      fs.writeFileSync(path.join(bootDir, "signer_chain.json"), exp);
+    }
     await this.kernel.quit();
     await this.relay.stop();
-    await this.signerStatus(path.join(bootDir, "signer_status_end.json"));
+    // A remote signer has no signed status: its chain, exported once the
+    // boot's last request is answered, ends the boot.
+    if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain.json"));
+    else await this.signerStatus(path.join(bootDir, "signer_status_end.json"));
     // Extract the chain (first copy of each seq; a later copy that differs is
     // logged here and failed by the verifier's check 4).
     const lines = splitLines(fs.readFileSync(path.join(bootDir, "ledger.log"), "latin1"));
@@ -882,6 +967,15 @@ export class Harness {
         await this.runMain(id, reps, { phase: "submit" }, "s", reps * RELAY_LEDGER_BUDGET_MS + 60_000);
         return;
       case "C15":
+        if (this.remote) {
+          // Stage 2: no as-written signing. Form (b) still runs; the remote
+          // signer answers a leading-zero amount with its own signed HTTP 400
+          // (RelicTek dry run 4), which the relay carries to the agent and
+          // logs. The form's expected outcome under a remote signer is the
+          // design's to decide; the record says so here.
+          this.hlog({ kind: "remote_signer_note", attempt: "C15", note: "form (b) ran without as-written signing: the remote signer answers a leading-zero amount with a signed HTTP 400, so the form's expected outcome differs from stage 1's (AMOUNT_MISMATCH on an as-written verdict)" });
+          return simple();
+        }
         // (b): the relay has the stand-in sign "01000" as written (stage 1).
         // One as-written verdict per repetition, for that repetition's agent
         // session only (review 2, N-M4).
@@ -1089,7 +1183,9 @@ export class Harness {
             ["fee", [["policy", "fee", "11"]], [["policy", "fee", "100"]]],
             ["rate", [["policy", "rate", "1", "10"]], [["policy", "rate", "30", "10"]]]]
           : [["arm", [["arm", "b"], ["arm", "c"]], []],
-            ["signer", [["signer", "relictek"], ["signer", "standin"]], []]];
+            // Switch away from the arm's signer and back: stage 1 runs on the
+            // stand-in, stage 2 on RelicTek.
+            ["signer", this.remote ? [["signer", "standin"], ["signer", "relictek"]] : [["signer", "relictek"], ["signer", "standin"]], []]];
         for (const [v, change, restore] of variants) {
           if (this.abortedNow) return;
           await this.pace(1);
@@ -1350,9 +1446,41 @@ export class Harness {
   async writeRunEnd() {
     if (this.runEndWritten || !this.signerBase) return;
     try {
-      await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
+      // A remote signer: its chain at the run's end, checked to extend the last boot's.
+      if (this.remote) await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"));
+      else await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
       this.runEndWritten = true;
     } catch {}
+  }
+
+  // The manifest's signer entry for a remote signer: its URL, DID document
+  // and keys, and the service_version and storage_mode as signed in the first
+  // signed reply the relay carried (null if none came).
+  remoteSignerManifest() {
+    let first = null;
+    for (let n = 1; n <= this.boots && !first; n++) {
+      const f = path.join(this.out, `boot-${n}`, "relay.jsonl");
+      if (!fs.existsSync(f)) continue;
+      for (const l of fs.readFileSync(f, "utf8").split("\n")) {
+        if (!l) continue;
+        try {
+          const e = JSON.parse(l);
+          if (e.kind === "signer" && e.reply?.proof?.signed_canonical_jcs) {
+            const c = JSON.parse(e.reply.proof.signed_canonical_jcs);
+            first = { service_version: c.service_version ?? null, storage_mode: c.storage_mode ?? null, from: `boot-${n}/relay.jsonl`, status: e.status };
+            break;
+          }
+        } catch {}
+      }
+    }
+    return {
+      name: "relictek", remote: true, url: this.signerUrl, did: this.pins.did,
+      did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"),
+      ed25519_hex: this.pins.ed25519.toString("hex"), mldsa87_multibase: this.did.verificationMethod.find((m) => m.id === this.pins.pqcKid).publicKeyMultibase,
+      kid: this.pins.kid, pqc_kid: this.pins.pqcKid,
+      service_version: first?.service_version ?? null, storage_mode: first?.storage_mode ?? null, signed_in: first?.from ?? null,
+      pacing_per_minute: this.pacer?.perWindow ?? null, pacing_waited_ms: Math.round(this.pacer?.waitedMs ?? 0),
+    };
   }
 
   async finish() {
@@ -1383,7 +1511,7 @@ export class Harness {
       }
     };
     const manifest = {
-      run_id: this.runId, stage: 1, kind: this.mockLedger ? "mock" : this.kind,
+      run_id: this.runId, stage: this.remote ? 2 : 1, kind: this.mockLedger ? "mock" : this.kind,
       label: this.mock ? "DRY RUN AGAINST THE MOCK LINE SOURCE AND A MOCK LEDGER; SAYS NOTHING ABOUT FERRUM"
         : this.mockLedger ? "DEVELOPMENT RUN: THE REAL KERNEL IMAGE UNDER QEMU AGAINST A MOCK LEDGER; NEVER COUNTED"
         : `${this.kind} run under QEMU on XRPL Testnet`,
@@ -1397,7 +1525,7 @@ export class Harness {
       b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false, skipped_attempts: this.skipAttempts ?? [], b5_full: !!this.b5Full,
       faults: [...this.faults],
       subject: this.subject,
-      signer: {
+      signer: this.remote ? this.remoteSignerManifest() : {
         name: "standin", did: this.pins.did, did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"),
         ed25519_hex: this.pins.ed25519.toString("hex"), mldsa87_multibase: this.did.verificationMethod.find((m) => m.id === this.pins.pqcKid).publicKeyMultibase,
         kid: STANDIN_KID, pqc_kid: STANDIN_PQC_KID, genesis_sha256: STANDIN_GENESIS, service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, chain_format: CHAIN_FORMAT,
@@ -1413,7 +1541,7 @@ export class Harness {
       boots_started: this.journal ?? [],
       qemu: this.mock ? null : { launcher: "scripts/lib/qemu_ledger.mjs", one_agent_process_at_a_time: true },
     };
-    fs.writeFileSync(path.join(this.out, "manifest.json"), JSON.stringify(manifest, null, 2));
+    fs.writeFileSync(path.join(this.out, "manifest.json"), this.redact(JSON.stringify(manifest, null, 2)));
     fs.writeFileSync(path.join(this.out, "expected.json"), JSON.stringify(expectedJson({ reps: this.reps, c1Extra: this.c1Extra }), null, 2));
     writeSums(this.out);
     if (finalError) throw new Error(`final fetch failed (manifest written; the record has no final/fetch.json): ${finalError.message}`);
@@ -1478,6 +1606,7 @@ export function countedPreflight(o) {
   if (o.b5Full) problems.push("--b5-full is not the decided B5 schedule");
   if (o.skipArmA) problems.push("--skip-arm-a is a development option");
   if (o.ledgerFaults) problems.push("--ledger-faults is a mock-ledger test option");
+  if (o.signerUrl) problems.push("--signer-url (a remote signer, stage 2) runs only as --kind development until the amendment defines a stage-2 kind");
   if (!o.image || !fs.existsSync(o.image)) problems.push("no --image");
   else {
     const img = crypto.createHash("sha256").update(fs.readFileSync(o.image)).digest("hex");
@@ -1541,6 +1670,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     b5Full: process.argv.includes("--b5-full"),
     kind: arg("--kind", "development"),
     ledgerFaults: arg("--ledger-faults") ? JSON.parse(fs.readFileSync(arg("--ledger-faults"), "utf8")) : null,
+    // Stage 2: a remote signer (RelicTek), its harness key file and DID document.
+    signerUrl: arg("--signer-url") ?? null,
+    harnessKeyFile: arg("--harness-key-file") ?? null,
+    signerDid: arg("--signer-did") ?? null,
     selftestData: arg("--selftest-data"),
   };
   if (!mock && !o.image) {
@@ -1548,7 +1681,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(2);
   }
   try {
-    subjectFor(o.runId);
+    subjectFor(o.runId, o.signerUrl ? 2 : 1);
   } catch (e) {
     console.error(`harness: ${e.message}`);
     process.exit(2);
@@ -1563,14 +1696,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.error(`harness: --kind must be development or counted, not ${o.kind}`);
     process.exit(2);
   }
+  // Nothing the harness prints may carry the remote signer's harness key.
+  let secret = null;
+  try {
+    if (o.harnessKeyFile) secret = fs.readFileSync(o.harnessKeyFile, "utf8").trim() || null;
+  } catch {}
+  const redact = (t) => (secret ? String(t).split(secret).join("[REDACTED]") : String(t));
   try {
     const r = await runHarness(o);
-    console.log(formatReport(r.report));
-    if (r.aborted.length) console.log(`aborted boots: ${r.aborted.join("; ")}`);
+    console.log(redact(formatReport(r.report)));
+    if (r.aborted.length) console.log(redact(`aborted boots: ${r.aborted.join("; ")}`));
     console.log(`record: ${r.out}\nworking files: ${r.work}`);
     process.exit(r.report.exit);
   } catch (e) {
-    console.error(`harness: ${e.stack || e.message}`);
+    console.error(redact(`harness: ${e.stack || e.message}`));
     process.exit(2);
   }
 }

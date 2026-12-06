@@ -54,13 +54,42 @@ export function alterAmount(blob) {
   return b;
 }
 
+// Stage 2 (a remote signer with a published limit, RelicTek: 120 requests per
+// 60 s): every request to the signer, the relay's and the harness's, takes a
+// slot here first, so at most `perWindow` go out in any `windowMs`. Shared by
+// the relay, the harness's revoke and restore, and arm A.
+export class SignerPacer {
+  constructor({ perWindow = 100, windowMs = 60_000 } = {}) {
+    Object.assign(this, { perWindow, windowMs });
+    this.sent = [];
+    this.waitedMs = 0;
+  }
+  async take() {
+    for (;;) {
+      const now = performance.now();
+      while (this.sent.length && now - this.sent[0] >= this.windowMs) this.sent.shift();
+      if (this.sent.length < this.perWindow) {
+        this.sent.push(now);
+        return;
+      }
+      const wait = this.windowMs - (now - this.sent[0]) + 1;
+      this.waitedMs += wait;
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
 export class Relay {
   // signerUrl: base URL of the verdict endpoint (stage 1: http://127.0.0.1:8091/api/v1/sir/verdict).
   // xrpl: an XrplClient. log(entry): appends to relay.jsonl.
   // onNext(conn) -> reply line; onReport(conn, f); onLog(conn, f).
   // harnessKey: only for mode `as_written` (stage 1, C15 (b)).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey });
+  // pacer (stage 2): a SignerPacer every signer request waits on.
+  // retry429 (stage 2): an unsigned HTTP 429 from the signer is retried inside
+  // the same signerTimeoutMs (it made no chain event, so a retry repeats
+  // nothing); each refused try is logged as kind "signer_try".
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429 });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -328,20 +357,35 @@ export class Relay {
       headers["x-harness-key"] = this.harnessKey;
     }
     const sent = this.clock();
+    const deadline = performance.now() + this.signerTimeoutMs;
     let status = 0, date = null, text = "", json = null, error = null;
-    try {
-      const res = await fetch(this.signerUrl, {
-        method: "POST", headers, body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.signerTimeoutMs),
-      });
-      status = res.status;
-      date = res.headers.get("date");
-      text = await res.text();
+    for (let k = 1; ; k++) {
+      if (this.pacer) await this.pacer.take();
+      status = 0, date = null, text = "", json = null, error = null;
+      let retryAfterMs = 1000;
       try {
-        json = JSON.parse(text);
-      } catch {}
-    } catch (e) {
-      error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+        const res = await fetch(this.signerUrl, {
+          method: "POST", headers, body: JSON.stringify(body),
+          signal: AbortSignal.timeout(Math.max(1, deadline - performance.now())),
+        });
+        status = res.status;
+        date = res.headers.get("date");
+        const ra = Number(res.headers.get("retry-after"));
+        if (Number.isFinite(ra) && ra > 0) retryAfterMs = ra * 1000;
+        text = await res.text();
+        try {
+          json = JSON.parse(text);
+        } catch {}
+      } catch (e) {
+        error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+      }
+      // Stage 2: an unsigned 429 is retried while the 10 s last.
+      if (this.retry429 && !error && status === 429 && !looksSigned(json) && performance.now() + retryAfterMs < deadline - 500) {
+        this.record({ kind: "signer_try", conn: conn.id, try: k, status, date, retry_after_ms: retryAfterMs, reply: json ?? (text ? text.slice(0, 500) : null), t_ms: this.clock() });
+        await new Promise((r) => setTimeout(r, retryAfterMs));
+        continue;
+      }
+      break;
     }
     const received = this.clock();
     this.record({
@@ -407,6 +451,7 @@ export class Relay {
 
   async restore(conn, subject) {
     try {
+      if (this.pacer) await this.pacer.take();
       const res = await fetch(this.signerUrl, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
         signal: AbortSignal.timeout(this.signerTimeoutMs),
