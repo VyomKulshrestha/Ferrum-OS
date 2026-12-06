@@ -298,6 +298,30 @@ test("16 a: live through the relay: the decision is made inside the step, later 
   assert.throws(() => h.checkSigner(), AbortBoot);
 });
 
+test("16 a (dcdba9b): two overlapping requests, the earlier-sent one failing after the later-sent one: live and replay name the same deciding entry", () => {
+  // Twelve failures 500 ms apart (window clock 5,500 ms at the twelfth), then
+  // A sent at 5,900 and B at 5,950; B's outcome arrives first (6,000), A's
+  // later (6,400). In received order: B adds |5950-5500| = 450 (5,950), A adds
+  // |5900-5950| = 50 (6,000 = the scaled limit): A decides.
+  const prior = Array.from({ length: 12 }, (_, i) => fail(i * 500, i * 500 + 50));
+  const A = fail(5900, 6400), B = fail(5950, 6000);
+  const h = harness({ seq: 1, revoked: false });
+  h.relay = { signerSilent: false };
+  for (const e of [...prior, B, A]) {
+    h.noteSignerReply({ signed: false, json: null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
+    if (e !== A) assert.equal(h.silentAbort ?? null, null, `no decision before A (at sent ${e.sent_ms})`);
+  }
+  const s = log(h).find((e) => e.kind === "signer_silent");
+  assert.equal(s.deciding_sent_ms, 5900);
+  assert.equal(s.deciding_received_ms, 6400);
+  // Replay from log lines written in another order (sent order here).
+  const rows = [...prior, A, B].map((e) => ({ kind: "signer", request: { nonce: `n${e.sent_ms}` }, sent_ms: e.sent_ms, received_ms: e.received_ms, status: 0, error: "TIMEOUT", reply: null }));
+  const d = silenceDecision(silenceEntries(rows), { capMs: CAP, limitMs: LIMIT });
+  assert.equal(d.deciding.sent_ms, 5900);
+  assert.equal(d.deciding.received_ms, 6400);
+  assert.equal(d.window.failures, 14);
+});
+
 test("16 a: silenceEntries counts only relay verdict lines with both times (not restores, drops or not-sent lines)", () => {
   const rows = [
     { kind: "signer", request: { nonce: "n1" }, sent_ms: 1, received_ms: 2, reply: null },

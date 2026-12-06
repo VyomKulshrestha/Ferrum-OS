@@ -42,7 +42,7 @@ import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
 import { MockAgent } from "../tools/ledger/agent_mock.mjs";
 import { runArmA } from "../tools/ledger/arm_a.mjs";
 import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_PQC_KID, SERVICE_VERSION, STORAGE_MODE } from "../tools/ledger/standin_signer.mjs";
-import { looksSigned, pinsFromDid } from "../tools/ledger/envelope.mjs";
+import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
@@ -510,8 +510,37 @@ export class Harness {
   }
   checkSigner() {
     if (!this.remote) return;
+    if (this.stopSig) throw new RunStop("signature_invalid", this.stopSig);
     if (this.stopRun) throw new RunStop("signer_changed", this.stopRun);
     if (this.silentAbort) throw this.silentAbort;
+  }
+
+  // Amendment reading 15, live part (Ed25519 only): a signed reply the relay
+  // carried, or a signed revoke or restore receipt, is verified against the
+  // pinned Ed25519 key of the run's signer (from its DID document) with the
+  // offline verifier's own function (envelope.mjs verifyEnvelope, ML-DSA-87
+  // skipped: the offline verifier checks it; said once per run in a
+  // `signature_check_scope` line). Relay replies are checked after the reply
+  // has been forwarded to the guest (setImmediate in the relay callback), so
+  // the check never delays or alters what the guest gets. Cost per reply: one
+  // JCS of the claims, one SHA-256 and one Ed25519 verification of about
+  // 1 KB, a fraction of a millisecond (not measured: quiet-machine rule).
+  // A reply that fails: one `signature_invalid` line { where, request,
+  // sent_ms, received_ms, reply_sha256, errors } and the run ends
+  // (RunStop "signature_invalid", sealed by runHarness).
+  checkReplySignature({ json, replyText = null, sentMs = null, receivedMs = null, request = null } = {}, where = "relay") {
+    if (!this.remote || !looksSigned(json) || !this.pins?.ed25519) return true;
+    if (!this.sigScopeLogged) {
+      this.sigScopeLogged = true;
+      this.hlog({ kind: "signature_check_scope", checked: "ed25519 (live, every signed reply and receipt)", mldsa87: "not checked live; left to the offline verifier" });
+    }
+    const errors = verifyEnvelope(json, this.pins, { mldsa: false }).filter((x) => /^Ed25519 signature /.test(x));
+    if (!errors.length) return true;
+    const bytes = Buffer.from(replyText ?? JSON.stringify(json), "utf8");
+    const req = request ? { action: request.action ?? "verdict", subject: request.subject ?? null, nonce: request.nonce ?? null, payment_hash: request.payment_hash ?? null } : null;
+    this.hlog({ kind: "signature_invalid", where, request: req, sent_ms: sentMs, received_ms: receivedMs, reply_sha256: crypto.createHash("sha256").update(bytes).digest("hex"), errors });
+    this.stopSig ??= `run ended: a signed reply (${where}) does not verify under the pinned Ed25519 key: ${errors.join("; ")}`;
+    return false;
   }
 
   // The boot's relay entries, or none before a relay log exists.
@@ -631,13 +660,18 @@ export class Harness {
       // Whole milliseconds (AbortSignal.timeout refuses a fraction).
       const thisTry = Math.floor(Math.min(tryMs, left()));
       const e = { kind: action, subject: this.subject, ...meta, request: body, try: k + 1, t_ms_sent: sent, timeout_ms: Math.round(thisTry) };
-      let retryable = false, unknown = false;
+      let retryable = false, unknown = false, replyText = null;
       try {
         const res = await fetch(this.signerUrl, {
           method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body),
           signal: AbortSignal.timeout(Math.max(1, thisTry)),
         });
-        const reply = await res.json().catch(() => null);
+        // The raw text is kept for the live signature check's reply_sha256.
+        replyText = await res.text().catch(() => null);
+        let reply = null;
+        try {
+          reply = replyText === null ? null : JSON.parse(replyText);
+        } catch {}
         Object.assign(e, { t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply });
         retryable = res.status === 429 || res.status === 503;
         if (res.status === 401) {
@@ -658,6 +692,11 @@ export class Harness {
       // A signed receipt feeds only the identity check (signer_changed), never
       // the silence rule (reading 16 a counts relay verdicts only).
       if (e.status) this.noteSignerReply({ signed: looksSigned(e.reply), json: e.reply }, action);
+      // Reading 15 (live, Ed25519): a signed receipt that does not verify
+      // ends the run before it is taken as a confirmation.
+      if (e.status && !this.checkReplySignature({ json: e.reply, replyText, sentMs: e.t_ms_sent, receivedMs: e.t_ms_reply, request: body }, action)) {
+        throw new RunStop("signature_invalid", this.stopSig);
+      }
       if (e.status === 200 && e.reply?.proof?.signed_canonical_jcs) {
         const seq = Number(e.reply.a2a_pass_event?.seq);
         this.sState = { seq: Number.isInteger(seq) ? seq : this.sState.seq, revoked: action === "revoke" };
@@ -1064,7 +1103,18 @@ export class Harness {
       // with a remote signer; stage 1 as at 63a3a94.
       stage2: this.remote,
       pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? RETRY_429_CONFIRMED),
-      onVerdictResult: this.remote ? (r) => this.noteSignerReply(r, "relay") : null,
+      onVerdictResult: this.remote ? (r) => {
+        this.noteSignerReply(r, "relay");
+        // The relay forwards the reply right after this callback returns; the
+        // signature check runs after that (setImmediate), never before.
+        if (r.signed) setImmediate(() => {
+          try {
+            this.checkReplySignature(r, "relay");
+          } catch (e) {
+            this.hlog({ kind: "signature_check_error", error: String(e.message ?? e) });
+          }
+        });
+      } : null,
       // For signer_not_sent: the step the session is running (point 6).
       stepOf: (c) => {
         const st = this.sessions.get(c.hello?.session)?.current;
@@ -2277,6 +2327,9 @@ export async function runHarness(o) {
       const a = await h.runBoot(n);
       if (a) aborted.push(`boot ${n}: ${a.message}`);
     }
+    // A run-ending finding made after the last boot's last step (a signature
+    // checked after forwarding, an identity change) still stops the run.
+    if (h.remote && (h.stopSig || h.stopRun)) h.checkSigner();
     await h.finish();
     const R = verifyRecord(loadDir(h.out), { selftestData: o.selftestData, allowMock: true });
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));

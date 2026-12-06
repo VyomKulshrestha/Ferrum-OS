@@ -110,8 +110,9 @@ export class Relay {
   // pacerMaxWaitMs (stage 2): the longest a request waits for a pacing slot;
   // past it the request is not sent (signer_not_sent, ERR NOT_SENT 0).
   // onVerdictResult(r) (stage 2): called with every verdict outcome:
-  // { signed, json, status, sentMs, receivedMs } for a sent request (the
-  // sent_ms and received_ms of its `signer` line), { signed: false,
+  // { signed, json, status, sentMs, receivedMs, replyText, request } for a
+  // sent request (the sent_ms and received_ms of its `signer` line, the raw
+  // reply text and the request body), { signed: false,
   // notSent: true } for one never sent.
   // stepOf(conn) (stage 2): the harness's current step for the connection's
   // session, { attempt, rep, sub } or null; copied into signer_not_sent.
@@ -428,7 +429,7 @@ export class Relay {
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }
-    let sent = null, deadline = null, pacerWaitMs = 0;
+    let sent = null, deadline = null, pacerWaitMs = 0, inFlightKey = null;
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
       // Stopped (the boot is ending): nothing more is sent to the signer, so
@@ -459,6 +460,23 @@ export class Relay {
       if (sent === null) {
         sent = this.clock();
         deadline = performance.now() + this.signerTimeoutMs;
+        // Stage 2: no step of the schedule has two verdict requests in
+        // flight at once (one agent process at a time; S1 and S5 start their
+        // second process only after the launch gate saw the owner's VERDICT
+        // answered and the relay idle). If it happens anyway (a launch after
+        // `launch_not_idle`, a launch gate that gave up), the record shows
+        // it: one `signer_overlap` line per request sent while another was open.
+        if (this.stage2) {
+          this.inFlight ??= new Map();
+          if (this.inFlight.size) {
+            this.record({
+              kind: "signer_overlap", conn: conn.id, session: conn.hello?.session ?? null, nonce, sent_ms: sent,
+              open: [...this.inFlight.values()],
+            });
+          }
+          inFlightKey = Symbol("verdict");
+          this.inFlight.set(inFlightKey, { conn: conn.id, session: conn.hello?.session ?? null, nonce, sent_ms: sent });
+        }
       }
       status = 0, date = null, text = "", json = null, error = null;
       let retryAfterMs = 1000;
@@ -493,6 +511,7 @@ export class Relay {
       break;
     }
     const received = this.clock();
+    if (inFlightKey) this.inFlight.delete(inFlightKey);
     this.record({
       kind: "signer", conn: conn.id, request: body, status, date, error,
       reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
@@ -501,7 +520,9 @@ export class Relay {
     // Stage 2: the harness watches every signer reply (identity, silence).
     // sentMs and receivedMs are the numbers of the `signer` line above, so a
     // replay of relay.jsonl sees what the harness saw (reading 16 a).
-    this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received });
+    // replyText and request: for the harness's live Ed25519 check, which runs
+    // after this reply has been forwarded (it never delays the guest).
+    this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received, replyText: text, request: body });
     if (error) return this.send(conn, `ERR ${error} 0`);
     if (!looksSigned(json)) return this.send(conn, `ERR UNSIGNED ${status}`);
     let sig;
