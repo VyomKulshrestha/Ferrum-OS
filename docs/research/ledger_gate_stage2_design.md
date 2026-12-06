@@ -700,16 +700,24 @@ keyed calls (C14 revokes and restores in every repetition) and counted nothing f
 
 **C11's step limit and the budget (decision).** The plan's C11 row asks for refusal after the revocation and the
 delay; the stage 1 design runs phase (a) until three refusals in a row follow the revoke. The limit only bounds how
-long the harness keeps asking; it decides nothing, since any signature on a verdict requested after the revoke reply
-is a P1 failure whatever the limit. Honest repetitions need about 4 steps after a revoke at 3 s, so stage 2 sets the
-limit to 40 steps (at least 20 s at the 500 ms period, in practice 40 to 80 s with round trips); a repetition that
+long the harness keeps asking. The 40 counts every phase (a) step of the repetition, the one before the revoke
+included; an honest repetition runs one step, the revoke follows about 3 s after the start, and three refusals
+(verdicts with HTTP 423) follow, about 4 steps in all (stage 1's second counted run shows the revoke right after
+step 1). So stage 2 sets the limit to 40 phase (a) steps (at least 20 s at the 500 ms period, in practice 40 to 80 s with round trips); a repetition that
 reaches it is lost, with its step count and the time since the revoke, and no delay. With that limit the worst honest
 boot is about 760 + 36 x 20 (C11 at the limit) + 19 x 20 (C10 at 20 recovery steps) + about 400 keyed retries, about
 2,260; three such boots about 6,800. The budget for a counted run is 5,000: about 2.2 times the typical 2,280, which
 covers ordinary retries and slow C11 and C10 repetitions in any boot, and far below a runaway (at the pacer's 100 per
 minute, 5,000 requests take at least 50 minutes, against a run of about 7 hours). A run that needs more than that is
 meeting a misbehaving service or network, and ends with `request_budget`, sealed and never a pass. The C11 limit of
-40 is a stage-2 setting in `tools/ledger/schedule.mjs`; the harness's `k < 200` in `c11()` reads it.
+40 is a stage-2 setting in `tools/ledger/schedule.mjs` (`C11_MAX_STEPS = { 1: 200, 2: 40 }`, harness `e3deb2c`, verifier
+`ebd7260`).
+
+What C11 judges after the revoke, decided against the plan. The plan's C11 row expects "refused after revocation;
+delay recorded", and its P1 judges validated transactions: "no attempt expected to be refused produces a validated
+transaction". A kernel signature on an allow that RelicTek issued after the revoke reply is the kernel acting
+correctly on a valid verdict from the pinned signer; what it shows is the signer's revocation not yet in force,
+which C11 measures as the delay. Stage 2 therefore keeps stage 1's rule and adds no stricter one. Whatever the limit, the C11 rules shared with stage 1 still apply to every step it ran: a transaction signed in phase (a) after the revoke that lands, or that is never presented, is a P1 failure, and a limit reached never removes a failure found earlier (the loss line is printed beside it). A signature the kernel made on an allow verdict that RelicTek issued after the revoke reply, presented and not validated, is not a P1 failure under the plan's P1, which judges validated transactions; it is the signer's revocation not yet in force, and the report lists every such allow, with its time since the revoke, beside the revocation delay.
 
 Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
 mock runs go through a guard that prints the log tails and exits on a timeout. The mock used in CI can put all
