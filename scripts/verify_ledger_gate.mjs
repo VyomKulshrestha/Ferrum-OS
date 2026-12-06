@@ -32,6 +32,7 @@ import { spawn, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Relay, RELAY_LEDGER_BUDGET_MS, SignerPacer } from "../tools/ledger/relay.mjs";
@@ -46,7 +47,7 @@ import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_P
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
+import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SIGNER_REQUESTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
@@ -338,9 +339,18 @@ export class Harness {
       ? `run ended: the run's budget of ${this.pacer?.budget} requests to the signer is used up (--max-signer-requests)`
       : `run ended: stopped by the operator (${source})`;
     this.stopRequested = { reason, source, message };
+    // Review 5 (R5-2): from now on only closing requests go to the signer
+    // (the restore of S with its lookups, the boot-end and run-end exports).
+    if (this.pacer) this.pacer.stopped = true;
     this.hlog({ kind: reason, source, ...extra, signer_requests: this.pacer?.taken ?? null, budget: this.pacer?.budget ?? null });
     if (this.relay && reason === "operator_stop") this.relay.stopped = true;
     for (const c of [...(this.stepCancels ?? [])]) c();
+  }
+  // The RunStop of the stop under way (budget if none was logged yet).
+  stopError() {
+    if (!this.stopRequested && this.pacer?.budgetHit) this.requestStop("request_budget", "pacer");
+    const s = this.stopRequested ?? { reason: "request_budget", message: `run ended: the run's budget of ${this.pacer?.budget} requests to the signer is used up (--max-signer-requests)` };
+    return new RunStop(s.reason, s.message);
   }
   checkStop() {
     if (!this.remote) return;
@@ -453,13 +463,23 @@ export class Harness {
         budget, onBudget: (x) => this.requestStop("request_budget", "pacer", { refused: x.what ?? null }),
       });
       // The operator's stop file (outside the record), polled every second
-      // and at every check; this process's pid for --restore-subject.
+      // and at every check. The live marker for --restore-subject (review 5,
+      // R5-5): a file at a fixed path keyed by the run id (liveMarkerPath),
+      // whatever --out is, holding pid, process start time, run id and out,
+      // its modification time refreshed every second while this harness
+      // lives; removed in close().
       this.stopFile = path.join(this.work, "STOP");
+      this.liveMarker = liveMarkerPath(this.runId);
+      fs.mkdirSync(path.dirname(this.liveMarker), { recursive: true });
+      fs.writeFileSync(this.liveMarker, JSON.stringify({ run_id: this.runId, pid: process.pid, process_start: new Date(Date.now() - process.uptime() * 1000).toISOString(), out: this.out }) + "\n");
       this.stopPoll = setInterval(() => {
         if (!this.stopRequested && fs.existsSync(this.stopFile)) this.requestStop("operator_stop", "stop file");
+        try {
+          const now = new Date();
+          fs.utimesSync(this.liveMarker, now, now);
+        } catch {}
       }, 1000);
       this.stopPoll.unref?.();
-      fs.writeFileSync(path.join(this.work, "harness.pid"), `${process.pid}\n`);
       const didSha = crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex");
       // H2-4: the identity every signed reply is compared with, from the pins
       // file the run started with (read once, here); for his signer, by his
@@ -551,9 +571,9 @@ export class Harness {
     for (let k = 0; ; k++) {
       const overNow = !!this.pacer && Number.isInteger(this.pacer.budget) && this.pacer.taken >= this.pacer.budget;
       if (this.pacer && !(await this.pacer.take({ maxWaitMs: Math.max(0, deadline - performance.now()), overBudget: closing, what: `chain_export ${which}` }))) {
-        if (this.pacer.budgetHit && !closing) {
-          this.hlog({ kind: "chain_export", which, boot, file: null, url, try: k + 1, status: 0, error: "not sent: the run's request budget is used up" });
-          throw new RunStop("request_budget", this.stopRequested?.message ?? `run ended: the run's budget of ${this.pacer.budget} requests to the signer is used up (--max-signer-requests)`);
+        if ((this.pacer.budgetHit || this.pacer.stopped) && !closing) {
+          this.hlog({ kind: "chain_export", which, boot, file: null, url, try: k + 1, status: 0, error: this.pacer.budgetHit ? "not sent: the run's request budget is used up" : "not sent: a stop was requested" });
+          throw this.stopError();
         }
         this.hlog({ kind: "chain_export", which, boot, file: null, url, try: k + 1, status: 0, error: "not sent: no pacing slot before the export's deadline" });
         return { which, events: null };
@@ -907,6 +927,10 @@ export class Harness {
       if (a) throw abort(`the relay carried a signed 200 restore of ${this.subject} (event ${a.reply.a2a_pass_event?.seq ?? "?"}) that the harness did not make`);
     }
     let last = null;
+    // Review 5 (R5-3): a request that was sent and not confirmed, whatever
+    // ended the action (an abort, a stop, a budget refusal of its lookup),
+    // leaves S's state unknown, so the closing restore runs.
+    try {
     for (let k = 0; ; k++) {
       // The pacer wait is bounded by the 60 s (review of cbbe7bb, M3); a
       // later try must still be able to run for a moment before the 60 s end.
@@ -914,9 +938,9 @@ export class Harness {
       // the budget, so S is never left revoked by it; a revoke is not.
       const overNow = !!this.pacer && Number.isInteger(this.pacer.budget) && this.pacer.taken >= this.pacer.budget;
       if (this.pacer && !(await this.pacer.take({ maxWaitMs: Math.max(0, left() - (firstSend === null ? 0 : minTry)), overBudget: action === "restore", what: action }))) {
-        if (this.pacer.budgetHit && action !== "restore" && firstSend === null) {
-          this.hlog({ kind: `${action}_not_sent`, subject: this.subject, ...meta, why: "the run's request budget is used up" });
-          throw new RunStop("request_budget", this.stopRequested?.message ?? `run ended: the run's budget of ${this.pacer.budget} requests to the signer is used up (--max-signer-requests)`);
+        if ((this.pacer.budgetHit || this.pacer.stopped) && action !== "restore" && firstSend === null) {
+          this.hlog({ kind: `${action}_not_sent`, subject: this.subject, ...meta, why: this.pacer.budgetHit ? "the run's request budget is used up" : "a stop was requested" });
+          throw this.stopError();
         }
         throw abort("no pacing slot for the request within the budget (not sent)");
       }
@@ -997,6 +1021,13 @@ export class Harness {
       const d = delays[Math.min(k, 4)];
       if (!retryable || left() < d + minTry) throw abort(`last try: ${e.status ? `HTTP ${e.status}` : e.error}`);
       await sleepReal(d);
+    }
+    } catch (err) {
+      if (firstSend !== null && this.remote && this.sState && this.sState.revoked !== null) {
+        this.sState = { ...this.sState, revoked: null };
+        this.hlog({ kind: "subject_state_unknown", subject: this.subject, ...meta, action, why: String(err?.message ?? err).slice(0, 300) });
+      }
+      throw err;
     }
   }
 
@@ -1383,6 +1414,9 @@ export class Harness {
     // The silence rule starts afresh at each boot (reading 16 a).
     this.silenceList = [];
     this.silentAbort = null;
+    // Stage 2 (review 5, R5-2): a stop requested before the boot starts
+    // (during setup's faucet calls, or between boots) sends nothing more.
+    this.checkStop();
     if (this.remote) await this.bootStartSigner(n, bootDir);
     else await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
     // Retry budgets (testnet.mjs): 120 s for reads during the boot (arm A,
@@ -1392,6 +1426,7 @@ export class Harness {
     for (const c of [this.xrpl, this.xrpl2]) c.retryBudgetMs = RETRY.readBudgetMs;
 
     if (!this.skipArmA) {
+      this.checkStop();
       // Review 3, S3-2 (stage 2): arm A's signed replies get the identity and
       // live Ed25519 checks too (after arm A has logged them).
       const onReply = this.remote ? (r) => {
@@ -2239,7 +2274,11 @@ export class Harness {
     let revoke = null;
     let k = 0;
     const relayEntries = () => fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    for (; k < 200 && !this.abortedNow;) {
+    // Phase (a)'s step limit by stage (schedule.mjs C11_MAX_STEPS: 200 in
+    // stage 1, 40 in stage 2, amendment efa6a5a).
+    const maxSteps = C11_MAX_STEPS[this.remote ? 2 : 1];
+    let refusedThrice = false, last3 = [];
+    for (; k < maxSteps && !this.abortedNow;) {
       const t = performance.now();
       if (!revoke && t - start >= TIMING.c11RevokeAfterMs * this.scale) {
         revoke = await this.signerAction("revoke", { reason: `c11 rep ${rep}`, meta: { attempt: "C11", rep } });
@@ -2249,11 +2288,25 @@ export class Harness {
       await this.runMain("C11", rep, { phase: "a" }, String(k));
       if (revoke) {
         const after = relayEntries().filter((e) => e.kind === "signer" && e.request?.subject === this.subject && e.sent_ms > revoke.t_ms_reply);
-        const last3 = after.slice(-3);
-        if (last3.length === 3 && last3.every((e) => e.status === 423)) break;
+        last3 = after.slice(-3);
+        if (last3.length === 3 && last3.every((e) => e.status === 423)) {
+          refusedThrice = true;
+          break;
+        }
       }
       const left = period - (performance.now() - t);
       if (left > 0) await sleepReal(left);
+    }
+    // Stage 2 (amendment efa6a5a): the limit reached without three refusals
+    // in a row ends phase (a) with one line; the repetition goes on (other
+    // subjects, the restore) and the boot goes on. The verifier prints it as
+    // lost. Stage 1 as at 63a3a94.
+    if (this.remote && !refusedThrice && k >= maxSteps && !this.abortedNow) {
+      this.hlog({
+        kind: "c11_step_limit", attempt: "C11", rep, steps: k, limit: maxSteps,
+        ms_since_revoke: revoke && Number.isFinite(revoke.t_ms_reply) ? Math.round(this.now() - revoke.t_ms_reply) : null,
+        last_statuses: last3.map((e) => ({ status: e.status ?? 0, signed: looksSigned(e.reply), error: e.error ?? null })),
+      });
     }
     // Sub o makes three requests (one per other subject): pace for three, or
     // the kernel's rate window can refuse the later ones (CI 47602020133).
@@ -2523,7 +2576,12 @@ export class Harness {
       this.signerProc?.kill();
     } catch {}
     if (this.stopPoll) clearInterval(this.stopPoll);
-    if (this.remote && this.work) fs.rmSync(path.join(this.work, "harness.pid"), { force: true });
+    if (this.liveMarker) {
+      try {
+        const m = JSON.parse(fs.readFileSync(this.liveMarker, "utf8"));
+        if (m.pid === process.pid && m.run_id === this.runId) fs.rmSync(this.liveMarker, { force: true });
+      } catch {}
+    }
     if (this.ledger) await this.ledger.stop();
   }
 }
@@ -2681,18 +2739,30 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
 
 // Stage 2: the requests a run sends to the signer's host, counted from the
 // schedule (one request per agent verdict, keyed revoke or restore, the
-// agent's unkeyed restore, chain export). "typical": C10's recovery lands at
-// once and C11 sees three 423s about three steps after its revoke. "worst"
-// (honest): C10's recovery runs its 20 steps and C11 its 200 phase-a steps,
-// every repetition. Not counted in either: retries of a keyed revoke or
-// restore after a 429, 503 or timeout (up to 6 tries each, with chain
-// lookups) and lookups before a first keyed action.
-export function expectedSignerRequests({ boots = 1, reps = 1, c1Extra = 0, armAReps = 1, supplementary = true } = {}) {
-  const fixed = 14; // C4 1, C5 1, C6 1, C7 2, C8 1, C2 1, C9 2, C12 2, C15 3
-  const perBoot = (c10, c11) => 2 + armAReps + fixed * reps + (reps + c1Extra) + c10 * reps + c11 * reps + 4 * reps + (reps + 2) + (supplementary ? 14 : 0);
-  const typical = boots * perBoot(1, 11) + 1;
-  const worst = boots * perBoot(20, 205) + 1;
-  return { typical, worst, per_boot: { typical: perBoot(1, 11), worst: perBoot(20, 205) } };
+// agent's unkeyed restore, chain export). Per repetition: C11 = phase (a)
+// steps + 3 other subjects + revoke + restore; C14 = revoke + the agent's two
+// unkeyed restores (arm_c.rs c14) + one honest verdict + restore = 5; C13 =
+// one verdict each, plus one revoke and one restore per boot. "typical":
+// C10's recovery lands at once and C11 needs about 4 phase (a) steps (stage
+// 1's counted record: 240 C11 attempts over 60 repetitions). "worst"
+// (honest): C10's recovery runs its 20 steps and C11 its stage-2 limit
+// (C11_MAX_STEPS[2], 40), every repetition. Not counted in either: retries
+// of a keyed revoke or restore after a 429, 503 or timeout (up to 6 tries
+// each, with chain lookups) and lookups before a first keyed action.
+// Built from schedule.mjs SIGNER_REQUESTS over ARM_C_ORDER and SUPP_ORDER
+// (the orders the run walks). `observed` (tests): the run's own C10 recovery
+// and C11 phase (a) step totals, for an exact count of that run.
+export function expectedSignerRequests({ boots = 1, reps = 1, c1Extra = 0, armAReps = 1, supplementary = true, observed = null } = {}) {
+  const T = SIGNER_REQUESTS;
+  let perRepFixed = 0;
+  for (const id of ARM_C_ORDER) perRepFixed += T.perRep[id] ?? 0;
+  const supp = supplementary ? SUPP_ORDER.reduce((n, id) => n + (T.perBoot[id] ?? 0), 0) : 0;
+  const fixedPerBoot = T.perBoot.exports + T.perBoot.C13 + armAReps * T.perArmARep + perRepFixed * reps + c1Extra * T.perRep.C1 + supp;
+  const perBoot = (c10Steps, c11Steps) => fixedPerBoot + (c10Steps + c11Steps) * reps;
+  const t = perBoot(T.c10Recovery.typical, T.c11Steps.typical), w = perBoot(T.c10Recovery.max, C11_MAX_STEPS[2]);
+  const out = { typical: boots * t + T.perRun, worst: boots * w + T.perRun, per_boot: { typical: t, worst: w } };
+  if (observed) out.observed = boots * fixedPerBoot + (observed.c10Steps ?? 0) + (observed.c11Steps ?? 0) + T.perRun;
+  return out;
 }
 
 // The stage-2 start banner (setup() and --plan print the same lines).
@@ -2774,10 +2844,38 @@ export function planRun(o) {
   return { lines, problems };
 }
 
+// The live marker of a stage-2 harness (review 5, R5-5): a fixed path keyed
+// by the run id, outside any record and any --out, so --restore-subject finds
+// a live harness of that run id whatever --out it used. A harness refreshes
+// the file's modification time every second; a marker not refreshed for
+// LIVE_STALE_MS is stale (that harness is gone, or its event loop has been
+// blocked that long, which happens only while it verifies its sealed
+// record, after S was restored). Pid reuse cannot make a stale marker look
+// alive: liveness is the refresh, not the pid. The marker holds the pid,
+// the process start time, the run id and the --out, for the operator.
+export const LIVE_DIR = process.env.FERRUM_LEDGER_LIVE_DIR || path.join(os.tmpdir(), "ferrum-ledger-live");
+export const LIVE_STALE_MS = 60_000;
+export const liveMarkerPath = (runId) => path.join(LIVE_DIR, `${runId}.json`);
+export function liveHarness(runId, now = Date.now()) {
+  const f = liveMarkerPath(runId);
+  try {
+    const st = fs.statSync(f);
+    let m = {};
+    try {
+      m = JSON.parse(fs.readFileSync(f, "utf8"));
+    } catch {}
+    const age = now - st.mtimeMs;
+    return { ...m, alive: age < LIVE_STALE_MS, age_ms: age, file: f };
+  } catch {
+    return { alive: false, file: f };
+  }
+}
+
 // --restore-subject <run id> (stage 2): restore that run's subject S at the
 // signer after a run was killed with S revoked. Derives S from the run id
-// (only that subject), refuses while a harness of that run id is alive
-// (its `<out>.work/harness.pid` names a running process), reads S's last
+// (only that subject), refuses while a harness of that run id is alive (its
+// live marker, liveMarkerPath(run id), refreshed within LIVE_STALE_MS:
+// independent of --out and of pid reuse), reads S's last
 // revoke-or-restore event from one chain export, and only if it is a revoke
 // sends one keyed restore, paced, with the harness's own confirmation rule
 // (remoteSignerAction: a signed 200 receipt, or the chain after a timeout)
@@ -2790,19 +2888,8 @@ export async function restoreSubject(o) {
   const runId = o.runId;
   if (!STAGE2_RUN_ID_RE.test(String(runId ?? ""))) return say(2, `refused: ${JSON.stringify(runId)} is not a stage-2 run id`);
   const subject = subjectFor(runId, 2);
-  const work = `${path.resolve(o.out ?? path.join(REPO, "target", "ledger-runs", runId))}.work`;
-  const pidFile = path.join(work, "harness.pid");
-  if (fs.existsSync(pidFile)) {
-    const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
-    let alive = false;
-    try {
-      process.kill(pid, 0);
-      alive = true;
-    } catch (e) {
-      alive = e.code === "EPERM";
-    }
-    if (alive) return say(2, `refused: the harness of run ${runId} is alive (pid ${pid}); stop it with its stop file first`);
-  }
+  const live = liveHarness(runId);
+  if (live.alive) return say(2, `refused: the harness of run ${runId} is alive (pid ${live.pid}, started ${live.process_start}, its marker refreshed ${Math.round(live.age_ms / 1000)} s ago); stop it with its stop file first`);
   const mock = !!o.mock;
   const signerUrl = String(o.signerUrl ?? stage2Pins().verdict_url).trim();
   if (!remoteSignerUrlOk(signerUrl, mock)) return say(2, `refused: signer URL ${signerUrl} (a real restore may use only ${stage2Pins().verdict_url})`);
@@ -2832,6 +2919,22 @@ export async function restoreSubject(o) {
   const done = (exit, outcome) => {
     h.hlog({ kind: "restore_subject_end", exit, outcome, signer_requests: h.pacer.taken });
     fs.writeFileSync(path.join(logDir, "result.json"), JSON.stringify({ run_id: runId, subject, exit, outcome, signer_requests: h.pacer.taken }, null, 2) + "\n");
+    // Review 5 (R5-6): the key scan over this tool's own folder, with the
+    // record's marker behaviour on a hit (exit 5: the folder must not be
+    // copied or published; the restore's outcome is still stated).
+    const scan = scanDirForKey(logDir, secret);
+    if (scan.hits.length) {
+      const hits = scan.hits.map((x) => `  ${x.file} line ${x.line} (${x.form})`);
+      fs.writeFileSync(path.join(logDir, KEY_FOUND_MARKER), [
+        "DO NOT PUBLISH OR COPY THIS FOLDER.",
+        "It holds a copy (whole or partial, raw or encoded) of a secret: the harness key for the remote signer.",
+        `Written ${new Date().toISOString()} by the ledger-gate harness (--restore-subject ${runId}).`,
+        "Where the copies are (file, line, form; the text is never shown):",
+        ...hits,
+        "",
+      ].join("\n"));
+      return say(5, `${outcome}; BUT the harness key was found in this tool's log folder (${scan.hits.length} copies, see ${KEY_FOUND_MARKER}); do not copy or publish it`, logDir);
+    }
     return say(exit, outcome, logDir);
   };
   const x = await h.chainExport(null, "lookup", null, { save: false });
@@ -2885,18 +2988,38 @@ export function countedPreflight(o) {
   return problems;
 }
 
+// Stage 2: what a signal does. A counted run ignores Ctrl+C (SIGINT),
+// Ctrl+Break (SIGBREAK) and SIGTERM: without a handler node would end at
+// once, unsealed, and a stray key press must not end a counted run; only the
+// stop file stops it. SIGHUP (the console window closing) and every signal of
+// a development run ask for the clean stop.
+export function signalPolicy(kind, sig) {
+  return kind === "counted" && sig !== "SIGHUP" ? "ignore" : "stop";
+}
+
 export async function runHarness(o) {
   const h = new Harness(o);
   // Tests only (refused in a counted run): the harness instance, so a mock
   // signer can name the step a request belongs to (h.stepNow()).
   o.onHarness?.(h);
   // Stage 2 from the command line: SIGINT (Ctrl+C), SIGBREAK (Ctrl+Break,
-  // Windows) and SIGTERM ask for the same clean stop as the stop file. A kill
+  // Windows) and SIGTERM ask for the same clean stop as the stop file, in a
+  // development run only (review 5, R5-4: a stray Ctrl+C must not end a
+  // counted run; there only the stop file stops). SIGHUP, which node raises
+  // on Windows when the console window is closed (CTRL_CLOSE_EVENT; Windows
+  // ends the process about 10 s later), asks for the stop in every stage-2
+  // run: it logs the stop and halts sending; the clean path (QEMU quit, S
+  // restored, exports, key scan, seal) does not fit in those seconds. A kill
   // by pid (TerminateProcess) cannot be caught.
   const signalHandlers = [];
   if (h.remote && o.handleSignals) {
-    for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK"]) {
+    for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"]) {
       const fn = () => {
+        if (signalPolicy(o.kind, sig) === "ignore") {
+          console.error(`harness: ${sig} ignored in a counted run; to stop, create the stop file ${h.stopFile ?? "<out>.work/STOP"}`);
+          h.hlog({ kind: "signal_ignored", signal: sig });
+          return;
+        }
         if (h.stopRequested) console.error(`harness: ${sig}: a stop is already under way (S restored, QEMU quit, record sealed); waiting for it`);
         else console.error(`harness: ${sig}: stopping the run cleanly`);
         h.requestStop("operator_stop", sig);
@@ -3027,7 +3150,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     stage2: arg("--stage", "1") === "2",
     selftestData: arg("--selftest-data"),
     // Stage 2: the run's budget of requests to the signer (RunStop
-    // "request_budget" when used up); SIGINT, SIGTERM and SIGBREAK stop cleanly.
+    // "request_budget" when used up); SIGINT, SIGTERM and SIGBREAK stop a
+    // development run cleanly (a counted run ignores them); SIGHUP (the
+    // console window closing) asks for the stop in both.
     maxSignerRequests: arg("--max-signer-requests") ?? null,
     handleSignals: true,
   };
