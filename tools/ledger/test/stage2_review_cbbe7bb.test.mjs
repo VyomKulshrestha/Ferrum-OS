@@ -238,15 +238,68 @@ test("pins_stage2.json: a non-mock stage-2 run with another pins file refuses to
 const CAP = 500, LIMIT = 6000;
 const fail = (sent, rec = sent + 100) => ({ sent_ms: sent, received_ms: rec, signed: false });
 const ok = (sent, rec = sent + 100) => ({ sent_ms: sent, received_ms: rec, signed: true });
+// A verdict reply (signed claims carry `decision`) and a signed 429 (they do not).
+const VERDICT = { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ decision: "allow", service_version: "2.3.0-joint-eval-frozen", storage_mode: "POSTGRES_SHARED_SERIALIZED", ledger_bound: { margin: 20, validated_ledger_index: 1000, max_ledger_index: 1020 } }) } };
+const SIGNED429 = { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ error: "rate limited", code: "RATE_LIMITED", http: 429, service_version: "2.3.0-joint-eval-frozen", storage_mode: "POSTGRES_SHARED_SERIALIZED" }) } };
 test("16 a: a failure, a 10-minute idle stretch, one more failure, then signed replies: no abort (idle adds at most the cap)", () => {
   const E = [ok(0), fail(1000), fail(1000 + 600_000), ok(1000 + 600_500), ok(1000 + 601_000)];
   assert.equal(silenceDecision(E, { capMs: 10_000, limitMs: 120_000 }), null);
   assert.equal(silenceDecision(E, { capMs: CAP, limitMs: LIMIT }), null);
   const h = harness({ seq: 1, revoked: false });
-  for (const e of E) h.noteSignerReply({ signed: e.signed, json: e.signed ? { signature: "s", proof: { signed_canonical_jcs: "{}" } } : null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
+  for (const e of E) h.noteSignerReply({ signed: e.signed, json: e.signed ? VERDICT : null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
   assert.equal(h.silentAbort ?? null, null);
   h.checkSigner();
   assert.ok(!log(h).some((e) => e.kind === "signer_silent"));
+});
+
+// R4-1 (amendment 1b04be9): the live window's success test is isVerdictReply,
+// not the relay's `signed` flag. A signed 429 (signed claims without a
+// `decision`) is a failure.
+test("R4-1: a run of SIGNED 429s across 120 s of window clock aborts the boot with signer_silent (live and replay agree)", () => {
+  for (const [cap, limit] of [[CAP, LIMIT], [10_000, 120_000]]) {
+    const h = harness({ seq: 1, revoked: false });
+    h.relay = { signerSilent: false };
+    if (cap === 10_000) h.mock = false; // full scale: the real run's 10 s and 120 s
+    const rows = [];
+    for (let i = 0; i < 20 && !h.silentAbort; i++) {
+      const sent = 1000 + i * cap, rec = sent + 50;
+      rows.push({ kind: "signer", request: { nonce: `n${i}` }, sent_ms: sent, received_ms: rec, status: 429, reply: SIGNED429 });
+      // The relay's flag says "signed": the harness must not count it as a success.
+      h.noteSignerReply({ signed: true, json: SIGNED429, sentMs: sent, receivedMs: rec }, "relay");
+    }
+    assert.ok(h.silentAbort instanceof AbortBoot, `aborted at scale ${cap}`);
+    assert.equal(h.relay.signerSilent, true);
+    assert.equal(rows.length, 13, "the 13th signed 429 decides (12 gaps of the cap = 120 s of window clock)");
+    const s = log(h).find((e) => e.kind === "signer_silent");
+    assert.equal(s.failures, 13);
+    assert.equal(s.window_clock_ms, 12 * cap);
+    assert.throws(() => h.checkSigner(), AbortBoot);
+    const d = silenceDecision(silenceEntries(rows), { capMs: cap, limitMs: limit });
+    assert.equal(d.deciding.sent_ms, s.deciding_sent_ms);
+    assert.equal(d.deciding.received_ms, s.deciding_received_ms);
+    // The identity checks still ran on the signed 429s: the first one set the identity.
+    assert.equal(h.signerIdentity.service_version, "2.3.0-joint-eval-frozen");
+  }
+});
+
+test("R4-1: a single signed 429 followed by verdicts does not abort; the window closes at the next verdict", () => {
+  const h = harness({ seq: 1, revoked: false });
+  h.relay = { signerSilent: false };
+  const seq = [[VERDICT, 1000], [SIGNED429, 1000 + CAP], ...Array.from({ length: 30 }, (_, i) => [VERDICT, 1000 + (i + 2) * CAP])];
+  const rows = [];
+  for (const [json, sent] of seq) {
+    rows.push({ kind: "signer", request: { nonce: `n${sent}` }, sent_ms: sent, received_ms: sent + 50, status: json === VERDICT ? 200 : 429, reply: json });
+    h.noteSignerReply({ signed: true, json, sentMs: sent, receivedMs: sent + 50 }, "relay");
+  }
+  assert.equal(h.silentAbort ?? null, null);
+  h.checkSigner();
+  assert.ok(!log(h).some((e) => e.kind === "signer_silent"));
+  assert.equal(silenceDecision(silenceEntries(rows), { capMs: CAP, limitMs: LIMIT }), null);
+  // Signed 429s interleaved with verdicts never build a window either.
+  const h2 = harness({ seq: 1, revoked: false });
+  h2.relay = { signerSilent: false };
+  for (let i = 0; i < 40; i++) h2.noteSignerReply({ signed: true, json: i % 2 ? VERDICT : SIGNED429, sentMs: 1000 + i * CAP, receivedMs: 1000 + i * CAP + 50 }, "relay");
+  assert.equal(h2.silentAbort ?? null, null);
 });
 
 test("16 a: failures across 120 s of window clock decide at the 13th (full scale), never earlier", () => {
