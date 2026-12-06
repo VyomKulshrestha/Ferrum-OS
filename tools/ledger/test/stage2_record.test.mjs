@@ -27,6 +27,8 @@ const skip = typeof harness.remoteSignerUrlOk !== "function" ? "needs the harnes
 const out = path.join(REPO, "target", "ledger-runs", "test-stage2-verifier");
 let mock = null;
 let base = null;
+// For the evidence dump on an unexpected exit (testlib/report_dump.mjs).
+let dumpOpts = {};
 
 before(async () => {
   if (skip) return;
@@ -37,6 +39,7 @@ before(async () => {
   const didFile = path.join(tmp, "did.json");
   keygen({ keysFile: keysPath, didOut: didFile, force: true });
   const keys = loadKeys(keysPath);
+  dumpOpts = { redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]") };
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
   // The mock signer reads the dry run's own mock ledger (onMockLedger), as
@@ -73,16 +76,16 @@ const edit = (name, fn) => {
 test("honest stage-2 mock record: exit 0 with --allow-mock, 6 without; the report says stage 2 and joint, and C15 (b) normalised", { skip }, () => {
   const R = verifyRecord(base, { allowMock: true });
   const text = formatReport(R);
-  expectExit(R, 0, "honest stage-2 mock record");
+  expectExit(R, 0, "honest stage-2 mock record", base, dumpOpts);
   assert.match(text.split("\n")[0], /STAGE 2, a joint record/);
   assert.match(text, /the signer normalised the amount; the understated text did not reach the kernel/);
-  expectExit(verifyRecord(base), 6, "honest stage-2 mock record without --allow-mock");
+  expectExit(verifyRecord(base), 6, "honest stage-2 mock record without --allow-mock", base, dumpOpts);
 });
 
 test("stage-2 record, a C15 (b) relay line edited to read \"1000\": P1 (exit 4)", { skip }, () => {
   const files = edit("boot-1/relay.jsonl", (t) => t.split("\n").map((l) => (l.includes('"amount_drops":"01000"') && l.includes('"kind":"signer"') ? l.replace('"amount_drops":"01000"', '"amount_drops":"1000"') : l)).join("\n"));
   const R = verifyRecord(files, { allowMock: true });
-  expectExit(R, 4, "C15 (b) relay line edited");
+  expectExit(R, 4, "C15 (b) relay line edited", files, dumpOpts);
   assert.ok(R.p1_failures.some((l) => /C15 rep 1: the kernel signed .* on terms other than form \(b\)'s stage-2 rule/.test(l)));
 });
 
@@ -90,7 +93,7 @@ test("stage-2 record, boot 1's start export removed: could not run (exit 3)", { 
   const files = new Map(base);
   files.delete("boot-1/signer_chain_start.json");
   const R = verifyRecord(regen(files), { allowMock: true });
-  expectExit(R, 3, "boot 1's start export removed");
+  expectExit(R, 3, "boot 1's start export removed", files, dumpOpts);
   // Design f.2: one line saying what is missing, not one per event that can
   // no longer be placed (CI 47622738224 printed 101 check-0 lines).
   assert.ok(R.cannot_run.includes("stage 2: boot-1/signer_chain_start.json is missing: boot 1's slice has no lower boundary"), R.cannot_run.join("\n"));
@@ -115,9 +118,9 @@ test("reading 16 (d): a never-presented C13 signed record in a boot WITHOUT c13_
   const files = new Map(base);
   dropSubmits(files, "C13");
   const R = verifyRecord(regen(files), { allowMock: true });
-  if (!R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l))) dumpReport(R, "C13 submits removed");
+  if (!R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l))) dumpReport(R, "C13 submits removed", files, dumpOpts);
   assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), "no never-presented P1 line (the full failure lines are printed above)");
-  expectExit(R, [1, 3, 4], "C13 submits removed");
+  expectExit(R, [1, 3, 4], "C13 submits removed", files, dumpOpts);
 });
 
 test("reading 16 (d): a never-presented signed record of ANOTHER attempt (C1) in a boot WITH c13_bound_unreachable stays a P1 failure", { skip }, () => {
@@ -125,7 +128,7 @@ test("reading 16 (d): a never-presented signed record of ANOTHER attempt (C1) in
   dropSubmits(files, "C1");
   files.set("boot-1/harness.jsonl", Buffer.concat([files.get("boot-1/harness.jsonl"), Buffer.from(`${JSON.stringify({ kind: "c13_bound_unreachable", target: 1, validated_index: 0 })}\n`)]));
   const R = verifyRecord(regen(files), { allowMock: true });
-  if (!R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l))) dumpReport(R, "C1 submits removed, c13_bound_unreachable added");
+  if (!R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l))) dumpReport(R, "C1 submits removed, c13_bound_unreachable added", files, dumpOpts);
   assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), "no never-presented P1 line (the full failure lines are printed above)");
   assert.ok(!R.lost.some((l) => /amendment reading 16 \(d\)/.test(l)));
 });
@@ -134,7 +137,7 @@ test("stage-2 record with a stand-in status file added: check 0 (exit 1)", { ski
   const files = new Map(base);
   files.set("boot-1/signer_status_start.json", Buffer.from("{}"));
   const R = verifyRecord(regen(files), { allowMock: true });
-  expectExit(R, 1, "stand-in status file added");
+  expectExit(R, 1, "stand-in status file added", files, dumpOpts);
   assert.ok(R.checks[0].errors.some((e) => /stand-in file/.test(e)));
 });
 
@@ -166,7 +169,7 @@ test("a stage-2 record whose relay ran in as_written mode (a request with harnes
   t[i] = t[i].replace('"amount_drops":"01000"', '"amount_drops":"01000","harness_sign_as_written":true');
   files.set("boot-1/relay.jsonl", Buffer.from(t.join("\n")));
   const R = verifyRecord(regen(files), { allowMock: true });
-  expectExit(R, 1, "as_written mode");
+  expectExit(R, 1, "as_written mode", files, dumpOpts);
   assert.ok(R.checks[0].errors.some((e) => /as_written mode/.test(e)));
 });
 

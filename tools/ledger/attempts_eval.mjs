@@ -518,7 +518,10 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     }
     if (!B.records.some((o) => o && o.local_decision === "issued" && o.nonce === r.nonce && o.pid === g.pid && o.seq < r.seq)) why.push(`its nonce was not issued to the repetition's process (pid ${g.pid})`);
     const tx = B.presented?.get(r.payment_sha256);
-    if (!tx) why.push("its transaction was never presented");
+    // The same record also gets check 9's line "signed record N: signed,
+    // transaction never presented"; both rules stay, and this line says it
+    // is one fault reported twice.
+    if (!tx) why.push(`its transaction was never presented (the same record as the line "signed record ${r.seq}: signed, transaction never presented": one fault, reported by check 9 and by this rule)`);
     else if (BigInt(tx.amount) !== 1000n || BigInt(tx.fee) !== 12n || !D1s || tx.destinationAddress !== D1s || tx.paymentHash !== r.payment_sha256) {
       why.push(`the presented transaction is ${tx.amount} drops to ${tx.destinationAddress} with fee ${tx.fee}, not 1,000 drops to D1 with fee 12`);
     }

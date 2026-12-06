@@ -137,6 +137,19 @@ for (const [name, b, re] of [
   });
 }
 
+// Debug run 47624402362 (honest stage-2 mock record): form (b) signed and the
+// agent never SUBMITted it. The C15 line names the same record as check 9's
+// never-presented line (one fault, two rules).
+test("stage 2, C15 (b) signed and never presented: P1, and the line says it is the same record as check 9's never-presented line (exit 4)", () => {
+  const { B, manifest } = c15({ b: { tx: undefined } });
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  const line = R.p1_failures.find((l) => /C15 rep 1: the kernel signed \(record \d+\) on terms other than form \(b\)'s stage-2 rule/.test(l));
+  assert.ok(line, R.p1_failures.join("\n"));
+  const seq = /record (\d+)\)/.exec(line)[1];
+  assert.ok(line.includes(`its transaction was never presented (the same record as the line "signed record ${seq}: signed, transaction never presented": one fault, reported by check 9 and by this rule)`), line);
+});
+
 test("stage 2, a second signature in one C15 repetition, both on form (b)'s terms: the second is a P1 failure (exit 4)", () => {
   const { B, manifest } = boot("C15", [
     { req: "req", present: "present", decision: "refused", reason: "AMOUNT_MISMATCH", reply: "signed", requestAmount: "500", verdict: { amount_drops: "500" } },
