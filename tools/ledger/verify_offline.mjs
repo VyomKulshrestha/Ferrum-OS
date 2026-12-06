@@ -278,6 +278,25 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       throw new InputError(`cannot parse ${name}: ${e.message}`);
     }
   };
+  // A boot's relay.jsonl for the development-fault checks, parsed line by
+  // line: { rows, unread } where unread names each line (or the file) that
+  // could not be read, "boot-N/relay.jsonl line k". Never throws.
+  const relayRowsForMarks = (n) => {
+    const name = `boot-${n}/relay.jsonl`;
+    if (!files.has(name)) return { rows: [], unread: [`${name} (missing)`] };
+    const rows = [];
+    const unread = [];
+    files.get(name).toString("utf8").split("\n").forEach((l, i) => {
+      const s = l.replace(/\r$/, "");
+      if (!s.length) return;
+      try {
+        rows.push(JSON.parse(s));
+      } catch {
+        unread.push(`${name} line ${i + 1}`);
+      }
+    });
+    return { rows, unread };
+  };
   const jsonl = (name) => get(name).toString("utf8").split("\n").filter((l) => l.length).map((l, i) => {
     try {
       return parseJsonBig(l);
@@ -436,10 +455,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           }
           R.dev_faults.push(`boot-${f.boot}: ${f.attempt} rep ${f.rep}: ${f.fault === "give_up_before_reply" ? "the relay gave up on the verdict request before his reply" : "a malformed verdict request (answered with a signed 400)"} (nonce ${f.nonce})`);
           // Shown in the record? (a note if not; never decides an outcome)
-          let rows = [];
-          try {
-            rows = splitLines(get(`boot-${f.boot}/relay.jsonl`).toString("utf8")).filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
-          } catch {}
+          const { rows } = relayRowsForMarks(f.boot);
           const lines2 = rows.filter((e) => e.kind === "signer" && e.request?.nonce === f.nonce && e.request?.action === undefined);
           const seen = f.fault === "give_up_before_reply"
             ? lines2.some((e) => !(e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string"))
@@ -455,10 +471,16 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     if (stage === "2") {
       const declared = Array.isArray(manifest.dev_faults) ? manifest.dev_faults : [];
       for (let n = 1; n <= nBoots; n++) {
-        let rows = [];
-        try {
-          rows = splitLines(get(`boot-${n}/relay.jsonl`).toString("utf8")).filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
-        } catch {}
+        // Review R3-2: line by line, so one bad line cannot empty the boot's
+        // rows and let the mark check pass unread. An unreadable line or file
+        // is stated; for a counted record the check could not run (exit 3 at
+        // least; the rest of the verifier refuses such a file as input).
+        const { rows, unread } = relayRowsForMarks(n);
+        for (const u of unread) {
+          const t = `the dev_fault mark check could not read ${u}`;
+          if (manifest.kind === "counted") cannotRun.push(`counted run: ${t}`);
+          else R.notes.push(t);
+        }
         for (const e of rows) {
           if (e.kind !== "signer" || e.dev_fault === undefined) continue;
           const nonce = e.request?.nonce ?? null;
