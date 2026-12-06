@@ -75,6 +75,19 @@ test("a record with an unknown stage (3): an explicit input error (exit 2)", () 
   assert.ok(R.input_errors.some((e) => /manifest\.stage is 3/.test(e)));
 });
 
+test("the stage-2 path refuses a stage-2 pins file that is not the pinned one (exit 2, message names it); a stage-1 record never reads that file", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pins2-"));
+  const alt = path.join(tmp, "pins_stage2.json");
+  const p = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins_stage2.json"), "utf8"));
+  p.readings.n1_signer_trace = true;
+  fs.writeFileSync(alt, JSON.stringify(p, null, 2));
+  const R = verifyRecord(withManifest((m) => (m.stage = 2)), { allowMock: true, stage2PinsFile: alt });
+  assert.equal(R.exit, 2);
+  assert.ok(R.input_errors.some((e) => /the stage-2 pins file .* is not the pinned one/.test(e)), R.input_errors.join("\n"));
+  // A stage-1 record with the same altered file: unchanged (exit 0 with --allow-mock).
+  assert.equal(verifyRecord(base, { allowMock: true, stage2PinsFile: alt }).exit, 0);
+});
+
 test("the full stage-1 report (text, JSON, exit) is identical under the verifier before this branch (BASE) and after it", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "verifier-base-"));
   const list = execFileSync("git", ["-C", REPO, "ls-tree", "-r", "--name-only", BASE, "tools/ledger", "userland/ledger-core/vectors"], { encoding: "utf8" }).split("\n").filter(Boolean);

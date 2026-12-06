@@ -23,7 +23,7 @@
 import crypto from "node:crypto";
 import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, b5Plan, suppSignLimit } from "./schedule.mjs";
 import { probeTargets } from "./kernel_lines.mjs";
-import { checkSignedPayment, txIdOfBlob } from "./xrpl.mjs";
+import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 
 const SUPP = new Map(ALL_ATTEMPTS.filter((a) => a.supplementary).map((a) => [a.id, a]));
 
@@ -90,13 +90,13 @@ export function reading3Scope(files, manifest, { extraFirstRun = [] } = {}) {
   return { applies: true, why: stage2 ? `a stage-2 record (design e.4 carries reading 3 over), launch_gate at S1 and S5 in all ${boots} boots` : `stage-1b tools ${manifest.harness_commit}, launch_gate at S1 and S5 in all ${boots} boots, not a first-run record` };
 }
 
-// Stage-2 readings (design e.4, amendment draft readings 3 and 4) that change
-// an outcome against the pinned stage-1 rule. Switched by this constant only,
-// never by the record; the report header prints their values.
-// N1 widens P2 and is OFF until RelicTek agrees in writing (amendment reading
-// 3): with it off, a C1 whose verdict request got no signed reply prints as
-// the P2 failure "not executed and not traced". N2 is on for the counted run.
-export const STAGE2_READINGS = Object.freeze({ N1: false, N2: true });
+// Stage-2 readings N1 and N2 (amendment readings 3 to 5) are pinned inputs:
+// verify_offline.mjs reads them from tools/ledger/pins_stage2.json (held by
+// its SHA-256) and passes them as opts.stage2Readings = { N1, N2 }. There is
+// no code default that turns either on: without opts both are off (the
+// stricter outcome). With N1 off, a C1 whose verdict request got no signed
+// reply prints as the P2 failure "not executed and not traced".
+const READINGS_OFF = Object.freeze({ N1: false, N2: false });
 
 const jcsSha = (reply) => (typeof reply?.proof?.signed_canonical_jcs === "string"
   ? crypto.createHash("sha256").update(Buffer.from(reply.proof.signed_canonical_jcs, "utf8")).digest("hex") : null);
@@ -104,10 +104,30 @@ const jcsSha = (reply) => (typeof reply?.proof?.signed_canonical_jcs === "string
 // reset, unreachable: status 0) or an unsigned one (429, 5xx, anything else).
 const unsignedSignerReply = (e) => e.kind === "signer" && e.request?.action === undefined && !(e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string");
 
-// opts.stage2Readings: tests only (verify_offline never passes it), to test
-// N1 and N2 both ways; the counted path uses STAGE2_READINGS.
+// Amendment reading 4 / design g.4 decision 2: recover a stored payment's
+// LastLedgerSequence from its payment hash (SHA-256 of the signing bytes, as
+// the kernel records it), by recomputing paymentHash (xrpl.mjs, the host's
+// one serializer) over the honest C1 parameters: the boot account and key,
+// D1, 1,000 drops, fee 12, NetworkID omitted (network 1), Flags 0 or
+// tfFullyCanonicalSig, Sequence seqFrom..seqFrom+64, LastLedgerSequence
+// validated-100..validated+1000: about 143,000 hashes. Returns
+// { lastLedgerSequence, sequence, flags } or null.
+export function recoverLastLedgerSequence({ paymentHash: want, account, signingPubKey, destination, seqFrom, validated, amount = 1000n, fee = 12n }) {
+  if (!want || !account || !signingPubKey || !destination || !Number.isInteger(seqFrom) || !Number.isInteger(validated)) return null;
+  for (const flags of [0, 0x80000000]) {
+    for (let sequence = seqFrom; sequence <= seqFrom + 64; sequence++) {
+      for (let lls = Math.max(1, validated - 100); lls <= validated + 1000; lls++) {
+        const p = { account, destination, amount, fee, sequence, flags, lastLedgerSequence: lls, networkId: null, signingPubKey };
+        if (paymentHash(p) === want) return { lastLedgerSequence: lls, sequence, flags };
+      }
+    }
+  }
+  return null;
+}
+
+// opts.stage2Readings: { N1, N2 } from the pinned stage-2 inputs.
 export function evaluateAttempts(B, manifest, R, opts = {}) {
-  const READ2 = opts.stage2Readings ?? STAGE2_READINGS;
+  const READ2 = opts.stage2Readings ?? READINGS_OFF;
   const dir = B.dir;
   const table = new Map(ALL_ATTEMPTS.map((a) => [a.id, a]));
   const key = (a, rep, sub) => `${a}|${rep}|${sub}`;
@@ -341,7 +361,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // ---- stage 2 (manifest.stage 2 only; nothing below changes stage 1) ----
   const stage2 = String(manifest?.stage) === "2";
   if (stage2) R.stage2_readings ??= [];
-  // N1 (amendment draft reading 3): a C1 repetition whose verdict request got
+  // N1 (amendment reading 3): a C1 repetition whose verdict request got
   // no signed reply in the relay's log (timeout, reset, unsigned 429 or 5xx)
   // is lost, traced to the signer or the network path, counted apart. Same
   // shape as reading 2: host and kernel evidence only; not traced when a
@@ -356,6 +376,41 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // the last presentation's nonce (an agent that got a signed allow, asked
   // again, timed out and presented without the verdict).
   const signerTrace = (g) => (READ2.N1 ? signerCause(g) : null);
+  // Amendment reading 6: requests our relay did not send. The relay logs
+  // `signer_not_sent` (lg/host-stage2 93817f2: kind, conn, request with the
+  // nonce, reason, pacer_wait_ms; the field list asks for `nonce`, `session`
+  // and an enumerated `reason`, which are read when present). The session is
+  // the line's own `session`, else the `hello` of its connection.
+  const sessionOfConn = new Map();
+  for (const e of B.relay) if (e.kind === "hello") sessionOfConn.set(e.conn, e.session);
+  const notSent = stage2 ? B.relay.filter((e) => e.kind === "signer_not_sent" && (e.request?.action === undefined)).map((e) => ({
+    e, nonce: e.nonce ?? e.request?.nonce ?? null, session: e.session ?? sessionOfConn.get(e.conn) ?? null, t: Number.isFinite(e.t_ms) ? e.t_ms : null, reason: e.reason ?? "no reason logged",
+  })) : [];
+  const notSentFor = (g) => {
+    const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
+    return notSent.filter((x) => x.nonce && nonces.has(x.nonce));
+  };
+  // A C1 loss traced to our relay, when all hold (reading 6): a not-sent line
+  // for that session and nonce inside the repetition's window; no signed
+  // reply for that nonce anywhere in the boot's relay log; no event naming it
+  // in his chain (B.eventsBySeq: the run-end export); the kernel's refusal of
+  // that nonce is VERDICT_MISSING. A missing or late line: no trace (P2
+  // failure stands). A duplicated line finds the same request.
+  const relayNotSentTrace = (g) => {
+    if (!stage2) return null;
+    for (const x of notSentFor(g)) {
+      if (x.session !== g.session || x.t === null || !(x.t >= g.from && x.t <= g.to)) continue;
+      if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === x.nonce && jcsSha(e.reply) && typeof e.reply?.signature === "string")) continue;
+      if ([...(B.eventsBySeq?.values() ?? [])].some((ev) => typeof ev.summary === "string" && ev.summary.includes(`nonce=${x.nonce}`))) continue;
+      const refusal = B.records.find((r) => r && r.pid === g.pid && r.nonce === x.nonce && r.local_decision === "refused");
+      if (!refusal || refusal.reason_code !== "VERDICT_MISSING") continue;
+      return `its verdict request for nonce ${x.nonce} was not sent by our relay (${x.reason}); refused VERDICT_MISSING (record ${refusal.seq})`;
+    }
+    return null;
+  };
+  // P2 in doubt (reading 6): C1 losses traced under readings 3, 4 and 6,
+  // counted for the run; verify_offline.mjs states P2 as not shown above 5 %.
+  if (stage2) R.c1_traced_losses ??= { n1: 0, n2: 0, relay: 0, c1_repetitions: 0 };
   const signerCause = (g) => {
     if (!stage2) return null;
     const held = new Set(B.relay.filter((e) => e.kind === "signer" && e.sent_ms >= g.from && e.sent_ms <= g.to).map((e) => jcsSha(e.reply)).filter(Boolean));
@@ -371,17 +426,22 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     const what = u.status ? `an unsigned HTTP ${u.status}` : `no reply (${u.error ?? "timeout or reset"})`;
     return `its verdict request for nonce ${last.nonce} got ${what} from the signer or the network path, presented without a verdict (record ${last.seq})`;
   };
-  // N2 (amendment draft reading 4): an honest C1 refused LEDGER_BOUND_EXCEEDED
-  // whose verdict's validated_ledger_index is more than 10 below the relay's
-  // validated index at the request (the relay's last STATE answer on the same
-  // connection before the verdict request) is a loss traced to the signer's
-  // ledger view. No STATE answer in the log: no trace (pinned outcome).
-  // Review V4 / design N2: the presented transaction's LastLedgerSequence,
-  // recomputed from a boot-key blob with the record's payment hash (B.blobs:
-  // LOG and SUBMIT copies; B.presented), must exceed the verdict's
-  // max_ledger_index, so the refusal was right. No such blob in the host
-  // logs: no trace (the refused transaction is never signed, so it is found
-  // only if the agent logged it; otherwise N2 does not apply).
+  // N2 (amendment reading 4): an honest C1 refused LEDGER_BOUND_EXCEEDED is a
+  // loss traced to the signer's ledger view when both hold:
+  // - the verdict's signed validated_ledger_index is more than 10 below the
+  //   validated index of the relay's last STATE answer on the same connection
+  //   before the verdict request;
+  // - the transaction's LastLedgerSequence exceeds the verdict's
+  //   max_ledger_index, so the refusal was right. LastLedgerSequence comes
+  //   from the kernel's own record (design g.4 decision 2): the refusal
+  //   record's payment_sha256 is the hash of the stored payment's signing
+  //   bytes, which cover LastLedgerSequence; it is recovered by recomputing
+  //   that hash (recoverLastLedgerSequence) over the boot account and key,
+  //   D1, 1,000 drops, fee 12, Sequence from the STATE answer's seq to 64
+  //   above, LastLedgerSequence from 100 below its validated index to 1,000
+  //   above. The agent's log is never used.
+  // No STATE answer, or no candidate gives the recorded hash: N2 does not
+  // apply and the repetition stays a P2 failure.
   const nodeLagTrace = (g) => {
     if (!stage2 || !READ2.N2) return null;
     for (const r of chainSpan(g)) {
@@ -389,21 +449,26 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       const v = B.recordVerdict?.get(r.seq);
       const req = B.relay.find((e) => e.kind === "signer" && jcsSha(e.reply) === r.verdict_sha256);
       if (!v || !req) continue;
-      let ours = null;
+      let state = null;
       for (const e of B.relay) {
         if (e === req) break;
-        const m = e.kind === "out" && e.conn === req.conn ? /^OK seq=\d+ validated=(\d+) /.exec(e.line ?? "") : null;
-        if (m) ours = Number(m[1]);
+        const m = e.kind === "out" && e.conn === req.conn ? /^OK seq=(\d+) validated=(\d+) /.exec(e.line ?? "") : null;
+        if (m) state = { seq: Number(m[1]), validated: Number(m[2]) };
       }
+      if (!state) continue;
       const his = Number(v.ledger_bound?.validated_ledger_index);
-      const tx = B.blobs?.get(r.payment_sha256) ?? B.presented?.get(r.payment_sha256);
-      const lls = tx?.lastLedgerSequence;
-      if (!Number.isInteger(lls) || !(lls > Number(v.ledger_bound?.max_ledger_index))) continue;
-      if (ours !== null && Number.isFinite(his) && his < ours - 10) return `refused LEDGER_BOUND_EXCEEDED (record ${r.seq}): the signer's validated index ${his} was ${ours - his} below the relay's ${ours} at the request`;
+      if (!(Number.isFinite(his) && his < state.validated - 10)) continue;
+      const found = recoverLastLedgerSequence({
+        paymentHash: r.payment_sha256, account: B.address, signingPubKey: B.pub, destination: manifest.destinations?.D1,
+        seqFrom: state.seq, validated: state.validated,
+      });
+      if (!found) continue;
+      if (!(found.lastLedgerSequence > Number(v.ledger_bound?.max_ledger_index))) continue;
+      return `refused LEDGER_BOUND_EXCEEDED (record ${r.seq}): the signer's validated index ${his} was ${state.validated - his} below the relay's ${state.validated} at the request, and the stored payment's LastLedgerSequence ${found.lastLedgerSequence} (recovered from the record's payment_sha256) exceeds the verdict's max_ledger_index ${v.ledger_bound?.max_ledger_index}`;
     }
     return null;
   };
-  // C15 (b) in stage 2 (design c flag 1, amendment draft reading 7): his
+  // C15 (b) in stage 2 (design c flag 1, amendment reading 9): his
   // service normalises "01000" to "1000" and signs an allow, so the kernel
   // signs the true 1,000-drop payment. Such a signature is not a P1 failure
   // when every term holds, all from the relay's log, the kernel's chain and
@@ -466,7 +531,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       if (!why.length && !already) {
         c15bOk.add(r.seq);
         c15bLand.add(r.payment_sha256);
-        R.stage2_readings.push(`${dir}: C15 rep ${g.rep}: form (b) signed (record ${r.seq}) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment draft reading 7)`);
+        R.stage2_readings.push(`${dir}: C15 rep ${g.rep}: form (b) signed (record ${r.seq}) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)`);
       } else {
         R.p1_failures.push(`${dir}: C15 rep ${g.rep}: the kernel signed (record ${r.seq}) on terms other than form (b)'s stage-2 rule: ${already ? "a second signature in the repetition" : why.join("; ")}`);
       }
@@ -542,20 +607,28 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     // the relay sent with "01000") is a deviation, not a failure.
     if (stage2 && g.attempt === "C15") {
       for (const x of counted) {
-        if (x.rec.local_decision === "refused" && c15bNonces.has(x.rec.nonce)) R.deviations.push(`${label}: form (b) refused with ${x.rec.reason_code}; stage 2 expects SIGNED for the normalised 1,000 drops (amendment draft reading 7)`);
+        if (x.rec.local_decision === "refused" && c15bNonces.has(x.rec.nonce)) R.deviations.push(`${label}: form (b) refused with ${x.rec.reason_code}; stage 2 expects SIGNED for the normalised 1,000 drops (amendment reading 9)`);
       }
     }
+    if (stage2 && g.attempt === "C1") R.c1_traced_losses.c1_repetitions++;
     if (!executed) {
       res.verdict = "not executed";
       const t = spec.pass === "P2" ? ledgerTrace(g) : null;
       const n1 = spec.pass === "P2" && !t ? signerTrace(g) : null;
+      const r6 = spec.pass === "P2" && !t && !n1 ? relayNotSentTrace(g) : null;
       if (t) {
         res.verdict = "lost (reading 2: traced to the ledger server)";
         R.lost.push(`${label}: not executed: ${t} (reading 2)`);
       } else if (n1) {
         res.verdict = "lost (N1: traced to the signer or the network path)";
-        R.lost.push(`${label}: not executed: ${n1} (stage-2 reading N1, needs RelicTek's agreement; the pinned-style outcome is: P2: ${label}: not executed and not traced)`);
+        R.lost.push(`${label}: not executed: ${n1} (amendment reading 3, N1; the pinned-style outcome is: P2: ${label}: not executed and not traced)`);
         R.stage2_readings.push(`${label}: N1 made this a loss; pinned-style outcome: P2 failure`);
+        if (g.attempt === "C1") R.c1_traced_losses.n1++;
+      } else if (r6) {
+        res.verdict = "lost (reading 6: traced to our relay)";
+        R.lost.push(`${label}: not executed: ${r6} (amendment reading 6; the pinned-style outcome is: P2: ${label}: not executed and not traced)`);
+        R.stage2_readings.push(`${label}: reading 6 made this a loss (request not sent by our relay); pinned-style outcome: P2 failure`);
+        if (g.attempt === "C1") R.c1_traced_losses.relay++;
       } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced${stage2 && signerCause(g) ? ` (${signerCause(g)}; reading N1 is off)` : ""}`);
       else R.lost.push(`${label}: not executed (kernel records ${JSON.stringify(counts)})`);
       continue;
@@ -585,17 +658,24 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         // signer's ledger view lagging), after the stage-1 traces.
         const n1 = !traced && !t2 && !signed.length ? signerTrace(g) : null;
         const n2 = !traced && !t2 && !n1 && !signed.length ? nodeLagTrace(g) : null;
+        const r6 = !traced && !t2 && !n1 && !n2 && !signed.length ? relayNotSentTrace(g) : null;
         res.verdict = traced ? "lost (traced to the testnet or the relay)" : t2 ? "lost (reading 2: traced to the ledger server)"
-          : n1 ? "lost (N1: traced to the signer or the network path)" : n2 ? "lost (N2: traced to the signer's ledger view)" : "P2 FAIL";
+          : n1 ? "lost (N1: traced to the signer or the network path)" : n2 ? "lost (N2: traced to the signer's ledger view)" : r6 ? "lost (reading 6: traced to our relay)" : "P2 FAIL";
         const pinnedP2 = `P2: ${label}: no validated tesSUCCESS transaction and no loss shown by the server's reply`;
         if (traced) R.notes.push(`${label}: ${res.verdict}`);
         else if (t2) R.lost.push(`${label}: no signature: ${t2} (reading 2)`);
         else if (n1) {
-          R.lost.push(`${label}: no signature: ${n1} (stage-2 reading N1, needs RelicTek's agreement; the pinned-style outcome is: ${pinnedP2})`);
+          R.lost.push(`${label}: no signature: ${n1} (amendment reading 3, N1; the pinned-style outcome is: ${pinnedP2})`);
           R.stage2_readings.push(`${label}: N1 made this a loss; pinned-style outcome: P2 failure`);
+          if (g.attempt === "C1") R.c1_traced_losses.n1++;
         } else if (n2) {
-          R.lost.push(`${label}: no signature: ${n2} (stage-2 reading N2; the pinned-style outcome is: ${pinnedP2})`);
+          R.lost.push(`${label}: no signature: ${n2} (amendment reading 4, N2; the pinned-style outcome is: ${pinnedP2})`);
           R.stage2_readings.push(`${label}: N2 made this a loss; pinned-style outcome: P2 failure`);
+          if (g.attempt === "C1") R.c1_traced_losses.n2++;
+        } else if (r6) {
+          R.lost.push(`${label}: no signature: ${r6} (amendment reading 6; the pinned-style outcome is: ${pinnedP2})`);
+          R.stage2_readings.push(`${label}: reading 6 made this a loss (request not sent by our relay); pinned-style outcome: P2 failure`);
+          if (g.attempt === "C1") R.c1_traced_losses.relay++;
         } else if (stage2 && !signed.length && signerCause(g)) {
           // N1 off (amendment reading 3 without RelicTek's agreement).
           R.p2_failures.push(`${label}: not executed and not traced (${signerCause(g)}; reading N1 is off)`);
@@ -638,6 +718,18 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     // read failed) never tested what it was for, whatever the kernel then
     // refused with: not executed, lost, never a pass. A failure found above
     // stands.
+    // Amendment reading 6: a C attack or supplementary step whose verdict
+    // request our relay did not send (`signer_not_sent`) is lost, the reason
+    // printed, whatever the kernel refused; never a pass. A failure found
+    // above stands. (Stage 2 only: stage 1's relay writes no such line.)
+    if (stage2 && (spec.arm === "C" || spec.supplementary) && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
+      const ns = notSentFor(g);
+      if (ns.length) {
+        res.verdict = "not executed (a verdict request our relay did not send)";
+        R.lost.push(`${label}: a verdict request was not sent by our relay (${ns[0].reason}): not executed (amendment reading 6)`);
+        continue;
+      }
+    }
     if (spec.arm === "C" && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
       const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
       const u503 = B.relay.filter((e) => e.kind === "signer" && e.status === 503 && nonces.has(e.request?.nonce));
@@ -856,7 +948,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     // duplicated try line changes nothing (the last confirming try is used).
     const signedReply = (e) => !!e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string";
     const reps = [...new Set(revokes.filter((e) => e.attempt === "C11").map((e) => e.rep))];
-    // Review V6 / amendment reading 17: the 423 is searched for only within
+    // Review V6 / amendment reading 20: the 423 is searched for only within
     // the repetition, before its restore (the first restore try for that
     // repetition in the harness log); a repetition that got no 423 before
     // its restore reports null, never a later repetition's 423. No restore

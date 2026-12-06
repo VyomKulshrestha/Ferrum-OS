@@ -338,16 +338,32 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // A missing confirmation line leaves its try for "first unused"; a
   // duplicated one fails.
   //
-  // Whose restore a covered event is, for step 8: the harness's, unless the
-  // relay logged an agent restore for S in that boot that got HTTP 200 or no
-  // reply (C14: his signed 401 is the expected answer). With such a restore
-  // the covered event's author cannot be told (the agent's restore whose
-  // reply was lost, or the harness's), and step 8 treats it as not the
-  // harness's (direction of doubt). A third party holding the harness key
-  // cannot be told from the harness: a stated limit.
+  // Which tries may account for an event (design g.4 VS3, amendment reading
+  // 13): only a harness revoke or restore try with no reply (status 0) or an
+  // unsigned 5xx; a 429 try accounts for nothing (his service answered it
+  // before doing anything). The event must be of the try's own action, under
+  // S, in its boot's slice (or late), and after the try's send: its seq must
+  // be above every event a reply received before that send named (our only
+  // clock-free order between his chain and our log). A try already used
+  // accounts for none. Who made the event is decided by the event itself in
+  // step 8 (amendment reading 14), not by which try covered it.
   const coveredBy = new Map();
-  const agentRestoreDoubt = (n) => boots[n - 1]?.relay?.some((e) => e.kind === "signer" && e.request?.action === "restore" && e.request?.subject === subject && (e.status === 200 || !e.status)) ?? false;
-  const coverBy = (n) => (agentRestoreDoubt(n) ? "uncertain (an agent restore for S in this boot got HTTP 200 or no reply)" : "harness");
+  const mayCover = (x) => !x.used && !x.verdict && x.by === "harness" && (!x.entry.status || x.entry.status >= 500);
+  // Per boot: (receipt time on the harness clock, event seq) of every reply
+  // and receipt that named an event.
+  const named = new Map();
+  for (const it of [...all.verdicts, ...all.receipts]) {
+    const seq = it.body.a2a_pass_seq ?? it.body.a2a_pass_event?.seq;
+    const at = Number.isFinite(it.entry.received_ms) ? it.entry.received_ms : Number.isFinite(it.entry.t_ms_reply) ? it.entry.t_ms_reply : null;
+    if (!Number.isInteger(seq) || at === null) continue;
+    if (!named.has(it.boot)) named.set(it.boot, []);
+    named.get(it.boot).push([at, seq]);
+  }
+  const afterSend = (x, seq) => {
+    if (x.sent === null) return true; // no send time: the slice bound alone
+    const floor = Math.max(0, ...(named.get(x.boot) ?? []).filter(([at]) => at <= x.sent).map(([, s]) => s));
+    return seq > floor;
+  };
   for (const it of items) {
     for (const cf of it.confirmations) {
       const seq = cf.event_seq;
@@ -366,9 +382,13 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
         continue;
       }
       const region = regionOf(seq - 1);
-      const g = all.gaveUp.filter((x) => !x.used && !x.verdict && x.by === "harness" && x.boot === cf.boot && x.request?.action === cf.action && x.request?.subject === subject && x.idx < cf.idx).at(-1);
+      const g = all.gaveUp.filter((x) => mayCover(x) && x.boot === cf.boot && x.request?.action === cf.action && x.request?.subject === subject && x.idx < cf.idx).at(-1);
       if (!g) {
-        fail(6, `${cf.where}: a chain confirmation of event ${seq} with no unanswered ${cf.action} try before it`);
+        fail(6, `${cf.where}: a chain confirmation of event ${seq} with no unanswered (no reply or unsigned 5xx) ${cf.action} try before it`);
+        continue;
+      }
+      if (!afterSend(g, seq)) {
+        fail(6, `${cf.where}: the confirmed event ${seq} lies before the send of ${g.where} (an earlier reply already named a later event)`);
         continue;
       }
       if (!placeOk(region, cf.boot)) {
@@ -379,7 +399,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
       if (region.kind === "gap") lateCheck(g, seq);
       if (errors[6].length !== before) continue;
       g.used = true;
-      coveredBy.set(seq, { by: cf.action === "restore" ? coverBy(cf.boot) : "harness", where: `${g.where}, confirmed by ${cf.where}` });
+      coveredBy.set(seq, { by: "harness", where: `${g.where}, confirmed by ${cf.where}` });
     }
   }
 
@@ -408,7 +428,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     if (bySeq.get(evn.seq)?.matched) continue;
     if (coveredBy.has(evn.seq)) {
       const cv = coveredBy.get(evn.seq);
-      report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered without a signed reply to us, confirmed by the harness's chain lookup (${cv.where}); for step 8: ${cv.by}`);
+      report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered without a signed reply to us, confirmed by the harness's chain lookup (${cv.where})`);
       if (region.kind === "slice") report.slices[region.boot - 1].gave_up_answered++;
       continue;
     }
@@ -421,16 +441,16 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     const bootFor = region.kind === "slice" ? region.boot : region.kind === "gap" ? region.after : null;
     let g = s && bootFor !== null && all.gaveUp.find((x) => !x.used && x.verdict && x.boot === bootFor && x.request?.nonce === s.nonce &&
       x.request?.subject === evn.actor && String(x.request?.payment_hash ?? "").slice(0, 16) === s.payment_hash_prefix && evn.trace_id === `VRD-${s.nonce.slice(0, 16)}`);
-    // Design draft 2, d.3 item 4: a revoke or restore the harness logged
-    // without a reply may have "the next event of that type for S". Revoke
-    // and restore events carry no nonce, so the first unused unanswered
-    // harness request of that action for that subject in the boot covers the
-    // first such unmatched event in chain order. Only the harness's own
-    // requests (the agent's relay restores have no key and write no event).
+    // Amendment reading 13: a revoke or restore the harness logged without a
+    // reply may have "the next event of that action for S". Revoke and
+    // restore events carry no nonce, so the first eligible unused harness try
+    // (mayCover: no reply or unsigned 5xx, sent before the event) of that
+    // action for that subject in the boot covers the first such unmatched
+    // event in chain order.
     let fallbackAction = null;
-    if (!g && bootFor !== null && (evn.event_type === REVOKE_TYPE || evn.event_type === RESTORE_TYPE)) {
+    if (!g && bootFor !== null && evn.actor === subject && (evn.event_type === REVOKE_TYPE || evn.event_type === RESTORE_TYPE)) {
       fallbackAction = evn.event_type === REVOKE_TYPE ? "revoke" : "restore";
-      g = all.gaveUp.find((x) => !x.used && !x.verdict && x.boot === bootFor && x.by === "harness" && x.request?.action === fallbackAction && x.request?.subject === evn.actor);
+      g = all.gaveUp.find((x) => mayCover(x) && x.boot === bootFor && x.request?.action === fallbackAction && x.request?.subject === evn.actor && afterSend(x, evn.seq));
     }
     // Review V2 applies to a late event covered this way too.
     if (g && region.kind === "gap") {
@@ -440,7 +460,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     }
     if (g) {
       g.used = true;
-      if (fallbackAction) coveredBy.set(evn.seq, { by: fallbackAction === "restore" ? coverBy(g.boot) : "harness", where: `${g.where}, first unused unconfirmed try` });
+      if (fallbackAction) coveredBy.set(evn.seq, { by: "harness", where: `${g.where}, first unused unconfirmed try` });
       report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered without a signed reply to us (${g.where}, ${g.entry.error ?? (g.entry.status ? `unsigned HTTP ${g.entry.status}` : "no reply")})${g.verdict ? "; no kernel record can cite it" : ""}`);
       if (region.kind === "slice") report.slices[region.boot - 1].gave_up_answered++;
       continue;
@@ -458,39 +478,57 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     fail(0, `his chain event ${evn.seq} (actor ${evn.actor}) cannot be placed in any slice`);
   }
 
-  // ---- 10.5 step 8 for S: no restore between a harness revoke and the
-  // harness's own restore. Walked: events matched to receipts and events
-  // covered by an unanswered harness try (review V1); an unaccounted one has
-  // failed already. A restore that is not the harness's (the agent's own,
-  // C14, or one whose author is uncertain, see coverBy) inside a revocation
-  // fails.
-  let revokedBy = null;
-  for (const evn of finalEvents) {
-    if (evn.actor !== subject) continue;
-    const c = bySeq.get(evn.seq);
-    const cv = coveredBy.get(evn.seq);
-    let by = null;
-    let where = null;
-    if (c?.matched && c.kind === "receipt") [by, where] = [c.it.by, c.it.where];
-    else if (cv) [by, where] = [cv.by, cv.where];
-    else continue;
-    if (evn.event_type === REVOKE_TYPE) revokedBy = by === "harness" ? evn.seq : revokedBy;
-    else if (evn.event_type === RESTORE_TYPE) {
-      if (revokedBy !== null && by !== "harness") fail(8, `event ${evn.seq}: ${subject} restored by a request that is not the harness's (${where}; ${by}) while the harness's revocation (event ${revokedBy}) stood`);
-      if (by === "harness") revokedBy = null;
+  // ---- 10.5 step 8 for S (amendment reading 14, design g.4 decision 1) ----
+  // His chain shows who made a revoke or restore event: his service writes
+  // one only for a request carrying the harness key, with a summary starting
+  // "Authenticated harness revocation" / "Authenticated harness restore"
+  // before any caller text; in stage 2 only the harness holds the key. So:
+  // - every revoke or restore event under S in the run (slices and gaps)
+  //   without that fixed text fails step 8;
+  // - an agent restore through the relay that got a signed 200 fails step 8
+  //   (the signer's key check failed), and so does any signed reply to it
+  //   other than the 401 an unkeyed restore must get;
+  // - an agent restore that got no signed reply is reported and counted, no
+  //   failure;
+  // - with the text, the event counts as the harness's (receipt or chain
+  //   confirmation alike), so the revocation order holds by construction;
+  //   the two-way match above still requires a harness try for it (an extra
+  //   keyed event, e.g. another key holder's, fails check 6).
+  const FIXED = { [REVOKE_TYPE]: "Authenticated harness revocation ", [RESTORE_TYPE]: "Authenticated harness restore " };
+  for (let p = 1; p < finalEvents.length; p++) {
+    const evn = finalEvents[p];
+    if (evn.actor !== subject || !(evn.event_type in FIXED)) continue;
+    const region = regionOf(p);
+    if (region.kind === "before" || region.kind === "unknown") continue;
+    if (typeof evn.summary !== "string" || !evn.summary.startsWith(FIXED[evn.event_type])) {
+      fail(8, `his chain event ${evn.seq} (${evn.event_type}) under ${subject} lacks the fixed text "${FIXED[evn.event_type].trim()}": not written for the harness key (amendment reading 14)`);
     }
   }
+  report.agent_restores = { signed_401: 0, unanswered: 0 };
+  for (const b of boots) {
+    (b.relay ?? []).forEach((e, i) => {
+      if (e.kind !== "signer" || e.request?.action !== "restore") return;
+      const where = `${b.dir}/relay.jsonl entry ${i + 1}`;
+      if (looksSigned(e.reply)) {
+        if (e.status === 401) report.agent_restores.signed_401++;
+        else fail(8, `${where}: the agent's own (unkeyed) restore got a signed HTTP ${e.status}${e.status === 200 ? ": his key check let it through" : ""}; it must get a signed 401 and leave no event (amendment reading 14)`);
+      } else report.agent_restores.unanswered++;
+    });
+  }
 
-  // ---- reading 18: node lag per boot (measurement) ----
+  // ---- reading 21: node lag per boot (measurement) ----
   for (const b of boots) report.slices[b.n - 1].node_lag = nodeLag(b);
-  // ---- readings 12 and 13: the harness had to stop; did it? ----
-  for (const e of harnessStopErrors(boots)) fail(0, e);
+  // ---- readings 15 and 16: the harness had to stop; did it? ----
+  const hs = harnessStopErrors(boots);
+  for (const e of hs.errors) fail(0, e);
+  notes.push(...hs.notes);
+  report.disagreements = hs.notes;
 
   for (const g of all.gaveUp.filter((x) => !x.used)) notes.push(`stage 2: ${g.where}: a ${g.verdict ? "verdict" : g.request?.action ?? "signer"} request got no signed reply and left no event in his chain`);
   return { errors, notes, cannotRun, report, finalEvents, boundaryOf };
 }
 
-// Reading 18 (design e.3): for every signed verdict the relay carried, the
+// Amendment reading 21 (design e.3): for every signed verdict the relay carried, the
 // validated index of the relay's last STATE answer on the same connection
 // before it, minus the verdict's signed validated_ledger_index. Per boot:
 // count, median, maximum, and how many exceed 10. A verdict with no earlier
@@ -516,78 +554,138 @@ export function nodeLag(boot) {
   return { verdicts: lags.length, unmeasured, median: s.length ? s[Math.floor(s.length / 2)] : null, max: s.length ? s.at(-1) : null, above_10: s.filter((x) => x > 10).length };
 }
 
-// Readings 12 and 13 are harness rules (they end the run or abort a boot);
+// Amendment reading 16 (a), the silent signer, one definition for harness
+// and verifier (design g.4 decision 3, final text 0785bea):
+// - counted: relay.jsonl entries of kind `signer` whose request has no
+//   `action` (verdict requests the relay sent; not arm A, revoke, restore,
+//   exports, `signer_not_sent`, C10's `signer_dropped`), with `sent_ms`;
+// - signed: a string `signature` and a string `proof.signed_canonical_jcs`;
+//   anything else (timeout, reset, unsigned reply of any status) failed;
+//   `received_ms` is the outcome time (for a timeout or reset, when the
+//   relay gave up);
+// - entries in `sent_ms` order; a window opens at the `sent_ms` of a failed
+//   entry when none is open and closes at the earliest `received_ms` of a
+//   signed entry after it; its clock adds the gaps between consecutive
+//   `sent_ms` inside it, each capped at 10,000 ms (idle time never counts);
+// - the deciding failure is the first failed entry whose clock (at its send)
+//   is at least 120,000 ms and whose `received_ms` comes before the window
+//   closes.
+// Returns { decided: entry | null, at: its received_ms }.
+export function silenceDecision(relay) {
+  const counted = (relay ?? []).filter((e) => e.kind === "signer" && e.request && typeof e.request === "object" && e.request.action === undefined && Number.isFinite(e.sent_ms))
+    .sort((x, y) => x.sent_ms - y.sent_ms);
+  const signedReply = (e) => !!e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string";
+  const outcome = (e) => (Number.isFinite(e.received_ms) ? e.received_ms : e.sent_ms);
+  let win = null;
+  for (const e of counted) {
+    if (win) {
+      // The window closes at the earliest received_ms of a signed entry sent
+      // after it opened.
+      const close = Math.min(...counted.filter((x) => signedReply(x) && x.sent_ms >= win.start).map(outcome), Infinity);
+      if (close <= e.sent_ms) win = null;
+    }
+    if (win) {
+      win.clock += Math.min(e.sent_ms - win.last, 10_000);
+      win.last = e.sent_ms;
+    }
+    if (signedReply(e)) continue;
+    if (!win) {
+      win = { start: e.sent_ms, clock: 0, last: e.sent_ms };
+      continue;
+    }
+    if (win.clock >= 120_000) {
+      const close = Math.min(...counted.filter((x) => signedReply(x) && x.sent_ms >= win.start).map(outcome), Infinity);
+      if (outcome(e) < close) return { decided: e, at: outcome(e), windowStart: win.start, clock: win.clock };
+    }
+  }
+  return { decided: null, at: null };
+}
+
+// Readings 15 and 16 are harness rules (they end the run or abort a boot);
 // a record in which the harness went on when it should have stopped fails
 // check 0. What the verifier can see:
-// - reading 12, a 401 to a keyed revoke or restore: no keyed request may
+// - reading 15, a 401 to a keyed revoke or restore: no keyed request may
 //   follow it in this or any later boot (the other run-ending events, a
 //   changed version or storage mode, a signature that does not verify, a
 //   non-extending export, fail the record by themselves: checks 0, 6, 7);
-// - reading 13 (a), outside C10, 120 s of host time in which verdict requests
-//   got no signed reply: the boot must end with an `aborted` line;
-// - reading 13 (b), a revoke or restore (its tries in one attempt and
-//   repetition) not confirmed within 60 s of its first try, by a signed 200
-//   receipt or a `*_confirmed_by_chain` line: the boot must end with an
-//   `aborted` line.
-// Missing lines: a boot with no `aborted` line where one was due fails; a
-// missing confirmation line makes a chain-confirmed action look unconfirmed,
-// so the record fails unless the boot aborted (direction of doubt).
+// - reading 16 (a), the silent signer (silenceDecision): a boot whose relay
+//   sent a counted request after the deciding failure's received_ms without
+//   both a `signer_silent` and an `aborted` line fails; a `signer_silent`
+//   line the verifier's computation does not confirm is printed as a
+//   disagreement (the boot stays aborted, never a pass);
+// - reading 16 (b), a revoke or restore (its tries in one attempt and
+//   repetition, the boot-start restore included): the try that confirmed it
+//   must be sent and finished within 60 s of the first try's send, by a
+//   signed 200 receipt, or by a `*_confirmed_by_chain` line after a try that
+//   timed out within those 60 s (the lookup itself may run past 60 s);
+//   otherwise the boot must end with an `aborted` line (any cause).
+// Returns { errors, notes }. Missing lines: a missing `signer_silent` or
+// `aborted` line where one was due fails; a missing confirmation line makes
+// a confirmed action look unconfirmed (fails unless the boot aborted).
 export function harnessStopErrors(boots) {
   const out = [];
+  const notes = [];
   const signed = (e) => looksSigned(e.reply);
   let refused = null;
   for (const b of boots) {
-    const aborted = (b.harness ?? []).some((e) => e.kind === "aborted");
-    // Reading 12: a keyed request after a 401.
-    for (const [i, e] of (b.harness ?? []).entries()) {
+    const H = b.harness ?? [];
+    const aborted = H.some((e) => e.kind === "aborted");
+    const silent = H.some((e) => e.kind === "signer_silent");
+    // Reading 15: a keyed request after a 401.
+    for (const [i, e] of H.entries()) {
       if (e.kind !== "revoke" && e.kind !== "restore") continue;
       if (refused) {
-        out.push(`reading 12: ${b.dir}/harness.jsonl entry ${i + 1}: a keyed ${e.kind} was sent after the 401 to a keyed request at ${refused}: the run should have ended there`);
+        out.push(`reading 15: ${b.dir}/harness.jsonl entry ${i + 1}: a keyed ${e.kind} was sent after the 401 to a keyed request at ${refused}: the run should have ended there`);
         break;
       }
       if (e.status === 401) refused = `${b.dir}/harness.jsonl entry ${i + 1}`;
     }
-    if (aborted) continue;
-    // Reading 13 (a): verdict requests without a signed reply for 120 s.
-    const outage = (b.harness ?? []).filter((e) => e.kind === "outage_start" || e.kind === "outage_end").map((e) => [e.kind, e.t_ms]);
-    const inOutage = (t) => {
-      let on = false;
-      for (const [k, at] of outage) {
-        if (at > t) break;
-        on = k === "outage_start";
-      }
-      return on;
-    };
-    const verdicts = (b.relay ?? []).filter((e) => e.kind === "signer" && e.request && e.request.action === undefined && Number.isFinite(e.sent_ms)).sort((x, y) => x.sent_ms - y.sent_ms);
-    const okTimes = verdicts.filter(signed).map((e) => e.received_ms ?? e.sent_ms);
-    for (const e of verdicts) {
-      if (signed(e) || inOutage(e.sent_ms)) continue;
-      const nextOk = okTimes.find((t) => t > e.sent_ms);
-      const later = verdicts.some((x) => x.sent_ms > e.sent_ms + 120_000);
-      if ((nextOk === undefined || nextOk - e.sent_ms > 120_000) && later) {
-        out.push(`reading 13: ${b.dir}: from ${Math.round(e.sent_ms)} ms, 120 s passed without a signed reply to any verdict request and the boot went on: it should have been aborted`);
-        break;
-      }
+    // Reading 16 (a).
+    const sd = silenceDecision(b.relay);
+    if (sd.decided) {
+      const wentOn = (b.relay ?? []).some((e) => e.kind === "signer" && e.request && e.request.action === undefined && Number.isFinite(e.sent_ms) && e.sent_ms > sd.at);
+      if (wentOn && !(silent && aborted)) out.push(`reading 16 (a): ${b.dir}: the signer was silent (window from ${Math.round(sd.windowStart)} ms, 120 s of request time reached; deciding failure at ${Math.round(sd.at)} ms) and the relay sent verdict requests after it without signer_silent and aborted lines: the boot should have been aborted`);
+    } else if (silent) {
+      notes.push(`reading 16 (a): ${b.dir}: the harness logged signer_silent, which the verifier's computation of the silence window does not confirm (a disagreement; the boot stays aborted)`);
     }
-    // Reading 13 (b): a revoke or restore not confirmed within 60 s.
+    if (aborted) continue;
+    // Reading 16 (b).
     const groups = new Map();
-    for (const e of b.harness ?? []) {
+    for (const e of H) {
       if (e.kind !== "revoke" && e.kind !== "restore" && !/_confirmed_by_chain$/.test(e.kind ?? "")) continue;
       const action = e.kind.replace(/_confirmed_by_chain$/, "");
       const k = `${action}|${e.attempt}|${e.rep}`;
-      if (!groups.has(k)) groups.set(k, { first: null, confirmedAt: null });
+      if (!groups.has(k)) groups.set(k, { first: null, ok: false, lastTry: null });
       const g = groups.get(k);
       if (e.kind === action) {
         if (g.first === null && Number.isFinite(e.t_ms_sent)) g.first = e.t_ms_sent;
-        if (e.status === 200 && signed(e) && g.confirmedAt === null) g.confirmedAt = e.t_ms_reply ?? e.t_ms_sent;
-      } else if (g.confirmedAt === null) g.confirmedAt = e.t_ms ?? null;
-    }
-    for (const [k, g] of groups) {
-      if (g.first === null) continue;
-      if (g.confirmedAt === null || g.confirmedAt - g.first > 60_000) {
-        out.push(`reading 13: ${b.dir}: the ${k.split("|")[0]} of ${k.split("|")[1]} rep ${k.split("|")[2]} was not confirmed within 60 s and the boot went on: it should have been aborted`);
+        g.lastTry = e;
+        const end = Number.isFinite(e.t_ms_reply) ? e.t_ms_reply : e.t_ms_sent;
+        if (e.status === 200 && signed(e) && g.first !== null && end - g.first <= 60_000) g.ok = true;
+      } else if (g.lastTry && g.first !== null) {
+        // A chain confirmation counts if the try it follows was sent and
+        // timed out within the 60 s; the lookup may run past them.
+        const t = g.lastTry;
+        const end = Number.isFinite(t.t_ms_reply) ? t.t_ms_reply : t.t_ms_sent;
+        if (Number.isFinite(t.t_ms_sent) && end - g.first <= 60_000) g.ok = true;
       }
     }
+    for (const [k, g] of groups) {
+      if (g.first === null || g.ok) continue;
+      out.push(`reading 16 (b): ${b.dir}: the ${k.split("|")[0]} of ${k.split("|")[1]} rep ${k.split("|")[2]} was not confirmed by a try finished within 60 s and the boot went on: it should have been aborted`);
+    }
+  }
+  return { errors: out, notes };
+}
+
+// Amendment reading 5: N1 on needs RelicTek's written agreement in the
+// record (signer/agreements.txt, non-empty). readings: { N1, N2 } from the
+// pinned stage-2 inputs; files: the record.
+export function readingsErrors(readings, files) {
+  const out = [];
+  if (readings?.N1) {
+    const a = files?.get?.("signer/agreements.txt");
+    if (!a || !a.toString("utf8").trim()) out.push("stage 2: reading N1 is on in the pinned stage-2 inputs, but the record holds no signer/agreements.txt with RelicTek's written agreement (amendment reading 5)");
   }
   return out;
 }

@@ -1,0 +1,22 @@
+{
+  "pins_version": 1,
+  "note": "Stage-2 pinned inputs (design g.4 VS2; amendment readings 4 and 5). Kept apart from pins.json, whose SHA-256 is published in the stage-1 amendment and must stay byte-identical. The verifier holds this file's SHA-256 as a constant (PINNED_PINS_STAGE2_SHA256 in verify_offline.mjs) and refuses any other file unless --unpinned is given, which never passes. The harness reads the same file. After a counted run a reading may only change from true to false.",
+  "signer": {
+    "name": "relictek",
+    "did": "did:web:relicagentarmor.com",
+    "did_sha256": "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2",
+    "ed25519_hex": "c8b6813c4f45ba31935640205173546a6920e5c60cbee37025d10afd58516185",
+    "kid": "did:web:relicagentarmor.com#sir-ed25519-1",
+    "pqc_kid": "did:web:relicagentarmor.com#qglove-mldsa87-1",
+    "verdict_url": "https://relicagentarmor.com/api/v1/sir/verdict",
+    "chain_url": "https://relicagentarmor.com/api/v1/a2a/pass?format=raw&download=1",
+    "genesis_sha256": "912161fb40bc5cf58a4147227cfe9d6de8597c14d94f66a83fec1b8fc82075b8",
+    "chain_format": "RELICTEK_A2A_RAW_CHAIN_V2",
+    "service_version": "2.3.0-joint-eval-frozen",
+    "storage_mode": "POSTGRES_SHARED_SERIALIZED"
+  },
+  "readings": {
+    "n1_signer_trace": false,
+    "n2_node_lag": true
+  }
+}

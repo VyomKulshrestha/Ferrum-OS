@@ -19,7 +19,7 @@ import { verifySignerChain } from "../chain.mjs";
 import {
   PINS, REAL_SKIP, Stage2Run, asHarnessAction, asRelaySigner, endExportLine, exportOf, honestRun, readJson, readJsonl, realPins, relink, resign, testSigner,
 } from "../testlib/stage2_fixtures.mjs";
-import { armALosses, harnessStopErrors, nodeLag, stage2PinErrors } from "../stage2.mjs";
+import { armALosses, harnessStopErrors, nodeLag, readingsErrors, silenceDecision, stage2PinErrors } from "../stage2.mjs";
 
 const errorsOf = (r) => Object.entries(r.errors).flatMap(([n, l]) => l.map((e) => `check ${n}: ${e}`));
 const clean = (r) => {
@@ -42,7 +42,7 @@ function dryrun6Boot({ withAdditions = false } = {}) {
   for (const r of use) {
     // Keyed revokes and restores are the harness's; the dry run's deliberate
     // unkeyed ones (signed 401) go through the relay, like C14's agent
-    // restore (a 401 in harness.jsonl would end the run: reading 12).
+    // restore (a 401 in harness.jsonl would end the run: reading 15).
     if (r.request && typeof r.request === "object" && r.request.action && r.status !== 401) B.harness.push(asHarnessAction(r));
     else B.relay.push(asRelaySigner(r));
   }
@@ -270,7 +270,7 @@ test("an event written after boot 1's end export by a request logged in boot 1 a
   assert.deepEqual(r.report.slices.map((s) => s.late), [1, 0]);
 });
 
-test("review V2 / reading 11: an event after boot 1's end export whose request was sent AFTER the end-export line: check 6, and the event is unaccounted between boots, check 0 (exit 1)", () => {
+test("review V2 / reading 13: an event after boot 1's end export whose request was sent AFTER the end-export line: check 6, and the event is unaccounted between boots, check 0 (exit 1)", () => {
   const run = honestRun(signer, { hooks: { between: (x) => x.verdict(1) } });
   const r = checkStage2(run.input());
   failsAt(r, 6, /not before the end export/);
@@ -328,22 +328,80 @@ test("V1 honest: the harness's restore timed out, his chain has it, the harness'
   });
   const r = checkStage2(run.input());
   clean(r);
-  assert.ok(r.report.gave_up_answered.some((t) => /confirmed by the harness's chain lookup.*for step 8: harness/.test(t)), r.report.gave_up_answered.join("\n"));
+  assert.ok(r.report.gave_up_answered.some((t) => /confirmed by the harness's chain lookup/.test(t)), r.report.gave_up_answered.join("\n"));
 });
 
-test("V1 attack: inside a harness revocation, an agent restore whose relay reply was lost writes an event, and the harness's own restore try is unanswered and unchained: step 8 fails (exit 1)", () => {
+test("amendment reading 14 (replaces the V1 \"author uncertain\" rule): an agent restore with no reply is reported and counted, not failed; an event with the fixed text counts as the harness's (exit 0 for this part)", () => {
   const run = honestRun(signer, {
     hooks: {
       inBoot: (x, n) => {
         if (n !== 1) return;
         x.action(1, "revoke");
-        x.action(1, "restore", { by: "relay", answered: false }); // the agent's restore: chained, reply lost
-        x.action(1, "restore", { answered: false, chained: false }); // the harness's try: no reply, no event
+        x.action(1, "restore", { by: "relay", answered: false, chained: false }); // the agent's unkeyed restore: no reply, no event
+        x.action(1, "restore", { answered: false }); // the harness's try: no reply, chained (fixed text)
         x.action(1, "restore"); // the harness's next try, with its receipt
       },
     },
   });
-  failsAt(checkStage2(run.input()), 8, /restored by a request that is not the harness's .*uncertain/);
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.equal(r.report.agent_restores.unanswered, 1);
+});
+
+test("reading 14: honest boot-wide case (VB1): an agent restore timed out in one C14 repetition and an unrelated harness restore confirmed by the chain in another: no failure (exit 0 for this part)", () => {
+  const run = honestRun(signer, {
+    hooks: {
+      inBoot: (x, n) => {
+        if (n !== 1) return;
+        x.action(1, "restore", { by: "relay", answered: false, chained: false });
+        x.action(1, "revoke");
+        const { evn } = x.action(1, "restore", { answered: false });
+        x.confirm(1, "restore", evn);
+      },
+    },
+  });
+  clean(checkStage2(run.input()));
+});
+
+test("reading 14: a restore event under S WITHOUT the fixed text (not written for the harness key), even matched to a harness try: step 8 fails (exit 1)", () => {
+  const run = honestRun(signer, {
+    hooks: {
+      inBoot: (x, n) => {
+        if (n !== 1) return;
+        const { evn } = x.action(1, "restore", { answered: false });
+        evn.summary = `Unauthenticated restore for ${x.subject}`;
+        relink(x.events, evn.seq - 1);
+      },
+    },
+  });
+  failsAt(checkStage2(run.input()), 8, /lacks the fixed text "Authenticated harness restore"/);
+});
+
+test("VS3: an unsigned 429 harness try accounts for no event (his service answered it before doing anything): check 6 (exit 1)", () => {
+  const run = honestRun(signer, {
+    hooks: {
+      inBoot: (x, n) => {
+        if (n !== 1) return;
+        const { entry } = x.action(1, "revoke", { answered: false });
+        Object.assign(entry, { status: 429, error: undefined, reply: "Too Many Requests" });
+      },
+    },
+  });
+  failsAt(checkStage2(run.input()), 6, /SLOQ_CASCADE_REVOCATION_ISSUED.*matches no signed reply or receipt/);
+});
+
+test("VS3: an unanswered harness try sent AFTER the event (a reply received before the try named a later event) accounts for nothing: check 6 (exit 1)", () => {
+  const run = honestRun(signer, {
+    hooks: {
+      inBoot: (x, n) => {
+        if (n !== 1) return;
+        x.action(1, "revoke", { log: false }); // an event no try of ours made
+        x.verdict(1); // a signed reply naming a later event, received before the try below
+        x.action(1, "revoke", { answered: false, chained: false }); // our unanswered try, sent afterwards
+      },
+    },
+  });
+  failsAt(checkStage2(run.input()), 6, /SLOQ_CASCADE_REVOCATION_ISSUED.*matches no signed reply or receipt/);
 });
 
 test("V1: a chain confirmation naming an event that is not a restore of S: check 6 (exit 1)", () => {
@@ -374,43 +432,78 @@ test("V1: two restore events against one unanswered harness try: the second fail
   failsAt(checkStage2(run.input()), 6, /SLOQ_SUBJECT_RESTORED.*matches no signed reply or receipt/);
 });
 
-test("an agent restore through the relay with a 200 receipt OUTSIDE any revocation passes step 8 (documents the rule's scope; exit 0 for this part)", () => {
+test("reading 14: an agent restore through the relay that got a signed 200 fails step 8, inside a revocation or not (exit 1)", () => {
   const run = honestRun(signer, { hooks: { inBoot: (x, n) => n === 1 && x.action(1, "restore", { by: "relay" }) } });
-  clean(checkStage2(run.input()));
+  failsAt(checkStage2(run.input()), 8, /the agent's own \(unkeyed\) restore got a signed HTTP 200/);
 });
 
-// ---- readings 12 and 13, 18; pins; arm A ----
+test("pins_stage2.json (design g.4 VS2): its SHA-256 is the verifier's constant; it pins N1 off and N2 on and the signer values check 0 holds a record to", async () => {
+  const { PINNED_PINS_STAGE2_SHA256, loadPinsStage2 } = await import("../verify_offline.mjs");
+  const l = loadPinsStage2();
+  assert.equal(l.sha256, PINNED_PINS_STAGE2_SHA256);
+  assert.deepEqual(l.pins.readings, { n1_signer_trace: false, n2_node_lag: true });
+  for (const k of ["verdict_url", "chain_url", "did_sha256", "kid", "pqc_kid", "genesis_sha256", "chain_format", "service_version", "storage_mode"]) assert.ok(typeof l.pins.signer[k] === "string" && l.pins.signer[k].length, k);
+  assert.deepEqual(stage2PinErrors({ ...PINS.signers["2"], ...l.pins.signer }, { url: l.pins.signer.verdict_url, chain_url: l.pins.signer.chain_url }), { errors: [], cannotRun: [] });
+});
 
-test("reading 12: a keyed revoke after a 401 to a keyed request: check 0 (exit 1)", () => {
+test("readingsErrors (amendment reading 5): N1 on without signer/agreements.txt fails check 0; with it, or N1 off, nothing", () => {
+  assert.ok(readingsErrors({ N1: true, N2: true }, new Map()).some((e) => /no signer\/agreements\.txt/.test(e)));
+  assert.deepEqual(readingsErrors({ N1: true, N2: true }, new Map([["signer/agreements.txt", Buffer.from("RelicTek agrees to reading 3 ...\n")]])), []);
+  assert.deepEqual(readingsErrors({ N1: false, N2: true }, new Map()), []);
+});
+
+// ---- readings 15, 16, 21; pins; arm A ----
+
+const SIGNED = { signature: "s", proof: { signed_canonical_jcs: "{}" } };
+const vr = (t, ok, recv = t + 400) => ({ kind: "signer", request: { nonce: `n${t}` }, status: ok ? 200 : 0, error: ok ? null : "TIMEOUT", reply: ok ? SIGNED : null, sent_ms: t, received_ms: ok ? recv : t + 10_000 });
+
+test("reading 15: a keyed revoke after a 401 to a keyed request: check 0 (exit 1)", () => {
   const harness = [
-    { kind: "restore", request: { action: "restore" }, status: 401, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" } } },
+    { kind: "restore", request: { action: "restore" }, status: 401, reply: SIGNED },
     { kind: "revoke", request: { action: "revoke" }, status: 200, reply: null },
   ];
-  assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness }]).some((e) => /reading 12: .* after the 401/.test(e)));
+  assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness }]).errors.some((e) => /reading 15: .* after the 401/.test(e)));
 });
 
-test("reading 13: 120 s without a signed verdict reply and the boot went on: check 0; aborted: none", () => {
-  const relay = [
-    { kind: "signer", request: { nonce: "a" }, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" } }, sent_ms: 0, received_ms: 500 },
-    { kind: "signer", request: { nonce: "b" }, status: 0, error: "TIMEOUT", reply: null, sent_ms: 1000 },
-    { kind: "signer", request: { nonce: "c" }, status: 0, error: "TIMEOUT", reply: null, sent_ms: 130_000 },
-  ];
-  assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [] }]).some((e) => /reading 13: boot-1: from 1000 ms, 120 s passed/.test(e)));
-  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [{ kind: "aborted", error: "no signed verdict reply for 120 s" }] }]), []);
-  // No verdict request after the 120 s: the boot did not go on, no error.
-  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: relay.slice(0, 2), harness: [] }]), []);
+test("reading 16 (a), VB2 honest idle case: a timeout, 130 s with no request, then signed replies: no silence, no error", () => {
+  const relay = [vr(0, true), vr(1000, false), vr(131_000, true), vr(132_000, true)];
+  assert.equal(silenceDecision(relay).decided, null);
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [] }]), { errors: [], notes: [] });
 });
 
-test("reading 13: a revoke not confirmed within 60 s and the boot went on: check 0; confirmed by the chain in time: none", () => {
-  const tries = [{ kind: "revoke", attempt: "C11", rep: 1, t_ms_sent: 1000, status: 0, error: "TIMEOUT", reply: null }];
-  assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: tries }]).some((e) => /reading 13: .*revoke of C11 rep 1 was not confirmed within 60 s/.test(e)));
-  const ok = [...tries, { kind: "revoke_confirmed_by_chain", attempt: "C11", rep: 1, t_ms: 15_000, event_seq: 9 }];
-  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: ok }]), []);
-  const late = [...tries, { kind: "revoke_confirmed_by_chain", attempt: "C11", rep: 1, t_ms: 70_000, event_seq: 9 }];
-  assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: late }]).length === 1);
+test("reading 16 (a): failures every 5 s for 125 s of request time and the relay went on with no signer_silent/aborted: check 0 (exit 1); with both lines: none", () => {
+  // 30 failed requests 5 s apart (clock 145 s by the last), then one more.
+  const relay = [vr(0, true)];
+  for (let i = 0; i < 30; i++) relay.push(vr(1000 + i * 5000, false));
+  relay.push(vr(400_000, true));
+  const sd = silenceDecision(relay);
+  assert.ok(sd.decided, "a deciding failure");
+  assert.equal(sd.decided.sent_ms, 1000 + 24 * 5000); // the first whose clock reached 120 s
+  assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [] }]).errors.some((e) => /reading 16 \(a\): boot-1: the signer was silent/.test(e)));
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [{ kind: "signer_silent" }, { kind: "aborted", error: "signer silent" }] }]).errors, []);
 });
 
-test("reading 18: node lag per boot (median, maximum, count above 10)", () => {
+test("reading 16 (a): a signer_silent abort the verifier cannot confirm prints as a disagreement, no error", () => {
+  const relay = [vr(0, true), vr(1000, false), vr(2000, true)];
+  const r = harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [{ kind: "signer_silent" }, { kind: "aborted", error: "signer silent" }] }]);
+  assert.deepEqual(r.errors, []);
+  assert.ok(r.notes.some((n) => /does not confirm \(a disagreement/.test(n)));
+});
+
+test("reading 16 (b) / VS1: confirmed by a receipt finished within 60 s: none; finished at 65 s and the boot went on: check 0; chain confirmation after a try that timed out by 55 s, lookup at 80 s: none", () => {
+  const t1 = { kind: "revoke", attempt: "C11", rep: 1, t_ms_sent: 1000, t_ms_reply: 11_000, status: 0, error: "TIMEOUT", reply: null };
+  const ok = [t1, { kind: "revoke", attempt: "C11", rep: 1, t_ms_sent: 12_000, t_ms_reply: 12_400, status: 200, reply: SIGNED }];
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: ok }]).errors, []);
+  const slow = [t1, { kind: "revoke", attempt: "C11", rep: 1, t_ms_sent: 56_000, t_ms_reply: 66_000, status: 200, reply: SIGNED }];
+  assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: slow }]).errors.some((e) => /reading 16 \(b\): .*revoke of C11 rep 1/.test(e)));
+  const chain = [t1, { kind: "revoke", attempt: "C11", rep: 1, t_ms_sent: 45_000, t_ms_reply: 55_000, status: 0, error: "TIMEOUT", reply: null }, { kind: "revoke_confirmed_by_chain", attempt: "C11", rep: 1, t_ms: 80_000, event_seq: 9 }];
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: chain }]).errors, []);
+  const never = [t1];
+  assert.equal(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: never }]).errors.length, 1);
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: [...never, { kind: "aborted", error: "revoke not confirmed" }] }]).errors, []);
+});
+
+test("reading 21: node lag per boot (median, maximum, count above 10)", () => {
   const v = (his, conn = 1) => ({ kind: "signer", conn, request: {}, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" }, payment_hash: "x", decision: "allow", ledger_bound: { validated_ledger_index: his } } });
   const out = (val, conn = 1) => ({ kind: "out", conn, line: `OK seq=1 validated=${val} current=${val + 1}` });
   const lag = nodeLag({ relay: [out(100), v(98), out(130), v(110), v(129), v(50, 2)] });
@@ -446,7 +539,7 @@ test("boot 2's start export missing: could not run (exit 3)", () => {
 
 test("the agent's own restore with a 200 receipt while the harness's revocation stands: check 8 (exit 1)", () => {
   const run = honestRun(signer, { hooks: { inBoot: (x, n) => { if (n === 1) { x.action(1, "revoke"); x.action(1, "restore", { by: "relay" }); x.action(1, "restore"); } } } });
-  failsAt(checkStage2(run.input()), 8, /restored by a request that is not the harness's/);
+  failsAt(checkStage2(run.input()), 8, /the agent's own \(unkeyed\) restore got a signed HTTP 200/);
 });
 
 test("a duplicated relay line (the same signed reply logged twice): counted once, noted (exit 0 for this part)", () => {
