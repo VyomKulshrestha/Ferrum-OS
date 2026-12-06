@@ -23,5 +23,5 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node --version
-          node --test --test-concurrency=3 tools/ledger/test/stage2.test.mjs tools/ledger/test/stage2_record.test.mjs tools/ledger/test/stage2_c13_margin.test.mjs tools/ledger/test/stage2_review_cbbe7bb.test.mjs
+          node --test --test-concurrency=3 tools/ledger/test/stage2.test.mjs tools/ledger/test/stage2_record.test.mjs tools/ledger/test/stage2_c13_margin.test.mjs tools/ledger/test/stage2_review_cbbe7bb.test.mjs tools/ledger/test/stage2_ratelimited.test.mjs
         shell: pwsh
