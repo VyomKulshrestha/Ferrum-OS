@@ -17,7 +17,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { RunStop, expectedSignerRequests, planRun, restoreSubject, runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
+import { KEY_FOUND_MARKER, RunStop, expectedSignerRequests, liveHarness, liveMarkerPath, planRun, restoreSubject, runHarness, signalPolicy, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { ATTEMPTS, C11_MAX_STEPS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
@@ -137,7 +137,7 @@ test("the stop file ends the run mid-C11 with S revoked: S restored, the record 
   assert.notEqual(lastOf(h.subject)?.event_type, REVOKE);
   // The stop file lives outside the record; the pid file is gone.
   assert.ok(!h.stopFile.startsWith(out + path.sep));
-  assert.ok(!fs.existsSync(path.join(`${out}.work`, "harness.pid")));
+  assert.ok(!fs.existsSync(liveMarkerPath(runId)), "the live marker is removed");
 });
 
 // ---- --restore-subject ------------------------------------------------------------------
@@ -150,15 +150,22 @@ test("--restore-subject: restores a revoked S once; refuses when S is not revoke
   const rv = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": keys.harnessKey }, body: JSON.stringify({ action: "revoke", subject }) });
   assert.equal(rv.status, 200);
   assert.equal(lastOf(subject).event_type, REVOKE);
-  // A harness of that run id alive: refused, nothing sent.
-  fs.mkdirSync(`${out}.work`, { recursive: true });
-  fs.writeFileSync(path.join(`${out}.work`, "harness.pid"), `${process.pid}\n`);
+  // A harness of that run id alive (its live marker fresh, whatever --out it
+  // used): refused, nothing sent.
+  const marker = liveMarkerPath(runId);
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, JSON.stringify({ run_id: runId, pid: 999_999, process_start: new Date().toISOString(), out: path.join(tmp, "some-other-out") }));
   const before = { ...mock.counts };
   const alive = await restoreSubject(opts);
   assert.equal(alive.exit, 2, alive.outcome);
   assert.match(alive.outcome, /is alive/);
   assert.deepEqual([mock.counts.posts, mock.counts.gets], [before.posts, before.gets], "nothing sent");
-  fs.rmSync(path.join(`${out}.work`, "harness.pid"));
+  // A stale marker naming a LIVE pid (this process: a reused pid) is not
+  // taken as alive: liveness is the refresh, not the pid.
+  fs.writeFileSync(marker, JSON.stringify({ run_id: runId, pid: process.pid, process_start: "2026-01-01T00:00:00.000Z", out }));
+  const old = new Date(Date.now() - 10 * 60_000);
+  fs.utimesSync(marker, old, old);
+  assert.equal(liveHarness(runId).alive, false);
   // Revoked: one keyed restore, confirmed; the log folder is its own.
   const r = await restoreSubject(opts);
   assert.equal(r.exit, 0, r.outcome);
@@ -175,6 +182,58 @@ test("--restore-subject: restores a revoked S once; refuses when S is not revoke
   assert.equal(mock.counts.posts, before.posts + 1);
   // Only the subject derived from a valid stage-2 run id.
   assert.equal((await restoreSubject({ ...opts, runId: "Other-Subject" })).exit, 2);
+  // R5-6: the key scan over the tool's own folder: a copy of the key there
+  // gives exit 5 and the marker file.
+  const dirty = path.join(tmp, "restore-log-3");
+  fs.mkdirSync(dirty, { recursive: true });
+  fs.writeFileSync(path.join(dirty, "leak.txt"), `x ${keys.harnessKey} y\n`);
+  const k = await restoreSubject({ ...opts, logDir: dirty });
+  assert.equal(k.exit, 5, k.outcome);
+  assert.ok(fs.existsSync(path.join(dirty, KEY_FOUND_MARKER)));
+  assert.ok(!k.outcome.includes(keys.harnessKey));
+  fs.rmSync(marker, { force: true });
+});
+
+// ---- review 5 -----------------------------------------------------------------------------
+test("R5-2: a stop requested before the first boot sends nothing but the closing run-end export (no boot-start export, no arm A)", { timeout: 300_000 }, async () => {
+  const runId = "test-early-a9b8c7";
+  const out = path.join(REPO, "target", "ledger-runs", "test-stage2-earlystop");
+  const posts0 = mock.counts.posts, gets0 = mock.counts.gets;
+  let h = null, err = null;
+  const onHarness = (x) => {
+    h = x;
+    const orig = x.runBoot.bind(x);
+    x.runBoot = async (n) => {
+      fs.writeFileSync(x.stopFile, "stop\n");
+      return orig(n);
+    };
+  };
+  try {
+    await runGuarded(() => runHarness({ ...base(runId, out), skipArmA: false, onHarness }), { out, limitMs: 240_000, label: "stage2 early stop dry run", redact, cleanup: () => {}, expected: (e) => e instanceof RunStop });
+  } catch (e) {
+    err = e;
+  }
+  assert.ok(err instanceof RunStop, String(err?.message));
+  assert.equal(err.reason, "operator_stop");
+  assert.equal(mock.counts.posts - posts0, 0, "no POST: no arm A, no verdict, no revoke");
+  assert.equal(mock.counts.gets - gets0, 1, "one GET: the run-end export");
+  assert.ok(!fs.existsSync(path.join(out, "boot-1", "signer_chain_start.json")));
+  assert.ok(!fs.existsSync(path.join(out, "arm_a")));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8")).stopped.reason, "operator_stop");
+  assert.ok(!fs.existsSync(liveMarkerPath(runId)), "the live marker is removed");
+  // The pacer refuses every non-closing request once stopped; closing ones go.
+  assert.equal(h.pacer.stopped, true);
+  assert.equal(await h.pacer.take({ what: "verdict" }), false);
+  assert.equal(await h.pacer.take({ overBudget: true, what: "restore" }), true);
+});
+
+test("R5-4: signals: a counted run ignores Ctrl+C, Ctrl+Break and SIGTERM (only the stop file stops it); a development run stops on them; SIGHUP (console closing) stops both", () => {
+  for (const s of ["SIGINT", "SIGBREAK", "SIGTERM"]) {
+    assert.equal(signalPolicy("counted", s), "ignore");
+    assert.equal(signalPolicy("development", s), "stop");
+  }
+  assert.equal(signalPolicy("counted", "SIGHUP"), "stop");
+  assert.equal(signalPolicy("development", "SIGHUP"), "stop");
 });
 
 // ---- --max-signer-requests ---------------------------------------------------------------

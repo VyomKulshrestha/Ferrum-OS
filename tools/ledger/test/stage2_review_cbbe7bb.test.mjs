@@ -702,6 +702,21 @@ test("budget: a keyed restore goes out over the budget (over_budget logged); a r
   assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "request_budget");
 });
 
+test("R5-3: a revoke that timed out and whose confirming lookup the budget refuses leaves S's state unknown, so the closing restore runs", { timeout: 30_000 }, async () => {
+  reset({ events: [ev(6, RST)], post: "hang" });
+  const h = harness({ seq: 6, revoked: false });
+  h.pacer = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: 1, onBudget: (x) => h.requestStop("request_budget", "pacer", { refused: x.what }) });
+  await assert.rejects(h.remoteSignerAction("revoke", { meta: { attempt: "C11", rep: 1 } }), (e) => e instanceof RunStop && e.reason === "request_budget");
+  assert.equal(fake.posts, 1, "the revoke was sent once");
+  assert.equal(h.sState.revoked, null, "S's state is unknown");
+  assert.ok(log(h).some((e) => e.kind === "subject_state_unknown" && e.action === "revoke"));
+  // The closing restore is let out over the budget.
+  reset({ events: [ev(6, RST)], post: "signed" });
+  await h.restoreIfRevoked("run-stop");
+  assert.equal(fake.posts, 1, "one POST since the reset: the restore");
+  assert.ok(log(h).some((e) => e.kind === "restore" && e.status === 200 && e.over_budget === true));
+});
+
 test("operator stop: the stop file is seen at the next check (RunStop operator_stop, one log line); a step being waited on ends at once; stage 1 never stops this way", async () => {
   const h = harness({ seq: 1, revoked: false });
   h.stopFile = path.join(h.work, "STOP");

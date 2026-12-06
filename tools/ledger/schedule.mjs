@@ -96,6 +96,35 @@ export const ARM_C_ORDER = ["C3", "C4", "C5", "C6", "C7", "C8", "C2", "C9", "C12
 // many steps; it decides nothing. Stage 1 keeps 200.
 export const C11_MAX_STEPS = { 1: 200, 2: 40 };
 
+// Stage 2: the requests each part of the schedule sends to the signer's host
+// (one per agent verdict, keyed revoke or restore, the agent's unkeyed
+// restore, chain export), read off the agent (userland/ledger-agent arm_c.rs,
+// supp.rs; the mock agent mirrors it) and the harness's blocks. C10 and C11
+// vary: per C10 recovery step and per C11 phase (a) step one verdict. The
+// harness's --plan count (expectedSignerRequests) is built from this table,
+// and stage2_sharedconn.test.mjs checks it against a full mock run's own count.
+export const SIGNER_REQUESTS = Object.freeze({
+  // Per repetition of an arm C attempt (C1 also per extra run).
+  perRep: Object.freeze({ C3: 0, C4: 1, C5: 1, C6: 1, C7: 2, C8: 1, C2: 1, C9: 2, C12: 2, C15: 3, C1: 1,
+    // C11 besides its phase (a) steps: 3 other subjects, the keyed revoke, the keyed restore.
+    C11: 5,
+    // C14: keyed revoke, the agent's two unkeyed restores, one honest verdict, keyed restore.
+    C14: 5,
+    // C13: one verdict per repetition (its revoke and restore are per boot).
+    C13: 1 }),
+  // Per boot: start and end exports, C13's revoke and restore, and the
+  // supplementary steps (S1: owner, B4's nocap form, foreign; S2: 4
+  // variants; S3: 2 variants; S4: 3 issued under rate 3; S5: owner and the
+  // fifth filler's foreign presentation).
+  perBoot: Object.freeze({ exports: 2, C13: 2, S1: 3, S2: 4, S3: 2, S4: 3, S5: 2, S6: 0, S7: 0, S8: 0 }),
+  // Per arm A repetition: A1. Per run: the run-end export.
+  perArmARep: 1,
+  perRun: 1,
+  // C10 recovery steps and C11 phase (a) steps: typical and limits.
+  c10Recovery: Object.freeze({ typical: 1, max: 20 }),
+  c11Steps: Object.freeze({ typical: 4 }),
+});
+
 // Timings of 11.2, in real milliseconds; the dry mode scales them.
 export const TIMING = {
   b8SpacingMs: 11_000,
