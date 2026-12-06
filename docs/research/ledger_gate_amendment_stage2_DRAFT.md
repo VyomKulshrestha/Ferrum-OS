@@ -146,7 +146,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
      the kernel then refused; it is never a pass.
    - A C1 repetition whose verdict request was not sent is a loss traced to our relay under P2 when all of these hold:
      the relay's own `signer_not_sent` line (it names session, pid, attempt, repetition, sub-step and nonce) for a
-     nonce the kernel issued to that repetition's pid inside its window; no signed reply for that
+     nonce the kernel issued to that repetition's pid inside its window; no verdict for that
      nonce anywhere in the boot's relay log; no event naming that nonce in RelicTek's chain; and the kernel's
      refusal record for that nonce (`VERDICT_MISSING`). Otherwise it stays a P2 failure.
    - P2 in doubt: losses of C1 traced under readings 3, 4 and this one are counted together for the run. If they
@@ -273,7 +273,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
       sent therefore adds at most 10 s, and two isolated timeouts on either side of a quiet stretch add 10 s, not the
       stretch.
     - The deciding failure is the first failed entry whose clock is at least 120,000 ms. Since each step adds at most
-      10 s, it takes at least 13 failed requests in a row with no signed reply between them; no further minimum is
+      10 s, it takes at least 13 failed requests in a row with no verdict between them; no further minimum is
       needed.
     At the deciding failure's `received_ms` the relay stops sending verdict requests in the boot (`signer_not_sent`,
     reason "signer silent", with a space; the log kind is `signer_silent`), and the harness logs `signer_silent` and
