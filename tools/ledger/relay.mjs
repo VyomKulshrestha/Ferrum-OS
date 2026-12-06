@@ -587,7 +587,7 @@ export class Relay {
                 } catch {}
                 this.record({ kind: "dev_fault_late_reply", conn: conn.id, nonce, fault: devFault.kind, settled: true, status: r.status, sent_ms: sentAt, received_ms: this.clock() });
               },
-              (e) => this.record({ kind: "dev_fault_late_reply", conn: conn.id, nonce, fault: devFault.kind, settled: false, status: null, error: e?.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE", sent_ms: sentAt, received_ms: this.clock() }),
+              (e) => this.record({ kind: "dev_fault_late_reply", conn: conn.id, nonce, fault: devFault.kind, settled: false, status: null, reason: e?.name === "TimeoutError" ? "TIMEOUT: no reply within the request's own deadline" : `UNREACHABLE: ${String(e?.message ?? e).slice(0, 200)}`, sent_ms: sentAt, received_ms: this.clock() }),
             ).catch(() => {}).finally(() => {
               if (key) this.inFlight?.delete(key);
               this.background.delete(job);
