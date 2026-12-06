@@ -1,0 +1,27 @@
+name: debug stage-2 dry run
+
+# Debug only (branch debug/**): runs the two full stage-2 mock dry runs and
+# nothing else. Not on lg/**, ledger-gate or main.
+on:
+  push:
+    branches: ['debug/**']
+
+jobs:
+  stage2-dry-run:
+    name: stage-2 mock dry run
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node 26 (as ci.yml)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+      - name: stage2.test.mjs and stage2_record.test.mjs
+        timeout-minutes: 20
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --version
+          node --test --test-concurrency=2 tools/ledger/test/stage2.test.mjs tools/ledger/test/stage2_record.test.mjs
+        shell: pwsh
