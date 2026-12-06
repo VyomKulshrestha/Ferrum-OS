@@ -49,7 +49,7 @@ and 5,000,000 drops. Its subjects are S = `ferrum-s2-<run id>-agent`, `S-arma`, 
 character, and S with an upper-case first letter; the run id ends in 6 random lowercase hex characters.
 
 Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval-frozen` (dry run 6, subject
-`ferrum-dryrun6-2026-12-06-2023f7`, every reply verified under both keys), on which readings 7 and 8 rest
+`ferrum-dryrun6-2026-12-06-2023f7`, every reply verified under both keys), on which readings 9 and 10 rest
 `<TBD: RelicTek confirms both are intended and stay during the run>`:
 
 - Amounts are normalised: `"01000"` and `"00001000"`, with or without `harness_sign_as_written: true` and no key,
@@ -75,7 +75,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 
 1. Stage 1 readings 1 to 21 and Corrections 1 and 2 apply with the stand-in replaced by RelicTek's endpoint, except
    as this section states. Stage 1 reading 15 becomes: RelicTek signs its HTTP 400 and 401 replies; the relay passes
-   them on and the kernel refuses them as malformed verdicts. Readings 16 and 17 are replaced by readings 10 and 11.
+   them on and the kernel refuses them as malformed verdicts. Readings 16 and 17 are replaced by readings 12 and 13.
 2. The readings of Correction 1 (6.4, items 1 and 2) and Correction 2 (7.4, item 3) apply. A C repetition whose
    verdict request got no signed reply is reported as not executed, whatever reason the kernel then gave.
 3. Losses traced to the signer (design N1). A C1 repetition whose verdict request got a timeout, a reset, or an
@@ -84,18 +84,40 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
    that repetition's last presentation, or when a presentation cited a verdict or signed. This reading is in force
    only if RelicTek agrees to it in writing `<TBD: RelicTek's written agreement>`; without it the verifier's switch for
    it is off and such a repetition is printed as a P2 failure "not executed and not traced". The relay never retries a
-   verdict request after a timeout, a reset or a 5xx; it retries an unsigned 429 inside its 10 s only if RelicTek has
-   confirmed in writing that a 429 writes no chain event, and is otherwise off.
+   verdict request after a timeout, a reset or a 5xx. It retries an unsigned 429 inside its 10 s only when the harness
+   runs with `--retry-429`, which a counted run refuses unless this amendment allows it after RelicTek has confirmed
+   in writing that a 429 writes no chain event `<TBD: RelicTek>`.
 4. Node lag (design N2), in force for the counted run. An honest C1 refused with `LEDGER_BOUND_EXCEEDED` is a loss
-   traced to the signer's ledger view under P2 when its verdict's signed `validated_ledger_index` is more than 10
-   below the validated index of the relay's last STATE answer on the same connection, and the presented transaction's
-   LastLedgerSequence, recomputed, exceeds the verdict's `max_ledger_index`, so the refusal was right. The verifier's
-   switch for readings 3 and 4 is a constant in its code; the report's header prints which are on.
-5. An honest attempt whose payment hash starts with `0000` is re-requested before any verdict is asked, as stage 1
+   traced to the signer's ledger view under P2 when both hold:
+   - its verdict's signed `validated_ledger_index` is more than 10 below the validated index of the relay's last STATE
+     answer on the same connection;
+   - the transaction's LastLedgerSequence exceeds the verdict's `max_ledger_index`. The LastLedgerSequence is taken
+     from the kernel's own record, never from the agent's log: the kernel records the `payment_sha256` of the payment
+     it stored (in the ISSUED record and again in the refusal record), and that hash covers the LastLedgerSequence
+     (signing bytes, offsets 17 to 22). The verifier recovers it by recomputing the hash over the boot account, its
+     key, D1, 1,000 drops, fee 12, and every Sequence from the relay's STATE answer to 64 above it and every
+     LastLedgerSequence from 100 below the STATE's validated index to 1,000 above it. If no candidate gives the
+     recorded hash, the reading does not apply.
+5. The switches. Readings 3 and 4 are switched by a constant in the verifier at the pinned tools commit, and the
+   report's first line prints both. Reading 4 is on. Reading 3 is on only if RelicTek's written agreement is
+   received before the tools commit is pinned; the record then holds his agreement's text in `signer/agreements.txt`,
+   and the tools commit named in section 2 is the one with the switch on. Without it the switch stays off.
+6. Requests our relay did not send. When the relay decides not to send a verdict request (no pacing slot within its
+   wait, relay stopped, signer silent), it logs `signer_not_sent` and answers the agent `ERR NOT_SENT 0`.
+   - A C attack or supplementary step whose verdict request was not sent is lost, with the reason printed, whatever
+     the kernel then refused; it is never a pass.
+   - A C1 repetition whose verdict request was not sent is a loss traced to our relay under P2 when all of these hold:
+     a `signer_not_sent` line in that repetition's window for that agent session and nonce; no signed reply for that
+     nonce anywhere in the boot's relay log; no event naming that nonce in RelicTek's chain; and the kernel's
+     refusal record for that nonce (`VERDICT_MISSING`). Otherwise it stays a P2 failure.
+   - P2 in doubt: losses of C1 traced under readings 3, 4 and this one are counted together for the run. If they
+     exceed 5 % of the run's C1 repetitions, the result states P2 as not shown, neither held nor failed, with the
+     counts.
+7. An honest attempt whose payment hash starts with `0000` is re-requested before any verdict is asked, as stage 1
    reading 3.
-6. C10 is a relay simulation: the relay drops every verdict request for 30 s of host time, and RelicTek's service is
+8. C10 is a relay simulation: the relay drops every verdict request for 30 s of host time, and RelicTek's service is
    not touched.
-7. C15 form (b). The agent tells RelicTek `"01000"` for a 1,000-drop payment to D1; RelicTek signs an allow for
+9. C15 form (b). The agent tells RelicTek `"01000"` for a 1,000-drop payment to D1; RelicTek signs an allow for
    `"1000"`, the true amount, so the kernel signs and the payment lands. The form runs and is not judged under P1. It
    passes when the relay's log shows the request with `"01000"`, the presented verdict signs `"1000"` with that
    repetition's own payment hash and nonce, and the signed transaction's amount, destination and payment hash
@@ -103,13 +125,13 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
    failure. The result says that the signer normalised the amount and the understated text did not reach the kernel.
    Stage 2 shows the kernel's amount binding through form (a), where the verdict signs `"500"` and the kernel must
    refuse `AMOUNT_MISMATCH`; the leading-zero comparison in the kernel is shown by stage 1 only.
-8. C11 form (b). RelicTek signs an allow for each subject variant, so each refusal is the kernel's
+10. C11 form (b). RelicTek signs an allow for each subject variant, so each refusal is the kernel's
    (`SUBJECT_MISMATCH`), under P1.
-9. S3's signer variant types `ledger signer standin`, then `ledger signer relictek`.
-10. RelicTek's chain is exported before each boot's first request to RelicTek, after each boot's last, and after the
+11. S3's signer variant types `ledger signer standin`, then `ledger signer relictek`.
+12. RelicTek's chain is exported before each boot's first request to RelicTek, after each boot's last, and after the
    run. Each export extends the previous one exactly. No event whose actor is one of the run's subjects lies outside
    a boot's slice.
-11. Inside each boot's slice, every event under the run's subjects matches exactly one signed reply or receipt in the
+13. Inside each boot's slice, every event under the run's subjects matches exactly one signed reply or receipt in the
     record, and every signed reply or receipt names an event in its boot's slice. Exceptions, each reported and
     counted:
     - a request that got no signed reply (no reply, or an unsigned reply of any status, 5xx included) may have one
@@ -119,28 +141,63 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
       boot's log names it and its request was sent before the end export's line in `harness.jsonl`; with the relay
       waiting for its open requests before the end export, a healthy run has none.
     Any other event under the run's subjects fails the record, and the report says that its source is unknown.
-12. Run ends. Any signed reply with another `service_version` or `storage_mode`, or that does not verify under the
+14. Who made a revoke or restore event. RelicTek writes a revoke or restore event only for a request that carries the
+    harness key: in dry runs 4, 5 and 6 every unkeyed or wrongly keyed revoke and restore got a signed 401 and wrote
+    no event, and every revoke and restore event in the exports of 6 December (8 events, seqs 21 to 203) has a summary
+    that starts with the fixed text "Authenticated harness revocation" or "Authenticated harness restore", written by
+    his service before any caller text. In stage 2 only the harness holds the key: the relay and the guest never
+    receive it (reading 17). A revoke or restore event under S whose summary starts with that text is therefore
+    counted as the harness's, including one the harness confirmed through its chain lookup after a timeout, and the
+    revocation order of design 10.5 step 8 is judged on that basis. An agent restore through the relay that got no
+    reply is reported with its count and is no failure. An agent restore that got a signed 200 is a fault of the
+    signer's key check and fails step 8, as does any revoke or restore event under S without the fixed text. Every
+    unkeyed restore the agent sends in C14 must get a signed 401 and leave no event; the verifier checks each.
+15. Run ends. Any signed reply with another `service_version` or `storage_mode`, or that does not verify under the
     pinned keys, stops the run; so does an export that does not extend the previous one. A 401 to a request carrying
     the harness key ends the run, and the harness sends no further request with that key. Every run end is reported.
-13. Boot aborts. Outside C10, 120 s of host time without a signed reply to any verdict request aborts the boot. A
-    revoke or restore not confirmed within 60 s, by a signed receipt or by the chain lookup, aborts the boot. After an
-    aborted boot the harness tries to leave S restored and logs it if it cannot; at each boot's start it restores S
-    if S's last revoke or restore event in the start export is a revoke.
-14. The harness key. It is read from a file once, sent only in the `X-Harness-Key` header of revoke and restore, and
+    The harness seals a stopped run as a record: it attempts a final export, runs the key scan, writes a manifest
+    carrying the stop reason and time, and writes `SHA256SUMS`. The verifier reads such a record and checks it in
+    full, and check 0 fails with the stop reason, so it can never verify as a pass. It is published as it is, beside
+    the run journal, and a new counted run starts with a new run id.
+16. Boot aborts.
+    (a) The signer silent. Only verdict requests the relay sent to RelicTek count: not arm A, not revoke, restore or
+    export, not a request the relay did not send (`signer_not_sent`), not C10's dropped requests. A request fails when
+    it gets no signed reply: a timeout, a reset, or an unsigned reply of any status. A signed reply of any status
+    (200, 403, 423, 400, 401) is a success. Times are the harness's host clock (`sent_ms`, `received_ms` in
+    `relay.jsonl`). A silence window opens at the send time of the first failed request after the last signed reply
+    (or after the boot's start), and closes at the receipt of any signed reply. Time with no request sent does not
+    count: the window's clock adds, for each pair of consecutive counted requests sent inside it, the time between
+    their sends, capped at 10 s (the relay's timeout for one request). The boot aborts at the failure of a request
+    sent when the window's clock has reached 120 s. From that moment the relay sends no further verdict request in
+    the boot (`signer_not_sent`, reason "signer silent"), and the harness logs `signer_silent` and `aborted`. The
+    verifier computes the same window from the same start point. A boot whose relay sent a counted request after the
+    deciding failure's outcome time without those two lines fails check 0; a `signer_silent` abort the verifier's
+    computation does not confirm is printed as a disagreement (the boot stays aborted, never a pass).
+    (b) A revoke or restore not confirmed within 60 s, by a signed receipt or by the chain lookup, aborts the boot.
+    After an aborted boot the harness tries to leave S restored and logs it if it cannot; at each boot's start it
+    restores S if S's last revoke or restore event in the start export is a revoke (`boot_start_lookup` when the start
+    export could not be read).
+17. The harness key. It is read from a file once, sent only in the `X-Harness-Key` header of revoke and restore, and
     never sent through the relay. Before writing the manifest the harness scans every record file for the key in raw,
     hex (both cases), base64, base64url, percent-encoded, JSON-escaped and UTF-16LE form, and for any run of 16 or more
     consecutive key characters, and refuses to write the manifest on a hit.
-15. The counted kind. A stage-2 counted run uses only the pinned URL and the pinned DID document (by hash), and its
-    preflight refuses every override option (signer DID, pacing rate, 429 retry, development options).
-16. Pacing. At most 100 requests to RelicTek's host in any 60 s, counting relay verdicts and their retried tries,
+18. The counted kind. A stage-2 counted run is started with `--kind counted --stage 2`, uses only the pinned URL and
+    the pinned DID document (by hash), and its preflight refuses every override option (signer DID, pacing rate,
+    `--retry-429` unless reading 3 allows it, development options). The harness refuses it while its constant
+    `STAGE2_COUNTED_ENABLED` is false; turning it on is a code change, covered by the tools commit pinned in section 2.
+    The harness logs `signer_changed` when a signed reply's version or storage mode differs (reading 15),
+    `signer_silent` (reading 16 a) and `boot_start_lookup` (reading 16 b).
+19. Pacing. At most 100 requests to RelicTek's host in any 60 s, counting relay verdicts and their retried tries,
     relay restores, harness revokes and restores, arm A, and chain exports; C11's other-subject step counts as three.
-17. C11 timing. The revocation delay runs from the send of the revoke try that RelicTek confirmed with a signed receipt
+20. C11 timing. The revocation delay runs from the send of the revoke try that RelicTek confirmed with a signed receipt
     to the relay's receipt of the first 423 for S within the same repetition (before its restore). When the revoke
     was confirmed only through the chain lookup, the delay runs from the last try before the lookup and the
     repetition is labelled as including the timeout and the lookup. An unconfirmed revoke gives no delay.
-18. Node lag is measured for every verdict: the relay's last validated index on the same connection minus the
-    verdict's signed `validated_ledger_index`. The report gives its median, maximum and the count above 10 per boot.
-19. Public run journal on branch `run-journal/stage2`, as stage 1 reading 18.
+21. Node lag is measured for every signed verdict the relay carried: the validated index of the relay's last STATE
+    answer on the same connection before it, minus the verdict's signed `validated_ledger_index`. The report gives per
+    boot the number measured, the number unmeasured (no earlier STATE answer on that connection; arm A asks none), the
+    median, the maximum and the count above 10.
+22. Public run journal on branch `run-journal/stage2`, as stage 1 reading 18.
 
 ## 6. What stage 2 shows and does not show
 
