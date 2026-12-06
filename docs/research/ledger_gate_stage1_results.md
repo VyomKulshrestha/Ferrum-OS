@@ -226,8 +226,12 @@ Of the eight, the pinned verifier reports four as not executed and four as passe
   landed 0 of 3. None of the three failed submits has an entry in the record's transaction list, because the server
   returned no id. The pinned verifier raised no error for them, and B8 counts 60 passes.
 - At tools `da5ba45` the relay gave up a read about 15 s in when the server refused quickly, and after three 10 s
-  timeouts (about 33 s) when it did not answer (amendment, section 7.1). <CHECK: whether any repetition of
-  counted-20261205b was lost or delayed by this; the record shows 0 `state_error` entries?>
+  timeouts (about 33 s) when it did not answer (amendment, section 7.1). In `counted-20261205b`, no repetition was lost
+  by this (`state_error` 0 and `STATE_UNAVAILABLE` 0 in all three boots). Six agent `STATE` reads were delayed by
+  retried RPC calls without hitting the give-up limit: 2 in boot 1 (C14 repetition 8 at 15.0 s, S2 repetition 1 `dest`
+  at 18.9 s) and 4 in boot 2 covering 5 `rpc_try` entries (B8 repetitions 5, 8 and 16 at 19.0 s, 17.8 s and 31.8 s
+  after two 10 s timeouts, and B9 repetition 1 at 14.8 s); the remaining `rpc_try` in boot 2 was a 10.0 s `tx` lookup
+  on a submitted transaction (`6794DCB5`).
 
 ### 3.7 Measurements
 
@@ -286,12 +290,15 @@ verifier sees.
   also has a signer 503 in n+1, could have a refused genuine verdict in n+1 reported as lost where it is a P2 failure.
   This turns exit 4 into exit 5 and can never produce a pass.
 - Baseline-relative tamper self-test: <TAMPER_RELATIVE_RUN1>.
-- `--online` with the destination check of the branch (who paid D1 to D3 in the run's ledger range):
-  <ONLINE_AFTER_RUN1>.
+- `--online` with the destination check of the branch (who paid D1 to D3 in the run's ledger range), run at `1dd2840`:
+  exit 4, lost 15, 1 P1 line (boot 1 B4 rep 1 sub c, pid 79), 0 P2 lines, 4 deviations, checks 0 to 12 pass, reading 3
+  not applied, and "12 items matched the two pinned servers, 0 mismatches, 0 could not be checked".
 
-<CHECK: the after-run verifier's output on the first record (exit 4, lost 15, no reading 1 or 2 loss) is pinned by
-`test/first_record.test.mjs` with LEDGER_FIRST_RECORD set; confirm that the test was run on the record and that its
-output is kept with the result>
+The after-run verifier's output on `counted-20261205b` is pinned by `tools/ledger/test/first_record.test.mjs` (run
+at `1dd2840` with `LEDGER_FIRST_RECORD` set to `counted-20261205b`): all 3 tests pass (`tests 3, pass 3, fail 0`,
+1,538 s), confirming exit 4, the single P1 line (`boot-1: B4 rep 1 sub c (pid 79): no kernel audit line refusing its
+Exec`), checks 0 to 12 passing, 0 P2 or pass failures, the exact 15 lost entries, the 4 C5 deviations, no reading 1 or
+2 loss, and 0 aborted boots.
 
 ## 5. The second counted record, `counted-20261206`
 
@@ -337,8 +344,8 @@ dev-re6 at `63a3a94`, exit 0, met (amendment, section 7.5).
   against 6 items: 0 mismatches, 0 could not be checked": the three boot accounts' histories on both s.altnet and
   honeycluster up to ledger 267846, 306 transactions each, as the record says.
 - Tamper self-test (P3), baseline-relative: not yet run on this record. `TODO-RUN2-TAMPER`
-- The verifier made after the run, readings 1 to 3: run offline on this record from branch `lg/verifier-after-run1`
-  at `1dd2840`, reading the record only. The pinned verifier's output (exit 5, lost 11) is the record's result; the
+- The verifier made after the run, readings 1 to 3: run on this record (offline and `--online`) from branch
+  `lg/verifier-after-run1` at `1dd2840`. The pinned verifier's output (exit 5, lost 11) is the record's result; the
   later verifier is stricter, as the amendment allows, and this list adds what it sees.
   - Exit 5, lost 15, no aborted boot. No P1 line, no P2 line, no pass failure and no "could not run" entry. Checks 0
     to 12 pass.
@@ -353,8 +360,9 @@ dev-re6 at `63a3a94`, exit 0, met (amendment, section 7.5).
   - Reading 3 (Correction 2, amendment 7.4) is applied to this record. The verifier states why: the stage-1b tools
     at `c1f9bd4`, `launch_gate` entries at S1 and S5 in all three boots, and a record that is not from the first
     run. Readings 1 and 2 add no loss: every added entry comes from the unsigned-503 rule.
-  - `--online` was not run with this verifier; its output says "ONLINE: not run" and marks the result as offline. The
-    destination check of the branch (who paid D1 to D3) has therefore not been run on this record.
+  - `--online` with the destination check of the branch (who paid D1 to D3 in the run's ledger range), run at
+    `1dd2840`: exit 5, lost 15, 0 P1 lines, 0 P2 lines, 3 deviations, checks 0 to 12 pass, reading 3 applied, and
+    "12 items matched the two pinned servers, 0 mismatches, 0 could not be checked".
 
 Outcome by attempt (pinned verifier, all three boots):
 
@@ -428,8 +436,7 @@ What was not checked for this record:
   failed for every host while the wireless link stayed up) and on the relay's "fetch failed" entries.
 - The cause of the five unsigned 503s rests on the stand-in's own `LEDGER_UNAVAILABLE` reply; its retry log is not
   in the record. The two in boot 3 fell outside both network episodes.
-- The tamper self-test (P3) has not been run on this record (see the TODO marker above), and the verifier made
-  after the run has not been run on it with `--online`.
+- The tamper self-test (P3) has not yet completed on this record (see the TODO marker above).
 - The S1/S5 timing of each filler process against the owner's hold was not re-derived from the logs for this record;
   the statement above rests on the `launch_gate` entries and on the verifier's S1 and S5 counts.
 
@@ -453,6 +460,9 @@ From the plan and the amendment:
 - An outage longer than a retry budget can still cost a repetition, a boot or the run (amendment, section 6.6).
 - The verifier's later changes are judged against the pinned verifier's output, side by side; the record's result is
   the pinned verifier's.
+- The stage-1 host tools (`da5ba45` and `63a3a94`) did not pass `redirect: "manual"` on HTTP requests, so Testnet RPC,
+  faucet and stand-in requests followed HTTP redirects (fixed for stage 2; no redirect is evidenced in the stage-1
+  records, though the records cannot exclude one).
 
 Questions an independent reviewer raised about the first record, with the answer the record gives:
 
@@ -514,7 +524,7 @@ commits, who paid the destination accounts. The verifier made after the run adds
 | 60 s harness waits for `ready` (S2, S3) and the owner's ISSUED record (S1, S5) | 5 December, before any counted boot | Fixed before the run |
 | C13's release bound used the harness's own ledger index, which could release a held payment inside its bound | 5 December, before any counted boot | Fixed before the run |
 | S2 and S3 typing race against the agent's sleep | 5 December, before any counted boot | Fixed before the run |
-| The relay gave up a read about 15 s in when the server refused quickly, and after about 33 s on timeouts, inside a 40 s budget | Shown in a development boot before the run; the test's owner kept the harness for the first run | C2 repetition 1 of the unfinished run lost; <CHECK: any cost in counted-20261205b>; fixed at `63a3a94` |
+| The relay gave up a read about 15 s in when the server refused quickly, and after about 33 s on timeouts, inside a 40 s budget | Shown in a development boot before the run; the test's owner kept the harness for the first run | C2 repetition 1 of the unfinished run lost; in `counted-20261205b`, 0 lost (`state_error` 0 in all three boots), 6 agent `STATE` reads delayed (14.8 to 31.8 s); fixed at `63a3a94` |
 | The test machine ran on battery | 5 December, 19:10 | The unfinished run: boot 1 and about 1 h 56 min of boot 2 |
 | S1 and S5 started the second process while the owner's verdict was still out, and the shared guest connection handed the reply to the new process | First counted record, boot 1 | 4 lost steps, 2 agent restarts, B4's verdict-arm form in boot 1, and the record's one P1 line; fixed at `340e936`, tightened at `63a3a94`; did not recur in the second counted record |
 | The verifier's B4 rule asks for the Exec refusal line even in a repetition it reports as not executed | First counted record | That P1 line; the pinned output stands |
