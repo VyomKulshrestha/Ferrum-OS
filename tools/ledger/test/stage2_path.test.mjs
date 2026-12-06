@@ -92,8 +92,16 @@ test("the stage-2 path refuses a stage-2 pins file that is not the pinned one (e
   const R = verifyRecord(withManifest((m) => (m.stage = 2)), { allowMock: true, stage2PinsFile: alt });
   assert.equal(R.exit, 2);
   assert.ok(R.input_errors.some((e) => /the stage-2 pins file .* is not the pinned one/.test(e)), R.input_errors.join("\n"));
-  // A stage-1 record with the same altered file: unchanged (exit 0 with --allow-mock).
-  assert.equal(verifyRecord(base, { allowMock: true, stage2PinsFile: alt }).exit, 0);
+  // A stage-1 record with the same altered file: its report is exactly the
+  // one with the pinned file (the stage-1 path never reads pins_stage2.json).
+  // Compared with itself, not with exit 0, so a fault in the stage-1 mock run
+  // (CI 47608427540: the harness regression gave that record exit 1) does not
+  // make this test fail for the wrong reason; the record's own exit is pinned
+  // by "a stage-1 mock record verifies as before".
+  const withAlt = verifyRecord(base, { allowMock: true, stage2PinsFile: alt });
+  const withPinned = verifyRecord(base, { allowMock: true });
+  assert.equal(withAlt.exit, withPinned.exit);
+  assert.equal(formatReport(withAlt), formatReport(withPinned));
 });
 
 test("the full stage-1 report (text, JSON, exit) is identical under the verifier before this branch (BASE) and after it", async () => {

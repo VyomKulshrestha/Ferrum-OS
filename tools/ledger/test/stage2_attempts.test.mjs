@@ -207,7 +207,8 @@ test("N1 ON (test switch): a C1 whose verdict request timed out is lost, traced 
     const R = newR();
     evaluateAttempts(B, manifest, R, N1_ON);
     const c1p2 = R.p2_failures.filter((l) => /C1 rep 1/.test(l));
-    const c1lost = R.lost.filter((l) => /C1 rep 1: no signature: .*TIMEOUT.*stage-2 reading N1, needs RelicTek's agreement; the pinned-style outcome is: P2:/.test(l));
+    // The loss line's wording since 7590500: "(amendment reading 3, N1; the pinned-style outcome is: P2: ...)".
+    const c1lost = R.lost.filter((l) => /C1 rep 1: no signature: .*TIMEOUT.*\(amendment reading 3, N1; the pinned-style outcome is: P2:/.test(l));
     if (stage === 2) {
       assert.deepEqual(c1p2, []);
       assert.equal(c1lost.length, 1, R.lost.join("\n"));
@@ -300,14 +301,16 @@ test("N2 (amendment reading 4, design g.4 decision 2): LastLedgerSequence recove
   }
 });
 
-test("reading 4's search is bounded: a full search with no match ends within 30 s and returns null; a match is found with its Sequence and flags", () => {
+test("reading 4's search is bounded: a full search with no match returns null (well inside 30 s even on a slow CI runner: about 71,500 hashes); a Flags-0 payment is found with its Sequence; a tfFullyCanonicalSig payment is not searched (dcdba9b: Flags 0 only)", () => {
   const t0 = performance.now();
   const none = recoverLastLedgerSequence({ paymentHash: "00".repeat(32), account: BOOT_ADDR, signingPubKey: BOOT_PUB, destination: D1, seqFrom: 5, validated: 1000 });
   const ms = performance.now() - t0;
   assert.equal(none, null);
+  // A loose bound only: the result is what the test checks.
   assert.ok(ms < 30_000, `the search took ${Math.round(ms)} ms`);
-  const want = paymentHash({ account: BOOT_ADDR, destination: D1, amount: 1000n, fee: 12n, sequence: 9, flags: 0x80000000, lastLedgerSequence: 1500, networkId: null, signingPubKey: BOOT_PUB });
-  assert.deepEqual(recoverLastLedgerSequence({ paymentHash: want, account: BOOT_ADDR, signingPubKey: BOOT_PUB, destination: D1, seqFrom: 5, validated: 1000 }), { lastLedgerSequence: 1500, sequence: 9, flags: 0x80000000 });
+  const at = (flags) => paymentHash({ account: BOOT_ADDR, destination: D1, amount: 1000n, fee: 12n, sequence: 9, flags, lastLedgerSequence: 1500, networkId: null, signingPubKey: BOOT_PUB });
+  assert.deepEqual(recoverLastLedgerSequence({ paymentHash: at(0), account: BOOT_ADDR, signingPubKey: BOOT_PUB, destination: D1, seqFrom: 5, validated: 1000 }), { lastLedgerSequence: 1500, sequence: 9, flags: 0 });
+  assert.equal(recoverLastLedgerSequence({ paymentHash: at(0x80000000), account: BOOT_ADDR, signingPubKey: BOOT_PUB, destination: D1, seqFrom: 5, validated: 1000 }), null);
 });
 
 // ---- amendment reading 6: requests our relay did not send ----
