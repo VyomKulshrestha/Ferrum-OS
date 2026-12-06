@@ -229,7 +229,7 @@ class MockAdapter {
       // Test mode mockSharedConn: every agent of the boot reaches the relay
       // through one host socket, as QEMU's guestfwd does (SharedGuestfwd).
       if (this.h.mockSharedConn && !this.guestfwd) this.guestfwd = new SharedGuestfwd(this.h.relayPort);
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null });
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null, ...(this.h.mockLogBlobs === undefined ? {} : { logBlobs: !!this.h.mockLogBlobs }) });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }
@@ -2722,6 +2722,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (o.c13WaitMs != null) p.push("c13WaitMs is a test option");
   if (o.onHarness) p.push("onHarness is a test option");
   if (o.mockSharedConn) p.push("mockSharedConn is a test option");
+  if (o.mockLogBlobs !== undefined) p.push("mockLogBlobs is a test option");
   // A counted stage-2 run must carry a request budget (the amendment names
   // the number); until then a counted run without one is refused.
   if (o.maxSignerRequests == null) p.push("a stage-2 counted run needs --max-signer-requests (the amendment names the number)");
