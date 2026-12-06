@@ -19,9 +19,9 @@ jobs:
         with:
           node-version: "26"
       - name: stage-2 dry runs, C13 and margin, review tests
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node --version
-          node --test --test-concurrency=3 tools/ledger/test/stage2.test.mjs tools/ledger/test/stage2_record.test.mjs tools/ledger/test/stage2_c13_margin.test.mjs tools/ledger/test/stage2_review_cbbe7bb.test.mjs tools/ledger/test/stage2_ratelimited.test.mjs
+          node --test --test-concurrency=3 tools/ledger/test/stage2.test.mjs tools/ledger/test/stage2_attempts.test.mjs tools/ledger/test/stage2_c13_margin.test.mjs tools/ledger/test/stage2_evidence.test.mjs tools/ledger/test/stage2_path.test.mjs tools/ledger/test/stage2_ratelimited.test.mjs tools/ledger/test/stage2_ratelimited_shared.test.mjs tools/ledger/test/stage2_record.test.mjs tools/ledger/test/stage2_review3.test.mjs tools/ledger/test/stage2_review_cbbe7bb.test.mjs tools/ledger/test/stage2_sharedconn.test.mjs tools/ledger/test/stage2_signature_live.test.mjs tools/ledger/test/stage2_signer_action.test.mjs tools/ledger/test/stage2_stopped_run.test.mjs
         shell: pwsh
