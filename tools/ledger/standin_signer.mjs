@@ -134,9 +134,12 @@ export class StandinSigner {
   // testSwitches: every option that departs from a real run (loopback
   // ledger, changed rate limit or window). They are published in the signed
   // status object, so the verifier can tell a dry run's signer from a real one.
-  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {}, normaliseAmounts = false }) {
-    Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now, normaliseAmounts });
+  // refuse(body) (tests only): answer this verdict request with an unsigned
+  // 429 by rule, not by time.
+  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {}, normaliseAmounts = false, refuse = null }) {
+    Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now, normaliseAmounts, refuse });
     this.testSwitches = { ...testSwitches };
+    if (refuse) this.testSwitches.refuse_by_rule = true;
     if (normaliseAmounts) this.testSwitches.normalise_amounts = true;
     if (rateLimit !== 120) this.testSwitches.rate_limit = rateLimit;
     if (rateWindowMs !== 60_000) this.testSwitches.rate_window_ms = rateWindowMs;
@@ -412,6 +415,11 @@ export class StandinSigner {
           body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {}
         try {
+          // Test option `refuse(body)`: an unsigned 429 by rule, not by time.
+          if (this.refuse && body && this.refuse(body)) {
+            this.counts.refused_by_rule = (this.counts.refused_by_rule ?? 0) + 1;
+            return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
+          }
           const r = await this.handlePost(body, req.headers);
           send(r.status, r.body);
         } catch (e) {

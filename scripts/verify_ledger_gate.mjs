@@ -675,6 +675,10 @@ export class Harness {
   // sent_ms, received_ms, reply_sha256, errors } and the run ends
   // (RunStop "signature_invalid", sealed by runHarness).
   // The relay's verdict callback (stage 2).
+  // Tests only: the boot and the steps the agent sessions are running now.
+  stepNow() {
+    return { boot: this.bootN ?? null, steps: [...(this.sessions?.values() ?? [])].filter((s) => s.current).map((s) => ({ attempt: s.current.attempt, rep: s.current.rep, sub: s.current.sub })) };
+  }
   relayVerdictResult(r) {
     // Review 3, S3-5: an error of the relay's own code ends the run (RunStop
     // "error"); it is not a signer outcome and never enters the silence rule.
@@ -2514,6 +2518,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (o.testPinnedIdentity) p.push("testPinnedIdentity is a test option");
   if (o.onMockLedger) p.push("onMockLedger is a test option");
   if (o.c13WaitMs != null) p.push("c13WaitMs is a test option");
+  if (o.onHarness) p.push("onHarness is a test option");
   if (pins.ledger_margin === null || pins.ledger_margin === undefined) p.push("the stage-2 pins have no ledger_margin (amendment reading 15)");
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
@@ -2563,6 +2568,9 @@ export function countedPreflight(o) {
 
 export async function runHarness(o) {
   const h = new Harness(o);
+  // Tests only (refused in a counted run): the harness instance, so a mock
+  // signer can name the step a request belongs to (h.stepNow()).
+  o.onHarness?.(h);
   let setupDone = false;
   try {
     await h.setup();
