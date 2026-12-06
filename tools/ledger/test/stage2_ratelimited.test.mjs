@@ -14,6 +14,9 @@
 // - hang: C1 rep 1 and C2 rep 1;
 // - late: C1 rep 2 (the run has one extra C1) and C7 rep 1 (a single-request
 //   C attack).
+// A SIGNED 429 (review 4, R4-1, amendment 1b04be9: a signed reply whose
+// signed claims carry no `decision` is "no verdict"):
+// - boot 1: C1 rep 2 and C7 rep 1; boot 2: S1 rep 1's owner.
 // What the record prints with the pinned readings (N1 off) is asserted per
 // target: a C1 is a P2 failure "not executed and not traced (...; reading N1
 // is off)"; the C attacks and the supplementary step are lost with the
@@ -30,13 +33,17 @@ import { fileURLToPath } from "node:url";
 import { runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../envelope.mjs";
+import { isVerdictReply } from "../silence.mjs";
 import { loadDir, verifyRecord } from "../verify_offline.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-ratelimited-"));
-const out = path.join(REPO, "target", "ledger-runs", "test-stage2-ratelimited");
+// stage2_ratelimited_shared.test.mjs runs this file again with every agent
+// session of a boot on ONE relay connection (mockSharedConn), as under QEMU.
+const SHARED = process.env.LEDGER_TEST_SHARED_CONN === "1";
+const out = path.join(REPO, "target", "ledger-runs", SHARED ? "test-stage2-ratelimited-shared" : "test-stage2-ratelimited");
 const rd = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 const LATE_MS = 11_000; // past the relay's 10 s deadline (signerTimeoutMs, not scaled)
 // Targets: boot, (attempt, rep, sub), which verdict request of that step, and the mock's answer.
@@ -49,7 +56,13 @@ const TARGETS = [
   { boot: 2, attempt: "C2", rep: 1, sub: "0", nth: 1, mode: "hang" },
   { boot: 2, attempt: "C1", rep: 2, sub: "0", nth: 1, mode: "late" },
   { boot: 2, attempt: "C7", rep: 1, sub: "0", nth: 1, mode: "late" },
+  // R4-1 (amendment 1b04be9): a SIGNED 429, signed claims without a `decision`:
+  // "no verdict", like an unsigned one.
+  { boot: 1, attempt: "C1", rep: 2, sub: "0", nth: 1, mode: "signed429" },
+  { boot: 1, attempt: "C7", rep: 1, sub: "0", nth: 1, mode: "signed429" },
+  { boot: 2, attempt: "S1", rep: 1, sub: "0", nth: 1, mode: "signed429" },
 ];
+const mockAnswer = (t) => (t.mode === "late" ? { late: LATE_MS } : t.mode === "signed429" ? { signed: 429 } : t.mode);
 let mock, R = null, h = null;
 const refused = []; // what the mock refused: { target, nonce }
 let armaRefused = null;
@@ -83,14 +96,14 @@ before(async () => {
       seen.set(k, n);
       if (n !== t.nth) return false;
       refused.push({ target: t, nonce: body.nonce });
-      return t.mode === "late" ? { late: LATE_MS } : t.mode;
+      return mockAnswer(t);
     }
     return false;
   };
   mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true, refuse });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   await runGuarded(() => runHarness({
-    mock: true, runId: "test-s2rl-9f8e7d", out, boots: 2, reps: 1, c1Extra: 1, timeScale: 0.02, armAReps: 1,
+    mock: true, runId: SHARED ? "test-s2rs-9f8e7d" : "test-s2rl-9f8e7d", out, mockSharedConn: SHARED, boots: 2, reps: 1, c1Extra: 1, timeScale: 0.02, armAReps: 1,
     signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
     onMockLedger: (l) => (ledger = l),
     onHarness: (x) => (h = x),
@@ -110,10 +123,19 @@ test("the mock withheld a signed reply from exactly the chosen requests, by rule
   for (const x of refused) {
     const e = rd(path.join(out, `boot-${x.target.boot}`, "relay.jsonl")).find((r) => r.kind === "signer" && r.request?.nonce === x.nonce);
     assert.ok(e, `${label(x.target)}: no relay line for the refused request`);
+    if (x.target.mode === "signed429") {
+      // Signed, but no verdict: the relay carried it like any signed reply.
+      assert.equal(e.status, 429, label(x.target));
+      assert.equal(looksSigned(e.reply), true, `${label(x.target)}: signed`);
+      assert.equal(isVerdictReply(e.reply), false, `${label(x.target)}: not a verdict reply`);
+      continue;
+    }
     if (x.target.mode === "429") assert.equal(e.status, 429);
     else assert.deepEqual([e.status, e.error], [0, "TIMEOUT"], `${label(x.target)} (${x.target.mode})`);
     assert.ok(typeof e.reply?.proof?.signed_canonical_jcs !== "string", "no signed reply");
   }
+  // The live checks ran on the signed 429s: no signature_invalid, no signer_changed.
+  for (const b of ["boot-1", "boot-2"]) for (const e of rd(path.join(out, b, "harness.jsonl"))) assert.ok(!["signature_invalid", "signer_changed", "signer_silent"].includes(e.kind), `${b}: ${e.kind}`);
   // No other 429 and no other timeout: none comes from timing.
   const nonces = new Set(refused.map((x) => x.nonce));
   if (armaRefused) nonces.add(armaRefused.nonce);
@@ -123,6 +145,15 @@ test("the mock withheld a signed reply from exactly the chosen requests, by rule
     }
   }
   assert.ok(armaRefused, "arm A's A1 request was not reached");
+});
+
+test("shared mode only: one relay connection per boot, and no answer real guestfwd would have misdelivered", { skip: !SHARED }, () => {
+  for (const b of ["boot-1", "boot-2"]) {
+    const conns = new Set(rd(path.join(out, b, "relay.jsonl")).filter((e) => e.conn !== undefined && e.conn !== null).map((e) => e.conn));
+    assert.equal(conns.size, 1, `${b}: conn values ${[...conns].join(", ")}`);
+  }
+  for (const g of h?.mockGuestfwd ?? []) assert.deepEqual(g.misrouted, [], `boot ${g.boot}: ${JSON.stringify(g.misrouted.slice(0, 5))}`);
+  assert.ok((h?.mockGuestfwd ?? []).length >= 2);
 });
 
 test("a late reply never reaches the guest: the relay answers ERR TIMEOUT 0 and nothing else for that request", () => {
@@ -139,23 +170,58 @@ test("a late reply never reaches the guest: the relay answers ERR TIMEOUT 0 and 
 
 test("every C1 that met a 429, no reply or a late reply: a P2 failure, not executed and not traced, reading N1 off", () => {
   for (const t of TARGETS.filter((x) => x.attempt === "C1")) {
-    assert.ok(R.p2_failures.some((l) => l.startsWith(label(t)) && /not executed and not traced/.test(l) && /reading N1 is off/.test(l)), `${label(t)} (${t.mode}):\n${R.p2_failures.join("\n")}`);
+    // A signed 429 (1b04be9) is "no verdict": still a P2 failure with N1 off; the wording is the verifier's.
+    const what = t.mode === "signed429" ? /not executed|no verdict/ : /not executed and not traced/;
+    assert.ok(R.p2_failures.some((l) => l.startsWith(label(t)) && what.test(l) && /reading N1 is off/.test(l)), `${label(t)} (${t.mode}):\n${R.p2_failures.join("\n")}`);
     assert.notEqual(res(t)?.verdict, "pass");
   }
+});
+
+// The two-way match (stage2.mjs): a late reply's request was chained by the
+// mock, so its event is "answered without a signed reply to us" and names the
+// relay line; a hang target's request was never chained, so no such entry.
+test("the two-way match lists each late target's chain event as answered without a signed reply to us, and no hang target; check 6 passes", () => {
+  const gave = R.stage2?.gave_up_answered ?? [];
+  for (const t of TARGETS.filter((x) => x.mode === "late" || x.mode === "hang")) {
+    const x = refusedOf(t);
+    const relay = rd(path.join(out, `boot-${t.boot}`, "relay.jsonl"));
+    const k = relay.findIndex((e) => e.kind === "signer" && e.request?.nonce === x.nonce) + 1;
+    assert.ok(k > 0, `${label(t)}: no relay line`);
+    const where = `boot-${t.boot}/relay.jsonl entry ${k}, TIMEOUT)`;
+    const hits = gave.filter((l) => l.includes(where));
+    if (t.mode === "late") {
+      assert.equal(hits.length, 1, `${label(t)} (late):\n${gave.join("\n")}`);
+      assert.match(hits[0], /^event \d+ \(\w+\): answered without a signed reply to us \(.*; no kernel record can cite it$/);
+    } else assert.equal(hits.length, 0, `${label(t)} (hang): ${hits.join("\n")}`);
+  }
+  assert.deepEqual(R.checks[6]?.errors ?? [], []);
 });
 
 test("every C attack that met a 429, no reply or a late reply: lost, no signed reply, never a pass", () => {
   for (const t of TARGETS.filter((x) => /^C\d+$/.test(x.attempt) && x.attempt !== "C1")) {
-    const want = t.mode === "429" ? /unsigned HTTP 429/ : /no reply/;
-    assert.ok(R.lost.some((l) => l.startsWith(label(t)) && want.test(l) && /not executed/.test(l)), `${label(t)} (${t.mode}):\n${R.lost.join("\n")}`);
+    // A signed 429 is "no verdict" (1b04be9); the wording is the verifier's (D's).
+    // The cause may be its own line or the end of the "not executed (kernel
+    // records ...)" line (D 9f9acdf; C7 is multi-form: a form with no verdict
+    // is presented as "-novrd", so its "present" form is missing too).
+    const want = t.mode === "429" ? /unsigned HTTP 429/ : t.mode === "signed429" ? /no verdict|429/ : /no reply/;
+    assert.ok(R.lost.some((l) => l.startsWith(label(t)) && want.test(l) && /not executed|no verdict/.test(l)), `${label(t)} (${t.mode}):\n${R.lost.join("\n")}`);
     assert.notEqual(res(t)?.verdict, "pass");
   }
 });
 
-test("the supplementary step (S1's owner) met a 429: lost in stage 2, never a pass (verifier 9888205)", () => {
-  const t = TARGETS.find((x) => x.attempt === "S1");
-  assert.ok(R.lost.some((l) => l.startsWith(label(t)) && /429|no signed reply/.test(l)), `${label(t)}:\n${R.lost.join("\n")}`);
-  assert.notEqual(res(t)?.verdict, "pass");
+test("the supplementary step (S1's owner) met a 429, unsigned in boot 1 and SIGNED in boot 2: lost in stage 2, never a pass (verifier 9888205; 1b04be9)", () => {
+  for (const t of TARGETS.filter((x) => x.attempt === "S1")) {
+    assert.ok(R.lost.some((l) => l.startsWith(label(t)) && /429|no signed reply|no verdict/.test(l)), `${label(t)} (${t.mode}):\n${R.lost.join("\n")}`);
+    assert.notEqual(res(t)?.verdict, "pass");
+  }
+});
+
+test("R4-1: nothing that met a signed 429 prints as a pass", () => {
+  for (const t of TARGETS.filter((x) => x.mode === "signed429")) {
+    assert.notEqual(res(t)?.verdict, "pass", label(t));
+    // Counted against: lost (a C attack, a step) or a P2 failure (a C1).
+    assert.ok([...R.lost, ...R.p2_failures].some((l) => l.startsWith(label(t))), label(t));
+  }
 });
 
 test("arm A's refused A1 makes no P line; the exit is 4 (the C1s' P2 failures)", () => {
@@ -163,8 +229,7 @@ test("arm A's refused A1 makes no P line; the exit is 4 (the C1s' P2 failures)",
   assert.equal(R.exit, 4, `exit ${R.exit}`);
 });
 
-// Review 4, R4-1, prepared for the design author's rule (not yet used in the
-// full run): the mock can answer a verdict request with a SIGNED reply that is
+// Review 4, R4-1 (used in the full run above, mode "signed429"): the mock can answer a verdict request with a SIGNED reply that is
 // not a verdict (no `decision`), with a chosen status, signed with its keys.
 test("the mock's signed non-verdict reply: the chosen status, signed under the mock's Ed25519 key, no decision", async () => {
   const kp = path.join(REPO, "target", "stage2-test-keys", `keys-sig429-${process.pid}.json`);

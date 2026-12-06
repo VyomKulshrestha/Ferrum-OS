@@ -160,3 +160,52 @@ test("16 (c), review of 8cf9bde: a held record with no blob, no recoverable hash
   const u = log(h).find((e) => e.kind === "c13_bound_unknown");
   assert.deepEqual(u.records, [5]);
 });
+
+// Harness and verifier together (review 4 delta, D's abortReasonOf in
+// stage2.mjs): a one-boot stage-2 mock record with only C13, whose backstop
+// (test option c13WaitMs, next to nothing) aborts the boot. The harness writes
+// c13_bound_unreachable before its `aborted` line; the report's aborted-boot
+// line carries that reason with the logged target and validated index.
+test("16 (c) backstop in a full record: the report's aborted line names c13_bound_unreachable with the harness's target and validated index", { timeout: 600_000 }, async () => {
+  const { runHarness, stage2Pins } = await import("../../../scripts/verify_ledger_gate.mjs");
+  const { StandinSigner, keygen, loadKeys } = await import("../standin_signer.mjs");
+  const { loadDir, verifyRecord } = await import("../verify_offline.mjs");
+  const { runGuarded } = await import("../testlib/dryrun_guard.mjs");
+  const { ATTEMPTS } = await import("../schedule.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "s2-c13-abort-"));
+  const out = path.join(REPO, "target", "ledger-runs", "test-stage2-c13-abort");
+  const keysPath = path.join(REPO, "target", "stage2-test-keys", `keys-c13a-${process.pid}.json`);
+  fs.mkdirSync(path.dirname(keysPath), { recursive: true });
+  const didFile = path.join(tmp, "did.json");
+  keygen({ keysFile: keysPath, didOut: didFile, force: true });
+  const keys = loadKeys(keysPath);
+  const redact = (t) => String(t).split(keys.harnessKey).join("[REDACTED]");
+  const keyFile = path.join(tmp, "harness_key.txt");
+  fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  let ledger = null;
+  const mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
+  const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
+  try {
+    await runGuarded(() => runHarness({
+      mock: true, runId: "test-s2c13a-c3d4e5", out, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false,
+      skipAttempts: ATTEMPTS.map((a) => a.id).filter((id) => id !== "C13"),
+      signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+      onMockLedger: (l) => (ledger = l),
+      testStage2Pins: { ...stage2Pins(), ledger_margin: 20 },
+      c13WaitMs: 1,
+    }), { out, limitMs: 540_000, label: "stage2 C13 backstop dry run", redact, cleanup: () => mock.close() });
+  } finally {
+    await Promise.resolve().then(() => mock.close()).catch(() => {});
+  }
+  const H = fs.readFileSync(path.join(out, "boot-1", "harness.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const ui = H.findIndex((e) => e.kind === "c13_bound_unreachable");
+  const ai = H.findIndex((e) => e.kind === "aborted");
+  assert.ok(ui >= 0 && ai > ui, `c13_bound_unreachable (${ui}) is written before aborted (${ai})`);
+  const u = H[ui];
+  const R = verifyRecord(loadDir(out), { allowMock: true });
+  const line = R.aborted.find((l) => l.startsWith("boot-1: aborted: lost boot: the ledger did not pass C13's target"));
+  assert.ok(line, R.aborted.join("\n"));
+  assert.ok(line.includes(`[c13_bound_unreachable: target ${u.target}, validated index ${u.validated_index}]`), line);
+});

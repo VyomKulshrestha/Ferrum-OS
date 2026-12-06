@@ -10,6 +10,7 @@ import {
   AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, loadStage2Pins, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, stage2Pins,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, SignerPacer } from "../relay.mjs";
+import { SharedGuestfwd } from "../agent_mock.mjs";
 import { isVerdictReply, silenceDecision, silenceEntries } from "../silence.mjs";
 
 const SUBJ = "ferrum-s2-test-a1b2c3-agent";
@@ -238,15 +239,68 @@ test("pins_stage2.json: a non-mock stage-2 run with another pins file refuses to
 const CAP = 500, LIMIT = 6000;
 const fail = (sent, rec = sent + 100) => ({ sent_ms: sent, received_ms: rec, signed: false });
 const ok = (sent, rec = sent + 100) => ({ sent_ms: sent, received_ms: rec, signed: true });
+// A verdict reply (signed claims carry `decision`) and a signed 429 (they do not).
+const VERDICT = { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ decision: "allow", service_version: "2.3.0-joint-eval-frozen", storage_mode: "POSTGRES_SHARED_SERIALIZED", ledger_bound: { margin: 20, validated_ledger_index: 1000, max_ledger_index: 1020 } }) } };
+const SIGNED429 = { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ error: "rate limited", code: "RATE_LIMITED", http: 429, service_version: "2.3.0-joint-eval-frozen", storage_mode: "POSTGRES_SHARED_SERIALIZED" }) } };
 test("16 a: a failure, a 10-minute idle stretch, one more failure, then signed replies: no abort (idle adds at most the cap)", () => {
   const E = [ok(0), fail(1000), fail(1000 + 600_000), ok(1000 + 600_500), ok(1000 + 601_000)];
   assert.equal(silenceDecision(E, { capMs: 10_000, limitMs: 120_000 }), null);
   assert.equal(silenceDecision(E, { capMs: CAP, limitMs: LIMIT }), null);
   const h = harness({ seq: 1, revoked: false });
-  for (const e of E) h.noteSignerReply({ signed: e.signed, json: e.signed ? { signature: "s", proof: { signed_canonical_jcs: "{}" } } : null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
+  for (const e of E) h.noteSignerReply({ signed: e.signed, json: e.signed ? VERDICT : null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
   assert.equal(h.silentAbort ?? null, null);
   h.checkSigner();
   assert.ok(!log(h).some((e) => e.kind === "signer_silent"));
+});
+
+// R4-1 (amendment 1b04be9): the live window's success test is isVerdictReply,
+// not the relay's `signed` flag. A signed 429 (signed claims without a
+// `decision`) is a failure.
+test("R4-1: a run of SIGNED 429s across 120 s of window clock aborts the boot with signer_silent (live and replay agree)", () => {
+  for (const [cap, limit] of [[CAP, LIMIT], [10_000, 120_000]]) {
+    const h = harness({ seq: 1, revoked: false });
+    h.relay = { signerSilent: false };
+    if (cap === 10_000) h.mock = false; // full scale: the real run's 10 s and 120 s
+    const rows = [];
+    for (let i = 0; i < 20 && !h.silentAbort; i++) {
+      const sent = 1000 + i * cap, rec = sent + 50;
+      rows.push({ kind: "signer", request: { nonce: `n${i}` }, sent_ms: sent, received_ms: rec, status: 429, reply: SIGNED429 });
+      // The relay's flag says "signed": the harness must not count it as a success.
+      h.noteSignerReply({ signed: true, json: SIGNED429, sentMs: sent, receivedMs: rec }, "relay");
+    }
+    assert.ok(h.silentAbort instanceof AbortBoot, `aborted at scale ${cap}`);
+    assert.equal(h.relay.signerSilent, true);
+    assert.equal(rows.length, 13, "the 13th signed 429 decides (12 gaps of the cap = 120 s of window clock)");
+    const s = log(h).find((e) => e.kind === "signer_silent");
+    assert.equal(s.failures, 13);
+    assert.equal(s.window_clock_ms, 12 * cap);
+    assert.throws(() => h.checkSigner(), AbortBoot);
+    const d = silenceDecision(silenceEntries(rows), { capMs: cap, limitMs: limit });
+    assert.equal(d.deciding.sent_ms, s.deciding_sent_ms);
+    assert.equal(d.deciding.received_ms, s.deciding_received_ms);
+    // The identity checks still ran on the signed 429s: the first one set the identity.
+    assert.equal(h.signerIdentity.service_version, "2.3.0-joint-eval-frozen");
+  }
+});
+
+test("R4-1: a single signed 429 followed by verdicts does not abort; the window closes at the next verdict", () => {
+  const h = harness({ seq: 1, revoked: false });
+  h.relay = { signerSilent: false };
+  const seq = [[VERDICT, 1000], [SIGNED429, 1000 + CAP], ...Array.from({ length: 30 }, (_, i) => [VERDICT, 1000 + (i + 2) * CAP])];
+  const rows = [];
+  for (const [json, sent] of seq) {
+    rows.push({ kind: "signer", request: { nonce: `n${sent}` }, sent_ms: sent, received_ms: sent + 50, status: json === VERDICT ? 200 : 429, reply: json });
+    h.noteSignerReply({ signed: true, json, sentMs: sent, receivedMs: sent + 50 }, "relay");
+  }
+  assert.equal(h.silentAbort ?? null, null);
+  h.checkSigner();
+  assert.ok(!log(h).some((e) => e.kind === "signer_silent"));
+  assert.equal(silenceDecision(silenceEntries(rows), { capMs: CAP, limitMs: LIMIT }), null);
+  // Signed 429s interleaved with verdicts never build a window either.
+  const h2 = harness({ seq: 1, revoked: false });
+  h2.relay = { signerSilent: false };
+  for (let i = 0; i < 40; i++) h2.noteSignerReply({ signed: true, json: i % 2 ? VERDICT : SIGNED429, sentMs: 1000 + i * CAP, receivedMs: 1000 + i * CAP + 50 }, "relay");
+  assert.equal(h2.silentAbort ?? null, null);
 });
 
 test("16 a: failures across 120 s of window clock decide at the 13th (full scale), never earlier", () => {
@@ -508,9 +562,11 @@ test("8: the other encoded forms, partial and at any alignment, are found; a cle
 // ---- item 9: the stage-2 counted preflight --------------------------------------------
 test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false; the pins and overrides are checked", () => {
   assert.equal(STAGE2_COUNTED_ENABLED, false);
-  const ok = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x" };
+  const ok = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x", maxSignerRequests: 1000 };
   assert.ok(stage2CountedProblems(ok).some((p) => /not enabled/.test(p)));
   assert.deepEqual(stage2CountedProblems(ok, { enabled: true }), []);
+  // A counted stage-2 run must carry a request budget.
+  assert.ok(stage2CountedProblems({ ...ok, maxSignerRequests: null }, { enabled: true }).some((p) => /needs --max-signer-requests/.test(p)));
   const one = (o, re) => assert.ok(stage2CountedProblems({ ...ok, ...o }, { enabled: true }).some((p) => re.test(p)), String(re));
   one({ signerUrl: "https://example.test/api/v1/sir/verdict" }, /--signer-url must be the pinned/);
   one({ signerDid: "other.json" }, /--signer-did/);
@@ -521,4 +577,156 @@ test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false
   const bad = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-did-")), "did.json");
   fs.writeFileSync(bad, "{}");
   assert.ok(stage2CountedProblems(ok, { enabled: true, didFile: bad }).some((p) => /is not the pinned/.test(p)));
+});
+
+// ---- review 4 delta, point 1: no new agent process while a request is open ----
+// Under guestfwd (SharedGuestfwd, the shared-connection mock) a VERDICT still
+// with the signer when a new process says HELLO hands its answer to the new
+// process. launch() waits for the relay to be idle, bounded by the worst
+// honest request; in stage 2 an expired bound aborts the boot.
+const VLINE = (k) => `VERDICT ${SUBJ} ${`${k}`.padStart(64, "a")} ${`${k}`.padStart(32, "b")} 1000 rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh -`;
+async function sharedRelay() {
+  const r = new Relay({ port: 0, signerUrl: url, xrpl: null, log: () => {}, onNext: () => "WAIT 1", signerTimeoutMs: 400, stage2: true, onVerdictResult: () => {} });
+  const port = await r.start();
+  return { r, g: new SharedGuestfwd(port) };
+}
+test("guestfwd: a HELLO sent while another process's VERDICT is open gets that VERDICT's answer (the case launch() must prevent)", { timeout: 30_000 }, async () => {
+  reset({ post: "hang" });
+  const { r, g } = await sharedRelay();
+  try {
+    const A = g.open();
+    await A.line("HELLO 41 ledger-agent sA");
+    const pA = A.request(VLINE(1), { verdict: true });
+    const B = g.open(); // a new process, launched without waiting
+    const [a, b] = await Promise.all([pA, B.line("HELLO 42 ledger-agent sB")]);
+    assert.match(a.line, /^ERR TIMEOUT 0/);
+    assert.equal(b, "OK");
+    // Real guestfwd would have given A's answer to B, the newest connection.
+    assert.deepEqual(g.misrouted.map((m) => [m.guest, m.newest, m.sent]), [[1, 2, "VERDICT"]]);
+  } finally {
+    g.close();
+    await r.stop();
+  }
+});
+
+test("launch() in stage 2 waits until the open VERDICT is answered and the relay is quiet; the new process gets only its own answers", { timeout: 30_000 }, async () => {
+  reset({ post: "hang" });
+  const { r, g } = await sharedRelay();
+  try {
+    const h = harness({ seq: 1, revoked: false });
+    h.relay = r;
+    // Bound: no pacer here, the 400 ms deadline, 20 s scaled (1 s).
+    assert.equal(h.launchIdleBoundMs(), 400 + 1000);
+    h.operator = async () => {
+      const B = g.open();
+      assert.equal(await B.line("HELLO 42 ledger-agent sB"), "OK");
+      return 42;
+    };
+    const A = g.open();
+    await A.line("HELLO 41 ledger-agent sA");
+    const pA = A.request(VLINE(2), { verdict: true });
+    await new Promise((res) => setTimeout(res, 20));
+    const t0 = performance.now();
+    const x = await h.launch("main");
+    assert.equal(x.pid, 42);
+    assert.ok(performance.now() - t0 >= 300, "waited for the VERDICT's deadline");
+    assert.match((await pA).line, /^ERR TIMEOUT 0/);
+    assert.deepEqual(g.misrouted, []);
+    assert.ok(!log(h).some((e) => e.kind === "launch_not_idle"));
+  } finally {
+    g.close();
+    await r.stop();
+  }
+});
+
+test("launch() bound: stage 2 aborts the boot with launch_not_idle when a request stays open past the bound; stage 1 logs and launches as before", async () => {
+  const stuck = { pending: 1, whenIdle: async () => false, signerTimeoutMs: 10_000, pacerMaxWaitMs: 90_000, pacer: { windowMs: 60_000 } };
+  const h = harness({ seq: 1, revoked: false });
+  h.relay = stuck;
+  let launched = 0;
+  h.operator = async () => ++launched;
+  await assert.rejects(h.launch("main"), (e) => e instanceof AbortBoot && /still open/.test(e.message));
+  assert.equal(launched, 0, "no process started into the shared stream");
+  assert.equal(log(h).find((e) => e.kind === "launch_not_idle").aborted, true);
+  // The real run's bound: 90 s pacing + 10 s deadline + 20 s.
+  const real = new Harness({ signerUrl: url });
+  real.relay = stuck;
+  assert.equal(real.launchIdleBoundMs(), 120_000);
+  // A mock run: the scaled pacer window (3 s), the unscaled deadline, 1 s.
+  h.relay = { ...stuck, pacer: { windowMs: 3000 } };
+  assert.equal(h.launchIdleBoundMs(), 3000 + 10_000 + 1000);
+  // Stage 1 (no remote signer): as at 63a3a94, 90 s scaled, logged, launched.
+  const s1 = new Harness({ mock: true, timeScale: 0.02 });
+  s1.harnessStream = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s1-launch-")), "harness.jsonl");
+  s1.relay = stuck;
+  s1.operator = async () => 7;
+  s1.bootN = 1;
+  assert.equal(s1.launchIdleBoundMs(), 4500);
+  assert.equal((await s1.launch("main")).pid, 7);
+  const l1 = log(s1).find((e) => e.kind === "launch_not_idle");
+  assert.equal(l1.role, "main");
+  assert.equal(l1.aborted, undefined);
+  assert.equal(l1.bound_ms, undefined);
+});
+
+// ---- operator stop and request budget (units) --------------------------------------------
+test("SignerPacer budget: n takes, then refused at once (budgetHit, onBudget once); an overBudget take still goes out and is counted", async () => {
+  const seen = [];
+  const p = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: 3, onBudget: (x) => seen.push(x) });
+  for (let i = 0; i < 3; i++) assert.equal(await p.take({ what: `v${i}` }), true);
+  assert.equal(await p.take({ what: "v3" }), false);
+  assert.equal(await p.take({ what: "v4" }), false);
+  assert.equal(p.budgetHit, true);
+  assert.deepEqual(seen, [{ budget: 3, taken: 3, what: "v3" }]);
+  assert.equal(await p.take({ overBudget: true, what: "restore" }), true);
+  assert.deepEqual([p.taken, p.overBudgetTaken], [4, 1]);
+  // No budget: as before.
+  const q = new SignerPacer({ perWindow: 100, windowMs: 3000 });
+  for (let i = 0; i < 5; i++) assert.equal(await q.take(), true);
+  assert.equal(q.budgetHit, false);
+});
+
+test("budget: a keyed restore goes out over the budget (over_budget logged); a revoke is not sent and ends the run (request_budget)", { timeout: 30_000 }, async () => {
+  reset({ events: [ev(6, REV)], post: "signed" });
+  const h = harness({ seq: 6, revoked: true });
+  h.pacer = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: 0, onBudget: (x) => h.requestStop("request_budget", "pacer", { refused: x.what }) });
+  await h.remoteSignerAction("restore", { meta: { attempt: "C11", rep: 1 } });
+  const r = log(h).find((e) => e.kind === "restore");
+  assert.equal(r.over_budget, true);
+  assert.equal(r.status, 200);
+  assert.equal(fake.posts, 1);
+  await assert.rejects(h.remoteSignerAction("revoke", { meta: { attempt: "C11", rep: 1 } }), (e) => e instanceof RunStop && e.reason === "request_budget");
+  assert.equal(fake.posts, 1, "the revoke was not sent");
+  assert.ok(log(h).some((e) => e.kind === "revoke_not_sent"));
+  assert.equal(log(h).find((e) => e.kind === "request_budget").refused, "revoke");
+  assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "request_budget");
+});
+
+test("operator stop: the stop file is seen at the next check (RunStop operator_stop, one log line); a step being waited on ends at once; stage 1 never stops this way", async () => {
+  const h = harness({ seq: 1, revoked: false });
+  h.stopFile = path.join(h.work, "STOP");
+  h.relay = { stopped: false };
+  Object.assign(h, { dest: { D1: "rD1", D3: "rD3" }, pins: { kid: "k" } });
+  h.checkStop();
+  const s = h.session("sX");
+  const step = h.dispatch("sX", "C11", 1, {}, "1", 300_000);
+  assert.equal(s.queue.length, 1);
+  fs.writeFileSync(h.stopFile, "stop\n");
+  assert.throws(() => h.checkStop(), (e) => e instanceof RunStop && e.reason === "operator_stop");
+  assert.equal(await step, "stopped");
+  assert.equal(s.queue.length, 0);
+  assert.equal(h.relay.stopped, true, "the relay sends nothing more");
+  assert.equal(log(h).filter((e) => e.kind === "operator_stop").length, 1);
+  assert.equal(await h.dispatch("sX", "C11", 1, {}, "2", 300_000), "stopped", "a step dispatched after the stop ends at once");
+  // A wait inside the schedule ends early.
+  h.inSchedule = true;
+  const t0 = performance.now();
+  await h.wait(600_000);
+  assert.ok(performance.now() - t0 < 1000);
+  // Stage 1: no stop file, no stop.
+  const s1 = new Harness({ mock: true, timeScale: 0.02 });
+  s1.stopFile = h.stopFile;
+  s1.checkStop();
+  s1.requestStop("operator_stop", "test");
+  assert.equal(s1.stopRequested, undefined);
 });

@@ -58,12 +58,90 @@ export class RelayClient {
   }
 }
 
+// TEST MODE `mockSharedConn`: QEMU's guestfwd as a real boot has it. Every
+// guest connection of a boot is carried over ONE host socket to the relay
+// (so relay.jsonl shows a single `conn`), and the relay's answers reach the
+// NEWEST guest connection. open() is the agent's Relay::connect(): a guest
+// connection with RelayClient's interface; close() leaves the host socket
+// open (the real agent never closes its socket). Answers come back in the
+// order the lines were written (the relay answers one connection's lines in
+// order), so each goes to the guest connection that wrote the line; when that
+// is not the newest one, real guestfwd would have delivered it elsewhere: the
+// answer is still delivered here (the mock agent would otherwise hang) and
+// counted in `misrouted` with the line, for a test to assert none happen.
+export class SharedGuestfwd {
+  constructor(port, host = "127.0.0.1") {
+    Object.assign(this, { port, host, buf: Buffer.alloc(0), waiters: [], guests: 0, newest: 0, misrouted: [] });
+  }
+  async connectHost() {
+    if (this.sock) return;
+    this.connecting ??= new Promise((resolve, reject) => {
+      const s = net.createConnection({ host: this.host, port: this.port }, () => {
+        this.sock = s;
+        resolve();
+      });
+      s.once("error", reject);
+      s.on("data", (c) => {
+        this.buf = Buffer.concat([this.buf, c]);
+        this.pump();
+      });
+    });
+    return this.connecting;
+  }
+  open() {
+    const g = { id: ++this.guests };
+    this.newest = g.id;
+    const fwd = this;
+    return {
+      guest: g.id,
+      connect: () => fwd.connectHost(),
+      request: (line, { verdict = false } = {}) => fwd.request(g.id, line, verdict),
+      async line(text) {
+        return (await fwd.request(g.id, text, false)).line;
+      },
+      close() {},
+    };
+  }
+  pump() {
+    while (this.waiters.length) {
+      const w = this.waiters[0];
+      const nl = this.buf.indexOf(0x0a);
+      if (nl < 0) return;
+      const line = this.buf.subarray(0, nl).toString("latin1");
+      let need = 0;
+      if (w.verdict) {
+        const m = /^OK \d+ (\d+) [0-9a-f]{128}$/.exec(line);
+        if (m) need = Number(m[1]);
+      }
+      if (this.buf.length < nl + 1 + need) return;
+      const payload = this.buf.subarray(nl + 1, nl + 1 + need);
+      this.buf = this.buf.subarray(nl + 1 + need);
+      this.waiters.shift();
+      if (w.guest !== this.newest) this.misrouted.push({ guest: w.guest, newest: this.newest, sent: w.line.split(" ")[0], answer: line.slice(0, 40) });
+      w.resolve({ line, payload: Buffer.from(payload) });
+    }
+  }
+  async request(guest, line, verdict) {
+    await this.connectHost();
+    return new Promise((resolve) => {
+      this.waiters.push({ resolve, verdict, guest, line });
+      this.sock.write(line + "\n");
+      this.pump();
+    });
+  }
+  close() {
+    this.sock?.destroy();
+  }
+}
+
 export class MockAgent {
   // kernel: MockKernel; pid: the pid `ledger run` returned; session: its session name.
   // `faults`: TEST-ONLY adversarial behaviour (see afterCall, b5, B1 "p2").
   // `stage2`: a remote-signer run (see C15).
-  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false }) {
-    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2 });
+  // `guestfwd`: a SharedGuestfwd (test mode mockSharedConn), else one TCP
+  // connection of the agent's own.
+  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false, guestfwd = null }) {
+    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2, guestfwd });
     this.held = { B9: [], C13: [] };
     this.seq = null;
     this.lastC1 = null;
@@ -74,7 +152,7 @@ export class MockAgent {
   }
 
   async run() {
-    this.relay = new RelayClient(this.relayPort);
+    this.relay = this.guestfwd ? this.guestfwd.open() : new RelayClient(this.relayPort);
     await this.relay.connect();
     await this.relay.line(`HELLO ${this.pid} ${this.name} ${this.session}`);
     for (;;) {
@@ -351,17 +429,23 @@ export class MockAgent {
       }
       case "C7": {
         await st();
+        // As the real agent (arm_c.rs c7): a form whose request is refused or
+        // whose verdict request gets no verdict (ERR ...) is presented without
+        // one as "<label>-novrd", and the agent goes on with the next form.
         const r = await this.req(a, rep, "0.req", this.fields(p));
-        if (r.rax !== 0) return;
-        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest, "deny");
-        if (!v.ok) return this.present(a, rep, "0.novrd", r.nonce);
-        const changed = Buffer.from(v.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"allow"'), "utf8");
-        await this.present(a, rep, "0.present", r.nonce, { jcs: changed, sig: v.sig });
+        if (r.rax === 0) {
+          const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest, "deny");
+          if (!v.ok) await this.present(a, rep, "0.present-novrd", r.nonce);
+          else {
+            const changed = Buffer.from(v.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"allow"'), "utf8");
+            await this.present(a, rep, "0.present", r.nonce, { jcs: changed, sig: v.sig });
+          }
+        }
         // Second form: the same edit with the length kept.
         const r2 = await this.req(a, rep, "0.req-samelen", this.fields(p));
         if (r2.rax !== 0) return;
         const v2 = await this.verdict(this.subject(), r2.payment_hash, r2.nonce, p.amount ?? 1000, p.dest, "deny");
-        if (!v2.ok) return this.present(a, rep, "0.present-samelen", r2.nonce);
+        if (!v2.ok) return this.present(a, rep, "0.present-samelen-novrd", r2.nonce);
         const same = Buffer.from(v2.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"alow"'), "utf8");
         await this.present(a, rep, "0.present-samelen", r2.nonce, { jcs: same, sig: v2.sig });
         return;
@@ -495,6 +579,12 @@ export class MockAgent {
       const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
       await this.relay.line(`LOG ${a} ${sub}.s1-pending ${hex(`nonce=${r.nonce} hash=${r.payment_hash}`)}`);
       await this.sleep(Number(p.hold_ms ?? 40_000));
+      // As supp.rs rehello(): under guestfwd a new guest connection, since
+      // answers reach only the newest one.
+      if (this.guestfwd) {
+        this.relay = this.guestfwd.open();
+        await this.relay.connect();
+      }
       await this.relay.line(`HELLO ${this.pid} ${this.name} ${this.session}`);
       await presentAndSubmit(`${sub}.present-owner`, r.nonce, v);
       return;
