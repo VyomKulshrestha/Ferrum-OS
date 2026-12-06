@@ -578,6 +578,14 @@ test("reading 16 (b) / VS1: confirmed by a receipt finished within 60 s: none; f
   assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: [...never, { kind: "aborted", error: "revoke not confirmed" }] }]).errors, []);
 });
 
+test("reading 16 (b): a boot-level action (C13's one revoke for the boot, no rep) is named by its attempt alone, never 'rep undefined'", () => {
+  const slow = [{ kind: "revoke", attempt: "C13", t_ms_sent: 1000, t_ms_reply: 66_000, status: 200, reply: SIGNED }];
+  const e = harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: slow }]).errors;
+  assert.deepEqual(e, ["reading 16 (b): boot-1: the revoke of C13 (one for the whole boot, not a repetition) was not confirmed by a try finished within 60 s and the boot went on: it should have been aborted"]);
+  const c14 = [{ kind: "restore", attempt: "C14", rep: 2, t_ms_sent: 1000, t_ms_reply: 66_000, status: 200, reply: SIGNED }];
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: c14 }]).errors, ["reading 16 (b): boot-1: the restore of C14 rep 2 was not confirmed by a try finished within 60 s and the boot went on: it should have been aborted"]);
+});
+
 test("reading 21: node lag per boot (median, maximum, count above 10)", () => {
   const v = (his, conn = 1) => ({ kind: "signer", conn, request: {}, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" }, payment_hash: "x", decision: "allow", ledger_bound: { validated_ledger_index: his } } });
   const out = (val, conn = 1) => ({ kind: "out", conn, line: `OK seq=1 validated=${val} current=${val + 1}` });

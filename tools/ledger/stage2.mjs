@@ -727,9 +727,16 @@ export function harnessStopErrors(boots, { scale = 1 } = {}) {
         if (Number.isFinite(t.t_ms_sent) && end - g.first <= 60_000) g.ok = true;
       }
     }
-    for (const [k, g] of groups) {
+    for (const [, g] of groups) {
       if (g.first === null || g.ok) continue;
-      out.push(`reading 16 (b): ${b.dir}: the ${k.split("|")[0]} of ${k.split("|")[1]} rep ${k.split("|")[2]} was not confirmed by a try finished within 60 s and the boot went on: it should have been aborted`);
+      // A boot-level action (C13's one revoke and one restore per boot, the
+      // boot-start restore) has no repetition: name the attempt alone, "of
+      // the boot"; C11 and C14 carry theirs.
+      const t = g.lastTry ?? {};
+      const what = t.attempt === undefined || t.attempt === null
+        ? "the boot (no attempt named)"
+        : t.rep === undefined || t.rep === null ? `${t.attempt} (one for the whole boot, not a repetition)` : `${t.attempt} rep ${t.rep}`;
+      out.push(`reading 16 (b): ${b.dir}: the ${t.kind} of ${what} was not confirmed by a try finished within 60 s and the boot went on: it should have been aborted`);
     }
   }
   return { errors: out, notes };
