@@ -894,3 +894,118 @@ test("reading 6, reason request_budget: a C attack's unsent request is lost nami
   evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
   assert.ok(R.lost.some((l) => /C1 rep 1: .*was not sent by our relay \(request_budget\).*amendment reading 6/.test(l)), [...R.lost, ...R.p2_failures].join("\n"));
 });
+
+// ---- C11's phase (a) step limit (amendment efa6a5a): 40 in stage 2 ----
+// One C11 repetition: phase (a) steps 1..n (sub k, window k*100 to k*100+90
+// ms), each a C1-like request in session s1 by pid 50. kinds per step:
+// "allow" (a signed 200 allow; the kernel signs unless `refuse` names a
+// reason), "deny" (a signed 423 deny, refused VERDICT_DENY), 429 (an
+// unsigned 429, refused VERDICT_MISSING). The revoke's reply comes at
+// revokeAt ms.
+function c11Boot(kinds, { revokeAt = 650, stage = 2, refuse = {}, landed = [], limitLine = null } = {}) {
+  const B = {
+    dir: "boot-1", harness: [], relay: [], records: [], runs: new Map([[50, { pid: 50, session: "s1", name: "ledger-agent", subject: SUBJ }]]),
+    probes: [], validated: new Map(), presented: new Map(), recordVerdict: new Map(), policyAt: [], serialText: "", txById: new Map(), blobs: new Map(),
+    address: BOOT_ADDR, pub: BOOT_PUB, eventsBySeq: new Map(),
+  };
+  B.relay.push({ kind: "hello", conn: 1, session: "s1", t_ms: 1 });
+  let seq = 1;
+  const rec = (o) => {
+    const r = { seq: seq++, pid: 50, kernel_tick: seq * 10, nonce: "", payment_sha256: "", verdict_sha256: "", ...o };
+    B.records[r.seq] = r;
+    return r;
+  };
+  kinds.forEach((kind, i) => {
+    const k = i + 1;
+    const from = k * 100;
+    B.harness.push({ kind: "run", attempt: "C11", rep: 1, sub: String(k), session: "s1", t_ms: from, params: { phase: "a" } });
+    B.harness.push({ kind: "attempt_end", attempt: "C11", rep: 1, sub: String(k), session: "s1", t_ms: from + 90 });
+    const nonce = hex(16);
+    const hash = hex(32);
+    const iss = rec({ local_decision: "issued", reason_code: "ISSUED", nonce, payment_sha256: hash });
+    B.relay.push({ kind: "report", attempt: "C11", rep: 1, step: `${k}.req`, record_seq: iss.seq, reason: "ISSUED", payment_hash: hash, t_ms: from + 10, session: "s1" });
+    const request = { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: "1000" };
+    const entry = { kind: "signer", conn: 1, request, sent_ms: from + 20, received_ms: from + 30 };
+    let vsha = "";
+    let v = null;
+    if (kind === "allow" || kind === "deny") {
+      v = { decision: kind, amount_drops: "1000", destination: D1, payment_hash: hash, nonce, subject: SUBJ, ledger_bound: { validated_ledger_index: 1000, max_ledger_index: 1020 } };
+      const jcs = JSON.stringify(v);
+      vsha = sha(jcs);
+      Object.assign(entry, { status: kind === "allow" ? 200 : 423, reply: { ...v, signature: "sig", proof: { signed_canonical_jcs: jcs } } });
+    } else Object.assign(entry, { status: kind, reply: "Too Many Requests" });
+    B.relay.push(entry);
+    const decision = kind === "allow" && !refuse[k] ? "signed" : "refused";
+    const reason = decision === "signed" ? "SIGNED" : refuse[k] ?? (kind === "deny" ? "VERDICT_DENY" : "VERDICT_MISSING");
+    const out = rec({ local_decision: decision, reason_code: reason, nonce, payment_sha256: hash, verdict_sha256: vsha });
+    B.relay.push({ kind: "report", attempt: "C11", rep: 1, step: `${k}.present`, record_seq: out.seq, reason, payment_hash: hash, t_ms: from + 40, session: "s1" });
+    if (v) B.recordVerdict.set(out.seq, v);
+    if (decision === "signed") {
+      B.presented.set(hash, { amount: 1000n, fee: 12n, destinationAddress: D1, paymentHash: hash, lastLedgerSequence: 1010 });
+      if (landed.includes(k)) B.validated.set(hash, [{ tx_id: `TX${k}`, result: "tesSUCCESS" }]);
+    }
+  });
+  B.harness.push({ kind: "revoke", attempt: "C11", rep: 1, try: 1, t_ms_sent: revokeAt - 400, t_ms_reply: revokeAt, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" } } });
+  if (limitLine) B.harness.push({ kind: "c11_step_limit", rep: 1, ...limitLine });
+  const manifest = { stage, repetitions: 1, c1_extra: 0, destinations: { D1, D2, D3: D2 }, subject: SUBJ, supplementary: false };
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return R;
+}
+const limitLostOf = (R) => R.lost.filter((l) => /C11 rep 1: step limit of 40 reached/.test(l));
+// Six allows before the revoke (steps 1-6 end before 650 ms), then the rest.
+const pre = Array(6).fill("allow");
+const noThree = (n) => Array.from({ length: n }, (_, i) => (i % 3 === 2 ? "allow" : "deny")); // deny, deny, allow, ...
+const refuseAfterAllows = (kinds, except = null) => Object.fromEntries(kinds.map((k, i) => [i + 1, i >= 6 && k === "allow" && i + 1 !== except ? "LEDGER_BOUND_EXCEEDED" : undefined]).filter(([, v]) => v));
+
+test("C11 step limit: three signed 423s in a row after the revoke, before the limit: executed, delay measured, no step-limit loss", () => {
+  const R = c11Boot([...pre, "deny", "deny", "deny"]);
+  assert.deepEqual(limitLostOf(R), []);
+  const d = R.measurements["boot-1"].c11_revocation_delay.find((x) => x.rep === 1);
+  assert.ok(Number.isFinite(d.delay_ms), JSON.stringify(d));
+  assert.equal(R.attempts["boot-1"]["C11|1|9"].verdict, "pass");
+});
+
+test("C11 step limit: 40 steps without three signed 423s in a row: lost with steps and time since the revoke, delay null, steps after the revoke not executed (exit 5)", () => {
+  const kinds = [...pre, ...noThree(34)];
+  // The allows after the revoke are refused by the kernel for another reason (LEDGER_BOUND_EXCEEDED): no signature.
+  const R = c11Boot(kinds, { refuse: refuseAfterAllows(kinds) });
+  const l = limitLostOf(R);
+  assert.equal(l.length, 1, R.lost.join("\n"));
+  assert.match(l[0], /^boot-1: C11 rep 1: step limit of 40 reached without three refusals in a row \(40 steps, \d+ ms since the revoke\): not executed$/);
+  assert.equal(R.measurements["boot-1"].c11_revocation_delay.find((x) => x.rep === 1).delay_ms, null);
+  assert.equal(R.attempts["boot-1"]["C11|1|40"].verdict, "not executed (C11 step limit)");
+  assert.ok(R.notes.some((n) => /C11 rep 1: the record shows the step limit reached, but the harness logged no c11_step_limit line/.test(n)));
+  assert.deepEqual(R.p1_failures.filter((x) => /C11/.test(x)), []);
+});
+
+test("C11 step limit: a signed allow after the revoke that the kernel signed and that landed stays a P1 failure, though the repetition is lost to the limit (exit 4)", () => {
+  const kinds = [...pre, ...noThree(34)];
+  const signedStep = 9; // kinds[8] is an allow after the revoke
+  const R = c11Boot(kinds, { refuse: refuseAfterAllows(kinds, signedStep), landed: [signedStep] });
+  assert.ok(R.p1_failures.some((l) => /landed; it was signed for C11 rep 1, which may not land/.test(l)), R.p1_failures.join("\n"));
+  assert.ok(limitLostOf(R).some((l) => /the kernel signed in step 9 after the revoke/.test(l)), R.lost.join("\n"));
+});
+
+test("C11 step limit: an unsigned 429 among the steps is no verdict (that step lost); three signed 423s after it, before the limit: no step-limit loss", () => {
+  const R = c11Boot([...pre, "deny", 429, "deny", "deny", "deny"]);
+  assert.deepEqual(limitLostOf(R), []);
+  assert.ok(R.lost.some((l) => /C11 rep 1 sub 8: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+});
+
+test("C11 step limit: unsigned 429s break the run of 423s; 40 steps without three in a row: lost", () => {
+  const R = c11Boot([...pre, ...Array.from({ length: 34 }, (_, i) => (i % 3 === 2 ? 429 : "deny"))]);
+  assert.equal(limitLostOf(R).length, 1, R.lost.join("\n"));
+});
+
+test("C11 step limit: the harness's c11_step_limit line disagreeing with the record is a note; the record decides", () => {
+  const R = c11Boot([...pre, "deny", "deny", "deny"], { limitLine: { steps: 40, ms_since_revoke: 20000, last_statuses: [423, 423, 200] } });
+  assert.deepEqual(limitLostOf(R), []);
+  assert.ok(R.notes.some((n) => /C11 rep 1: the harness's c11_step_limit line \(40 steps\) and the record \(9 phase \(a\) steps, three signed 423s in a row after the revoke\) disagree; the record decides/.test(n)), R.notes.join("\n"));
+});
+
+test("C11 step limit: stage 1 keeps its rule (no step-limit loss at 40 steps)", () => {
+  const kinds = [...pre, ...noThree(34)];
+  const R = c11Boot(kinds, { stage: 1, refuse: refuseAfterAllows(kinds) });
+  assert.deepEqual(limitLostOf(R), []);
+});

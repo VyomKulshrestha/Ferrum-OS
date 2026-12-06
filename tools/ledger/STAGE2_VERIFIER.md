@@ -59,6 +59,18 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   kernel ISSUED to the repetition's pid. The nonces of the records its REPORTs name are added; they can only add a
   loss (S1's request for a nonce issued to another process is found that way), never remove one, so an agent that
   leaves out a REPORT cannot hide a no-verdict request.
+- **C11's step limit** (amendment efa6a5a, design g.4; `C11_MAX_STEPS` in schedule.mjs: 200 in stage 1, 40 in
+  stage 2). A stage-2 C11 repetition whose phase (a) took 40 steps (the sub-attempts the harness dispatched,
+  counted as the harness counts them, before the revoke too) without three signed 423s in a row among its own
+  verdict requests after the revoke reply (kernel and relay evidence, in send order; a signed 423 is a verdict with
+  HTTP 423) is lost: "C11 rep N: step limit of 40 reached without three refusals in a row (K steps, T ms since the
+  revoke): not executed", its after-revoke steps "not executed (C11 step limit)", and no delay measurement. A
+  no-verdict reply breaks the run of 423s (and is lost by the no-verdict rule). The harness's `c11_step_limit`
+  line is corroboration: a disagreement with the record, or its absence when the record shows the limit, is a
+  note. Nothing here hides a signature: a sub-attempt's FAIL stands, the landing and never-presented rules apply to
+  any signature after the revoke, and the loss line names the steps the kernel signed in after the revoke. A
+  signed allow after the revoke that the kernel refused for another reason is a deviation, as before. Stage 1 is
+  unchanged.
 - **C13's held count** (amendment reading 2, R4-2). "C13 holds N signed transactions, the table needs R" leaves a
   repetition out only when both are in the record: the kernel's ISSUED record of the repetition (pid, window,
   session as above) with nonce N, and the relay's `signer` entry for N without a verdict. A repetition with a kernel
