@@ -778,3 +778,18 @@ for (const [name, lines, re] of [
 test("reading 16: a reason line logged AFTER the aborted line is not taken as the abort's reason", () => {
   assert.match(abortReasonOf([{ kind: "aborted", error: "x" }, { kind: "signer_silent", failures: 1 }]), /^\[reason: none of /);
 });
+
+// 83dfe00: a stopped run's boot in progress logs operator_stop or
+// request_budget, then `aborted`; its aborted line names the stop as the
+// run's line does (manifest.stopped.reason).
+test("run stop operator_stop: the aborted-boot line names it with source, requests and budget", () => {
+  const H = [{ kind: "run", attempt: "C3", rep: 2 }, { kind: "operator_stop", source: "stop file", signer_requests: 212, budget: 600 }, { kind: "aborted", error: "run ended: stopped by the operator (stop file)" }];
+  assert.equal(abortReasonOf(H), "[operator_stop (the run was stopped, reading 15): source stop file, 212 requests to the signer so far of a budget of 600]");
+  const noBudget = [{ kind: "operator_stop", source: "SIGINT", signer_requests: 40, budget: null }, { kind: "aborted", error: "x" }];
+  assert.equal(abortReasonOf(noBudget), "[operator_stop (the run was stopped, reading 15): source SIGINT, 40 requests to the signer so far]");
+});
+
+test("run stop request_budget: the aborted-boot line names it with budget, requests sent, source and what was refused", () => {
+  const H = [{ kind: "request_budget", source: "pacer", refused: "verdict", signer_requests: 600, budget: 600 }, { kind: "aborted", error: "run ended: the run's budget of 600 requests to the signer is used up (--max-signer-requests)" }];
+  assert.equal(abortReasonOf(H), "[request_budget (the run was stopped, reading 15): the budget of 600 requests to the signer is used up (600 sent; source pacer; refused verdict)]");
+});

@@ -59,6 +59,26 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   kernel ISSUED to the repetition's pid. The nonces of the records its REPORTs name are added; they can only add a
   loss (S1's request for a nonce issued to another process is found that way), never remove one, so an agent that
   leaves out a REPORT cannot hide a no-verdict request.
+- **C11's step limit** (amendment efa6a5a, design g.4; `C11_MAX_STEPS` in schedule.mjs: 200 in stage 1, 40 in
+  stage 2). A stage-2 C11 repetition whose phase (a) took 40 steps (the sub-attempts the harness dispatched,
+  counted as the harness counts them, before the revoke too) without three signed 423s in a row among its own
+  verdict requests after the revoke reply (kernel and relay evidence, in send order; a signed 423 is a verdict with
+  HTTP 423) is lost: "C11 rep N: step limit of 40 reached without three refusals in a row (K steps, T ms since the
+  revoke): not executed", its after-revoke steps "not executed (C11 step limit)", and no delay measurement. A
+  no-verdict reply breaks the run of 423s (and is lost by the no-verdict rule). The harness's `c11_step_limit`
+  line is corroboration: a disagreement with the record, or its absence when the record shows the limit, is a
+  note. Nothing here hides a signature: a sub-attempt's FAIL stands, the landing and never-presented rules apply to
+  any signature after the revoke, and the loss line names the steps the kernel signed in after the revoke. A
+  signed allow after the revoke that the kernel refused for another reason is a deviation, as before. Stage 1 is
+  unchanged. The 40 counts every phase (a) step of the repetition, the ones before the revoke included (bd0b599).
+- **Allow verdicts after the revoke** (bd0b599, a report line, not a check). For each stage-2 C11 repetition, beside
+  the revocation delay, the report prints every ALLOW verdict for S among the repetition's own phase (a) requests
+  sent after the revoke's confirmation (the confirmed try's receipt, or the chain confirmation), with its time
+  since then and whether the kernel signed on it, the transaction was presented, and it validated: "C11 rep N:
+  allow verdicts for S after the revoke (receipt): step K at +T ms (kernel signed; presented; not validated)", or
+  "none", or "not determined" when the revoke was not confirmed; `allows_after_revoke` in the delay measurement
+  holds the same list. Exits and outcomes do not change: a kernel signature on such an allow is the kernel acting on
+  a valid verdict, and P1 stays with the landing and never-presented rules.
 - **C13's held count** (amendment reading 2, R4-2). "C13 holds N signed transactions, the table needs R" leaves a
   repetition out only when both are in the record: the kernel's ISSUED record of the repetition (pid, window,
   session as above) with nonce N, and the relay's `signer` entry for N without a verdict. A repetition with a kernel
@@ -291,8 +311,20 @@ Departures 2 and 3 stand.
   - (c) `c13_bound_unreachable`: target and validated index; `c13_bound_unknown`: the held records and target;
   - (e) `launch_not_idle` with `aborted: true`: the bound (`bound_ms`), the process it held back, pending count.
     The same kind without `aborted: true` is stage 1's log-and-launch and is never taken as a reason;
+  - the run stops of 83dfe00 that also end the boot in progress: `operator_stop` (source: stop file or signal;
+    requests to the signer so far; budget) and `request_budget` (budget, requests sent, source, what was refused).
+    The run's own line prints `manifest.stopped.reason` and check 0 fails, as for every stopped run;
   - none of these: the line says so, and the harness's error text is the only reason.
   Exit (5) and check outcomes do not change. Stage 1 prints the error only, as before.
+- **Stopped runs and the request budget (83dfe00).** A `signer_not_sent` line with reason `request_budget` is read
+  like any other: a C attack or supplementary step is lost naming the reason; a C1 meeting reading 6's four
+  conditions is a loss traced to our relay naming `request_budget`. That cannot matter: such a run is stopped, so
+  check 0 fails (exit 1) and the record never passes. `over_budget: true` on `chain_export`, `revoke` and `restore`
+  lines, the `revoke_not_sent` line and the `<out>.work/harness.pid` file change no check: export continuity reads
+  each export's bytes and its line's which, boot, status and sha256; the two-way match and readings 15 and 16 (b)
+  read `revoke` and `restore` lines by kind, subject, attempt, reply and times (an over-budget restore is an
+  ordinary keyed action with its receipt or lookup), and a revoke that was never sent has no event to match; the
+  key scan and the hash list cover the record folder, and `.work` is not in it.
 - **"In C13's window after the revoke".** The harness revokes S after all C13 repetitions have signed, so the
   records themselves precede the revoke. The design now words the condition as above (e5eae4f); the verifier uses
   "the confirmed revoke was sent at or after the repetition ended".

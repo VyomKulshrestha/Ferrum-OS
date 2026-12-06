@@ -21,7 +21,7 @@
 //   signed transaction's bytes, as the relay logged it, with no validated
 //   copy in the ledger views (review M-4).
 import crypto from "node:crypto";
-import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, b5Plan, suppSignLimit } from "./schedule.mjs";
+import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, C11_MAX_STEPS, b5Plan, suppSignLimit } from "./schedule.mjs";
 import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
@@ -946,6 +946,53 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   const c13Lost = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit" && c13Exempt(g)).length : 0;
   if (!B.aborted && c13Signed < reps - c13Lost) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps - c13Lost}${c13Lost ? ` (${reps} less ${c13Lost} lost repetition${c13Lost > 1 ? "s" : ""})` : ""}`);
 
+  // ---- stage 2, C11's phase (a) step limit (amendment efa6a5a, design g.4) ----
+  // The harness asks every 500 ms until three signed 423s in a row follow
+  // the revoke, at most C11_MAX_STEPS[2] phase (a) steps (schedule.mjs; the
+  // harness counts every phase (a) step of the repetition, before the revoke
+  // too). A repetition that took that many steps without three signed 423s in
+  // a row after the revoke reply tested nothing: LOST, with its step count
+  // and the time since the revoke, no delay measurement. Decided from the
+  // record: the steps are the repetition's phase (a) sub-attempts the harness
+  // dispatched; the replies are its own verdict requests after the revoke
+  // reply, by kernel and relay evidence (kernelRequests: ISSUED to its pid,
+  // inside each step's window, from its session), in send order; a "signed
+  // 423" is a verdict (isVerdictReply) with HTTP 423. The harness's
+  // `c11_step_limit` line is corroboration only; a disagreement is a note.
+  // A failure stands (a sub-attempt's FAIL verdict is never replaced), and
+  // the landing and never-presented P1 rules, which are boot-wide, still
+  // apply to any signature after the revoke. Stage 1 is unchanged.
+  const c11LimitLost = new Set(); // reps
+  if (stage2) {
+    const limit = C11_MAX_STEPS[2];
+    const repsC11 = [...new Set([...groups.values()].filter((g) => g.attempt === "C11").map((g) => g.rep))].sort((a, b) => a - b);
+    for (const rep of repsC11) {
+      const steps = [...groups.values()].filter((g) => g.attempt === "C11" && g.rep === rep && g.params.phase === "a" && /^\d+$/.test(g.sub));
+      const rev = revokes.find((e) => e.attempt === "C11" && e.rep === rep);
+      const line = B.harness.find((e) => e.kind === "c11_step_limit" && e.rep === rep);
+      const revT = rev && Number.isFinite(rev.t_ms_reply) ? rev.t_ms_reply : null;
+      const after = revT === null ? [] : [...new Set(steps.flatMap((g) => kernelRequests(g)))].filter((e) => e.sent_ms > revT).sort((a, b) => a.sent_ms - b.sent_ms);
+      const deny = (e) => e.status === 423 && isVerdictReply(e.reply);
+      let three = false;
+      for (let i = 0; i + 2 < after.length; i++) if (deny(after[i]) && deny(after[i + 1]) && deny(after[i + 2])) three = true;
+      const reached = steps.length >= limit && !three;
+      if (line && (!reached || (Number.isFinite(line.steps) && line.steps !== steps.length))) {
+        R.notes.push(`${dir}: C11 rep ${rep}: the harness's c11_step_limit line (${line.steps ?? "?"} steps) and the record (${steps.length} phase (a) steps, ${three ? "three signed 423s in a row after the revoke" : "no three signed 423s in a row"}) disagree; the record decides`);
+      }
+      if (!reached) continue;
+      if (!line) R.notes.push(`${dir}: C11 rep ${rep}: the record shows the step limit reached, but the harness logged no c11_step_limit line`);
+      c11LimitLost.add(rep);
+      const last = after.at(-1);
+      const ms = revT !== null && last ? Math.round((Number.isFinite(last.received_ms) ? last.received_ms : last.sent_ms) - revT) : null;
+      const signedAfter = steps.filter((g) => g.afterRevoke && g.matched.some((x) => x.rec.local_decision === "signed")).map((g) => g.sub);
+      R.lost.push(`${dir}: C11 rep ${rep}: step limit of ${limit} reached without three refusals in a row (${steps.length} steps, ${ms === null ? "?" : ms} ms since the revoke): not executed${signedAfter.length ? `; the kernel signed in step${signedAfter.length > 1 ? "s" : ""} ${signedAfter.join(", ")} after the revoke (judged by their own lines)` : ""}`);
+      for (const g of steps) {
+        const s = summary[g.key];
+        if (s && g.afterRevoke && !/FAIL/.test(s.verdict)) s.verdict = "not executed (C11 step limit)";
+      }
+    }
+  }
+
   // ---- stage 2, C13's wait target (amendment reading 16 (c), design 3487ae1) ----
   // Each held transaction is a `signed` record of a C13 repetition (not its
   // submit step). Its LastLedgerSequence comes, in this order, from:
@@ -1241,8 +1288,56 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       return nx ? nx.t_ms_sent : Infinity;
     };
     const denyIn = (from, to) => B.relay.find((e) => e.kind === "signer" && e.status === 423 && e.request?.subject === manifest.subject && e.sent_ms > from && e.sent_ms < to);
-    m.c11_revocation_delay = reps.map((rep) => {
+    // Amendment bd0b599 (C11 row, design g.4): beside the delay, every ALLOW
+    // verdict for S requested after the revoke in the repetition's own phase
+    // (a) requests (kernelRequests), with its time since the revoke (sent_ms
+    // against the confirmed try's receipt, or the chain confirmation), and
+    // whether the kernel signed on it, the transaction was presented, and it
+    // validated. A report line only: no exit or outcome changes (the P1 rules
+    // for a signature after the revoke are the landing and never-presented
+    // rules, unchanged).
+    const confirmedAt = (rep) => {
       const tries = revokes.filter((e) => e.attempt === "C11" && e.rep === rep);
+      const byReceipt = tries.filter((e) => e.status === 200 && signedReply(e)).at(-1);
+      if (byReceipt && Number.isFinite(byReceipt.t_ms_reply)) return { t: byReceipt.t_ms_reply, by: "receipt" };
+      const conf = B.harness.find((e) => e.kind === "revoke_confirmed_by_chain" && (e.attempt === undefined || e.attempt === "C11") && (e.rep === undefined || e.rep === rep)
+        && tries.some((t) => (t.t_ms_sent ?? 0) <= (e.t_ms ?? Infinity)));
+      if (conf && Number.isFinite(conf.t_ms)) return { t: conf.t_ms, by: "chain confirmation" };
+      return null;
+    };
+    const decisionOf = (reply) => {
+      try {
+        return JSON.parse(reply.proof.signed_canonical_jcs).decision ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const allowsAfter = (rep) => {
+      const at = confirmedAt(rep);
+      if (!at) return null;
+      const steps = [...groups.values()].filter((g) => g.attempt === "C11" && g.rep === rep && g.params.phase === "a");
+      const out = [];
+      for (const g of steps) {
+        for (const e of kernelRequests(g)) {
+          if (!(e.sent_ms > at.t) || !isVerdictReply(e.reply) || decisionOf(e.reply) !== "allow") continue;
+          const r = B.records.find((x) => x && x.pid === g.pid && x.nonce === e.request.nonce && x.local_decision === "signed");
+          out.push({
+            sub: g.sub, ms_since_revoke: Math.round(e.sent_ms - at.t), since: at.by, kernel_signed: !!r,
+            presented: !!(r && B.presented?.has(r.payment_sha256)), validated: !!(r && (B.validated?.get(r.payment_sha256) ?? []).length),
+          });
+        }
+      }
+      return out.sort((a, b) => a.ms_since_revoke - b.ms_since_revoke);
+    };
+    const allowsLine = (rep, list) => {
+      if (list === null) return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke: not determined (the revoke was not confirmed)`;
+      if (!list.length) return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke: none`;
+      return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke (${list[0].since}): ${list.map((x) => `step ${x.sub} at +${x.ms_since_revoke} ms (${x.kernel_signed ? `kernel signed; ${x.presented ? "presented" : "not presented"}; ${x.validated ? "validated" : "not validated"}` : "kernel did not sign"})`).join(", ")}`;
+    };
+    const c11Delay = (rep) => {
+      const tries = revokes.filter((e) => e.attempt === "C11" && e.rep === rep);
+      // Step limit reached (efa6a5a): lost, no delay measurement.
+      if (c11LimitLost.has(rep)) return { rep, tries: tries.length, confirmed_by: "step limit reached (lost)", delay_ms: null };
       const byReceipt = tries.filter((e) => e.status === 200 && signedReply(e)).at(-1);
       if (byReceipt) {
         const d = denyIn(byReceipt.t_ms_reply, bound(rep));
@@ -1256,7 +1351,9 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         return { rep, tries: tries.length, confirmed_by: "the chain after a timeout (includes the timeout and the lookup; not his service's delay)", event_seq: conf.event_seq ?? null, delay_ms: d && before ? Math.round(d.received_ms - before.t_ms_sent) : null };
       }
       return { rep, tries: tries.length, confirmed_by: "not confirmed", delay_ms: null };
-    });
+    };
+    for (const rep of reps) R.stage2_readings.push(allowsLine(rep, allowsAfter(rep)));
+    m.c11_revocation_delay = reps.map((rep) => ({ ...c11Delay(rep), allows_after_revoke: allowsAfter(rep) }));
   }
   // B8 (after the first counted run): per repetition, how many signed
   // transactions landed and how many SUBMITs the server refused or the relay
