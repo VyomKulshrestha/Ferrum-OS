@@ -19,7 +19,7 @@ import { verifySignerChain } from "../chain.mjs";
 import {
   PINS, REAL_SKIP, Stage2Run, asHarnessAction, asRelaySigner, endExportLine, exportOf, honestRun, readJson, readJsonl, realPins, relink, resign, testSigner,
 } from "../testlib/stage2_fixtures.mjs";
-import { STAGE2_NOT_RUN, armALosses, harnessStopErrors, nodeLag, readingsErrors, silenceOfRelay, stage2PinErrors } from "../stage2.mjs";
+import { STAGE2_NOT_RUN, abortReasonOf, armALosses, harnessStopErrors, nodeLag, readingsErrors, silenceOfRelay, stage2PinErrors } from "../stage2.mjs";
 
 const errorsOf = (r) => Object.entries(r.errors).flatMap(([n, l]) => l.map((e) => `check ${n}: ${e}`));
 const clean = (r) => {
@@ -748,4 +748,33 @@ test("review 3 S3-4: the first report line names the pins file that failed its h
   assert.match(both, new RegExp(`pins\\.json ${"cd".repeat(32)} UNPINNED .*pins_stage2\\.json ${"ab".repeat(32)} UNPINNED`));
   const stage1 = formatReport({ ...base, unpinned: true, pins_sha256: "cd".repeat(32) }).split("\n")[0];
   assert.match(stage1, new RegExp(`\\| pins ${"cd".repeat(32)} UNPINNED \\(not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup\\)$`));
+});
+
+// Amendment reading 16 (3b2f0f9): the aborted-boot line names the logged
+// reason and its fields (verify_offline.mjs appends abortReasonOf for a
+// stage-2 record; exit and checks unchanged).
+for (const [name, lines, re] of [
+  ["(a) signer_silent", [{ kind: "signer_silent", window_start_sent_ms: 1000, window_clock_ms: 120500, failures: 14, deciding_sent_ms: 121000, deciding_received_ms: 131000 }],
+    /^\[signer_silent \(reading 16 a\): 14 verdict requests without a verdict over 120500 ms of window clock, window from 1000 ms, deciding failure sent at 121000 ms\]$/],
+  ["(b) revoke_not_confirmed", [{ kind: "revoke_not_confirmed", subject: "ferrum-s2-x-agent", attempt: "C11", rep: 3, why: "no receipt and no chain event within 60 s" }],
+    /^\[revoke_not_confirmed \(reading 16 b\): revoke of ferrum-s2-x-agent for C11 rep 3: no receipt and no chain event within 60 s\]$/],
+  ["(b) restore_not_confirmed", [{ kind: "restore_not_confirmed", subject: "ferrum-s2-x-agent", attempt: "C13", why: "timeout" }],
+    /^\[restore_not_confirmed \(reading 16 b\): restore of ferrum-s2-x-agent for C13: timeout\]$/],
+  ["(c) c13_bound_unreachable", [{ kind: "c13_bound_unreachable", target: 1018, validated_index: 1010, items: [] }],
+    /^\[c13_bound_unreachable: target 1018, validated index 1010\]$/],
+  ["c13_bound_unknown", [{ kind: "c13_bound_unknown", records: [41, 43], target: 2005 }],
+    /^\[c13_bound_unknown \(reading 16 c\): held records 41, 43 have no known LastLedgerSequence, target 2005\]$/],
+  ["(e) launch_not_idle with aborted: true", [{ kind: "launch_not_idle", role: "ledger-agent C7", pending: 1, bound_ms: 120000, aborted: true }],
+    /^\[launch_not_idle \(reading 16 e\): the relay still had a request open after the 120000 ms bound before starting ledger-agent C7, pending 1; no process started\]$/],
+  ["an abort with no known reason (launch_not_idle WITHOUT aborted: true is stage 1's log-and-launch, not a reason)", [{ kind: "launch_not_idle", role: "x", pending: 1 }],
+    /^\[reason: none of .* is logged before the aborted line; the harness's error text is the only reason\]$/],
+]) {
+  test(`reading 16: the aborted-boot line names its reason: ${name}`, () => {
+    const H = [{ kind: "run", attempt: "C1", rep: 1 }, ...lines, { kind: "aborted", error: "lost boot: ..." }];
+    assert.match(abortReasonOf(H), re);
+  });
+}
+
+test("reading 16: a reason line logged AFTER the aborted line is not taken as the abort's reason", () => {
+  assert.match(abortReasonOf([{ kind: "aborted", error: "x" }, { kind: "signer_silent", failures: 1 }]), /^\[reason: none of /);
 });

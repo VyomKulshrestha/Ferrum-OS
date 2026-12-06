@@ -339,6 +339,33 @@ test("R4-2: a C13 repetition with a kernel `signed` record is never left out, ev
   assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), R.pass_failures.join("\n"));
 });
 
+// Review D5-2 (adversarial): a junk second VERDICT request for the C13 nonce,
+// answered by a signed 400, must not exempt a wrongly refused hold.
+const signed400 = (claims) => ({ ...claims, signature: "sig", proof: { signed_canonical_jcs: JSON.stringify(claims) } });
+for (const [name, junk] of [
+  ["a junk amount", { amount_drops: "abc" }],
+  ["the honest parameters (but the real request got a verdict)", {}],
+]) {
+  test(`D5-2: C13 wrongly refused after a real verdict, plus a second request for its nonce with ${name} answered by a signed 400: the pass failure "C13 holds 0 ..., the table needs 1" still prints (exit 4)`, () => {
+    const steps = [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_EXPIRED", reply: "signed" }];
+    const { B, manifest } = boot("C13", steps);
+    const real = B.relay.find((e) => e.kind === "signer" && e.request?.nonce === steps[0]._nonce);
+    B.relay.push({ kind: "signer", conn: 1, request: { ...real.request, ...junk }, status: 400, sent_ms: 50, received_ms: 51,
+      reply: signed400({ error: "bad request", code: "MISSING_OR_INVALID_AMOUNT_DROPS", http: 400 }) });
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), `${R.pass_failures.join("\n")}\nlost:\n${R.lost.join("\n")}`);
+  });
+}
+
+test("D5-2: C13 whose only, honest request got a signed 400 (no verdict for the nonce anywhere): still left out of the held count (exit 5)", () => {
+  const steps = [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply: { signed: 400, code: "MISSING_OR_INVALID_AMOUNT_DROPS" } }];
+  const { B, manifest } = boot("C13", steps);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
+});
+
 test("R4-2: a C attack (C2, two requests) whose agent REPORTed only its first request; the unreported later request met a 429: lost by kernel and relay evidence, never a pass (exit 5)", () => {
   // C2 has no forms, so the REPORTed first request alone makes it executed.
   const { B, manifest } = boot("C2", [

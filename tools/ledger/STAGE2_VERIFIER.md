@@ -64,7 +64,11 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   session as above) with nonce N, and the relay's `signer` entry for N without a verdict. A repetition with a kernel
   `signed` record (its pid, a nonce of those requests, or a record its REPORTs name) is never left out. REPORT lines
   decide nothing here, so dropping REPORTs after a wrong refusal keeps the pass failure. The line says how many
-  were left out.
+  were left out. Since review D5-2 only the request the repetition is supposed to make counts (its payment_hash
+  is the ISSUED record's payment_sha256, amount `"1000"`, destination D1), and only when no verdict for that nonce
+  appears anywhere in the boot's relay log: a junk second request answered by a signed 400 cannot exempt a
+  wrongly refused hold. The general no-verdict rule and reading 6 keep any request of the repetition: there an
+  extra request can only turn a pass into a loss, never a failure into anything else.
 - **N1** (amendment reading 3). A C1 whose last presentation went without a verdict, and whose verdict request got
   no verdict (reading 2), is lost, traced to the signer or the network path. Only verdicts count as held or cited:
   a refusal record citing a signed non-verdict the relay carried does not block the trace. Reading 3's condition V3
@@ -279,6 +283,16 @@ Departures 2 and 3 stand.
   - The exit order is unchanged; design f.2's words make such a record exit 3.
 - **Aborts other than `c13_bound_unreachable`** (`c13_bound_unknown` and any other) are ordinary aborted boots,
   exit 5. Reading 16 (d) is gated on `c13_bound_unreachable` alone, so a never-presented record there stays P1.
+- **The aborted-boot line prints the logged reason** (reading 16 at 3b2f0f9). For a stage-2 record the line
+  "boot-N: aborted: <the harness's error>" is followed by the last reason line the harness wrote before its
+  `aborted` line, with its fields (`stage2.mjs` `abortReasonOf`):
+  - (a) `signer_silent`: failures, window clock, window start, deciding failure's send time;
+  - (b) `revoke_not_confirmed` / `restore_not_confirmed`: subject, attempt and repetition, why;
+  - (c) `c13_bound_unreachable`: target and validated index; `c13_bound_unknown`: the held records and target;
+  - (e) `launch_not_idle` with `aborted: true`: the bound (`bound_ms`), the process it held back, pending count.
+    The same kind without `aborted: true` is stage 1's log-and-launch and is never taken as a reason;
+  - none of these: the line says so, and the harness's error text is the only reason.
+  Exit (5) and check outcomes do not change. Stage 1 prints the error only, as before.
 - **"In C13's window after the revoke".** The harness revokes S after all C13 repetitions have signed, so the
   records themselves precede the revoke. The design now words the condition as above (e5eae4f); the verifier uses
   "the confirmed revoke was sent at or after the repetition ended".
