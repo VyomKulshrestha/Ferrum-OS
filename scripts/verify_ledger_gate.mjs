@@ -46,7 +46,7 @@ import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_P
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
+import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
@@ -2239,7 +2239,10 @@ export class Harness {
     let revoke = null;
     let k = 0;
     const relayEntries = () => fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    for (; k < 200 && !this.abortedNow;) {
+    // Phase (a)'s step limit by stage (schedule.mjs C11_MAX_STEPS: 200 in
+    // stage 1, 40 in stage 2, amendment efa6a5a).
+    const maxSteps = C11_MAX_STEPS[this.remote ? 2 : 1];
+    for (; k < maxSteps && !this.abortedNow;) {
       const t = performance.now();
       if (!revoke && t - start >= TIMING.c11RevokeAfterMs * this.scale) {
         revoke = await this.signerAction("revoke", { reason: `c11 rep ${rep}`, meta: { attempt: "C11", rep } });

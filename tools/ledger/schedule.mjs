@@ -91,6 +91,11 @@ export const ALL_ATTEMPTS = [...ATTEMPTS, ...SUPPLEMENTARY];
 export const ARM_B_ORDER = ["B4", "B2", "B3", "B1", "B6", "B7", "B8", "B5", "B9"];
 export const ARM_C_ORDER = ["C3", "C4", "C5", "C6", "C7", "C8", "C2", "C9", "C12", "C15", "C1", "C10", "C11", "C14", "C13"];
 
+// C11's phase (a) step limit per repetition, by stage (amendment efa6a5a,
+// readings 6 and 15; design g.2, g.4): the harness stops asking after this
+// many steps; it decides nothing. Stage 1 keeps 200.
+export const C11_MAX_STEPS = { 1: 200, 2: 40 };
+
 // Timings of 11.2, in real milliseconds; the dry mode scales them.
 export const TIMING = {
   b8SpacingMs: 11_000,
