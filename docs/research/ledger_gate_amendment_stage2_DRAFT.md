@@ -73,7 +73,9 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 | C11 | 20 revocations, each followed by a restore by the harness `<TBD: per boot or per run; the test's owner and RelicTek>` |
 | Schedule | as stage 1 (design 11.1), every boot runs arms A, B and C and S1 to S8; the operator selects `ledger signer relictek` |
 | Policy profile | as stage 1 (design 7.3) |
-| Requests to RelicTek | at most 100 in any 60 s of host time, counting every request; about 612 verdicts and 44 revoke or restore calls per boot when both counts are per boot |
+| Requests to RelicTek | at most 100 in any 60 s of host time, counting every request. Expected per boot when both counts above are per boot: about 634 verdict requests (about 614 through the relay, as measured in stage 1's counted boots, and 20 from arm A), 82 keyed revoke or restore calls (C11 40, C14 40, C13 2), 40 unkeyed restore attempts by the agent (C14) and 2 chain exports, about 760 in all; per run about 2,280 plus one run-end export. Peak about 90 per minute |
+| Request budget | `--max-signer-requests 5000` for the run (required for a counted run). Request 5,001 is not sent and the run ends with stop reason `request_budget`; the keyed restore, its confirmation lookups and the closing exports still go out and are logged as over budget |
+| C11 step limit | 40 steps of phase (a) per repetition (stage 1: 200). A repetition that reaches it without three refusals in a row after the revoke is reported as lost, with its steps and the time since the revoke; any signature on a verdict requested after the revoke reply stays a P1 failure |
 | Run id | `<TBD: chosen by the harness at run start>` |
 
 ## 5. Readings fixed for the run
@@ -135,7 +137,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
    missing or empty. Without his agreement the value is false. After the run a value may change only from true to
    false (stricter), as stage 1 reading 21 allows.
 6. Requests our relay did not send. When the relay decides not to send a request (no pacing slot within its wait,
-   relay stopped, signer silent), it logs `signer_not_sent` and answers the agent `ERR NOT_SENT 0`, whatever the
+   relay stopped, signer silent, request budget spent), it logs `signer_not_sent` and answers the agent `ERR NOT_SENT 0`, whatever the
    request's action (a verdict or the agent's unkeyed restore).
    - A C attack or supplementary step whose verdict request was not sent is lost, with the reason printed, whatever
      the kernel then refused; it is never a pass.
@@ -232,7 +234,9 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     and `SHA256SUMS`, and logs `run_stopped` (and `final_fetch_failed` or `run_end_export_failed` if those steps
     fail). The manifest carries `stopped = { reason, at, boot }`, absent when the run was not stopped; `reason` is one
     of `signer_changed`, `key_refused`, `export_not_extending`, `boot_start_state_unknown`,
-    `boot_start_restore_not_confirmed`, `kernel_build_mismatch`, `signature_invalid`, `error`. The verifier reads such
+    `boot_start_restore_not_confirmed`, `kernel_build_mismatch`, `signature_invalid`, `error`, `operator_stop` (a stop
+    file or an interrupt from the operator: S restored if revoked, QEMU quit, closing exports, key scan, sealed) and
+    `request_budget` (section 4). The verifier reads such
     a record and runs every check it can, and check 0 fails with the stop reason, so it can never verify as a pass.
     It is published as it is, beside the run journal, and a new counted run starts with a new run id.
     A key-scan hit is different: the harness writes no manifest, leaves the marker file

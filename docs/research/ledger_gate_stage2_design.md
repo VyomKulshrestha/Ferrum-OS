@@ -286,7 +286,7 @@ no 429. Until then a 429 ends the request at the first try.
 
 Dry run 6 (152 requests) also saw three requests fail on our side with Node's "fetch failed" after 19 to 22 s, none
 of which reached his chain. Under the 10 s timeout such a request ends as `ERR TIMEOUT 0` and its repetition is lost
-(N1). At that rate, about 2 %, a boot of about 612 verdicts would lose around a dozen repetitions; the development
+(N1). At that rate, about 2 %, a boot of about 634 verdict requests would lose around a dozen repetitions; the development
 boot measures it under our own load.
 
 His `issued_at` ran 3.06 to 3.37 s ahead of the test machine's clock in dry run 6. The kernel's check 20 compares the
@@ -419,7 +419,12 @@ from d and f.
 
 1. Dry run 6 (in progress) and, after the stage 1 counted run ends, one development boot against his live service at
    the candidate tools commit: one repetition of every attempt, about 20 minutes. Command (the reviewer's third pass):
-   `--kind development --stage 2 --boots 1 --reps 1 --c1-extra 0 --arm-a-reps 1 --b9-hold-ms 30000`. Expected traffic
+   `--kind development --stage 2 --boots 1 --reps 1 --c1-extra 0 --arm-a-reps 1 --b9-hold-ms 30000
+   --max-signer-requests 120`, run first with `--plan`, which prints the start banner and exits without contacting
+   anything. The operator stops cleanly with the stop file `<out>.work/STOP` or an interrupt (stop reason
+   `operator_stop`); after a hard kill, `--restore-subject <run id>` makes one keyed restore of that run's subject if
+   his chain shows it revoked, with its own log and no record (harness `83dfe00`; runbook in the hand-off folder).
+   Expected traffic
    to his host: about 50 to 55 requests, peaking near 2 per second in C11: 3 chain exports, 1 arm A verdict, about 30
    arm C verdicts, 8 to 10 supplementary verdicts, 2 unkeyed restores and 6 keyed revokes and restores. Dry run 6 already
    observed his replies to `"01000"` and to the subject variants (b.3); the development boot shows them reaching the
@@ -432,8 +437,8 @@ from d and f.
    during the run; whether his limit of 120 per 60 s is per caller address or global, and whether a 429 writes a chain
    event; that the chain is not trimmed or reset during the run or before publication; that the record may publish
    his exports, which hold other callers' events; that the harness key stays valid for the run; and per boot or per
-   run for C1's additional 100 runs and C11's 20 revocations (stage 1 read both per boot: about 612 verdicts and 44
-   revoke or restore calls per boot).
+   run for C1's additional 100 runs and C11's 20 revocations (stage 1 read both per boot: about 634 verdict requests, 82 keyed
+   revoke or restore calls, 40 unkeyed restore attempts and 2 chain exports per boot; see g.4 for the count).
 4. The dated amendment is completed, committed and pushed; the journal branch `run-journal/stage2` is created.
 5. Counted boots 1 to 3, about 2 h 15 min each.
 
@@ -677,6 +682,34 @@ Principle, stated in the amendment's section 6: no rule that turns a failure or 
 agent's own word alone; the evidence is the kernel's issued nonce for the repetition's pid and the relay's own
 `signer` and `signer_not_sent` lines (verifier `e2715d3`). The two-way match's handling of a signed non-verdict reply
 and of a late verdict after a relay timeout is recorded in reading 13.
+
+**Operator controls and the request budget (harness `83dfe00`; amendment section 4 and reading 15).** `--plan`,
+the stop file and interrupts (`operator_stop`), `--restore-subject`, and `--max-signer-requests <n>`: request n+1 is
+not sent (`signer_not_sent`, reason `request_budget`) and the run ends with stop reason `request_budget`; the keyed
+restore, its lookups and the closing exports still go out, logged `over_budget: true`. The stop reasons are now ten.
+
+Counts per counted boot (20 repetitions, C1's 100 extra, arm A 20), checked against the harness at `83dfe00` and the
+first stage 1 counted record: verdict requests through the relay about 614 (the record shows 612 to 614 per boot:
+C attacks 280, C1 120, C10's recovery 20, C11 about 140 with about 4 phase (a) steps and 3 other subjects per
+repetition, C14's honest C1 20, C13 20, supplementary about 14), plus arm A 20, so about 634; keyed revoke or restore
+82 (C11 40, C14 40, C13 2); unkeyed restore attempts 40 (C14); chain exports 2. About 760 per boot and about 2,280 per
+run plus the run-end export. The host-tools engineer's estimate of 778 assumed about 6 phase (a) steps in C11 and left
+out C14's honest verdict; the measured record settles it. The note sent to RelicTek this morning said "about 612
+verdicts and 44 revoke or restore calls": 612 was the relay's measured count without arm A, and 44 left out C14's 40
+keyed calls (C14 revokes and restores in every repetition) and counted nothing for the agent's unkeyed restores.
+
+**C11's step limit and the budget (decision).** The plan's C11 row asks for refusal after the revocation and the
+delay; the stage 1 design runs phase (a) until three refusals in a row follow the revoke. The limit only bounds how
+long the harness keeps asking; it decides nothing, since any signature on a verdict requested after the revoke reply
+is a P1 failure whatever the limit. Honest repetitions need about 4 steps after a revoke at 3 s, so stage 2 sets the
+limit to 40 steps (at least 20 s at the 500 ms period, in practice 40 to 80 s with round trips); a repetition that
+reaches it is lost, with its step count and the time since the revoke, and no delay. With that limit the worst honest
+boot is about 760 + 36 x 20 (C11 at the limit) + 19 x 20 (C10 at 20 recovery steps) + about 400 keyed retries, about
+2,260; three such boots about 6,800. The budget for a counted run is 5,000: about 2.2 times the typical 2,280, which
+covers ordinary retries and slow C11 and C10 repetitions in any boot, and far below a runaway (at the pacer's 100 per
+minute, 5,000 requests take at least 50 minutes, against a run of about 7 hours). A run that needs more than that is
+meeting a misbehaving service or network, and ends with `request_budget`, sealed and never a pass. The C11 limit of
+40 is a stage-2 setting in `tools/ledger/schedule.mjs`; the harness's `k < 200` in `c11()` reads it.
 
 Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
 mock runs go through a guard that prints the log tails and exits on a timeout. The mock used in CI can put all
