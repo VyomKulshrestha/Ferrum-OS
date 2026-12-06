@@ -19,7 +19,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { RunStop, expectedSignerRequests, planRun, restoreSubject, runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
-import { ATTEMPTS } from "../schedule.mjs";
+import { ATTEMPTS, C11_MAX_STEPS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -217,4 +217,47 @@ test("--max-signer-requests n: the run stops at exactly n requests (request_budg
     return r;
   })();
   if (revokedAtHit) assert.ok(H.slice(bi).some((e) => e.kind === "restore" && e.status === 200 && e.over_budget === true), "the restore went out over the budget");
+});
+
+// ---- C11's step limit (amendment efa6a5a) -------------------------------------------------
+test("C11_MAX_STEPS: 200 in stage 1, 40 in stage 2", () => {
+  assert.deepEqual(C11_MAX_STEPS, { 1: 200, 2: 40 });
+});
+
+test("C11 against a signer whose revoke never shows (no 423): phase (a) stops at 40 steps with c11_step_limit, S is restored, the boot goes on", { timeout: 600_000 }, async () => {
+  // The mock answers C11's keyed revoke with a signed 200 that chains no
+  // revocation (refuse mode { signed: 200 }), so every later verdict is an
+  // allow, never a 423.
+  const k2 = loadKeys(path.join(REPO, "target", "stage2-test-keys", `keys-opstop-${process.pid}.json`));
+  let led = null;
+  const m2 = new StandinSigner({
+    keys: k2, chainFile: path.join(tmp, "chain-c11.jsonl"), rpc: { validatedIndex: async () => ({ index: led ? led.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true,
+    refuse: (body) => (body?.action === "revoke" ? { signed: 200 } : false),
+  });
+  const u2 = `http://127.0.0.1:${await m2.listen(0)}/api/v1/sir/verdict`;
+  const out = path.join(REPO, "target", "ledger-runs", "test-stage2-c11limit");
+  let h = null;
+  try {
+    await runGuarded(() => runHarness({ ...base("test-c11lim-f7a8b9", out), signerUrl: u2, onMockLedger: (l) => (led = l), onHarness: (x) => (h = x) }),
+      { out, limitMs: 540_000, label: "stage2 C11 step limit dry run", redact, cleanup: () => m2.close() });
+  } finally {
+    await Promise.resolve().then(() => m2.close()).catch(() => {});
+  }
+  const H = rd(path.join(out, "boot-1", "harness.jsonl"));
+  const lim = H.find((e) => e.kind === "c11_step_limit");
+  assert.ok(lim, "the limit line");
+  assert.deepEqual([lim.rep, lim.steps, lim.limit], [1, 40, 40]);
+  assert.ok(Number.isFinite(lim.ms_since_revoke) && lim.ms_since_revoke >= 0);
+  assert.equal(lim.last_statuses.length, 3);
+  assert.ok(lim.last_statuses.every((x) => x.status !== 423));
+  // Exactly 40 phase (a) steps for rep 1.
+  assert.equal(H.filter((e) => e.kind === "run" && e.attempt === "C11" && e.params?.phase === "a").length, 40);
+  // The repetition went on: other subjects, then the keyed restore.
+  const li = H.indexOf(lim);
+  assert.ok(H.slice(li).some((e) => e.kind === "run" && e.attempt === "C11" && e.params?.phase === "other"));
+  assert.ok(H.slice(li).some((e) => e.kind === "restore" && e.status === 200));
+  // The boot went on to its end: no abort, no stop, sealed.
+  assert.ok(!H.some((e) => e.kind === "aborted" || e.kind === "run_stopped"));
+  assert.ok(fs.existsSync(path.join(out, "SHA256SUMS")));
+  assert.equal(h.stopRequested, undefined);
 });

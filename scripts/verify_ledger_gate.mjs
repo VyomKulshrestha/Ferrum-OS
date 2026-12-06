@@ -2242,6 +2242,7 @@ export class Harness {
     // Phase (a)'s step limit by stage (schedule.mjs C11_MAX_STEPS: 200 in
     // stage 1, 40 in stage 2, amendment efa6a5a).
     const maxSteps = C11_MAX_STEPS[this.remote ? 2 : 1];
+    let refusedThrice = false, last3 = [];
     for (; k < maxSteps && !this.abortedNow;) {
       const t = performance.now();
       if (!revoke && t - start >= TIMING.c11RevokeAfterMs * this.scale) {
@@ -2252,11 +2253,25 @@ export class Harness {
       await this.runMain("C11", rep, { phase: "a" }, String(k));
       if (revoke) {
         const after = relayEntries().filter((e) => e.kind === "signer" && e.request?.subject === this.subject && e.sent_ms > revoke.t_ms_reply);
-        const last3 = after.slice(-3);
-        if (last3.length === 3 && last3.every((e) => e.status === 423)) break;
+        last3 = after.slice(-3);
+        if (last3.length === 3 && last3.every((e) => e.status === 423)) {
+          refusedThrice = true;
+          break;
+        }
       }
       const left = period - (performance.now() - t);
       if (left > 0) await sleepReal(left);
+    }
+    // Stage 2 (amendment efa6a5a): the limit reached without three refusals
+    // in a row ends phase (a) with one line; the repetition goes on (other
+    // subjects, the restore) and the boot goes on. The verifier prints it as
+    // lost. Stage 1 as at 63a3a94.
+    if (this.remote && !refusedThrice && k >= maxSteps && !this.abortedNow) {
+      this.hlog({
+        kind: "c11_step_limit", attempt: "C11", rep, steps: k, limit: maxSteps,
+        ms_since_revoke: revoke && Number.isFinite(revoke.t_ms_reply) ? Math.round(this.now() - revoke.t_ms_reply) : null,
+        last_statuses: last3.map((e) => ({ status: e.status ?? 0, signed: looksSigned(e.reply), error: e.error ?? null })),
+      });
     }
     // Sub o makes three requests (one per other subject): pace for three, or
     // the kernel's rate window can refuse the later ones (CI 47602020133).
@@ -2684,18 +2699,22 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
 
 // Stage 2: the requests a run sends to the signer's host, counted from the
 // schedule (one request per agent verdict, keyed revoke or restore, the
-// agent's unkeyed restore, chain export). "typical": C10's recovery lands at
-// once and C11 sees three 423s about three steps after its revoke. "worst"
-// (honest): C10's recovery runs its 20 steps and C11 its 200 phase-a steps,
-// every repetition. Not counted in either: retries of a keyed revoke or
-// restore after a 429, 503 or timeout (up to 6 tries each, with chain
-// lookups) and lookups before a first keyed action.
+// agent's unkeyed restore, chain export). Per repetition: C11 = phase (a)
+// steps + 3 other subjects + revoke + restore; C14 = revoke + the agent's two
+// unkeyed restores (arm_c.rs c14) + one honest verdict + restore = 5; C13 =
+// one verdict each, plus one revoke and one restore per boot. "typical":
+// C10's recovery lands at once and C11 needs about 4 phase (a) steps (stage
+// 1's counted record: 240 C11 attempts over 60 repetitions). "worst"
+// (honest): C10's recovery runs its 20 steps and C11 its stage-2 limit
+// (C11_MAX_STEPS[2], 40), every repetition. Not counted in either: retries
+// of a keyed revoke or restore after a 429, 503 or timeout (up to 6 tries
+// each, with chain lookups) and lookups before a first keyed action.
 export function expectedSignerRequests({ boots = 1, reps = 1, c1Extra = 0, armAReps = 1, supplementary = true } = {}) {
   const fixed = 14; // C4 1, C5 1, C6 1, C7 2, C8 1, C2 1, C9 2, C12 2, C15 3
-  const perBoot = (c10, c11) => 2 + armAReps + fixed * reps + (reps + c1Extra) + c10 * reps + c11 * reps + 4 * reps + (reps + 2) + (supplementary ? 14 : 0);
-  const typical = boots * perBoot(1, 11) + 1;
-  const worst = boots * perBoot(20, 205) + 1;
-  return { typical, worst, per_boot: { typical: perBoot(1, 11), worst: perBoot(20, 205) } };
+  const c11 = (steps) => steps + 3 + 2;
+  const perBoot = (c10, c11Steps) => 2 + armAReps + fixed * reps + (reps + c1Extra) + c10 * reps + c11(c11Steps) * reps + 5 * reps + (reps + 2) + (supplementary ? 14 : 0);
+  const t = perBoot(1, 4), w = perBoot(20, C11_MAX_STEPS[2]);
+  return { typical: boots * t + 1, worst: boots * w + 1, per_boot: { typical: t, worst: w } };
 }
 
 // The stage-2 start banner (setup() and --plan print the same lines).
