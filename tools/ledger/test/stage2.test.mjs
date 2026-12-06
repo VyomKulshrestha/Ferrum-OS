@@ -24,6 +24,7 @@ import { countedPreflight, remoteSignerUrlOk, runHarness, stage2Pins } from "../
 const RELICTEK_VERDICT_URL = stage2Pins().verdict_url;
 import { SignerPacer } from "../relay.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
+import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -46,16 +47,26 @@ before(async () => {
   keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${key}\n`);
   // A low rate limit (in the dry run's scaled time) so 429s occur; amounts
-  // normalised as RelicTek does (dry run 6).
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000_000 }) }, rateLimit: 30, rateWindowMs: 3000, normaliseAmounts: true });
+  // normalised as RelicTek does (dry run 6). The mock signer's ledger view is
+  // the dry run's own mock ledger (onMockLedger), as RelicTek's is the real
+  // Testnet: a fixed index of 1e9 made every verdict bound 1e9 + 20, and
+  // C13 waited for the mock ledger to reach it (CI 47608490613).
+  let ledger = null;
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 30, rateWindowMs: 3000, normaliseAmounts: true });
   url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
-  await runHarness({
+  // 2 mock boots at time scale 0.02: the stage-1 clean dry run (2 boots, 2
+  // repetitions, 2 extra C1) takes about 520 s in CI; this one has 1
+  // repetition and no extra C1, plus the stage-2 waits (pacing, the relay's
+  // stop of up to 11 s per boot, the chain exports): well under 600 s. 900 s
+  // leaves margin; a run past it is a hang, reported with its log tails.
+  await runGuarded(() => runHarness({
     mock: true, runId: RUN_ID, out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
     signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
     // The 429 retry is off by default (pins_stage2.json allow_retry_429); switched on here to test it.
     retry429: true,
-  });
-}, { timeout: 1_800_000 });
+    onMockLedger: (l) => (ledger = l),
+  }), { out, limitMs: 900_000, label: "stage2.test dry run", redact: (t) => (key ? String(t).split(key).join("[REDACTED]") : String(t)), cleanup: () => mock?.close() });
+}, { timeout: 960_000 });
 after(() => mock?.close());
 
 test("the harness key reaches no file of the run (record and working files)", () => {

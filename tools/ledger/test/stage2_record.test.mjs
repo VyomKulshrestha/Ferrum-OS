@@ -38,14 +38,23 @@ before(async () => {
   const keys = loadKeys(keysPath);
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000_000 }) }, normaliseAmounts: true });
+  // The mock signer reads the dry run's own mock ledger (onMockLedger), as
+  // RelicTek reads the real Testnet. A fixed index of 1e9 made every verdict
+  // bound 1e9 + 20, and C13 waited for the mock ledger to reach it (CI
+  // 47612429275: this hook and stage2.test's timed out).
+  let ledger = null;
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, normaliseAmounts: true });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
-  await harness.runHarness({
+  const { runGuarded } = await import("../testlib/dryrun_guard.mjs");
+  // 900 s: see stage2.test.mjs (2 mock boots, 1 repetition, about 520 s for
+  // the larger stage-1 clean dry run in CI).
+  await runGuarded(() => harness.runHarness({
     mock: true, runId: "test-s2v-a1b2c3", out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
     signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
-  });
+    onMockLedger: (l) => (ledger = l),
+  }), { out, limitMs: 900_000, label: "stage2_record dry run", redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]"), cleanup: () => mock?.close?.() });
   base = loadDir(out);
-}, { timeout: 1_800_000 });
+}, { timeout: 960_000 });
 after(() => mock?.close?.());
 
 const regen = (files) => {
