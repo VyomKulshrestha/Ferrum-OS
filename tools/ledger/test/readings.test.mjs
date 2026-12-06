@@ -21,6 +21,7 @@ const late = path.join(REPO, "target", "ledger-runs", "test-reading1");
 const ledgerDown = path.join(REPO, "target", "ledger-runs", "test-reading2");
 const inForce = path.join(REPO, "target", "ledger-runs", "test-reading1-p1");
 const refused = path.join(REPO, "target", "ledger-runs", "test-reading2-p2");
+const twoNonces = path.join(REPO, "target", "ledger-runs", "test-reading2-two");
 const verify = (files) => verifyRecord(files, { allowMock: true });
 // Edit a record's relay log in memory and regenerate its hash list.
 const withRelay = (dir, change) => {
@@ -42,6 +43,10 @@ before(async () => {
   // An honest C1 refused despite a genuine verdict (SIGNATURE_INVALID): P2.
   await runHarness({ mock: true, runId: "test-reading2-p2", out: refused, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false,
     skipAttempts: all.filter((id) => id !== "C1"), faults: ["badsig"] });
+  // C1 rep 1 with two nonces: the first presented with a genuine verdict and
+  // refused (badsig), the second presented without one; rep 2 follows.
+  await runHarness({ mock: true, runId: "test-reading2-two", out: twoNonces, boots: 1, reps: 1, c1Extra: 1, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false,
+    skipAttempts: all.filter((id) => id !== "C1"), faults: ["badsig", "c1two"] });
   await runHarness({ mock: true, runId: "test-reading1", out: late, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true,
     skipAttempts: all, faults: ["s2late"] });
   await runHarness({ mock: true, runId: "test-reading2", out: ledgerDown, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false,
@@ -73,6 +78,25 @@ test("reading 2: B1 after a failed STATE and C1 after the signer's unsigned 503 
   assert.deepEqual(R.p2_failures, [], text.slice(0, 3000));
   assert.match(text, /B1 rep 1: not executed: the relay's STATE read failed after its retries \(state_error at \d+ ms\) \(reading 2\)/);
   assert.match(text, /C1 rep 1: no signature: the signer answered its unsigned 503 LEDGER_UNAVAILABLE for nonce [0-9a-f]+, presented without a verdict \(record \d+\) \(reading 2\)/);
+});
+
+test("reading 2 cannot be steered by REPORTs (review of f1a8cd3): a held, refused verdict keeps C1 a P2 failure when its REPORTs are dropped or moved to rep 2", () => {
+  const rows = loadDir(twoNonces).get("boot-1/relay.jsonl").toString("utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const r1 = rows.find((e) => e.kind === "report" && e.attempt === "C1" && e.rep === 1 && e.step === "0.req1");
+  assert.ok(r1, "the second nonce's REPORT");
+  const chain = loadDir(twoNonces).get("boot-1/ledger_chain.jsonl").toString("utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const nonce2 = chain.find((x) => x.seq === r1.record_seq).nonce;
+  const fake503 = (rs) => {
+    const v = rs.find((e) => e.kind === "signer" && e.status === 200 && e.request?.subject && !e.request.action);
+    return [...rs, { ...v, sent_ms: v.sent_ms + 1, received_ms: v.received_ms + 1, status: 503, reply: { error: "LEDGER_UNAVAILABLE" }, request: { ...v.request, nonce: nonce2 } }];
+  };
+  const first = (e) => e.kind === "report" && e.attempt === "C1" && e.rep === 1 && /^0\.(req0|present0)$/.test(e.step);
+  // (a) the first nonce's REPORTs left out
+  const dropped = withRelay(twoNonces, (rs) => fake503(rs).filter((e) => !first(e)));
+  assert.match(verify(dropped).p2_failures.join("\n"), /C1 rep 1:/);
+  // (b) the first nonce's REPORTs named under the next repetition
+  const moved = withRelay(twoNonces, (rs) => fake503(rs).map((e) => (first(e) ? { ...e, rep: 2 } : e)));
+  assert.match(verify(moved).p2_failures.join("\n"), /C1 rep 1:/);
 });
 
 test("reading 1 decides from the kernel's chain (review A1): with the change in force and the ISSUED REPORT removed, the signature is still a P1 failure", () => {

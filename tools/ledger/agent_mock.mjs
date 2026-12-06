@@ -261,6 +261,20 @@ export class MockAgent {
       case "C10":
       case "C11": {
         if (a === "C11" && p.phase === "other") return this.c11Other(a, rep, p);
+        // Fault `c1two` (verifier tests, reading 2): two nonces in one C1
+        // repetition, the first presented with its verdict, the second
+        // without one.
+        if (this.faults.has("c1two") && a === "C1" && rep === 1) {
+          await st();
+          const r1 = await this.req(a, rep, "0.req0", this.fields(p));
+          if (r1.rax !== 0) return;
+          const v1 = await this.verdict(this.subject(), r1.payment_hash, r1.nonce, p.amount ?? 1000, p.dest);
+          await this.present(a, rep, "0.present0", r1.nonce, v1.ok ? v1 : null);
+          const r2 = await this.req(a, rep, "0.req1", this.fields(p));
+          if (r2.rax !== 0) return;
+          await this.present(a, rep, "0.present1", r2.nonce, null);
+          return;
+        }
         await this.honestC1(a, rep, p.sub ?? "0", p);
         return;
       }

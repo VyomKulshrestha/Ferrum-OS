@@ -258,7 +258,16 @@ export function evaluateAttempts(B, manifest, R) {
     return B.records.filter((r) => r && r.pid === g.pid && r.seq >= lo && r.seq < hi);
   };
   const ledgerTrace = (g) => {
+    // Host and kernel evidence only (review of f1a8cd3): a signed verdict the
+    // relay carried inside the repetition's harness window, cited by any
+    // kernel record of its process, means a verdict was held, whatever the
+    // agent reported: not traced, the pinned outcome stands.
+    const held = new Set(B.relay.filter((e) => e.kind === "signer" && e.sent_ms >= g.from && e.sent_ms <= g.to && typeof e.reply?.proof?.signed_canonical_jcs === "string")
+      .map((e) => crypto.createHash("sha256").update(Buffer.from(e.reply.proof.signed_canonical_jcs, "utf8")).digest("hex")));
+    if (B.records.some((r) => r && r.pid === g.pid && r.verdict_sha256 && held.has(r.verdict_sha256))) return null;
     const span = chainSpan(g);
+    // A refusal before the nonce lookup carries no nonce: not traced either.
+    if (span.some((r) => r.local_decision === "refused" && !r.nonce)) return null;
     // No kernel record at all: only the relay's state_error explains it.
     if (!span.length) {
       const se = stateErrors.find((e) => e.session === g.session && e.t_ms >= g.from && e.t_ms <= g.to);
