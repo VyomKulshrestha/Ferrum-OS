@@ -42,7 +42,7 @@ import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, seria
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
-import { STAGE2_LIMITS, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
+import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -523,9 +523,13 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       const abort = B.harness.find((e) => e.kind === "aborted");
       if (abort) {
         B.aborted = abort.error;
-        // Stage 2, reading 16 (c): name c13_bound_unreachable on such a boot.
-        const c13u = stage === "2" ? B.harness.find((e) => e.kind === "c13_bound_unreachable") : null;
-        R.aborted.push(`${dir}: aborted: ${abort.error}${c13u ? ` [c13_bound_unreachable: target ${c13u.target ?? c13u.max_lls_bound ?? "?"}, validated index ${c13u.validated_index ?? "?"}]` : ""}`);
+        // Stage 2, amendment reading 16 (3b2f0f9): the aborted line names the
+        // reason from the harness log (stage2.mjs abortReasonOf: signer_silent,
+        // revoke/restore_not_confirmed, c13_bound_unreachable,
+        // c13_bound_unknown, launch_not_idle with aborted: true) and its
+        // fields; an abort with none of them says so. Exit and checks are
+        // unchanged. Stage 1 prints the error only, as before.
+        R.aborted.push(`${dir}: aborted: ${abort.error}${stage === "2" ? ` ${abortReasonOf(B.harness)}` : ""}`);
       }
 
       // check 3
