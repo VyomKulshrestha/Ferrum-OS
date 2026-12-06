@@ -79,3 +79,28 @@ aborted, and a replacement boot gets the next number.
 - 2026-12-05T22:21:57Z / 03:51 IST: boot 3 ended; chain head 3a51988443f4b836a0681f525a605b9da06e3aa7da9e31d26e67dbbd24d31414; stand-in events 2139; boot account rwCcW1seYGcEQzxvn6n3rz3qm3KiYXFqcH
 - 2026-12-05T22:26:22Z / 03:56 IST: run ended, boots started: 3
 - 2026-12-05T23:13:42Z / 04:43 IST: run counted-20261205b, final fetch 22:25:51Z (ledger 255683, past every LastLedgerSequence) and fetch before publication 22:50:07Z (ledger 256117) done; SHA-256 of the record's SHA256SUMS: 7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9
+- 2026-12-06 (before the second counted run): results after the first record, and the pins of the second run.
+  - Pinned verifier at `da5ba45` on `counted-20261205b`: offline and `--online` both exit 4, lost 11, aborted 0, checks
+    0 to 12 without error, one P1 line (boot 1, B4 repetition 1 sub c, pid 79: no kernel audit line refusing its Exec),
+    online re-check 0 mismatches over 6 items.
+  - Pinned tamper self-test (`--tamper-selftest --flips 1000`) on `counted-20261205b`, 00:11:46Z to 00:35:33Z on
+    6 December: it stopped after its baseline with "the unmodified record does not verify (exit 4)" and made no
+    tampered variant. The record matched its hash list afterwards.
+  - Baseline-relative tamper self-test made after the first run (branch `lg/verifier-after-run1`, `68b3f03`), on
+    `counted-20261205b`: started 02:42Z on 6 December and stopped by the run engineer at 03:13:19Z for the second run,
+    before its first progress line; it is to be rerun. The record matched its hash list afterwards.
+  - dev-re6, 23:47:33Z on 5 December to 00:05:58Z on 6 December, tools `63a3a94` (run from `ledger-gate` `694026b`),
+    pinned kernel and image, XRPL Testnet, one boot, one repetition of every attempt and S1 to S8: the harness, the
+    offline verifier and `--online` all exit 0; P1 0, P2 0, lost 0, aborted 0, deviations 0; online 0 mismatches (boot
+    account `rPUWMMpKzD37wBEdA5qLy2bGyh6Z93bmEp`, 16 transactions up to ledger 257469). `launch_gate` at S1 waited
+    2,531 ms and at S5 2,480 ms, each with the owner's verdict answered, the owner's pending line logged and the relay
+    idle; no `launch_not_idle` and no `supp_note` entry; no `rpc_try` or `faucet_try` entry; no unsigned 503; slowest
+    of 39 stand-in round trips 1,559 ms.
+  - Pins of the second run, `counted-20261206`: amendment commit (Correction 2)
+    `91eaf2eae8037653ab60c2d31f09362d1bd93b0e`, merged into this branch; tools and verifier
+    `63a3a9429604045189da8653b821e4b220128b9e`, run from `ledger-gate` `c1f9bd4e928ea53d62c63be50a6eb4d6666cc4e0`
+    (`tools/ledger`, `scripts/verify_ledger_gate.mjs`, `scripts/lib` byte-identical to `63a3a94`); kernel
+    `b48d244e9df0d413096600823f323ff82d259e5d`; image SHA-256
+    `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a`; `tools/ledger/pins.json` SHA-256
+    `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`.
+- 2026-12-06T03:15:08Z / 08:45 IST: boot 1 starting; run counted-20261206; amendment 91eaf2eae8037653ab60c2d31f09362d1bd93b0e; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a
