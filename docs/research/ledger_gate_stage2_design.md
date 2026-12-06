@@ -589,6 +589,49 @@ Other places that differ from this design after the second reviews:
 - The tools pin will be a commit of the integration branch, which alone holds the pinned kernel sources with the
   stage-2 tools; the amendment keeps the placeholder.
 
+**The C13 wait (first full CI runs of the stage-2 tree; amendment readings 15, 16 c and 16 d).** The harness's C13
+step waited without limit for the validated index to pass the verdicts' `max_ledger_index`; a test signer that signed a
+bound a billion ledgers ahead stalled the mock run in CI. Decisions:
+
+- What C13 outwaits. The held transactions' own LastLedgerSequence, as the stage 1 design's table says ("waits until
+  the ledger passes every LLS"); the plan's "after its ledger bound" names the transaction's bound. Stage 1's
+  Correction 1 used the highest verdict `max_ledger_index` as a safe upper bound because the agent's state read could
+  be late; stage 2 states the return to the transactions' values as its difference from Correction 1. The value is
+  evidence the verifier can check: the blob the agent logs is signed by the boot key and its payment hash must equal a
+  kernel `signed` record; without a blob the LastLedgerSequence is recovered from the record's `payment_sha256` (as for
+  N2); failing both, the verdict bound is the fallback. The wait ends at that maximum plus 5, about 15 ledgers. C13
+  keeps its meaning: the verdict's bound still caps each LastLedgerSequence through the kernel's check 18, which C12
+  tests, and C13 tests that a transaction held past its own bound is rejected after the revocation.
+- The backstop. 900 s (`C13_WAIT_MS`); `C13_MAX_AHEAD` is dropped, since the target no longer comes from his bound. If
+  it trips, the harness logs `c13_bound_unreachable`, submits nothing, aborts the boot and restores S. Submitting
+  anyway, the third option, is rejected: the backstop trips only when the ledger has not passed the target, and a
+  submission then could land a held payment after the revocation. Giving up C13 and going on is rejected too: a
+  stalled ledger leaves the rest of the boot unable to land payments.
+- The never-presented rule. Untouched except for one stated exception (amendment reading 16 d): in a boot with
+  `c13_bound_unreachable`, a C13 `signed` record never presented is lost, not P1, when it lies after the revoke in
+  C13's window, its LastLedgerSequence is recovered from kernel evidence, both final ledger views are past it, and
+  no validated transaction of the boot account carries its payment hash on either server or in the online re-check.
+  With the target taken from the transactions, the backstop trips only on a stalled Testnet, so the exception should
+  never apply in a healthy run.
+- The split is adopted. The margin of 20 is not in his published rules; the signed spec shows it only in its ledger
+  sample, so it joins the observed behaviours needing his confirmation (amendment section 3). Every verdict signs
+  `ledger_bound.margin`, `validated_ledger_index` and `max_ledger_index`, and the check compares only his own signed
+  values: `margin` equals the pinned 20 and `max_ledger_index` equals `validated_ledger_index` plus `margin`. A mismatch
+  ends the run (`signer_changed`, field `ledger_bound`); no tolerance for node lag is needed.
+
+Changes this implies. Harness (`scripts/verify_ledger_gate.mjs`, C13 case): target from the verified held blobs, then
+the hash recovery, then the verdict bound; drop `C13_MAX_AHEAD`; keep `C13_WAIT_MS` as the backstop and log the target,
+its source per transaction and the last validated index in `c13_bound_unreachable`; check every signed verdict's
+margin live in the signer-reply hook and stop with `signer_changed`, field `ledger_bound`; read `ledger_margin` from
+`pins_stage2.json`. Verifier: add `ledger_margin: 20` to `pins_stage2.json`; in `tools/ledger/stage2.mjs` check every
+verdict's margin and sum (check 0); in `tools/ledger/attempts_eval.mjs` (C13, near :235 and :795) recompute the wait
+target from the same evidence and report it; in `tools/ledger/verify_offline.mjs` (the never-presented rule, near
+:1099) add exception 16 (d), read only in a boot with `c13_bound_unreachable`; recognise that reason on the aborted
+boot and print it.
+
+Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
+mock runs go through a guard that prints the log tails and exits on a timeout.
+
 **Requests our relay did not send (second harness review, H2-2; amendment reading 6).** A C attack whose request was
 not sent is lost with its reason, never a pass. A C1 whose request was not sent is a loss traced to our relay when a
 `signer_not_sent` line for that session and nonce lies in its window, no signed reply for the nonce is in the relay

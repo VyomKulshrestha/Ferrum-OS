@@ -58,6 +58,10 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 - Subjects are taken as sent: while a subject is revoked, `<subject>-other`, the subject without its last character
   and the subject with an upper-case first letter each get HTTP 200 and a signed allow naming the string exactly as
   sent.
+- The ledger bound. Every verdict in dry run 6 signed `ledger_bound.margin` 20 and `max_ledger_index` equal to its
+  signed `validated_ledger_index` plus 20. The published rules do not state the margin; the signed spec shows it only
+  in its `live_testnet_ledger_sample`. Reading 15 rests on it `<TBD: RelicTek confirms the margin is always 20 and
+  stays so during the run>`.
 
 ## 4. Counted settings
 
@@ -181,7 +185,12 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     text means any holder of a RelicTek harness key, not only ours; a keyed revoke or restore of S by another holder
     is unmatched under reading 13 and fails the record. Step 8 therefore needs no rule for an uncertain author.
 15. Run ends. Any signed reply with another `service_version` or `storage_mode` stops the run, as does an export
-    that does not extend the previous one. A 401 to a request carrying the harness key ends the run, and the harness
+    that does not extend the previous one. So does a signed verdict whose `ledger_bound.margin` is not 20, or whose
+    `max_ledger_index` is not its own `validated_ledger_index` plus its `margin`: the harness compares these three
+    signed claims of every verdict with each other and with the pinned margin (`ledger_margin` in
+    `pins_stage2.json`), logs `signer_changed` with field `ledger_bound`, and stops; the verifier makes the same
+    comparison on every verdict in the record and fails check 0 on a mismatch. No tolerance is needed, because the
+    comparison uses only his signed values, not our node's index. A 401 to a request carrying the harness key ends the run, and the harness
     sends no further request with that key. Signatures: the harness checks the Ed25519 signature and the pinned
     `service_version` and `storage_mode` of every signed reply from the signer live (verdict replies through the relay,
     arm A's replies, revoke and restore receipts, and the replies to the agent's unkeyed restores), under the pinned key and with the same verification function as the
@@ -235,6 +244,30 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     After an aborted boot the harness tries to leave S restored and logs it if it cannot; at each boot's start it
     restores S if S's last revoke or restore event in the start export is a revoke (`boot_start_lookup` when the start
     export could not be read).
+    (c) C13's wait for the ledger. C13 waits until the ledger passes every held transaction's own LastLedgerSequence,
+    as the stage 1 design's attempt table states ("waits until the ledger passes every LLS"); the plan's "after its
+    ledger bound" is the transaction's bound. Stage 1's Correction 1 waited instead for the highest verdict
+    `max_ledger_index`, a safe upper bound while the held transactions' LastLedgerSequence was known only from the
+    agent; stage 2 returns to the transactions' own values and states this as its difference from Correction 1. The
+    harness takes each held transaction's LastLedgerSequence from its signed blob as logged by the agent, accepted only
+    if its signature verifies under the boot key and its payment hash equals a `signed` record of the kernel in C13's
+    window; for a `signed` record with no such blob, from the kernel's `payment_sha256` by the search of reading 4;
+    failing both, from that record's verdict `max_ledger_index`. It waits until our validated index is above the
+    highest of these plus 5, then the agents submit as designed. The verifier recomputes the same values from the
+    same evidence. The verdict's bound still caps every LastLedgerSequence through the kernel's check, which C12
+    tests; nothing of C13's meaning depends on waiting for the bound itself.
+    The wait has a backstop of 900 s (`C13_WAIT_MS`). If the ledger has not passed the target by then (a stalled
+    Testnet or ledger server), the harness logs `c13_bound_unreachable` with the target and the last validated index,
+    submits nothing (a submission before the ledger passes the target could land a payment after the revocation),
+    aborts the boot, restores S, and the boot is replaced. The verifier reads it as an aborted boot (exit 5).
+    (d) C13's held transactions in a boot aborted by (c). The rule that every `signed` record needs its transaction
+    presented stays as it is, with one exception stated here: in a boot whose harness log holds
+    `c13_bound_unreachable`, a C13 `signed` record whose transaction was never presented is reported as lost, not as
+    a P1 failure, when all of these hold: the record lies in C13's window after the harness's revoke; its
+    LastLedgerSequence is recovered as in (c) from the kernel's record or a blob that verifies under the boot key; the
+    record's final ledger views from both servers show a validated index above it; and neither server, nor the online
+    re-check, shows a validated transaction of the boot account with that payment hash. Any of these missing leaves
+    the P1 line. No other attempt and no other cause of abort is covered.
 17. The harness key. It is read from a file once, sent only in the `X-Harness-Key` header of revoke and restore, and
     never sent through the relay. Before writing the manifest the harness scans every record file for the key in raw,
     hex (both cases), base64, base64url, percent-encoded, JSON-escaped and UTF-16LE form, and for any run of 16 or more
