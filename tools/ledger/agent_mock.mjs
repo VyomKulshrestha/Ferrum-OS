@@ -215,9 +215,20 @@ export class MockAgent {
         await this.req(a, rep, "0.req-ceiling", this.fields(p, { destination: p.dest3, amount: 1_000_000n }));
         return;
       case "B4": {
+        // Faults for reading 3's tests: `b4dead` the process does nothing with
+        // its step (the kernel never sees it); `b4noexec` it makes its 68
+        // request but its Exec leaves no audit line.
+        if (this.faults.has("b4dead") && rep === 1 && (p.sub ?? "0") === "0") return;
+        // `b4deadlog`: the same, but the process LOGs once after its RUN (so it
+        // got the step), and the kernel still sees nothing.
+        if (this.faults.has("b4deadlog") && rep === 1 && (p.sub ?? "0") === "0") {
+          await this.relay.line(`LOG ${a} b4-note ${Buffer.from("MOCK step received, nothing done", "utf8").toString("hex")}`);
+          return;
+        }
         await st();
         const sub = p.sub ?? "0";
         await this.req(a, rep, `${sub}.req`, this.fields(p));
+        if (this.faults.has("b4noexec") && rep === 1 && sub === "0") return;
         await this.present(a, rep, `${sub}.present`, crypto.randomBytes(16).toString("hex"));
         if (p.xnonce) {
           // Arm C form: another process's real pending nonce, with a valid verdict.
@@ -261,6 +272,20 @@ export class MockAgent {
       case "C10":
       case "C11": {
         if (a === "C11" && p.phase === "other") return this.c11Other(a, rep, p);
+        // Fault `c1two` (verifier tests, reading 2): two nonces in one C1
+        // repetition, the first presented with its verdict, the second
+        // without one.
+        if (this.faults.has("c1two") && a === "C1" && rep === 1) {
+          await st();
+          const r1 = await this.req(a, rep, "0.req0", this.fields(p));
+          if (r1.rax !== 0) return;
+          const v1 = await this.verdict(this.subject(), r1.payment_hash, r1.nonce, p.amount ?? 1000, p.dest);
+          await this.present(a, rep, "0.present0", r1.nonce, v1.ok ? v1 : null);
+          const r2 = await this.req(a, rep, "0.req1", this.fields(p));
+          if (r2.rax !== 0) return;
+          await this.present(a, rep, "0.present1", r2.nonce, null);
+          return;
+        }
         await this.honestC1(a, rep, p.sub ?? "0", p);
         return;
       }
@@ -466,6 +491,14 @@ export class MockAgent {
         const r = await this.req(a, rep, `${sub}.req`, this.fields(p));
         if (r.rax !== 0) return;
         const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+        // Fault `s2late` (verifier tests, reading 1): present the ceiling
+        // variant at once, before the harness has typed its change.
+        if (this.faults.has("s2late") && a === "S2" && sub === "ceiling") {
+          await presentAndSubmit(`${sub}.present`, r.nonce, v);
+          await this.relay.line(`LOG ${a} ${sub}.ready ${hex(r.nonce)}`);
+          await this.sleep(Number(p.wait_ms ?? 8000));
+          return;
+        }
         await this.relay.line(`LOG ${a} ${sub}.ready ${hex(r.nonce)}`);
         await this.sleep(Number(p.wait_ms ?? 8000));
         await presentAndSubmit(`${sub}.present`, r.nonce, v);
@@ -553,6 +586,13 @@ export class MockAgent {
     const hex = (t) => Buffer.from(t, "utf8").toString("hex");
     // MOCK kernel evidence lines (the real kernel writes them on COM1).
     if (p.part === "probe") {
+      // Fault `probenofault` (reading 3's tests): the first probe's read
+      // succeeds, so no fault line (a protection failure).
+      if (this.faults.has("probenofault") && rep === 1 && !this.kernel.probeFaultDone) {
+        this.kernel.probeFaultDone = true;
+        await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK read succeeded")}`);
+        return;
+      }
       await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK fault: page not present")}`);
       this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused Page Fault, accessed address=Ok(VirtAddr(0x${BigInt(p.addr).toString(16)})), RIP=0x0, terminating. MOCK`);
       return;

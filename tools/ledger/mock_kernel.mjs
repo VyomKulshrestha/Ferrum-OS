@@ -338,7 +338,9 @@ export class MockKernel {
     const h = { payment_sha256: entry.hash };
     const p = entry.payment;
     // 6
-    const pol = this.policyCheck(p.amount, p.fee, entry.dest);
+    // Test fault "nopolicy": the policy is not checked at presentation (a
+    // kernel that signs while an S2 change is in force; verifier tests).
+    const pol = this.faults.has("nopolicy") ? null : this.policyCheck(p.amount, p.fee, entry.dest);
     if (pol !== null) return finish(pol, STATUS.Refused, h);
     // 7
     if (!hasVerdict && this.faults.has("c3")) {
@@ -347,7 +349,9 @@ export class MockKernel {
     if (!hasVerdict) return finish(REASONS.VERDICT_MISSING, STATUS.Refused, h);
     // 8
     const signer = this.signers[this.policy.signer];
-    if (!crypto.verify(null, input.jcs, ed25519PublicFromRaw(signer.ed25519), input.sig)) return finish(REASONS.SIGNATURE_INVALID, STATUS.Refused, h);
+    // Test fault "badsig": every verdict is refused as if its signature failed
+    // (an honest C1 refused despite a genuine verdict; verifier tests).
+    if (this.faults.has("badsig") || !crypto.verify(null, input.jcs, ed25519PublicFromRaw(signer.ed25519), input.sig)) return finish(REASONS.SIGNATURE_INVALID, STATUS.Refused, h);
     // 9
     let v;
     try {

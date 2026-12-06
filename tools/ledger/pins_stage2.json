@@ -1,0 +1,21 @@
+{
+  "pins_version": 1,
+  "note": "Stage-2 pinned inputs (design g.4 VS2; amendment readings 3 to 5), read by the verifier and the harness. Kept apart from pins.json, whose SHA-256 is published in the stage-1 amendment and must stay byte-identical. The verifier holds this file's SHA-256 as PINNED_PINS_STAGE2_SHA256 in verify_offline.mjs and refuses any other file unless --unpinned is given, which never passes. Sources: verify_ledger_gate.mjs RELICTEK_VERDICT_URL and STAGE2_PINNED_DID_SHA256 (= SHA-256 of tools/ledger/relictek/did.json); RelicTek's signed spec of 6 December 2026 (service_version, storage_mode, kids, chain_download_url); pins.json signers.2 (ed25519_hex, genesis_sha256, chain_format); relay.mjs RETRY_429_CONFIRMED (false). After a counted run a reading may only change from true to false.",
+  "name": "relictek",
+  "verdict_url": "https://relicagentarmor.com/api/v1/sir/verdict",
+  "chain_url": "https://relicagentarmor.com/api/v1/a2a/pass?format=raw&download=1",
+  "did": "did:web:relicagentarmor.com",
+  "did_sha256": "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2",
+  "ed25519_hex": "c8b6813c4f45ba31935640205173546a6920e5c60cbee37025d10afd58516185",
+  "kid": "did:web:relicagentarmor.com#sir-ed25519-1",
+  "pqc_kid": "did:web:relicagentarmor.com#qglove-mldsa87-1",
+  "genesis_sha256": "912161fb40bc5cf58a4147227cfe9d6de8597c14d94f66a83fec1b8fc82075b8",
+  "chain_format": "RELICTEK_A2A_RAW_CHAIN_V2",
+  "service_version": "2.3.0-joint-eval-frozen",
+  "storage_mode": "POSTGRES_SHARED_SERIALIZED",
+  "allow_retry_429": false,
+  "readings": {
+    "n1_signer_trace": false,
+    "n2_node_lag": true
+  }
+}

@@ -82,6 +82,13 @@ function mulBase(k) {
 const ED_PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
 const leInt = (b) => BigInt("0x" + Buffer.from(b).reverse().toString("hex"));
 
+// One window cache per public key for the whole process (after the first
+// counted run): the tamper self-test verifies a record hundreds of times, and
+// the scan of a 6-hour record took most of each verification (a dev record:
+// 60 s, nearly all in this scan). A window's answer depends only on the
+// window and the key, so sharing the cache changes no result.
+const CACHES = new Map();
+
 export class KeyScanner {
   // pub33: the XRPL SigningPubKey (0xED + 32 bytes).
   constructor(pub33) {
@@ -89,7 +96,9 @@ export class KeyScanner {
     const [x, y] = decompress(this.pub);
     this.ax = x;
     this.ay = y;
-    this.cache = new Map();
+    const k = this.pub.toString("hex");
+    if (!CACHES.has(k)) CACHES.set(k, new Map());
+    this.cache = CACHES.get(k);
   }
   matchesPoint(pt) {
     return mod(pt[0] - this.ax * pt[2]) === 0n && mod(pt[1] - this.ay * pt[2]) === 0n;

@@ -8,7 +8,8 @@
 // It is meant to be run by a third party. It never skips: a server it cannot
 // reach, or a reply it cannot read, makes the result "could not run".
 import { XrplClient } from "./testnet.mjs";
-import { txIdOfBlob } from "./xrpl.mjs";
+import { addressFromAccountId, txIdOfBlob } from "./xrpl.mjs";
+import { transactionAccount } from "./xrpl_meta.mjs";
 import { parseBootLine, splitLines } from "./kernel_lines.mjs";
 
 // files: the record (Map of path -> Buffer). servers: [{ label, url }] (the
@@ -23,12 +24,31 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
   }
   const meta = json("final/fetch.json");
   const maxIndex = meta.ledger_index_max;
+  let minIndex = null;
+  try {
+    minIndex = json("manifest.json").run_accounts?.first_validated_ledger ?? null;
+  } catch {}
+  if (minIndex === null) out.cannotRun.push("the record names no first ledger of the run (manifest.run_accounts): the servers' history depth cannot be checked");
   const boots = [...files.keys()].filter((n) => /^boot-\d+\/ledger\.log$/.test(n)).sort();
   const accounts = [];
   for (const n of boots) {
     const boot = parseBootLine(splitLines(files.get(n).toString("latin1"))[0] ?? "");
     if (boot) accounts.push({ dir: n.split("/")[0], address: boot.address });
   }
+  let manifest = {};
+  try {
+    manifest = json("manifest.json");
+  } catch {}
+  const ra = manifest.run_accounts ?? {};
+  const destinations = (ra.destinations ?? Object.entries(manifest.destinations ?? {}).map(([name, address]) => ({ name, address, funding_tx: null })))
+    .filter((d) => d && typeof d.address === "string");
+  if (!destinations.length) out.cannotRun.push("the record names no destination accounts (manifest.run_accounts.destinations): who paid them cannot be checked");
+  const known = new Set([
+    ...accounts.map((a) => a.address),
+    ...(ra.boot_accounts ?? []),
+    ...(ra.arm_a ?? []).map((x) => x?.address).filter(Boolean),
+    ...destinations.map((d) => d.address),
+  ]);
   const txIds = new Set();
   for (const n of [...files.keys()].filter((x) => /^boot-\d+\/ledger_tx\.jsonl$/.test(x))) {
     for (const l of files.get(n).toString("utf8").split("\n").filter(Boolean)) txIds.add(String(JSON.parse(l).tx_id).toUpperCase());
@@ -49,7 +69,10 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
       }
       let live;
       try {
-        live = await client.accountTxAll(address, { maxIndex });
+        // Review 3, R3-M2: a server whose history does not reach back to the
+        // run's first ledger cannot answer (accountTxAll throws on a
+        // complete_ledgers gap): "could not check", never a mismatch.
+        live = await client.accountTxAll(address, { maxIndex, minIndex });
       } catch (e) {
         if (/actNotFound/.test(String(e.message)) && !files.has(saved)) {
           out.checked.push(`${s.label} ${dir}: ${address} does not exist on the ledger, as the record says`);
@@ -65,6 +88,40 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
         const missing = want.filter((x) => !got.includes(x));
         out.mismatches.push(`${s.label} ${dir}: ${address}: the ledger holds ${extra.length} transaction(s) the record does not (${extra.slice(0, 3).join(", ")}) and lacks ${missing.length} it shows (${missing.slice(0, 3).join(", ")})`);
       } else out.checked.push(`${s.label} ${dir}: ${address}: ${got.length} transactions up to ledger ${maxIndex}, as the record says`);
+    }
+    // The destination accounts (after the first run, verifier only): every
+    // transaction that reached D1-D3 between the run's first ledger and the
+    // end-of-run view comes from an account this record names (a boot
+    // account, an arm A account, another destination) or is that
+    // destination's own faucet funding. A payment from any other account
+    // could be a boot the record does not show. (Anyone can pay a public
+    // Testnet address, so a hit is reported with its sender for the reader
+    // to judge; it is never ignored.)
+    for (const d of destinations) {
+      let live;
+      try {
+        live = await client.accountTxAll(d.address, { maxIndex, minIndex });
+      } catch (e) {
+        out.cannotRun.push(`${s.label} destination ${d.name}: ${d.address}: ${e.message}`);
+        continue;
+      }
+      let foreign = 0, n = 0;
+      for (const t of (live.transactions || []).filter((x) => x.validated)) {
+        n += 1;
+        let id, sender;
+        try {
+          id = txIdOfBlob(Buffer.from(t.tx_blob, "hex"));
+          sender = addressFromAccountId(transactionAccount(t.tx_blob));
+        } catch (e) {
+          out.cannotRun.push(`${s.label} destination ${d.name}: a transaction in ledger ${t.ledger_index} could not be read (${e.message})`);
+          continue;
+        }
+        if (d.funding_tx && id === String(d.funding_tx).toUpperCase()) continue;
+        if (known.has(sender)) continue;
+        foreign += 1;
+        out.mismatches.push(`${s.label} destination ${d.name} (${d.address}): transaction ${id} in ledger ${t.ledger_index} comes from ${sender}, which is not an account of this record (a boot the record does not show, or a third party paying a public address)`);
+      }
+      if (!foreign) out.checked.push(`${s.label} destination ${d.name}: ${n} transactions up to ledger ${maxIndex}, all from accounts of this record or its faucet funding`);
     }
     for (const id of txIds) {
       let r;
@@ -87,4 +144,57 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
     }
   }
   return out;
+}
+
+// Stage 2 (design f.3): RelicTek's live chain, downloaded once, must verify
+// in full under the pinned keys and genesis, extend the record's run-end
+// export exactly, and hold no event of the run's actors after it (a boot run
+// after the record ended). Reported with the online result, apart from the
+// offline checks. A chain that cannot be fetched or read is "could not
+// check", never skipped; one that does not extend the export, or carries a
+// later event of ours, is a mismatch. It depends on RelicTek not trimming the
+// chain after the run.
+//   chainUrl: the pinned export URL (null: could not check).
+//   chainPins: { ed25519, mldsa87, kid, pqcKid, format, genesis }.
+//   fetchText(url): for tests; by default an HTTPS GET with a 60 s timeout.
+export async function onlineSignerChain(files, { chainUrl, chainPins, subject, fetchText = defaultFetchText }) {
+  const out = { checked: [], mismatches: [], cannotRun: [] };
+  if (!chainUrl) {
+    out.cannotRun.push("RelicTek chain: the pins file names no chain export URL (signers.2.chain_url)");
+    return out;
+  }
+  if (!files.has("signer/run_end_chain.json")) {
+    out.cannotRun.push("RelicTek chain: the record has no signer/run_end_chain.json to compare with");
+    return out;
+  }
+  let runEnd;
+  let live;
+  try {
+    runEnd = JSON.parse(files.get("signer/run_end_chain.json").toString("utf8"));
+  } catch (e) {
+    out.cannotRun.push(`RelicTek chain: the run-end export does not parse (${e.message})`);
+    return out;
+  }
+  try {
+    live = JSON.parse(await fetchText(chainUrl));
+  } catch (e) {
+    out.cannotRun.push(`RelicTek chain: ${chainUrl}: ${e.message}`);
+    return out;
+  }
+  const { verifySignerChain } = await import("./chain.mjs");
+  const { actorSet } = await import("./stage2.mjs");
+  const errs = verifySignerChain(live, chainPins, runEnd.events ?? []);
+  for (const e of errs) out.mismatches.push(`RelicTek live chain: ${e}`);
+  const A = actorSet(subject);
+  const n = (runEnd.events ?? []).length;
+  const later = (live.events ?? []).slice(n).filter((e) => A.has(e.actor));
+  for (const e of later) out.mismatches.push(`RelicTek live chain: event ${e.seq} (${e.event_type}, actor ${e.actor}) follows the record's run-end export: a request under the run's actors after the record ended (its source is unknown)`);
+  if (!errs.length && !later.length) out.checked.push(`RelicTek live chain: ${(live.events ?? []).length} events, verifies, extends the run-end export (${n} events), no later event of the run's actors`);
+  return out;
+}
+
+async function defaultFetchText(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+  return await res.text();
 }

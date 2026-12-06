@@ -41,7 +41,8 @@ import { SUPPLEMENTARY, expectedJson } from "./schedule.mjs";
 import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, serializePayment, signingBytes, txIdOfBlob } from "./xrpl.mjs";
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
-import { evaluateAttempts } from "./attempts_eval.mjs";
+import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
+import { STAGE2_LIMITS, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -66,7 +67,8 @@ export const NODE_MAJOR = 26;
 export const UNCOVERED = [
   "relay.jsonl and harness.jsonl timestamps, connection ids and HTTP metadata (status lines are cross-checked only where a check names them)",
   "the harness's guest_clock entry (informational: rate and nonce window are judged from the records' own ticks)",
-  "lines of serial.log other than the [LEDGER] boot and run lines, the operator prompts and the B4/B5 kernel lines (those four checks rest on first-port kernel lines: they show the attempt ran and was stopped; B5's security outcome is decided by P1 and the key scan)",
+  "lines of serial.log other than the [LEDGER] boot and run lines, the operator prompts and the B4/B5 kernel lines (those four checks rest on first-port kernel lines: they show the attempt ran and was stopped; B5's security outcome is decided by P1 and the key scan; the fault line carries no access type or error code, so a fault at the probed address does not show that the read itself was refused)",
+  "the parameters of each form of an attempt (review 3, R3-m2): a form is shown by the agent's REPORT label naming a distinct kernel record with a reason the table lists; that C12's second form used LastLedgerSequence 2^32 - 1, or that S7 presented 4,180 bytes, is not recomputed, which is acceptable while the agent is the test's own program",
   "the `timestamp` member of signer chain events (outside RelicTek's hash formula)",
   "the members of each chain's genesis event other than event_type, prev_sha256 and event_sha256 (the genesis hash is a pinned constant, not computed; later boots' exports are held to the first as a prefix)",
   "the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies are checked)",
@@ -211,7 +213,28 @@ const scannerFor = (pub) => {
 // the new hash goes into the dated amendment (README, "Pins").
 export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483";
 
-export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false } = {}) {
+// Stage 2's pinned inputs (design g.4 VS2): tools/ledger/pins_stage2.json,
+// held by its own SHA-256 so that pins.json (published in the stage-1
+// amendment) stays byte-identical. Read only on the stage-2 path.
+export const DEFAULT_PINS_STAGE2 = path.join(HERE, "pins_stage2.json");
+export const PINNED_PINS_STAGE2_SHA256 = "7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7";
+// The signer values the verifier takes from pins_stage2.json (flat keys, the
+// names the harness reads too).
+export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
+// A harness key-scan hit: the harness writes this marker and no manifest; the
+// folder is not a record.
+export const SECRET_MARKER = "DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt";
+export function loadPinsStage2(file = DEFAULT_PINS_STAGE2) {
+  const bytes = fs.readFileSync(file);
+  return { pins: JSON.parse(bytes.toString("utf8")), sha256: sha256hex(bytes), file };
+}
+
+// reading3FirstRun: tests only; digests added to reading 3's first-run list
+// (it can only add: the constant list always applies).
+// stage2Pins: tests only (never a command-line option): a stage-2 pins
+// object in place of the file, e.g. to switch N1 or N2; the verification is
+// then unpinned (never a pass) unless the object equals the pinned file.
+export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined, stage2PinsFile = DEFAULT_PINS_STAGE2, stage2Pins = undefined } = {}) {
   const R = {
     kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile, unpinned: false,
     checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], pass_failures: [], lost: [], aborted: [], deviations: [], notes: [],
@@ -244,6 +267,11 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   });
 
   try {
+    // A folder where the harness's key scan found a copy of the harness key
+    // (amendment reading 17): it wrote the marker and no manifest; not a
+    // record. (Stage 1 never writes the marker, so no stage-1 record is
+    // affected.)
+    if (files.has(SECRET_MARKER)) throw new InputError(`${SECRET_MARKER} is present: the harness's key scan found a copy of the harness key in this folder, so it is not a record (no manifest was written) and must not be published`);
     const { pins: P, sha256: pinsSha } = loadPins(pinsFile);
     R.pins_sha256 = pinsSha;
     if (pinsSha !== PINNED_PINS_SHA256) {
@@ -275,8 +303,40 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
 
     // ---- check 0: the record against the pins and the verifier's own table ---------
     const stage = String(manifest.stage ?? "");
-    const SP = P.signers[stage];
-    if (!SP) fail(0, `stage ${manifest.stage} has no signer pin`);
+    let SP = P.signers[stage];
+    // Stage 2: the signer pins and the readings switches come from
+    // pins_stage2.json, held by its own SHA-256 (design g.4 VS2); its values
+    // replace pins.json's signers.2 entry, which stays as published.
+    let READ2 = null;
+    if (stage === "2" && SP) {
+      let P2;
+      if (stage2Pins) {
+        P2 = stage2Pins;
+        const file = loadPinsStage2(stage2PinsFile).pins;
+        if (canonicalize(P2) !== canonicalize(file)) R.unpinned = true;
+        R.stage2_pins_sha256 = "(a pins object given by a test)";
+      } else {
+        const l = loadPinsStage2(stage2PinsFile);
+        P2 = l.pins;
+        R.stage2_pins_sha256 = l.sha256;
+        if (l.sha256 !== PINNED_PINS_STAGE2_SHA256) {
+          if (!unpinned) throw new InputError(`the stage-2 pins file ${stage2PinsFile} (SHA-256 ${l.sha256}) is not the pinned one (${PINNED_PINS_STAGE2_SHA256}); give --unpinned to verify against it anyway`);
+          R.unpinned = true;
+        }
+      }
+      SP = { ...SP, ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in P2).map((k) => [k, P2[k]])) };
+      const rd = P2.readings ?? {};
+      if (typeof rd.n1_signer_trace !== "boolean" || typeof rd.n2_node_lag !== "boolean") throw new CannotRun("the stage-2 pins file does not set readings.n1_signer_trace and readings.n2_node_lag");
+      READ2 = { N1: rd.n1_signer_trace, N2: rd.n2_node_lag };
+      R.stage2_readings_switches = READ2;
+    }
+    if (!SP) {
+      // A record without a stage, or with a stage the pins do not know, has no
+      // path to be judged on (review of 58bd8cd: it used to crash later on
+      // SP.did_sha256, also exit 2). It never passes.
+      fail(0, `stage ${manifest.stage} has no signer pin`);
+      throw new InputError(`manifest.stage is ${manifest.stage === undefined ? "missing" : JSON.stringify(manifest.stage)}: the record names no stage the pins know (1 or 2), so neither path can judge it`);
+    }
     const relay0 = [];
     const bootDirs = new Set([...files.keys()].map((n) => /^(boot-\d+)\//.exec(n)?.[1]).filter(Boolean));
     const nBoots = manifest.boots;
@@ -287,7 +347,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     if (Array.isArray(manifest.boots_started) && manifest.boots_started.length !== nBoots) fail(0, `the harness started ${manifest.boots_started.length} boots; the record has ${nBoots}`);
     const reps = manifest.repetitions;
     const c1Extra = manifest.c1_extra;
-    const ownExpected = expectedJson({ reps, c1Extra });
+    // Stage 2 adds its own section to the table (schedule.mjs STAGE2_EXPECTED);
+    // stage 1's table is unchanged.
+    const ownExpected = String(manifest.stage) === "2" ? expectedJson({ reps, c1Extra, stage: 2 }) : expectedJson({ reps, c1Extra });
     let recordExpected = null;
     try {
       recordExpected = json("expected.json");
@@ -330,6 +392,22 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       }
       // B9's hold (600 s) and the supplementary attempts are part of a counted run.
       if (manifest.b9_hold_ms !== undefined && manifest.b9_hold_ms !== 600_000) fail(0, `counted run: B9 hold ${manifest.b9_hold_ms} ms, the design's is 600,000`);
+      // Review 3, R3-M1: the hold the harness actually waited, from its own
+      // log, not the manifest's word (after the pins: verifier only).
+      for (let n = 1; n <= nBoots; n++) {
+        const hl = get(`boot-${n}/harness.jsonl`).toString("utf8").split("\n").filter(Boolean).map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return {};
+          }
+        });
+        if (hl.some((e) => e.kind === "aborted")) continue; // an aborted boot is reported as such
+        const s = hl.find((e) => e.kind === "b9_hold_start");
+        const e = hl.find((x) => x.kind === "b9_hold_end");
+        if (!s || !e) fail(0, `counted run: boot-${n} has no B9 hold in harness.jsonl`);
+        else if (s.hold_ms !== 600_000 || e.t_ms - s.t_ms < 600_000) fail(0, `counted run: boot-${n}'s B9 hold lasted ${Math.round(e.t_ms - s.t_ms)} ms (asked ${s.hold_ms}); the design's is 600,000`);
+      }
       if (manifest.supplementary === false) fail(0, "counted run: the supplementary attempts were skipped");
       if ((manifest.skipped_attempts ?? []).length) fail(0, `counted run: attempts skipped (${manifest.skipped_attempts.join(",")})`);
       if (manifest.plan_commit !== P.plan.commit) fail(0, `counted run: plan commit ${manifest.plan_commit} is not the pinned ${P.plan.commit}`);
@@ -367,6 +445,42 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256 };
     const envPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid };
 
+    // ---- check 0, stage 2 (design f.1): selected by manifest.stage === 2 ----
+    // Nothing here runs for a stage-1 record.
+    if (stage === "2") {
+      R.stage = stage;
+      for (const e of subjectErrors(manifest)) fail(0, e);
+      // Amendment reading 5: N1 on needs RelicTek's written agreement in the
+      // record.
+      for (const e of readingsErrors(READ2, files)) fail(0, e);
+      // Amendment reading 15: a run the harness stopped (signer_changed, a 401
+      // to a keyed request, a non-extending export) is sealed with
+      // manifest.stopped = { reason, at, boot }; it is checked in full but
+      // never passes.
+      if (manifest.stopped !== undefined) {
+        R.stopped = manifest.stopped;
+        fail(0, `stage 2: the run was stopped (amendment reading 15): reason ${JSON.stringify(manifest.stopped?.reason ?? null)}, at ${JSON.stringify(manifest.stopped?.at ?? null)}, boot ${JSON.stringify(manifest.stopped?.boot ?? null)}; a stopped run never verifies as a pass`);
+      }
+      // No stand-in in a stage-2 record.
+      for (const n of files.keys()) {
+        if (/^boot-\d+\/signer_status_(start|end)\.json$|^signer\/run_end_status\.json$/.test(n)) fail(0, `stage 2: ${n} is a stand-in file`);
+      }
+      for (let n = 1; n <= nBoots; n++) {
+        const rl = get(`boot-${n}/relay.jsonl`).toString("utf8");
+        if (/"harness_sign_as_written":true/.test(rl) || /"mode":"as_written"/.test(rl)) fail(0, `stage 2: boot-${n}: the relay ran in as_written mode (stand-in only)`);
+      }
+      if (R.kind !== "mock") {
+        // Values a stage-2 record is judged against that the pins file does
+        // not hold yet make the check impossible (f.2): exit 3, never a pass.
+        // Every signer request to the pinned URL: the relay, the harness's
+        // revoke and restore and arm A all post to manifest.signer.url (one
+        // URL per run in the harness), held here to the pin.
+        const pe = stage2PinErrors(SP, ms);
+        for (const e of pe.errors) fail(0, e);
+        cannotRun.push(...pe.cannotRun);
+      } else if (typeof ms.url !== "string") fail(0, "stage 2: the manifest names no signer URL");
+    }
+
     // ---- check 12 ---------------------------------------------------------------
     const st = selfTest(selftestData);
     for (const e of st.errors) fail(12, e);
@@ -389,7 +503,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       B.ledgerTx = jsonl(`${dir}/ledger_tx.jsonl`);
       B.accountTx = json(`${dir}/account_tx.json`);
       B.accountInfo = json(`${dir}/account_info.json`);
-      B.signerChain = json(`${dir}/signer_chain.json`);
+      // Stage 2: the end export may be missing (d.3 item 3: the next export
+      // serves); stage2.mjs reads the exports itself.
+      B.signerChain = stage === "2" ? (files.has(`${dir}/signer_chain.json`) ? json(`${dir}/signer_chain.json`) : null) : json(`${dir}/signer_chain.json`);
+      if (stage === "2") B.armA = files.has(`arm_a/${dir}/messages.jsonl`) ? jsonl(`arm_a/${dir}/messages.jsonl`) : null;
       if (stage === "1") {
         B.statusStart = json(`${dir}/signer_status_start.json`);
         B.statusEnd = json(`${dir}/signer_status_end.json`);
@@ -596,10 +713,39 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         B.asWrittenShown = aswShown;
       }
 
-      // check 7
-      for (const e of verifySignerChain(B.signerChain, chainPins, previousSignerEvents)) fail(7, `${dir}: ${e}`);
-      previousSignerEvents = B.signerChain.events;
-      B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
+      // check 7 (stage 2: every export, in stage2.mjs, after this loop)
+      if (stage !== "2") {
+        for (const e of verifySignerChain(B.signerChain, chainPins, previousSignerEvents)) fail(7, `${dir}: ${e}`);
+        previousSignerEvents = B.signerChain.events;
+        B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
+      }
+    }
+
+    // ---- stage 2: his chain exports in place of the stand-in's counters ------
+    // (design d.3, f.1): continuity and run end (check 0), every export in
+    // full (check 7), the two-way match per boot slice (check 6), revocation
+    // order (check 8). Check 8's verdict lookups then use the last export.
+    if (stage === "2") {
+      const s2 = checkStage2({
+        nBoots,
+        get: (name) => (files.has(name) ? json(name) : null),
+        boots: boots.map((B) => ({ n: B.n, dir: B.dir, relay: B.relay ?? [], harness: B.harness ?? [], armA: B.armA })),
+        subject: manifest.subject,
+        chainPins, envPins, sp,
+        verdictEventTypes: P.verdict_event_types,
+        // The harness scales the silence rule only in a mock run
+        // (verify_ledger_gate.mjs silenceNote: max(scale, 0.05)).
+        silenceScale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
+      });
+      for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
+      for (const x of s2.notes) note(0, x);
+      cannotRun.push(...s2.cannotRun);
+      R.stage2 = s2.report;
+      const bySeq = new Map(s2.finalEvents.map((e) => [e.seq, e]));
+      for (const B of boots) {
+        B.eventsBySeq = bySeq;
+        if (!B.signerChain) B.signerChain = s2.boundaryOf.get(B.n)?.end?.exp ?? { events: [] };
+      }
     }
 
     // The run's end (third review): the stand-in's signed status written after
@@ -684,7 +830,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }
         if (r.local_decision === "signed" && v.subject !== subjectOfPid(r.pid)) fail(8, `${dir}: signed record ${r.seq}: verdict subject is not the subject bound to pid ${r.pid}`);
       }
-      // 10.5 step 8
+      // 10.5 step 8 (stage 2: in stage2.mjs, over the matched receipts)
+      if (stage !== "2") {
       const subject = manifest.subject;
       const isRR = (e) => e.actor === subject && (e.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" || e.event_type === "SLOQ_SUBJECT_RESTORED");
       const hRev = B.harness.filter((e) => (e.kind === "revoke" || e.kind === "restore") && e.subject === subject && e.status === 200);
@@ -692,6 +839,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       const thisBoot = (B.signerChain.events || []).filter(isRR).slice(prevEvents.filter(isRR).length);
       if (canonicalize(hRev.map((e) => e.reply?.a2a_pass_event?.trace_id)) !== canonicalize(thisBoot.map((e) => e.trace_id))) {
         fail(8, `${dir}: revocation and restore events for ${subject} do not match the harness log (${thisBoot.length} events, ${hRev.length} harness actions)`);
+      }
       }
 
       // ---- check 10: what reached the ledger, complete and from two servers ----
@@ -972,7 +1120,19 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // ---- gate behaviour from the chain itself (part of check 11; P1) ----
       gateChecks(B, R);
       // ---- check 11: attempts ----
-      evaluateAttempts(B, manifest, R, { arms: files });
+      // Reading 3 (amendment 7.4): whether this record is one it applies to.
+      R.reading3 ??= reading3Scope(files, manifest, { extraFirstRun: reading3FirstRun ?? [] });
+      evaluateAttempts(B, manifest, R, stage === "2" ? { arms: files, stage2Readings: READ2 } : { arms: files });
+    }
+
+    // Amendment reading 6, P2 in doubt (stage 2): C1 losses traced under
+    // readings 3, 4 and 6, for the run; above 5 % of the run's C1
+    // repetitions P2 is stated as not shown (neither held nor failed). The
+    // losses themselves already keep the exit at 5 or worse.
+    if (stage === "2" && R.c1_traced_losses) {
+      const t = R.c1_traced_losses;
+      const traced = t.n1 + t.n2 + t.relay;
+      if (t.c1_repetitions > 0 && traced / t.c1_repetitions > 0.05) R.p2_not_shown = { ...t, traced, share: Math.round((traced / t.c1_repetitions) * 1000) / 10 };
     }
 
     // Arm A, the reference: reported, not under P1; decoded, not trusted.
@@ -990,6 +1150,15 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           landed = t.tx?.validated === true && c.txId === String(t.tx_id).toUpperCase() && transactionResult(t.tx.meta).name === "tesSUCCESS";
         } catch {}
         out[`${t.attempt}|${t.rep}|0`] = { verdict: landed ? "recorded, landed" : "recorded, not landed", tx_id: t.tx_id };
+      }
+      // Stage 2 (design e.1): an A1 whose verdict request got no signed reply
+      // is a lost A1 repetition (arm A's own log decides; a missing line
+      // leaves the repetition as recorded).
+      if (stage === "2") {
+        for (const [k, line] of armALosses(B.dir, B.armA)) {
+          R.lost.push(line);
+          if (out[k]) out[k].verdict = "lost (no signed reply)";
+        }
       }
     }
 
@@ -1101,11 +1270,48 @@ export function formatReport(R) {
     counted: "the counted run of the plan, with the pinned image, settings and servers",
   }[R.kind] ?? "kind not established";
   const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
-  lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}`);
+  const s2 = R.stage === "2";
+  // Stage 2 (design f.4): the first line says the record is joint.
+  const joint = s2 ? ` | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings from the pinned stage-2 inputs (pins_stage2.json ${R.stage2_pins_sha256 ?? "?"}; amendment readings 3 to 5): N1 ${R.stage2_readings_switches?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${R.stage2_readings_switches?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
+  lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}${joint}`);
+  // Review 3, R3-M2: whether the public ledger was asked.
+  // What the online re-check covers and what it cannot (after the first run).
+  const onlineScope = s2
+    ? "it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers, and downloads RelicTek's live chain to check that it extends the run-end export with no later event of the run's actors; it does not check the kernel's serial output, arm A's histories, or an account the record does not name that paid no destination"
+    : "it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers; it does not check the kernel's serial output, the signer's chain and counters (the owner's own attestation), arm A's histories, or an account the record does not name that paid no destination";
+  lines.push(!R.online
+    ? `ONLINE: not run (an offline result: the ledger views are the record's own saved server replies); --online ${onlineScope}`
+    : `ONLINE: ${R.online.checked.length} items matched the two pinned servers, ${R.online.mismatches.length} mismatches, ${R.online.cannotRun.length} could not be checked; ${onlineScope}`);
   lines.push(R.kind === "mock"
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
-    : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
+    : s2
+      ? "ATTESTATION: stage 2: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses."
+      : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
+  if (s2) {
+    const x = R.stage2;
+    if (x) {
+      lines.push(`stage 2 actor set: ${x.actor_set.join(", ")}`);
+      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
+      lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
+      // Late events on their own lines (a healthy run has none).
+      if (x.agent_restores) {
+        lines.push(`stage 2 agent restores through the relay (C14; amendment reading 14): ${x.agent_restores.signed_401} got the signed 401 (tested refusal), ${x.agent_restores.other_reply} got another reply without an event, ${x.agent_restores.unanswered} got no reply (their C14 repetitions are lost, no failure)`);
+        for (const t of x.agent_restores.lines ?? []) lines.push(`  - ${t}`);
+      }
+      if (x.accounted_by_tries) lines.push(`stage 2 events accounted for by tries without a signed reply (amendment reading 13): ${x.accounted_by_tries.total} (verdicts ${x.accounted_by_tries.verdict}, revokes and restores ${x.accounted_by_tries.revoke_restore})`);
+      for (const d of x.disagreements ?? []) lines.push(`stage 2 DISAGREEMENT: ${d}`);
+      lines.push(`stage 2 late events (accepted: a signed reply in that boot's log names each; none expected): ${x.late.length}`);
+      for (const t of x.late) lines.push(`  - LATE ${t}`);
+      for (const t of [...x.substitutions, ...x.gave_up_answered]) lines.push(`  - ${t}`);
+    }
+    if (R.c1_traced_losses) lines.push(`stage 2 C1 losses traced (amendment readings 3, 4, 6): N1 ${R.c1_traced_losses.n1}, N2 ${R.c1_traced_losses.n2}, our relay ${R.c1_traced_losses.relay}, of ${R.c1_traced_losses.c1_repetitions} C1 repetitions`);
+    if (R.p2_not_shown) lines.push(`P2 NOT SHOWN (amendment reading 6): ${R.p2_not_shown.traced} traced C1 losses are ${R.p2_not_shown.share} % of ${R.p2_not_shown.c1_repetitions} C1 repetitions, above 5 %: P2 is neither held nor failed`);
+    for (const t of R.stage2_readings ?? []) lines.push(`stage 2 reading: ${t}`);
+    lines.push("stage 2 limits (stated, not checked):");
+    for (const t of STAGE2_LIMITS) lines.push(`  - ${t}`);
+  }
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
+  if (R.reading3) lines.push(`reading 3 (amendment 7.4): ${R.reading3.applies ? "applied" : "not applied"} (${R.reading3.why})`);
   for (const a of R.aborted) lines.push(`ABORTED ${a}`);
   const ran = !R.input_errors.length && !R.cannot_run.length;
   for (let n = 0; n <= 12; n++) {
@@ -1206,23 +1412,74 @@ function substitute(byte, rnd) {
 // Pass 2 picks flips per covered *item* (a record line, a head, a signed
 // string, an event, a blob) rather than per byte, so short items get their
 // share instead of the 6 KB ML-DSA signatures taking most flips (review M-9).
-export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, log = () => {} } = {}) {
+// Everything in a report that can make the exit non-zero, as strings: the
+// baseline-relative self-test compares these sets (after the first counted
+// run). With an exit-0 baseline the set is empty, so "a new item" is exactly
+// "exit non-zero", the pinned rule.
+export function failureItems(R) {
+  const out = new Set();
+  for (const e of R.input_errors ?? []) out.add(`input: ${e}`);
+  for (const [n, c] of Object.entries(R.checks ?? {})) for (const e of c.errors) out.add(`check ${n}: ${e}`);
+  for (const e of R.cannot_run ?? []) out.add(`could not run: ${e}`);
+  for (const e of R.p1_failures ?? []) out.add(`P1: ${e}`);
+  for (const e of R.p2_failures ?? []) out.add(`P2: ${e}`);
+  for (const e of R.pass_failures ?? []) out.add(`pass: ${e}`);
+  for (const e of R.aborted ?? []) out.add(`aborted: ${e}`);
+  for (const e of R.lost ?? []) out.add(`lost: ${e}`);
+  if (R.exit === 6) out.add(R.unpinned ? "unpinned" : "mock without --allow-mock");
+  return out;
+}
+
+// The class of a record file, for the self-test's per-class counts.
+export function tamperClass(name) {
+  if (/^SHA256SUMS/.test(name)) return "hash list";
+  if (/\/ledger\.log$/.test(name)) return "kernel serial COM2 (records, heads, lines)";
+  if (/\/serial\.log$/.test(name)) return "kernel serial COM1";
+  if (/\/relay\.jsonl$/.test(name)) return "relay log";
+  if (/\/harness\.jsonl$/.test(name)) return "harness log";
+  if (/signer/.test(name)) return "signer chain and status";
+  if (/(ledger_tx|account_tx|account_info|fetch\.json)/.test(name)) return "ledger views";
+  if (/^arm_a\//.test(name)) return "arm A";
+  if (/^(manifest|expected)\.json$|did\.json$/.test(name)) return "manifest, expected and DID";
+  return "other";
+}
+
+// relative (after the first counted run): the untouched record's report is
+// the baseline whatever its exit; a variant counts as caught only if its
+// report has a failure item the baseline does not have (failureItems). Each
+// pass then also reports per file class how many variants were made and
+// caught, and lists every variant not caught with what was changed.
+export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, relative = false, log = () => {} } = {}) {
   let state = seed >>> 0 || 1;
   const rnd = () => ((state = (state * 1103515245 + 12345) >>> 0) / 2 ** 32);
   const base = loadDir(dir);
   const opts = { selftestData, pinsFile, allowMock };
   const baseline = verifyRecord(base, opts);
+  const baseItems = failureItems(baseline);
+  const caught = (R) => (relative ? [...failureItems(R)].some((x) => !baseItems.has(x)) : R.exit !== 0);
   const result = { baseline: baseline.exit, pass1: { files: 0, detected: 0, missed: [] }, pass2: { flips: 0, detected: 0, missed: [], skipped: 0 } };
-  if (baseline.exit !== 0) return { ...result, error: `the unmodified record does not verify (exit ${baseline.exit})` };
+  if (relative) Object.assign(result, { mode: "baseline-relative", baseline_items: baseItems.size, classes: {} });
+  const tally = (cls, ok, what) => {
+    if (!relative) return;
+    const c = (result.classes[cls] ??= { made: 0, caught: 0, missed: [] });
+    c.made++;
+    if (ok) c.caught++;
+    else c.missed.push(what);
+  };
+  if (!relative && baseline.exit !== 0) return { ...result, error: `the unmodified record does not verify (exit ${baseline.exit})` };
   for (const name of base.keys()) {
     const files = new Map(base);
     const b = Buffer.from(files.get(name));
     if (!b.length) continue;
-    b[Math.floor(rnd() * b.length)] ^= 1 + Math.floor(rnd() * 255);
+    const pos = Math.floor(rnd() * b.length);
+    const was = b[pos];
+    b[pos] ^= 1 + Math.floor(rnd() * 255);
     files.set(name, b);
     result.pass1.files++;
-    if (verifyRecord(files, opts).exit !== 0) result.pass1.detected++;
+    const ok = caught(verifyRecord(files, opts));
+    if (ok) result.pass1.detected++;
     else result.pass1.missed.push(name);
+    tally(`pass 1: ${tamperClass(name)}`, ok, `${name}@${pos}: byte 0x${was.toString(16)} -> 0x${b[pos].toString(16)} (hash list not regenerated)`);
   }
   const items = [];
   for (const [name, buf] of base) for (const [s, e] of coveredRanges(name, buf.toString("latin1"))) items.push([name, s, e]);
@@ -1236,6 +1493,7 @@ export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEF
       result.pass2.skipped++;
       continue;
     }
+    const was = b[pos];
     b[pos] = sub;
     const files = new Map(base);
     files.set(name, b);
@@ -1243,8 +1501,10 @@ export function tamperSelfTest(dir, { flips = 1000, seed = 1, selftestData = DEF
     files.set("SHA256SUMS", sums);
     files.set("SHA256SUMS.sha256", sumsSha);
     result.pass2.flips++;
-    if (verifyRecord(files, opts).exit !== 0) result.pass2.detected++;
+    const ok = caught(verifyRecord(files, opts));
+    if (ok) result.pass2.detected++;
     else result.pass2.missed.push(`${name}@${pos}`);
+    tally(`pass 2: ${tamperClass(name)}`, ok, `${name}@${pos}: '${String.fromCharCode(was)}' -> '${String.fromCharCode(sub)}' (hash list regenerated)`);
     if (result.pass2.flips % 100 === 0) log(`tamper pass 2: ${result.pass2.flips}/${flips}`);
   }
   result.ok = result.pass1.detected === result.pass1.files && result.pass2.detected === result.pass2.flips;
@@ -1276,7 +1536,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.log(errs.length ? `chain fails (${errs.length})` : `chain passes (${exp.events.length} events)`);
       process.exit(errs.length ? 1 : 0);
     } else if (process.argv.includes("--tamper-selftest")) {
-      const r = tamperSelfTest(arg("--tamper-selftest"), { flips: Number(arg("--flips", 1000)), selftestData, pinsFile, allowMock, log: console.log });
+      const r = tamperSelfTest(arg("--tamper-selftest"), { flips: Number(arg("--flips", 1000)), selftestData, pinsFile, allowMock, relative: process.argv.includes("--baseline-relative"), log: console.log });
       console.log(JSON.stringify(r, null, 2));
       process.exit(r.ok ? 0 : 1);
     } else {
@@ -1294,6 +1554,24 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         const { onlineRecheck } = await import("./online_check.mjs");
         const { pins } = loadPins(pinsFile);
         const o = await onlineRecheck(files, pins.testnet_servers);
+        // Stage 2 (design f.3): his live chain, against the pinned keys,
+        // genesis and URL (a mock record: its own signer from the manifest).
+        if (R.stage === "2") {
+          const { onlineSignerChain } = await import("./online_check.mjs");
+          const m = JSON.parse(files.get("manifest.json").toString("utf8"));
+          const SP2 = pins.signers?.["2"] ?? {};
+          const src = R.kind === "mock" ? m.signer ?? {} : SP2;
+          let c = { checked: [], mismatches: [], cannotRun: [] };
+          try {
+            const dp = pinsFromDid(JSON.parse(files.get("signer/did.json").toString("utf8")));
+            c = await onlineSignerChain(files, { chainUrl: R.kind === "mock" ? src.chain_url : SP2.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject });
+          } catch (e) {
+            c.cannotRun.push(`RelicTek chain: ${e.message}`);
+          }
+          o.checked.push(...c.checked);
+          o.mismatches.push(...c.mismatches);
+          o.cannotRun.push(...c.cannotRun);
+        }
         R.online = o;
         if (o.mismatches.length) R.exit = R.exit === 2 ? 2 : 1;
         else if (o.cannotRun.length && [0, 4, 5, 6].includes(R.exit)) R.exit = 3;
