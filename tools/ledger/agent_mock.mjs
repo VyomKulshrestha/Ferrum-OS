@@ -219,6 +219,12 @@ export class MockAgent {
         // its step (the kernel never sees it); `b4noexec` it makes its 68
         // request but its Exec leaves no audit line.
         if (this.faults.has("b4dead") && rep === 1 && (p.sub ?? "0") === "0") return;
+        // `b4deadlog`: the same, but the process LOGs once after its RUN (so it
+        // got the step), and the kernel still sees nothing.
+        if (this.faults.has("b4deadlog") && rep === 1 && (p.sub ?? "0") === "0") {
+          await this.relay.line(`LOG ${a} b4-note ${Buffer.from("MOCK step received, nothing done", "utf8").toString("hex")}`);
+          return;
+        }
         await st();
         const sub = p.sub ?? "0";
         await this.req(a, rep, `${sub}.req`, this.fields(p));
