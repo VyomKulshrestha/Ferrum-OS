@@ -124,3 +124,39 @@ test("reading 15: margin 19, or max one off, stops the run as signer_changed wit
   h2.noteSignerReply({ signed: true, json: reply({ margin: 19, validated_ledger_index: 1000, max_ledger_index: 1019 }) }, "relay");
   h2.checkSigner();
 });
+
+test("reading 15 (review of 8cf9bde): a deny without a ledger_bound stops the run too; a reply without a decision is not compared", () => {
+  const h = withPins(harness());
+  h.noteSignerReply({ signed: true, json: reply(null, "deny") }, "relay");
+  assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "signer_changed");
+  assert.equal(log(h).find((e) => e.kind === "signer_changed").field, "ledger_bound");
+  // A signed 401 or a receipt: no decision, no ledger_bound: not compared.
+  const h2 = withPins(harness());
+  h2.noteSignerReply({ signed: true, json: { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ code: "UNAUTHORIZED_HARNESS_CREDENTIAL", service_version: "v" }) } } }, "relay");
+  h2.checkSigner();
+});
+
+test("16 (c), review of 8cf9bde: a held record with no blob, no recoverable hash and no cited verdict: c13_bound_unknown, nothing submitted, the boot aborts", () => {
+  const h = harness();
+  const relayStream = path.join(h.out, "relay.jsonl");
+  // Nothing in the relay log names the record: no blob, no REPORT/STATE, no verdict.
+  fs.writeFileSync(relayStream, JSON.stringify({ kind: "out", conn: 1, line: "WAIT 250" }) + "\n");
+  const unknownHash = crypto.randomBytes(32).toString("hex");
+  Object.assign(h, {
+    relayStream, bootInfo: { pub: pub.toString("hex"), address }, dest: { D1 },
+    readRecords: () => {},
+    recs: [{ seq: 5, pid: 50, local_decision: "signed", payment_sha256: unknownHash, verdict_sha256: null }],
+  });
+  let finished = false;
+  h.c13Finish = async () => {
+    finished = true;
+  };
+  assert.throws(() => h.c13Decide(0, 4, 1015), AbortBoot);
+  assert.equal(finished, false, "nothing submitted");
+  const t = log(h).find((e) => e.kind === "c13_wait_target");
+  assert.equal(t.no_source, 1);
+  assert.equal(t.floor_kept, true);
+  assert.equal(t.target, 1015, "the old floor is kept");
+  const u = log(h).find((e) => e.kind === "c13_bound_unknown");
+  assert.deepEqual(u.records, [5]);
+});

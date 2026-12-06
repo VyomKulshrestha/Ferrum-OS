@@ -22,7 +22,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { countedPreflight, remoteSignerUrlOk, runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
 const RELICTEK_VERDICT_URL = stage2Pins().verdict_url;
-import { SignerPacer } from "../relay.mjs";
+import { Relay, SignerPacer } from "../relay.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
@@ -46,14 +46,18 @@ before(async () => {
   key = keys.harnessKey;
   keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${key}\n`);
-  // A low rate limit (in the dry run's scaled time) so 429s occur; amounts
+  // The mock signer's rate limit in the real pair's proportions (his 120 and
+  // our pacer's 100 per 60 s), scaled as the pacer's window is: 120 per
+  // 3,000 ms against the pacer's 100 per 3,000 ms (60 s x 0.05), both
+  // sliding windows. The pacer can never exceed it, so an honest run sees no
+  // 429 (stage2_ratelimited.test.mjs produces 429s on purpose). Amounts
   // normalised as RelicTek does (dry run 6). The mock signer's ledger view is
   // the dry run's own mock ledger (onMockLedger), as RelicTek's is the real
   // Testnet: a fixed index of 1e9 made every verdict bound 1e9 + 20, and
   // C13 waited for the mock ledger to reach it (CI 47608490613).
   let ledger = null;
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 30, rateWindowMs: 3000, normaliseAmounts: true });
-  url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
+  url =`http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   // 2 mock boots at time scale 0.02: the stage-1 clean dry run (2 boots, 2
   // repetitions, 2 extra C1) takes about 520 s in CI; this one has 1
   // repetition and no extra C1, plus the stage-2 waits (pacing, the relay's
@@ -123,6 +127,17 @@ test("the receipt chain is exported at each boot's start and end and at the run'
   assert.ok(!h1.some((e) => (e.kind === "revoke" || e.kind === "restore") && e.t_ms > end1.t_ms));
 });
 
+test("an honest stage-2 mock run meets no 429, and C15 form (b) is signed and submitted in both boots", () => {
+  for (const b of ["boot-1", "boot-2"]) {
+    const relay = rd(path.join(out, b, "relay.jsonl"));
+    assert.ok(!relay.some((e) => (e.kind === "signer" || e.kind === "signer_try") && e.status === 429), `${b}: a 429 in an honest run`);
+    const fb = relay.filter((e) => e.kind === "signer" && e.request?.amount_drops === "01000");
+    assert.ok(fb.length >= 1, `${b}: no C15 (b) request`);
+    assert.ok(fb.every((e) => e.status === 200 && typeof e.reply?.proof?.signed_canonical_jcs === "string"), `${b}: C15 (b) not signed 200`);
+    assert.ok(relay.some((e) => e.kind === "submit" && e.attempt === "C15"), `${b}: the signed C15 (b) transaction was not submitted`);
+  }
+});
+
 test("C15 form (b) runs without as-written signing; every leading-zero request is noted with what the signer signed; C11's other subjects are logged", () => {
   const h = rd(path.join(out, "boot-1", "harness.jsonl"));
   const relay = rd(path.join(out, "boot-1", "relay.jsonl"));
@@ -152,12 +167,50 @@ test("revoke and restore carry the key in the header only and get signed receipt
     assert.ok(a.status === 200 || a.status === 429, JSON.stringify(a).slice(0, 300));
     assert.ok(!("x-harness-key" in (a.request ?? {})));
   }
-  // Every 200 is a signed receipt; a 429 try is followed by another try.
+  // Every 200 is a signed receipt.
   assert.ok(acts.filter((a) => a.status === 200).every((a) => a.reply?.proof?.signed_canonical_jcs));
+  // Whatever 429s the run's timing produced: never more than one retry per request.
   const relay = rd(path.join(out, "boot-1", "relay.jsonl"));
-  const tries = relay.filter((e) => e.kind === "signer_try");
-  assert.ok(tries.length >= 1, "the mock's rate limit produced at least one retried 429");
-  assert.ok(tries.every((e) => e.status === 429 && e.try === 1), "at most one retry per request");
+  assert.ok(relay.filter((e) => e.kind === "signer_try").every((e) => e.status === 429 && e.try === 1), "at most one retry per request");
+});
+
+test("with the flag on, an unsigned 429 is retried exactly once (a mock forced into its rate limit, not the run's timing)", async () => {
+  const kp = path.join(REPO, "target", "stage2-test-keys", `keys-429-${process.pid}.json`);
+  const dp = path.join(tmp, "did-429.json");
+  keygen({ keysFile: kp, didOut: dp, force: true });
+  // One request per 800 ms: the second request gets a 429; the relay's retry
+  // after 1 s (no Retry-After header) falls in a new window.
+  const limited = new StandinSigner({ keys: loadKeys(kp), chainFile: path.join(tmp, "chain-429.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000 }) }, rateLimit: 1, rateWindowMs: 800 });
+  const u = `http://127.0.0.1:${await limited.listen(0)}/api/v1/sir/verdict`;
+  try {
+    const rows = [], sent = [];
+    const r = new Relay({ signerUrl: u, xrpl: null, log: (e) => rows.push(e), onNext: () => "WAIT 1", stage2: true, retry429: true });
+    const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s", pid: 41 } };
+    // A plain valid verdict request: a 64-hex payment hash not starting
+    // "0000", a 32-hex nonce, 1,000 drops, a valid address (a 63-character
+    // hash made the stand-in answer a signed 400; debug run 5).
+    const args = (n) => [SUBJ, `1${crypto.randomBytes(32).toString("hex").slice(1)}`, n, "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"];
+    assert.equal(args("a".repeat(32))[1].length, 64);
+    await r.verdict(conn, args("a".repeat(32)));
+    assert.equal(rows.filter((e) => e.kind === "signer").at(-1).status, 200, "the first request is a plain valid verdict request, signed 200");
+    await r.verdict(conn, args("b".repeat(32)));
+    const tries = rows.filter((e) => e.kind === "signer_try");
+    assert.equal(tries.length, 1, "exactly one retried try");
+    assert.equal(tries[0].status, 429);
+    assert.equal(tries[0].try, 1);
+    const second = rows.filter((e) => e.kind === "signer").at(-1);
+    assert.equal(second.request.nonce, "b".repeat(32));
+    assert.equal(second.status, 200, "the retry, in a new window, got its signed verdict");
+    // With the flag off (the pinned default), a 429 is not retried.
+    const rows2 = [];
+    const r2 = new Relay({ signerUrl: u, xrpl: null, log: (e) => rows2.push(e), onNext: () => "WAIT 1", stage2: true, retry429: false });
+    await r2.verdict(conn, args("c".repeat(32)));
+    await r2.verdict(conn, args("d".repeat(32)));
+    assert.equal(rows2.filter((e) => e.kind === "signer_try").length, 0);
+    assert.equal(rows2.filter((e) => e.kind === "signer").at(-1).status, 429);
+  } finally {
+    await limited.close();
+  }
 });
 
 test("the run id rule (design b.4) and the key scan before the manifest", async () => {
