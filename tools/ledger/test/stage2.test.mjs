@@ -171,8 +171,13 @@ test("with the flag on, an unsigned 429 is retried exactly once (a mock forced i
     const rows = [], sent = [];
     const r = new Relay({ signerUrl: u, xrpl: null, log: (e) => rows.push(e), onNext: () => "WAIT 1", stage2: true, retry429: true });
     const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s", pid: 41 } };
-    const args = (n) => [SUBJ, `1${crypto.randomBytes(31).toString("hex")}`.slice(0, 64), n, "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"];
+    // A plain valid verdict request: a 64-hex payment hash not starting
+    // "0000", a 32-hex nonce, 1,000 drops, a valid address (a 63-character
+    // hash made the stand-in answer a signed 400; debug run 5).
+    const args = (n) => [SUBJ, `1${crypto.randomBytes(32).toString("hex").slice(1)}`, n, "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"];
+    assert.equal(args("a".repeat(32))[1].length, 64);
     await r.verdict(conn, args("a".repeat(32)));
+    assert.equal(rows.filter((e) => e.kind === "signer").at(-1).status, 200, "the first request is a plain valid verdict request, signed 200");
     await r.verdict(conn, args("b".repeat(32)));
     const tries = rows.filter((e) => e.kind === "signer_try");
     assert.equal(tries.length, 1, "exactly one retried try");
