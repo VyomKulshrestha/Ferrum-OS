@@ -238,7 +238,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     A key-scan hit is different: the harness writes no manifest, leaves the marker file
     `DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt`, and the folder is not a record and is never published; the run journal
     notes it, and a new run starts with a new run id.
-16. Boot aborts. A boot is aborted, reported and replaced for one of five reasons: (a) a silent signer
+16. Boot aborts. A boot is aborted, reported and replaced for one of four reasons: (a) a silent signer
     (`signer_silent`), (b) an unconfirmed revoke or restore, (c) C13's backstop (`c13_bound_unreachable`), and (e) a
     relay that is not idle before a process start (`launch_not_idle`); (d) states how (c)'s unpresented transactions
     are judged.
