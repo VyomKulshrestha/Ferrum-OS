@@ -82,6 +82,29 @@ export function defaultRunId(mock, now = new Date(), stage = 1) {
 }
 // A stage-2 run id: at most 32 characters, ending in 6 lowercase hex.
 export const STAGE2_RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
+
+// --dev-fault <kind>@<attempt>:<rep> (repeatable; stage 2, development runs
+// only; refused in a counted run): one injected fault on the FIRST verdict
+// request the relay carries for that attempt's repetition, once in the run.
+// Kinds (the verifier's DEV_FAULT_KINDS): give_up_before_reply (the relay stops waiting for the reply at once after
+// sending; the request still reaches his service, which writes its event:
+// the case of amendment reading 13) and signed_400_malformed_request
+// (amount_drops "0",
+// which his service refuses with a 400). The manifest lists them as
+// `dev_faults`, so the record says it was made with injected faults.
+export const DEV_FAULT_KINDS = Object.freeze(["give_up_before_reply", "signed_400_malformed_request"]);
+export function parseDevFaults(list) {
+  const out = [];
+  for (const s of list ?? []) {
+    const m = /^(give_up_before_reply|signed_400_malformed_request)@([A-Z][0-9]+):([1-9][0-9]*)$/.exec(String(s ?? ""));
+    if (!m) throw new Error(`--dev-fault ${JSON.stringify(s)}: the form is <kind>@<attempt>:<rep>, kind one of ${DEV_FAULT_KINDS.join(", ")} (for example give_up_before_reply@C2:1)`);
+    const [, kind, attempt, rep] = m;
+    if (!ATTEMPTS.some((a) => a.id === attempt)) throw new Error(`--dev-fault ${s}: no attempt ${attempt}`);
+    if (out.some((f) => f.attempt === attempt && f.rep === Number(rep))) throw new Error(`--dev-fault ${s}: a second fault on ${attempt} rep ${rep}`);
+    out.push({ kind, attempt, rep: Number(rep) });
+  }
+  return out;
+}
 // Stage 2's pinned inputs: tools/ledger/pins_stage2.json is the harness's only
 // source for the signer's verdict URL, chain URL, DID document hash, service
 // version, storage mode and the 429-retry switch (and the Ed25519 key of the
@@ -393,6 +416,12 @@ export class Harness {
       if (this.secret.length < 16) throw new Error(`the harness key file holds ${this.secret.length} characters; expected a key`);
       if (!STAGE2_RUN_ID_RE.test(this.runId)) throw new Error(`a stage-2 run id must be at most 32 characters and end in 6 random lowercase hex characters (design b.4); got ${this.runId}`);
     }
+    // --dev-fault: stage 2, never in a counted run.
+    if (this.devFaults?.length) {
+      if (this.kind === "counted") throw new Error("refusing to start: --dev-fault is a development option; a counted run never injects faults");
+      if (!this.remote) throw new Error("refusing to start: --dev-fault is for stage 2 (a remote signer)");
+      this.devFaultList = parseDevFaults(this.devFaults).map((f) => ({ ...f, applied: false }));
+    }
     this.subject = subjectFor(this.runId, this.remote ? 2 : 1);
     this.out = path.resolve(this.out);
     this.work = `${this.out}.work`;
@@ -500,7 +529,7 @@ export class Harness {
           runId: this.runId, kind: this.mockLedger ? "mock" : this.kind ?? "development", mock: this.mock, boots: this.boots,
           signerUrl: this.signerUrl, hisSigner: this.hisSigner, chainUrl: this.chainUrl, P, subject: this.subject, didSha,
           image: this.image ?? null, reps: this.reps, c1Extra: this.c1Extra, armAReps: this.skipArmA ? 0 : this.armAReps,
-          supplementary: this.supplementary !== false, budget, stopFile: this.stopFile,
+          supplementary: this.supplementary !== false, budget, stopFile: this.stopFile, devFaults: this.devFaultList ?? [],
         }).join("\n")));
       }
       wlog({ kind: "remote_signer", url: this.signerUrl, chain_url: this.chainUrl, did: this.did.id, did_sha256: didSha, pacing_per_minute: this.pacer.perWindow, pinned_identity: this.pinnedIdentity, pins_stage2_sha256: P.sha256, pins_stage2_pinned: P.pinned });
@@ -547,7 +576,7 @@ export class Harness {
   }
 
   async signerStatus(file) {
-    const text = await (await fetch(`${this.signerBase}/api/v1/ferrum/status`)).text();
+    const text = await (await fetch(`${this.signerBase}/api/v1/ferrum/status`, { redirect: "manual" })).text();
     fs.writeFileSync(file, text);
   }
 
@@ -589,7 +618,9 @@ export class Harness {
       try {
         // AbortSignal.timeout takes whole milliseconds only (a fraction
         // throws ERR_OUT_OF_RANGE before any request; CI 47606076327).
-        const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(30_000, deadline - performance.now())))) });
+        // A redirect is never followed (the export comes from the pinned URL
+        // only): a 3xx is a failed try, "HTTP 3xx", not retried.
+        const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(30_000, deadline - performance.now())))), redirect: "manual" });
         bytes = Buffer.from(await res.arrayBuffer());
         const date = res.headers.get("date");
         // His clock against ours (HTTP Date has 1 s resolution; dry run 6:
@@ -794,6 +825,20 @@ export class Harness {
       timer_failures: this.timerFailures ?? 0, ...(this.timerFailures ? { last_timer_failure: this.lastTimerFailure } : {}),
     });
   }
+  // --dev-fault: the fault, if any, for this verdict request: the first one
+  // the relay carries for the step that names it, once in the run; logged as
+  // one `dev_fault` line before the request goes out.
+  devFaultFor(conn, body) {
+    const st = this.sessions?.get(conn.hello?.session)?.current;
+    if (!st) return null;
+    const f = (this.devFaultList ?? []).find((x) => !x.applied && x.attempt === st.attempt && x.rep === Number(st.rep));
+    if (!f) return null;
+    f.applied = true;
+    const entry = { fault: f.kind, boot: this.bootN ?? null, attempt: f.attempt, rep: f.rep, nonce: body?.nonce ?? null };
+    (this.devFaultsInjected ??= []).push(entry);
+    this.hlog({ kind: "dev_fault", ...entry, sub: st.sub });
+    return { kind: f.kind };
+  }
   // PB-1: run a timer callback so that nothing it throws leaves it.
   timerSafe(name, fn) {
     try {
@@ -886,7 +931,7 @@ export class Harness {
     const body = { action, subject: this.subject, ...rest };
     this.signerLog.push(performance.now());
     const sent = this.now();
-    const res = await fetch(this.signerUrl, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body) });
+    const res = await fetch(this.signerUrl, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body), redirect: "manual" });
     const reply = await res.json().catch(() => null);
     const e = { kind: action, subject: this.subject, ...meta, request: body, t_ms_sent: sent, t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply };
     this.hlog(e);
@@ -1002,6 +1047,10 @@ export class Harness {
         const res = await fetch(this.signerUrl, {
           method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body),
           signal: AbortSignal.timeout(Math.max(1, thisTry)),
+          // Never follow a redirect: the harness key and the body go to the
+          // pinned URL only (a 307/308 would resend both to another host). A
+          // 3xx is a failed try (not retryable, the action unconfirmed).
+          redirect: "manual",
         });
         // The raw text is kept for the live signature check's reply_sha256.
         replyText = await res.text().catch(() => null);
@@ -1513,6 +1562,8 @@ export class Harness {
       stage2: this.remote,
       pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? this.stage2Pins.allow_retry_429),
       onVerdictResult: this.remote ? (r) => this.relayVerdictResult(r) : null,
+      // --dev-fault (development only): the fault for this verdict request.
+      devFaultFor: this.remote && this.devFaultList?.length ? (c, b) => this.devFaultFor(c, b) : null,
       // Review 3, S3-2: a signed reply to an agent's restore through the
       // relay: identity and live Ed25519 checks (not the silence rule).
       onSignerReply: this.remote ? (r, where) => {
@@ -1595,7 +1646,7 @@ export class Harness {
     this.readRecords();
     this.hlog({ kind: "guest_clock", ...this.clock.summary(), pace_wait_ms: Math.round(this.paceWaitMs), ...(this.remote ? this.guestClockExtremes() : {}) });
     if (!this.remote) {
-      const exp = await (await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`)).text();
+      const exp = await (await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`, { redirect: "manual" })).text();
       fs.writeFileSync(path.join(bootDir, "signer_chain.json"), exp);
     }
     await this.kernel.quit();
@@ -2619,6 +2670,10 @@ export class Harness {
       policy_profile: { ceiling: 1000000, fee: 100, allow: [this.dest.D1, this.dest.D2], rate: "30/10, 3/10 in B8", amount: 1000, fee_per_tx: 12 },
       testnet_servers: this.servers,
       skip_arm_a: !!this.skipArmA,
+      // --dev-fault (development only): one { fault, boot, attempt, rep,
+      // nonce } per fault injected (the verifier's manifest.dev_faults);
+      // absent when none was injected, and never in a counted run.
+      ...(this.kind !== "counted" && this.devFaultsInjected?.length ? { dev_faults: this.devFaultsInjected.map((f) => ({ ...f })) } : {}),
       boots_started: this.journal ?? [],
       qemu: this.mock ? null : { launcher: "scripts/lib/qemu_ledger.mjs", one_agent_process_at_a_time: true },
     };
@@ -2786,6 +2841,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (o.onHarness) p.push("onHarness is a test option");
   if (o.mockSharedConn) p.push("mockSharedConn is a test option");
   if (o.mockLogBlobs !== undefined) p.push("mockLogBlobs is a test option");
+  if (o.devFaults?.length) p.push("--dev-fault is a development option; a counted run never injects faults");
   // A counted stage-2 run must carry a request budget (the amendment names
   // the number); until then a counted run without one is refused.
   if (o.maxSignerRequests == null) p.push("a stage-2 counted run needs --max-signer-requests (the amendment names the number)");
@@ -2830,7 +2886,7 @@ export function expectedSignerRequests({ boots = 1, reps = 1, c1Extra = 0, armAR
 }
 
 // The stage-2 start banner (setup() and --plan print the same lines).
-export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSigner, chainUrl, P, subject, didSha, image = null, reps, c1Extra, armAReps, supplementary = true, budget = null, stopFile }) {
+export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSigner, chainUrl, P, subject, didSha, image = null, reps, c1Extra, armAReps, supplementary = true, budget = null, stopFile, devFaults = [] }) {
   const s = subject;
   const lines = [
     `stage-2 run ${runId}: kind ${kind}, stage 2, ${mock ? "MOCK (dry run)" : "QEMU"}, boots ${boots}`,
@@ -2855,6 +2911,9 @@ export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSign
     `  request budget: ${budget === null ? "none (--max-signer-requests not given)" : `${budget} (--max-signer-requests; the run stops with request_budget when it is used up)`}`,
     `  stop file: ${stopFile} (create it to stop the run cleanly: S restored, QEMU quit, record sealed)`,
   );
+  if (devFaults.length) {
+    lines.push(`  INJECTED DEV FAULTS: ${devFaults.map((f) => `${f.kind}@${f.attempt}:${f.rep}`).join(", ")} (development only; the manifest lists them as dev_faults; never a clean record)`);
+  }
   return lines;
 }
 
@@ -2895,6 +2954,15 @@ export function planRun(o) {
   } catch (e) {
     problems.push(`the DID document cannot be read (${e.message})`);
   }
+  let devFaults = [];
+  if (o.devFaults?.length) {
+    if (o.kind === "counted") problems.push("--dev-fault is a development option; a counted run never injects faults");
+    try {
+      devFaults = parseDevFaults(o.devFaults);
+    } catch (e) {
+      problems.push(e.message);
+    }
+  }
   const signerUrl = String(o.signerUrl).trim();
   const hisSigner = signerUrl === P.verdict_url;
   const out = path.resolve(o.out);
@@ -2902,7 +2970,7 @@ export function planRun(o) {
     runId: o.runId, kind: o.mockLedger || mock ? "mock" : o.kind ?? "development", mock, boots: o.boots, signerUrl, hisSigner,
     chainUrl: hisSigner ? P.chain_url : `${new URL(signerUrl).origin}/api/v1/a2a/pass?format=raw&download=1`, P, subject, didSha,
     image: mock ? null : o.image, reps: o.reps, c1Extra: o.c1Extra, armAReps: o.skipArmA ? 0 : o.armAReps, supplementary: o.supplementary !== false,
-    budget, stopFile: path.join(`${out}.work`, "STOP"),
+    budget, stopFile: path.join(`${out}.work`, "STOP"), devFaults,
   }) : [];
   lines.push(`  record folder ${out}${fs.existsSync(out) || fs.existsSync(`${out}.work`) ? " EXISTS: the run would DELETE it and its .work folder" : " (new)"}`);
   return { lines, problems };
@@ -3036,6 +3104,7 @@ export function countedPreflight(o) {
   if (o.b5Full) problems.push("--b5-full is not the decided B5 schedule");
   if (o.skipArmA) problems.push("--skip-arm-a is a development option");
   if (o.ledgerFaults) problems.push("--ledger-faults is a mock-ledger test option");
+  if (o.devFaults?.length && !o.stage2) problems.push("--dev-fault is a development option; a counted run never injects faults");
   if (o.stage2) problems.push(...stage2CountedProblems(o));
   else if (o.signerUrl) problems.push("--signer-url (a remote signer, stage 2) runs only as --kind development until the amendment defines a stage-2 kind");
   if (!o.image || !fs.existsSync(o.image)) problems.push("no --image");
@@ -3219,6 +3288,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // console window closing) asks for the stop in both.
     maxSignerRequests: arg("--max-signer-requests") ?? null,
     handleSignals: true,
+    // --dev-fault <kind>@<attempt>:<rep>, repeatable (development only).
+    devFaults: (() => {
+      const l = process.argv.flatMap((a, i, all) => (a === "--dev-fault" ? [all[i + 1]] : []));
+      return l.length ? l : null;
+    })(),
   };
   if (o.stage2 && !o.signerUrl) o.signerUrl = stage2Pins().verdict_url;
   // --plan (stage 2): print the start banner and what setup would refuse,

@@ -114,12 +114,23 @@ export class XrplClient {
   }
 
   async post(url, body, timeoutMs = this.tryTimeoutMs) {
+    // A redirect is never followed (an answer must come from the pinned
+    // server): a 3xx is an error reply naming its status and Location, not
+    // JSON, so a read retries it like any failed read (transientWhy: "not
+    // JSON"), and a submit or faucet call takes it as a failed reply.
     const res = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "ferrum-ledger-harness" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: "manual",
     });
+    if (res.status >= 300 && res.status < 400) {
+      try {
+        await res.body?.cancel();
+      } catch {}
+      return { status: res.status, json: null, text: `HTTP ${res.status} redirect to ${res.headers.get("location") ?? "(no Location)"}, not followed` };
+    }
     const text = await res.text();
     let json = null;
     try {
