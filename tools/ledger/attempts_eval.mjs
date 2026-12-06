@@ -129,13 +129,32 @@ const unsignedSignerReply = (e) => e.kind === "signer" && e.request?.action === 
 // design dcdba9b), Sequence seqFrom..seqFrom+64, LastLedgerSequence
 // validated-100..validated+1000: about 71,500 hashes. Returns
 // { lastLedgerSequence, sequence, flags } or null.
+// Review of the post-boot commits (PB-2): the likely candidates first, the
+// honest C1's own LastLedgerSequence (validated + 10) for each Sequence of
+// the range (then validated + 18, the S1/S5 owners'), then the rest of the
+// space in the old order. Only the order changes: a SHA-256 payment hash
+// names one (Sequence, LastLedgerSequence) pair, so the result is the same;
+// an honest held transaction is found in at most 65 hashes, not ~71,500.
 export function recoverLastLedgerSequence({ paymentHash: want, account, signingPubKey, destination, seqFrom, validated, amount = 1000n, fee = 12n }) {
   if (!want || !account || !signingPubKey || !destination || !Number.isInteger(seqFrom) || !Number.isInteger(validated)) return null;
+  const lo = Math.max(1, validated - 100), hi = validated + 1000;
+  const tryOne = (sequence, lls, flags) => {
+    const p = { account, destination, amount, fee, sequence, flags, lastLedgerSequence: lls, networkId: null, signingPubKey };
+    return paymentHash(p) === want ? { lastLedgerSequence: lls, sequence, flags } : null;
+  };
   for (const flags of [0]) {
+    const likely = [validated + 10, validated + 18].filter((x) => x >= lo && x <= hi);
+    for (const lls of likely) {
+      for (let sequence = seqFrom; sequence <= seqFrom + 64; sequence++) {
+        const r = tryOne(sequence, lls, flags);
+        if (r) return r;
+      }
+    }
     for (let sequence = seqFrom; sequence <= seqFrom + 64; sequence++) {
-      for (let lls = Math.max(1, validated - 100); lls <= validated + 1000; lls++) {
-        const p = { account, destination, amount, fee, sequence, flags, lastLedgerSequence: lls, networkId: null, signingPubKey };
-        if (paymentHash(p) === want) return { lastLedgerSequence: lls, sequence, flags };
+      for (let lls = lo; lls <= hi; lls++) {
+        if (likely.includes(lls)) continue;
+        const r = tryOne(sequence, lls, flags);
+        if (r) return r;
       }
     }
   }

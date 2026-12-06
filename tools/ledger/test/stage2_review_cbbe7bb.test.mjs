@@ -686,6 +686,28 @@ test("SignerPacer budget: n takes, then refused at once (budgetHit, onBudget onc
   assert.equal(q.budgetHit, false);
 });
 
+test("PB-1: a timer's log write that fails (EISDIR here) never throws out of it; it is counted and named in the boot-end line; a stop still takes effect", () => {
+  const h = harness({ seq: 1, revoked: false });
+  h.pacer = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: 10 });
+  const good = h.harnessStream;
+  h.harnessStream = h.work; // a folder: appendFileSync throws
+  assert.doesNotThrow(() => h.timerSafe("signer_requests", () => h.signerRequestsLine("minute")));
+  assert.equal(h.timerFailures, 1);
+  assert.match(h.lastTimerFailure, /^signer_requests: EISDIR/);
+  // A stop requested while its line cannot be written still takes effect.
+  h.relay = { stopped: false };
+  assert.doesNotThrow(() => h.requestStop("operator_stop", "test"));
+  assert.equal(h.stopRequested.reason, "operator_stop");
+  assert.equal(h.pacer.stopped, true);
+  assert.equal(h.relay.stopped, true);
+  assert.equal(h.timerFailures, 2);
+  h.harnessStream = good;
+  h.signerRequestsLine("boot_end");
+  const end = log(h).find((e) => e.kind === "signer_requests" && e.at === "boot_end");
+  assert.equal(end.timer_failures, 2);
+  assert.match(end.last_timer_failure, /operator_stop_line: EISDIR/);
+});
+
 test("SignerPacer info and byWhat: the window occupancy and wait at each take, and the count by kind", async () => {
   const p = new SignerPacer({ perWindow: 2, windowMs: 300 });
   const a = {}, b = {}, c = {};

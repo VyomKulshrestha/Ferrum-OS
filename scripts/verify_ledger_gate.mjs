@@ -342,9 +342,11 @@ export class Harness {
     // Review 5 (R5-2): from now on only closing requests go to the signer
     // (the restore of S with its lookups, the boot-end and run-end exports).
     if (this.pacer) this.pacer.stopped = true;
-    this.hlog({ kind: reason, source, ...extra, signer_requests: this.pacer?.taken ?? null, budget: this.pacer?.budget ?? null });
     if (this.relay && reason === "operator_stop") this.relay.stopped = true;
     for (const c of [...(this.stepCancels ?? [])]) c();
+    // PB-1: the stop takes effect whether or not its log line can be written
+    // (it may be called from a timer or a signal handler).
+    this.timerSafe(`${reason}_line`, () => this.hlog({ kind: reason, source, ...extra, signer_requests: this.pacer?.taken ?? null, budget: this.pacer?.budget ?? null }));
   }
   // The RunStop of the stop under way (budget if none was logged yet).
   stopError() {
@@ -472,13 +474,16 @@ export class Harness {
       this.liveMarker = liveMarkerPath(this.runId);
       fs.mkdirSync(path.dirname(this.liveMarker), { recursive: true });
       fs.writeFileSync(this.liveMarker, JSON.stringify({ run_id: this.runId, pid: process.pid, process_start: new Date(Date.now() - process.uptime() * 1000).toISOString(), out: this.out }) + "\n");
-      this.stopPoll = setInterval(() => {
+      // PB-1: a timer callback never throws (the harness has no
+      // uncaughtException handler; a throw there would end the process,
+      // perhaps with S revoked): failures are counted (timerSafe).
+      this.stopPoll = setInterval(() => this.timerSafe("stop_poll", () => {
         if (!this.stopRequested && fs.existsSync(this.stopFile)) this.requestStop("operator_stop", "stop file");
         try {
           const now = new Date();
           fs.utimesSync(this.liveMarker, now, now);
         } catch {}
-      }, 1000);
+      }), 1000);
       this.stopPoll.unref?.();
       const didSha = crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex");
       // H2-4: the identity every signed reply is compared with, from the pins
@@ -784,7 +789,19 @@ export class Harness {
     this.hlog({
       kind: "signer_requests", at, boot: this.bootN ?? null, by_kind: { ...(p.byWhat ?? {}) }, total: p.taken, budget: p.budget ?? null,
       over_budget: p.overBudgetTaken, window_now: p.sent.filter((t) => now - t < p.windowMs).length, per_window: p.perWindow,
+      // PB-1: timer callbacks (this line's minute timer, the stop-file poll)
+      // that failed, e.g. a write refused with EBUSY or ENOSPC; never thrown.
+      timer_failures: this.timerFailures ?? 0, ...(this.timerFailures ? { last_timer_failure: this.lastTimerFailure } : {}),
     });
+  }
+  // PB-1: run a timer callback so that nothing it throws leaves it.
+  timerSafe(name, fn) {
+    try {
+      fn();
+    } catch (e) {
+      this.timerFailures = (this.timerFailures ?? 0) + 1;
+      this.lastTimerFailure = `${name}: ${String(e?.code ?? e?.name ?? "")} ${String(e?.message ?? e)}`.slice(0, 300);
+    }
   }
   // Stage 2: where the guest clock's slowest and fastest 60 s windows lie,
   // on the harness clock (t_ms of this boot's log), and the step the harness
@@ -1448,7 +1465,7 @@ export class Harness {
     if (this.remote) {
       if (this.requestsTimer) clearInterval(this.requestsTimer);
       this.stepLog = [];
-      this.requestsTimer = setInterval(() => this.signerRequestsLine("minute"), Math.round(60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1)));
+      this.requestsTimer = setInterval(() => this.timerSafe("signer_requests", () => this.signerRequestsLine("minute")), Math.round(60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1)));
       this.requestsTimer.unref?.();
     }
     // The silence rule starts afresh at each boot (reading 16 a).
@@ -1593,7 +1610,7 @@ export class Harness {
     if (this.remote) {
       clearInterval(this.requestsTimer);
       this.requestsTimer = null;
-      this.signerRequestsLine("boot_end");
+      this.timerSafe("signer_requests_end", () => this.signerRequestsLine("boot_end"));
     }
     // Extract the chain (first copy of each seq; a later copy that differs is
     // logged here and failed by the verifier's check 4).
@@ -3061,7 +3078,7 @@ export async function runHarness(o) {
   const signalHandlers = [];
   if (h.remote && o.handleSignals) {
     for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"]) {
-      const fn = () => {
+      const fn = () => h.timerSafe(`signal_${sig}`, () => {
         if (signalPolicy(o.kind, sig) === "ignore") {
           console.error(`harness: ${sig} ignored in a counted run; to stop, create the stop file ${h.stopFile ?? "<out>.work/STOP"}`);
           h.hlog({ kind: "signal_ignored", signal: sig });
@@ -3070,7 +3087,7 @@ export async function runHarness(o) {
         if (h.stopRequested) console.error(`harness: ${sig}: a stop is already under way (S restored, QEMU quit, record sealed); waiting for it`);
         else console.error(`harness: ${sig}: stopping the run cleanly`);
         h.requestStop("operator_stop", sig);
-      };
+      });
       try {
         process.on(sig, fn);
         signalHandlers.push([sig, fn]);
