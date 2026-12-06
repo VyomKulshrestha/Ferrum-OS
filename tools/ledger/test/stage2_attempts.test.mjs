@@ -521,7 +521,8 @@ test("stage 2, C11 revocation delay: from the confirmed try's send; chain confir
   assert.equal(d[1].rep, 2);
   assert.match(d[1].confirmed_by, /^the chain after a timeout/);
   assert.equal(d[1].delay_ms, 11_900);
-  assert.deepEqual(d[2], { rep: 3, tries: 1, confirmed_by: "not confirmed", delay_ms: null });
+  // An unconfirmed revoke: the allows after it are "not determined" (null).
+  assert.deepEqual(d[2], { rep: 3, tries: 1, confirmed_by: "not confirmed", delay_ms: null, allows_after_revoke: null });
   assert.equal(R.measurements["boot-1"].c11_revocation_delay_ms, undefined);
 });
 
