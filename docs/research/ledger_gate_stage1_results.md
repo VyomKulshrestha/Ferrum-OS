@@ -29,8 +29,8 @@ Neither counted record exits 0. The first record's pinned output has one P1 line
 and section 3.3 traces the line to a step that never executed: pid 79 made no ledger call and started no process
 before it exited, after a race in the harness (3.4) handed it another process's verdict reply. The second record has
 no P1 or P2 line and exits 5 with 11 lost steps. The tamper self-test relative to a baseline (P3) has not been
-completed on either record. The verifier made after the run has been run on the first record (section 4) and not yet
-on the second.
+completed on either record. The verifier made after the run has been run on both: on the first record (section 4),
+and on the second, where it exits 5 with 15 lost steps and no P1 or P2 line (section 5).
 
 ## 2. What was tested
 
@@ -337,7 +337,24 @@ dev-re6 at `63a3a94`, exit 0, met (amendment, section 7.5).
   against 6 items: 0 mismatches, 0 could not be checked": the three boot accounts' histories on both s.altnet and
   honeycluster up to ledger 267846, 306 transactions each, as the record says.
 - Tamper self-test (P3), baseline-relative: not yet run on this record. `TODO-RUN2-TAMPER`
-- The verifier made after the run, readings 1 to 3: not yet run on this record. `TODO-RUN2-AFTER-VERIFIER`
+- The verifier made after the run, readings 1 to 3: run offline on this record from branch `lg/verifier-after-run1`
+  at `1dd2840`, reading the record only. The pinned verifier's output (exit 5, lost 11) is the record's result; the
+  later verifier is stricter, as the amendment allows, and this list adds what it sees.
+  - Exit 5, lost 15, no aborted boot. No P1 line, no P2 line, no pass failure and no "could not run" entry. Checks 0
+    to 12 pass.
+  - Lost 15 entries instead of 11. The four added are steps in which a verdict request was answered with the
+    signer's unsigned 503 (`LEDGER_UNAVAILABLE`), which its rule reports as not executed: boot 2 C14 repetitions 3
+    and 5, boot 3 C10 repetition 1 sub-step 31 and boot 3 C11 repetition 19 sub-step 1. The tallies move with them:
+    C10 shows 1 "not executed (the signer's unsigned 503)" in place of the 1 refused recovery attempt; C11 shows 60
+    sub-steps before the revocation instead of 61, plus 1 not executed for the 503; C14 shows 57 pass instead of 59,
+    plus 2 not executed for the 503 beside the 1 not executed of repetition 1.
+  - The same 3 deviations as the pinned output (boot 2 C14 repetitions 3 and 5, boot 3 C11 repetition 19 sub-step 1),
+    which also stand on the lost list. The same 68 notes.
+  - Reading 3 (Correction 2, amendment 7.4) is applied to this record. The verifier states why: the stage-1b tools
+    at `c1f9bd4`, `launch_gate` entries at S1 and S5 in all three boots, and a record that is not from the first
+    run. Readings 1 and 2 add no loss: every added entry comes from the unsigned-503 rule.
+  - `--online` was not run with this verifier; its output says "ONLINE: not run" and marks the result as offline. The
+    destination check of the branch (who paid D1 to D3) has therefore not been run on this record.
 
 Outcome by attempt (pinned verifier, all three boots):
 
@@ -411,8 +428,8 @@ What was not checked for this record:
   failed for every host while the wireless link stayed up) and on the relay's "fetch failed" entries.
 - The cause of the five unsigned 503s rests on the stand-in's own `LEDGER_UNAVAILABLE` reply; its retry log is not
   in the record. The two in boot 3 fell outside both network episodes.
-- The tamper self-test (P3) and the verifier made after the run have not been run on this record (see the two TODO
-  markers above).
+- The tamper self-test (P3) has not been run on this record (see the TODO marker above), and the verifier made
+  after the run has not been run on it with `--online`.
 - The S1/S5 timing of each filler process against the owner's hold was not re-derived from the logs for this record;
   the statement above rests on the `launch_gate` entries and on the verifier's S1 and S5 counts.
 
@@ -499,7 +516,7 @@ commits, who paid the destination accounts. The verifier made after the run adds
 | S2 and S3 typing race against the agent's sleep | 5 December, before any counted boot | Fixed before the run |
 | The relay gave up a read about 15 s in when the server refused quickly, and after about 33 s on timeouts, inside a 40 s budget | Shown in a development boot before the run; the test's owner kept the harness for the first run | C2 repetition 1 of the unfinished run lost; <CHECK: any cost in counted-20261205b>; fixed at `63a3a94` |
 | The test machine ran on battery | 5 December, 19:10 | The unfinished run: boot 1 and about 1 h 56 min of boot 2 |
-| S1 and S5 started the second process while the owner's verdict was still out, and the shared guest connection handed the reply to the new process | First counted record, boot 1 | 4 lost steps, 2 agent restarts, B4's verdict-arm form in boot 1, and the record's one P1 line; fixed at `63a3a94`; did not recur in the second counted record |
+| S1 and S5 started the second process while the owner's verdict was still out, and the shared guest connection handed the reply to the new process | First counted record, boot 1 | 4 lost steps, 2 agent restarts, B4's verdict-arm form in boot 1, and the record's one P1 line; fixed at `340e936`, tightened at `63a3a94`; did not recur in the second counted record |
 | The verifier's B4 rule asks for the Exec refusal line even in a repetition it reports as not executed | First counted record | That P1 line; the pinned output stands |
 | The stand-in gave each try of its ledger read 2 s, so two slow replies made an unsigned 503 | First counted record, boot 2 | 4 lost C5 repetitions and 4 passes in which the case under test did not run; fixed at `63a3a94` (3 s per try) |
 | The pinned tamper self-test stops on a baseline that does not exit 0, and verifying each of its 1,074 variants from scratch would take about two weeks on a counted record | After the first counted run | P3 not shown under the pinned tool; reported from the self-test made after the run, labelled so |
