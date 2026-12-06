@@ -562,9 +562,11 @@ test("8: the other encoded forms, partial and at any alignment, are found; a cle
 // ---- item 9: the stage-2 counted preflight --------------------------------------------
 test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false; the pins and overrides are checked", () => {
   assert.equal(STAGE2_COUNTED_ENABLED, false);
-  const ok = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x" };
+  const ok = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x", maxSignerRequests: 1000 };
   assert.ok(stage2CountedProblems(ok).some((p) => /not enabled/.test(p)));
   assert.deepEqual(stage2CountedProblems(ok, { enabled: true }), []);
+  // A counted stage-2 run must carry a request budget.
+  assert.ok(stage2CountedProblems({ ...ok, maxSignerRequests: null }, { enabled: true }).some((p) => /needs --max-signer-requests/.test(p)));
   const one = (o, re) => assert.ok(stage2CountedProblems({ ...ok, ...o }, { enabled: true }).some((p) => re.test(p)), String(re));
   one({ signerUrl: "https://example.test/api/v1/sir/verdict" }, /--signer-url must be the pinned/);
   one({ signerDid: "other.json" }, /--signer-did/);
@@ -665,4 +667,66 @@ test("launch() bound: stage 2 aborts the boot with launch_not_idle when a reques
   assert.equal(l1.role, "main");
   assert.equal(l1.aborted, undefined);
   assert.equal(l1.bound_ms, undefined);
+});
+
+// ---- operator stop and request budget (units) --------------------------------------------
+test("SignerPacer budget: n takes, then refused at once (budgetHit, onBudget once); an overBudget take still goes out and is counted", async () => {
+  const seen = [];
+  const p = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: 3, onBudget: (x) => seen.push(x) });
+  for (let i = 0; i < 3; i++) assert.equal(await p.take({ what: `v${i}` }), true);
+  assert.equal(await p.take({ what: "v3" }), false);
+  assert.equal(await p.take({ what: "v4" }), false);
+  assert.equal(p.budgetHit, true);
+  assert.deepEqual(seen, [{ budget: 3, taken: 3, what: "v3" }]);
+  assert.equal(await p.take({ overBudget: true, what: "restore" }), true);
+  assert.deepEqual([p.taken, p.overBudgetTaken], [4, 1]);
+  // No budget: as before.
+  const q = new SignerPacer({ perWindow: 100, windowMs: 3000 });
+  for (let i = 0; i < 5; i++) assert.equal(await q.take(), true);
+  assert.equal(q.budgetHit, false);
+});
+
+test("budget: a keyed restore goes out over the budget (over_budget logged); a revoke is not sent and ends the run (request_budget)", { timeout: 30_000 }, async () => {
+  reset({ events: [ev(6, REV)], post: "signed" });
+  const h = harness({ seq: 6, revoked: true });
+  h.pacer = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: 0, onBudget: (x) => h.requestStop("request_budget", "pacer", { refused: x.what }) });
+  await h.remoteSignerAction("restore", { meta: { attempt: "C11", rep: 1 } });
+  const r = log(h).find((e) => e.kind === "restore");
+  assert.equal(r.over_budget, true);
+  assert.equal(r.status, 200);
+  assert.equal(fake.posts, 1);
+  await assert.rejects(h.remoteSignerAction("revoke", { meta: { attempt: "C11", rep: 1 } }), (e) => e instanceof RunStop && e.reason === "request_budget");
+  assert.equal(fake.posts, 1, "the revoke was not sent");
+  assert.ok(log(h).some((e) => e.kind === "revoke_not_sent"));
+  assert.equal(log(h).find((e) => e.kind === "request_budget").refused, "revoke");
+  assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "request_budget");
+});
+
+test("operator stop: the stop file is seen at the next check (RunStop operator_stop, one log line); a step being waited on ends at once; stage 1 never stops this way", async () => {
+  const h = harness({ seq: 1, revoked: false });
+  h.stopFile = path.join(h.work, "STOP");
+  h.relay = { stopped: false };
+  Object.assign(h, { dest: { D1: "rD1", D3: "rD3" }, pins: { kid: "k" } });
+  h.checkStop();
+  const s = h.session("sX");
+  const step = h.dispatch("sX", "C11", 1, {}, "1", 300_000);
+  assert.equal(s.queue.length, 1);
+  fs.writeFileSync(h.stopFile, "stop\n");
+  assert.throws(() => h.checkStop(), (e) => e instanceof RunStop && e.reason === "operator_stop");
+  assert.equal(await step, "stopped");
+  assert.equal(s.queue.length, 0);
+  assert.equal(h.relay.stopped, true, "the relay sends nothing more");
+  assert.equal(log(h).filter((e) => e.kind === "operator_stop").length, 1);
+  assert.equal(await h.dispatch("sX", "C11", 1, {}, "2", 300_000), "stopped", "a step dispatched after the stop ends at once");
+  // A wait inside the schedule ends early.
+  h.inSchedule = true;
+  const t0 = performance.now();
+  await h.wait(600_000);
+  assert.ok(performance.now() - t0 < 1000);
+  // Stage 1: no stop file, no stop.
+  const s1 = new Harness({ mock: true, timeScale: 0.02 });
+  s1.stopFile = h.stopFile;
+  s1.checkStop();
+  s1.requestStop("operator_stop", "test");
+  assert.equal(s1.stopRequested, undefined);
 });
