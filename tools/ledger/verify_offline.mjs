@@ -1315,6 +1315,12 @@ export function formatReport(R) {
       ? "ATTESTATION: stage 2: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses."
       : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
   if (s2) {
+    // Review of 9e2ab9b: what could not run goes to the top of a stage-2
+    // report, so a reader of the first lines sees which checks say nothing
+    // (it is printed again in its place below). P1 and P2 lines found by the
+    // checks that did run are printed below as always.
+    for (const t of R.cannot_run ?? []) lines.push(`COULD NOT RUN: ${t}`);
+    if ((R.cannot_run ?? []).length && (R.p1_failures.length || R.p2_failures.length)) lines.push(`NOTE: exit ${R.exit} is "could not run", but the checks that did run also found ${R.p1_failures.length} P1 and ${R.p2_failures.length} P2 failure(s), listed below`);
     const x = R.stage2;
     if (x) {
       lines.push(`stage 2 actor set: ${x.actor_set.join(", ")}`);

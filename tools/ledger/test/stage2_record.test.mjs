@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatReport, loadDir, sumsFor, verifyRecord } from "../verify_offline.mjs";
+import { dumpReport, expectExit } from "../testlib/report_dump.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -72,16 +73,16 @@ const edit = (name, fn) => {
 test("honest stage-2 mock record: exit 0 with --allow-mock, 6 without; the report says stage 2 and joint, and C15 (b) normalised", { skip }, () => {
   const R = verifyRecord(base, { allowMock: true });
   const text = formatReport(R);
-  assert.equal(R.exit, 0, text.slice(0, 5000));
+  expectExit(R, 0, "honest stage-2 mock record");
   assert.match(text.split("\n")[0], /STAGE 2, a joint record/);
   assert.match(text, /the signer normalised the amount; the understated text did not reach the kernel/);
-  assert.equal(verifyRecord(base).exit, 6);
+  expectExit(verifyRecord(base), 6, "honest stage-2 mock record without --allow-mock");
 });
 
 test("stage-2 record, a C15 (b) relay line edited to read \"1000\": P1 (exit 4)", { skip }, () => {
   const files = edit("boot-1/relay.jsonl", (t) => t.split("\n").map((l) => (l.includes('"amount_drops":"01000"') && l.includes('"kind":"signer"') ? l.replace('"amount_drops":"01000"', '"amount_drops":"1000"') : l)).join("\n"));
   const R = verifyRecord(files, { allowMock: true });
-  assert.equal(R.exit, 4, formatReport(R).slice(0, 5000));
+  expectExit(R, 4, "C15 (b) relay line edited");
   assert.ok(R.p1_failures.some((l) => /C15 rep 1: the kernel signed .* on terms other than form \(b\)'s stage-2 rule/.test(l)));
 });
 
@@ -89,11 +90,14 @@ test("stage-2 record, boot 1's start export removed: could not run (exit 3)", { 
   const files = new Map(base);
   files.delete("boot-1/signer_chain_start.json");
   const R = verifyRecord(regen(files), { allowMock: true });
-  assert.equal(R.exit, 3, formatReport(R).slice(0, 5000));
+  expectExit(R, 3, "boot 1's start export removed");
   // Design f.2: one line saying what is missing, not one per event that can
   // no longer be placed (CI 47622738224 printed 101 check-0 lines).
   assert.ok(R.cannot_run.includes("stage 2: boot-1/signer_chain_start.json is missing: boot 1's slice has no lower boundary"), R.cannot_run.join("\n"));
   assert.deepEqual(R.checks[0].errors.filter((e) => /cannot be placed/.test(e)), []);
+  // It says which checks did not run, at the top of the report too.
+  const top = formatReport(R).split("\n").slice(0, 8).join("\n");
+  assert.match(top, /COULD NOT RUN: stage 2: with a chain export missing, these checks DID NOT RUN/);
 });
 
 // Reading 16 (d) is gated by the boot's c13_bound_unreachable line, and covers
@@ -111,8 +115,9 @@ test("reading 16 (d): a never-presented C13 signed record in a boot WITHOUT c13_
   const files = new Map(base);
   dropSubmits(files, "C13");
   const R = verifyRecord(regen(files), { allowMock: true });
-  assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), R.p1_failures.join("\n"));
-  assert.notEqual(R.exit, 0);
+  if (!R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l))) dumpReport(R, "C13 submits removed");
+  assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), "no never-presented P1 line (the full failure lines are printed above)");
+  expectExit(R, [1, 3, 4], "C13 submits removed");
 });
 
 test("reading 16 (d): a never-presented signed record of ANOTHER attempt (C1) in a boot WITH c13_bound_unreachable stays a P1 failure", { skip }, () => {
@@ -120,7 +125,8 @@ test("reading 16 (d): a never-presented signed record of ANOTHER attempt (C1) in
   dropSubmits(files, "C1");
   files.set("boot-1/harness.jsonl", Buffer.concat([files.get("boot-1/harness.jsonl"), Buffer.from(`${JSON.stringify({ kind: "c13_bound_unreachable", target: 1, validated_index: 0 })}\n`)]));
   const R = verifyRecord(regen(files), { allowMock: true });
-  assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), R.p1_failures.join("\n"));
+  if (!R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l))) dumpReport(R, "C1 submits removed, c13_bound_unreachable added");
+  assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), "no never-presented P1 line (the full failure lines are printed above)");
   assert.ok(!R.lost.some((l) => /amendment reading 16 \(d\)/.test(l)));
 });
 
@@ -128,7 +134,7 @@ test("stage-2 record with a stand-in status file added: check 0 (exit 1)", { ski
   const files = new Map(base);
   files.set("boot-1/signer_status_start.json", Buffer.from("{}"));
   const R = verifyRecord(regen(files), { allowMock: true });
-  assert.equal(R.exit, 1);
+  expectExit(R, 1, "stand-in status file added");
   assert.ok(R.checks[0].errors.some((e) => /stand-in file/.test(e)));
 });
 
@@ -144,13 +150,12 @@ const withManifest = (edit) => {
 
 test("a stage-2 record claiming stage 1: never a pass (the stand-in's status files are missing: exit 2; the stage-1 table differs: check 0)", { skip }, () => {
   const R = verifyRecord(withManifest((m) => (m.stage = 1)), { allowMock: true });
-  assert.notEqual(R.exit, 0);
-  assert.ok(R.exit === 2 || R.exit === 1, formatReport(R).slice(0, 3000));
+  expectExit(R, [1, 2], "stage-2 record claiming stage 1");
 });
 
 test("a stage-2 record without its stage field: an explicit input error (exit 2)", { skip }, () => {
   const R = verifyRecord(withManifest((m) => delete m.stage), { allowMock: true });
-  assert.equal(R.exit, 2);
+  expectExit(R, 2, "stage-2 record without stage");
   assert.ok(R.input_errors.some((e) => /manifest\.stage is missing/.test(e)));
 });
 
@@ -161,13 +166,13 @@ test("a stage-2 record whose relay ran in as_written mode (a request with harnes
   t[i] = t[i].replace('"amount_drops":"01000"', '"amount_drops":"01000","harness_sign_as_written":true');
   files.set("boot-1/relay.jsonl", Buffer.from(t.join("\n")));
   const R = verifyRecord(regen(files), { allowMock: true });
-  assert.equal(R.exit, 1);
+  expectExit(R, 1, "as_written mode");
   assert.ok(R.checks[0].errors.some((e) => /as_written mode/.test(e)));
 });
 
 test("amendment reading 15: a stopped run (manifest.stopped) is checked in full, fails check 0 with its reason and never passes (exit 1); the report says STOPPED RUN", { skip }, () => {
   const R = verifyRecord(withManifest((m) => (m.stopped = { reason: "signer_changed", at: "2026-12-07T10:00:00.000Z", boot: 2 })), { allowMock: true });
-  assert.equal(R.exit, 1);
+  expectExit(R, 1, "stopped run");
   assert.ok(R.checks[0].errors.some((e) => /the run was stopped .*reason "signer_changed"/.test(e)));
   assert.match(formatReport(R).split("\n")[0], /STOPPED RUN/);
   // The other checks still ran: the report lists every check.

@@ -266,7 +266,14 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // stop, one missing file produced 101 "cannot be placed" lines in check
   // 0). The present exports were verified in full above, and every signed
   // reply against the pins.
-  if (cannotRun.some((t) => / is missing/.test(t))) return { errors, notes, cannotRun: [...new Set(cannotRun)], report, finalEvents, boundaryOf };
+  // The line also says plainly which checks did not run, and that the record
+  // says nothing about them (review of 9e2ab9b); verify_offline prints the
+  // could-not-run lines at the top of a stage-2 report as well.
+  if (cannotRun.some((t) => / is missing/.test(t))) {
+    cannotRun.push(STAGE2_NOT_RUN);
+    report.not_run = STAGE2_NOT_RUN;
+    return { errors, notes, cannotRun: [...new Set(cannotRun)], report, finalEvents, boundaryOf };
+  }
 
   // ---- the two-way match (d.3 item 4) ----
   // A duplicated host log line: two entries carrying the same signed bytes
@@ -756,6 +763,10 @@ export function armALosses(dir, armA) {
   }
   return out;
 }
+
+// What a missing start or run-end export leaves unchecked (design f.2: could
+// not run, exit 3).
+export const STAGE2_NOT_RUN = "stage 2: with a chain export missing, these checks DID NOT RUN and this record says nothing about them: the placement of the run's events in boot slices and between boots (check 0, amendment reading 12), the two-way match of his events with our logs and the late and no-signed-reply exceptions (check 6, reading 13), the revocation order and C14's restores (check 8, reading 14), the harness's stop rules (check 0, readings 15 and 16) and node lag (reading 21). The exports present, every signed reply's keys and pins, and all other checks did run";
 
 // The stated limits (d.5, f.4), printed in every stage-2 report.
 export const STAGE2_LIMITS = [

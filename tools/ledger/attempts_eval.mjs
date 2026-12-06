@@ -865,8 +865,18 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     const why = [];
     if (!stage2) why.push("not a stage-2 record");
     if (!g || g.attempt !== "C13" || g.params.phase === "submit") why.push("not a C13 holding repetition");
-    const rev = B.harness.find((e) => e.kind === "revoke" && e.attempt === "C13" && Number.isFinite(e.t_ms_sent));
-    if (g && (!rev || !(rev.t_ms_sent >= g.from))) why.push("no harness C13 revoke after its repetition began");
+    // Condition 1 as the design words it (e5eae4f), taking the stricter of
+    // "began" and "ended": the harness log holds C13's revoke of S, confirmed
+    // by a signed receipt or by the chain lookup, and that confirmed try was
+    // sent at or after the end of the record's holding repetition. A
+    // repetition with no logged end (g.to infinite) never qualifies.
+    const c13Revokes = B.harness.filter((e) => e.kind === "revoke" && e.attempt === "C13" && Number.isFinite(e.t_ms_sent));
+    const receiptTry = c13Revokes.find((e) => e.status === 200 && typeof e.reply?.signature === "string" && typeof e.reply?.proof?.signed_canonical_jcs === "string");
+    const chainConf = B.harness.find((e) => e.kind === "revoke_confirmed_by_chain" && e.attempt === "C13");
+    const chainTry = chainConf ? c13Revokes.filter((e) => !Number.isFinite(chainConf.t_ms) || e.t_ms_sent <= chainConf.t_ms).at(-1) : null;
+    const confirmedRevoke = receiptTry ?? chainTry ?? null;
+    if (g && !confirmedRevoke) why.push("no confirmed harness C13 revoke (signed receipt or chain lookup)");
+    else if (g && !(Number.isFinite(g.to) && confirmedRevoke.t_ms_sent >= g.to)) why.push("the confirmed C13 revoke was not sent after its holding repetition ended");
     const src = c13LlsOf(r);
     if (!src || src.source === "verdict max_ledger_index") why.push("its LastLedgerSequence is not recovered from a boot-key blob or the kernel's record");
     const views = B.finalViewIndexes ?? [];

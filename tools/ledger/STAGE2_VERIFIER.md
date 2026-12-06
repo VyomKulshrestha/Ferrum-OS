@@ -231,7 +231,9 @@ Departures 2 and 3 stand.
 - **Reading 16 (d).** Only in a boot whose `harness.jsonl` holds `c13_bound_unreachable`, check 9 defers its "signed,
   transaction never presented" lines to `attempts_eval.mjs`. A deferred line becomes a loss only when all of these
   hold:
-  - the record belongs to a C13 holding repetition, and the harness's C13 revoke was sent after it began;
+  - the record is the `signed` record of one of C13's holding repetitions (attributed by pid and window), and the
+    harness log holds C13's revoke of S, confirmed by a signed receipt or the chain lookup, whose confirmed try was
+    sent at or after that repetition ENDED (the stricter of the design's "began", e5eae4f, and "ended");
   - its LastLedgerSequence comes from source 1 or 2 above (not from the verdict's bound);
   - both final views were fetched to a ledger above it;
   - no validated transaction of the boot account carries its payment hash.
@@ -240,6 +242,14 @@ Departures 2 and 3 stand.
   `c13_bound_unreachable`, its target and the validated index.
 - **A missing start export or run-end export** gives one could-not-run line per file (exit 3, design f.2). The
   verifier stops before placing events in slices; it no longer prints one check-0 line per event.
+  - A further line (`STAGE2_NOT_RUN`) names the checks that did not run and says the record tells nothing about
+    them: placement (check 0, reading 12), the two-way match (check 6, reading 13), the revocation order and C14
+    (check 8, reading 14), the stop rules (readings 15 and 16) and node lag (reading 21).
+  - In a stage-2 report every could-not-run line is printed again at the top. When the checks that did run also
+    found P1 or P2 failures, a NOTE line says that exit 3 hides them.
+  - The exit order is unchanged; design f.2's words make such a record exit 3.
+- **Aborts other than `c13_bound_unreachable`** (`c13_bound_unknown` and any other) are ordinary aborted boots,
+  exit 5. Reading 16 (d) is gated on `c13_bound_unreachable` alone, so a never-presented record there stays P1.
 - **Reading of "in C13's window after the revoke".** The harness revokes S after all C13 repetitions have signed,
   so the records themselves precede the revoke. The verifier takes the condition as: the record's repetition began
   before the harness's C13 revoke was sent.
