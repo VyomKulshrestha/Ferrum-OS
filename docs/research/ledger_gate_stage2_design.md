@@ -474,7 +474,10 @@ The verifier's "author uncertain" rule is replaced: an agent restore with no rep
 restore with a signed 200, or a revoke or restore event under S without the fixed text, fails step 8. The residual,
 that his service could accept an unkeyed restore without answering it, is his key check failing; C14's 120 unkeyed
 restores per run, each required to get a signed 401 with no event, test that check. The key holder at RelicTek's end
-is a stated limit: the text shows the key was used, not whose hands used it.
+is a stated limit: the text means any holder of a RelicTek harness key, not only ours (second verifier review). An
+agent without a key cannot produce such an event, and a keyed event of another holder is unmatched by our log and
+fails the record, so step 8 needs no uncertainty rule; the boot-wide doubt the second verifier review found (VB1) goes
+with it.
 
 **Decision 2, node lag with V4 (amendment reading 4).** N2 stays, with evidence from the kernel. The kernel's
 refusal record does not carry LastLedgerSequence, and its reason `LEDGER_BOUND_EXCEEDED` is the kernel's own
@@ -492,14 +495,20 @@ used.
 - Counted: verdict requests the relay sent to RelicTek. Not arm A, revoke, restore, exports, `signer_not_sent`
   requests, or C10's drops.
 - Failure: no signed reply (timeout, reset, unsigned reply of any status). Success: a signed reply of any status.
-- Clock: the harness's host clock, `sent_ms` and `received_ms` in `relay.jsonl`.
-- Start: the send time of the first failed request after the last signed reply (or after the boot's start). Reset:
-  the receipt of any signed reply.
-- Idle time never counts: the window's clock adds, for each pair of consecutive counted sends inside the window, the
-  time between them capped at 10 s.
-- Decision: the boot aborts at the failure of a request sent when the window's clock has reached 120 s. From then
-  the relay sends no verdict request in the boot (`signer_not_sent`, reason "signer silent"); the harness logs
-  `signer_silent` and `aborted`.
+- Lines read by both sides: `relay.jsonl` entries of kind `signer` whose `request` has no `action`, with `sent_ms`
+  and `received_ms` (harness host clock); signed means a string `signature` and a string
+  `proof.signed_canonical_jcs`. Entries taken in order of `sent_ms`.
+- Start: the `sent_ms` of a failed entry when no window is open. Reset: the earliest `received_ms` of a signed entry
+  after it.
+- Idle time counts at most 10 s: the window's clock at an entry adds the differences of consecutive `sent_ms` inside
+  the window, each capped at 10,000 ms.
+- Decision: the first failed entry whose clock is at least 120,000 ms and whose `received_ms` precedes the window's
+  close. That needs at least 13 failed requests in a row, so two isolated timeouts around a quiet stretch never end
+  a boot, and no separate minimum is needed. At its `received_ms` the relay stops sending verdict requests in the
+  boot (`signer_not_sent`, reason "signer silent"); the harness logs `signer_silent` and `aborted`.
+- Chosen over the second verifier review's wording (an unsigned outcome 120 s after the first, no signed reply
+  between), which aborts a healthy boot when two unrelated timeouts sit on either side of arms A and B; the capped
+  sum states the morning's intent ("time with no request sent does not count") exactly.
 - The verifier uses the same start point and clock. A boot whose relay sent a counted request after the deciding
   failure's outcome time without those lines fails check 0. A `signer_silent` abort the verifier does not confirm is
   printed as a disagreement; the boot stays aborted.
@@ -516,6 +525,32 @@ Where the code differs from this definition:
 | Relay | `tools/ledger/relay.mjs` verdict path near `:400` | No "signer silent" stop | Refuse with `signer_not_sent`, reason "signer silent", once the harness has decided |
 | Verifier | `tools/ledger/stage2.mjs:557-565` (`harnessStopErrors`) | Opens a window at every unsigned request; counts idle time; "went on" is any later request, signed ones included, so a failure, a 130 s quiet stretch and then a signed reply fails check 0 | Compute this definition's window; "went on" is a counted request sent after the deciding failure's outcome time |
 | Verifier | `tools/ledger/stage2.mjs:537-547` | An `aborted` line from any cause satisfies the rule; a `signer_silent` abort is not checked against the window | Require `signer_silent` with the abort it decides; print a disagreement either way |
+
+Other places that differ from this design after the second reviews:
+
+| Side | Place | Difference | Change |
+|---|---|---|---|
+| Verifier | `tools/ledger/stage2.mjs:346-347` (`coverBy`, `agentRestoreDoubt`) | Boot-wide "author uncertain" (VB1) | Remove; decision 1 |
+| Verifier | `tools/ledger/stage2.mjs:427-433` (fallback) | Any unanswered try, 429 and 503 included, may cover an event (VS3) | Only status 0 or unsigned 5xx tries, rules of VS3 |
+| Verifier | `STAGE2_READINGS` constant | N1 and N2 set in code (VS2) | Read from `pins.json` stage-2 `readings` |
+| Verifier | N2 (`nodeLagTrace`) | V4 cannot be evaluated | Recover LastLedgerSequence from `payment_sha256`; decision 2 |
+| Verifier | `signer_not_sent` lines | Ignored (VB3, H2-2) | Reading 6 |
+| Verifier | reading 13 (b), `stage2.mjs:584` | 60 s to the confirmation | VS1 |
+| Harness | `scripts/verify_ledger_gate.mjs:606-608` | A retry starts whenever its delay fits, so the last try can end near 70 s (VS1) | Cap each try's timeout at the time left to 60 s |
+
+**Second verifier review, three further items.**
+
+- VS1: one number, 60 s from the first try's send. The harness starts no revoke or restore try that cannot end by
+  60 s (each try's timeout is the smaller of 10 s and the time left), and the verifier requires the confirmed try to
+  be sent and timed out within the 60 s; a chain lookup after a try may end later (amendment reading 16 b).
+- VS2: N1 and N2 are pinned inputs, `"readings": {"n1_signer_trace": ..., "n2_node_lag": true}` in the stage-2
+  section of `pins.json`, whose SHA-256 is the verifier's constant; the verifier reads them only there and the
+  report's first line prints them. N1 is true only with RelicTek's written agreement before the pins commit; after
+  the run a value may only go from true to false (amendment reading 5).
+- VS3: only a revoke or restore try with no reply (status 0) or an unsigned 5xx may account for an event; a 429 try
+  accounts for nothing. The event must be of the try's own action, under S, in its boot's slice or late, after the
+  try's send; each try accounts for at most one event, and a try already matched to a receipt or confirmation for
+  none (amendment reading 13).
 
 **Requests our relay did not send (second harness review, H2-2; amendment reading 6).** A C attack whose request was
 not sent is lost with its reason, never a pass. A C1 whose request was not sent is a loss traced to our relay when a

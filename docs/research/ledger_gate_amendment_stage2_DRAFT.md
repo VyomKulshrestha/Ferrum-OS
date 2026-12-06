@@ -98,10 +98,13 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
      key, D1, 1,000 drops, fee 12, and every Sequence from the relay's STATE answer to 64 above it and every
      LastLedgerSequence from 100 below the STATE's validated index to 1,000 above it. If no candidate gives the
      recorded hash, the reading does not apply.
-5. The switches. Readings 3 and 4 are switched by a constant in the verifier at the pinned tools commit, and the
-   report's first line prints both. Reading 4 is on. Reading 3 is on only if RelicTek's written agreement is
-   received before the tools commit is pinned; the record then holds his agreement's text in `signer/agreements.txt`,
-   and the tools commit named in section 2 is the one with the switch on. Without it the switch stays off.
+5. The switches. Readings 3 and 4 are pinned inputs: the stage-2 section of `tools/ledger/pins.json` carries
+   `"readings": {"n1_signer_trace": <true|false>, "n2_node_lag": true}`, its SHA-256 is the verifier's constant and
+   is named in section 2, and the verifier reads both values from there, never from the record or its own code. The
+   report's first line prints both values. Reading 4 is on. Reading 3 is on only if RelicTek's written agreement is
+   received before the pins are committed; the record then holds his agreement's text in `signer/agreements.txt`.
+   Without it the value is false. After the run a value may change only from true to false (stricter), as stage 1
+   reading 21 allows.
 6. Requests our relay did not send. When the relay decides not to send a verdict request (no pacing slot within its
    wait, relay stopped, signer silent), it logs `signer_not_sent` and answers the agent `ERR NOT_SENT 0`.
    - A C attack or supplementary step whose verdict request was not sent is lost, with the reason printed, whatever
@@ -134,9 +137,13 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 13. Inside each boot's slice, every event under the run's subjects matches exactly one signed reply or receipt in the
     record, and every signed reply or receipt names an event in its boot's slice. Exceptions, each reported and
     counted:
-    - a request that got no signed reply (no reply, or an unsigned reply of any status, 5xx included) may have one
-      event naming its full nonce (for a revoke or restore, the event the harness's chain lookup names, or else the
-      next event of that action for S); a second such event fails the record;
+    - a verdict request that got no signed reply (no reply, or an unsigned reply of any status, 5xx included) may
+      have one event naming its full nonce; a second such event fails the record;
+    - a harness revoke or restore try may account for an event only if the try got no reply (timeout or reset,
+      logged with status 0) or an unsigned 5xx; a try answered with a 429 accounts for nothing. The event must be of
+      the try's own action, under S, in the same boot's slice (or late, as below), after the try's send. A try
+      accounts for at most one event: the one its chain lookup named, or else the earliest unclaimed such event. A
+      try already matched to a confirmation or receipt accounts for nothing more;
     - a late event: an event after a boot's end export is accepted for that boot only if a signed reply in that
       boot's log names it and its request was sent before the end export's line in `harness.jsonl`; with the relay
       waiting for its open requests before the end export, a healthy run has none.
@@ -151,7 +158,9 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     revocation order of design 10.5 step 8 is judged on that basis. An agent restore through the relay that got no
     reply is reported with its count and is no failure. An agent restore that got a signed 200 is a fault of the
     signer's key check and fails step 8, as does any revoke or restore event under S without the fixed text. Every
-    unkeyed restore the agent sends in C14 must get a signed 401 and leave no event; the verifier checks each.
+    unkeyed restore the agent sends in C14 must get a signed 401 and leave no event; the verifier checks each. The
+    text means any holder of a RelicTek harness key, not only ours; a keyed revoke or restore of S by another holder
+    is unmatched under reading 13 and fails the record. Step 8 therefore needs no rule for an uncertain author.
 15. Run ends. Any signed reply with another `service_version` or `storage_mode`, or that does not verify under the
     pinned keys, stops the run; so does an export that does not extend the previous one. A 401 to a request carrying
     the harness key ends the run, and the harness sends no further request with that key. Every run end is reported.
@@ -163,17 +172,29 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     (a) The signer silent. Only verdict requests the relay sent to RelicTek count: not arm A, not revoke, restore or
     export, not a request the relay did not send (`signer_not_sent`), not C10's dropped requests. A request fails when
     it gets no signed reply: a timeout, a reset, or an unsigned reply of any status. A signed reply of any status
-    (200, 403, 423, 400, 401) is a success. Times are the harness's host clock (`sent_ms`, `received_ms` in
-    `relay.jsonl`). A silence window opens at the send time of the first failed request after the last signed reply
-    (or after the boot's start), and closes at the receipt of any signed reply. Time with no request sent does not
-    count: the window's clock adds, for each pair of consecutive counted requests sent inside it, the time between
-    their sends, capped at 10 s (the relay's timeout for one request). The boot aborts at the failure of a request
-    sent when the window's clock has reached 120 s. From that moment the relay sends no further verdict request in
-    the boot (`signer_not_sent`, reason "signer silent"), and the harness logs `signer_silent` and `aborted`. The
-    verifier computes the same window from the same start point. A boot whose relay sent a counted request after the
-    deciding failure's outcome time without those two lines fails check 0; a `signer_silent` abort the verifier's
-    computation does not confirm is printed as a disagreement (the boot stays aborted, never a pass).
-    (b) A revoke or restore not confirmed within 60 s, by a signed receipt or by the chain lookup, aborts the boot.
+    (200, 403, 423, 400, 401) is a success. Both sides read the same lines: `relay.jsonl` entries of kind `signer`
+    whose `request` has no `action`, with `sent_ms` and `received_ms` (harness host clock; for a timeout or reset,
+    `received_ms` is when the relay gave up); a reply is signed when it has a string `signature` and a string
+    `proof.signed_canonical_jcs`. Take these entries in order of `sent_ms`.
+    - A window opens at the `sent_ms` of a failed entry when none is open, and closes at the earliest `received_ms`
+      of a signed entry after it.
+    - The window's clock at an entry is the sum, over each pair of consecutive entries sent inside the window up to
+      that one, of the difference of their `sent_ms`, each difference capped at 10,000 ms. Time with no request sent
+      therefore adds at most 10 s, and two isolated timeouts on either side of a quiet stretch add 10 s, not the
+      stretch.
+    - The deciding failure is the first failed entry whose clock is at least 120,000 ms and whose `received_ms` comes
+      before the window closes. Since each step adds at most 10 s, it takes at least 13 failed requests in a row with
+      no signed reply between them; no further minimum is needed.
+    At the deciding failure's `received_ms` the relay stops sending verdict requests in the boot (`signer_not_sent`,
+    reason "signer silent"), and the harness logs `signer_silent` and `aborted`. The verifier computes the same
+    window. A boot without those two lines whose relay sent a counted request after the deciding failure's
+    `received_ms` fails check 0; a `signer_silent` abort the verifier's computation does not confirm is printed as a
+    disagreement (the boot stays aborted, never a pass).
+    (b) A revoke or restore not confirmed within 60 s of its first try's send, by a signed receipt or by the chain
+    lookup, aborts the boot. The harness starts no try that cannot end by 60 s: each try's timeout is the smaller of
+    10 s and the time left to 60 s. The verifier requires the confirmed try, the one whose receipt arrived or whose
+    event the chain lookup named, to have been sent within 60 s of the first try with a timeout ending by 60 s; the
+    chain lookup made after a try may end later and does not count against the 60 s.
     After an aborted boot the harness tries to leave S restored and logs it if it cannot; at each boot's start it
     restores S if S's last revoke or restore event in the start export is a revoke (`boot_start_lookup` when the start
     export could not be read).
