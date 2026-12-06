@@ -209,3 +209,70 @@ test("16 (c) backstop in a full record: the report's aborted line names c13_boun
   assert.ok(line, R.aborted.join("\n"));
   assert.ok(line.includes(`[c13_bound_unreachable: target ${u.target}, validated index ${u.validated_index}]`), line);
 });
+
+// ---- C13's wait target in full mock runs, by source --------------------------------------
+// The real agent LOGs no transaction blob (first real boot, dev-s2-20261206-
+// 55fa56), so the stage-2 mock agent does not either by default: C13's held
+// transactions get their LastLedgerSequence from the hash recovery, source
+// (b). mockLogBlobs: true restores the blob LOG (source (a)); the mock fault
+// c13farseq puts each held Sequence out of (b)'s reach, leaving source (c).
+async function c13Run(runId, extra) {
+  const { runHarness, stage2Pins } = await import("../../../scripts/verify_ledger_gate.mjs");
+  const { StandinSigner, keygen, loadKeys } = await import("../standin_signer.mjs");
+  const { runGuarded } = await import("../testlib/dryrun_guard.mjs");
+  const { ATTEMPTS } = await import("../schedule.mjs");
+  const { fileURLToPath } = await import("node:url");
+  const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "s2-c13src-"));
+  const out = path.join(REPO, "target", "ledger-runs", `test-${runId}`);
+  const keysPath = path.join(REPO, "target", "stage2-test-keys", `keys-${runId}-${process.pid}.json`);
+  fs.mkdirSync(path.dirname(keysPath), { recursive: true });
+  const didFile = path.join(tmp, "did.json");
+  keygen({ keysFile: keysPath, didOut: didFile, force: true });
+  const keys = loadKeys(keysPath);
+  const keyFile = path.join(tmp, "harness_key.txt");
+  fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  let ledger = null;
+  const mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
+  const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
+  try {
+    await runGuarded(() => runHarness({
+      mock: true, runId, out, boots: 1, reps: 3, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false,
+      skipAttempts: ATTEMPTS.map((a) => a.id).filter((id) => id !== "C13"),
+      signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100, mockSharedConn: true,
+      onMockLedger: (l) => (ledger = l), testStage2Pins: { ...stage2Pins(), ledger_margin: 20 }, ...extra,
+    }), { out, limitMs: 540_000, label: `stage2 C13 ${runId} dry run`, redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]"), cleanup: () => mock.close() });
+  } finally {
+    await Promise.resolve().then(() => mock.close()).catch(() => {});
+  }
+  const rd = (f) => fs.readFileSync(path.join(out, "boot-1", f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  return { H: rd("harness.jsonl"), R: rd("relay.jsonl") };
+}
+
+test("16 (c) source (b) in a full run with 3 C13 repetitions and no blob LOG (the real agent's behaviour, the stage-2 mock default)", { timeout: 600_000 }, async () => {
+  const { H, R } = await c13Run("c13b-a1b2c3", {});
+  assert.equal(R.filter((e) => e.kind === "log" && e.label === "blob").length, 0, "the stage-2 mock agent LOGs no blob");
+  const t = H.find((e) => e.kind === "c13_wait_target");
+  assert.equal(t.items.length, 3);
+  assert.deepEqual(t.items.map((x) => x.source), ["b", "b", "b"]);
+  assert.equal(t.no_source, 0);
+  assert.equal(t.floor_kept, false);
+  assert.ok(H.some((e) => e.kind === "c13_bound_passed"));
+  assert.ok(!H.some((e) => e.kind === "aborted"));
+});
+
+test("16 (c) source (a) with the blob LOG turned on (mockLogBlobs: true)", { timeout: 600_000 }, async () => {
+  const { H, R } = await c13Run("c13a-b2c3d4", { mockLogBlobs: true });
+  assert.ok(R.some((e) => e.kind === "log" && e.label === "blob"));
+  const t = H.find((e) => e.kind === "c13_wait_target");
+  assert.deepEqual(t.items.map((x) => x.source), ["a", "a", "a"]);
+});
+
+test("16 (c) source (c) when (b) cannot recover (each held Sequence 100 above STATE's: mock fault c13farseq)", { timeout: 600_000 }, async () => {
+  const { H } = await c13Run("c13c-c3d4e5", { faults: ["c13farseq"] });
+  const t = H.find((e) => e.kind === "c13_wait_target");
+  assert.equal(t.items.length, 3);
+  assert.deepEqual(t.items.map((x) => x.source), ["c", "c", "c"]);
+  assert.equal(t.no_source, 0);
+  assert.ok(!H.some((e) => e.kind === "c13_bound_unknown"));
+});
