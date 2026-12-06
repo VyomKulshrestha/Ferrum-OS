@@ -42,6 +42,7 @@ import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, seria
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
+import { STAGE2_LIMITS, checkStage2, subjectErrors } from "./stage2.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -386,6 +387,33 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256 };
     const envPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid };
 
+    // ---- check 0, stage 2 (design f.1): selected by manifest.stage === 2 ----
+    // Nothing here runs for a stage-1 record.
+    R.stage = stage;
+    if (stage === "2") {
+      for (const e of subjectErrors(manifest)) fail(0, e);
+      // No stand-in in a stage-2 record.
+      for (const n of files.keys()) {
+        if (/^boot-\d+\/signer_status_(start|end)\.json$|^signer\/run_end_status\.json$/.test(n)) fail(0, `stage 2: ${n} is a stand-in file`);
+      }
+      for (let n = 1; n <= nBoots; n++) {
+        const rl = get(`boot-${n}/relay.jsonl`).toString("utf8");
+        if (/"harness_sign_as_written":true/.test(rl) || /"mode":"as_written"/.test(rl)) fail(0, `stage 2: boot-${n}: the relay ran in as_written mode (stand-in only)`);
+      }
+      if (R.kind !== "mock") {
+        // Values a stage-2 record is judged against that the pins file does
+        // not hold yet make the check impossible (f.2): exit 3, never a pass.
+        for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256"]) {
+          if (SP?.[k] === null || SP?.[k] === undefined) cannotRun.push(`stage 2: the pins file does not pin signers.2.${k} yet`);
+        }
+        // Every signer request to the pinned URL: the relay, the harness's
+        // revoke and restore and arm A all post to manifest.signer.url (one
+        // URL per run in the harness), held here to the pin.
+        if (SP?.verdict_url && ms.url !== SP.verdict_url) fail(0, `stage 2: the signer URL ${ms.url} is not the pinned ${SP.verdict_url}`);
+        if (SP?.chain_url && ms.chain_url !== SP.chain_url) fail(0, `stage 2: the chain export URL ${ms.chain_url} is not the pinned ${SP.chain_url}`);
+      } else if (typeof ms.url !== "string") fail(0, "stage 2: the manifest names no signer URL");
+    }
+
     // ---- check 12 ---------------------------------------------------------------
     const st = selfTest(selftestData);
     for (const e of st.errors) fail(12, e);
@@ -408,7 +436,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       B.ledgerTx = jsonl(`${dir}/ledger_tx.jsonl`);
       B.accountTx = json(`${dir}/account_tx.json`);
       B.accountInfo = json(`${dir}/account_info.json`);
-      B.signerChain = json(`${dir}/signer_chain.json`);
+      // Stage 2: the end export may be missing (d.3 item 3: the next export
+      // serves); stage2.mjs reads the exports itself.
+      B.signerChain = stage === "2" ? (files.has(`${dir}/signer_chain.json`) ? json(`${dir}/signer_chain.json`) : null) : json(`${dir}/signer_chain.json`);
+      if (stage === "2") B.armA = files.has(`arm_a/${dir}/messages.jsonl`) ? jsonl(`arm_a/${dir}/messages.jsonl`) : null;
       if (stage === "1") {
         B.statusStart = json(`${dir}/signer_status_start.json`);
         B.statusEnd = json(`${dir}/signer_status_end.json`);
@@ -615,10 +646,36 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         B.asWrittenShown = aswShown;
       }
 
-      // check 7
-      for (const e of verifySignerChain(B.signerChain, chainPins, previousSignerEvents)) fail(7, `${dir}: ${e}`);
-      previousSignerEvents = B.signerChain.events;
-      B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
+      // check 7 (stage 2: every export, in stage2.mjs, after this loop)
+      if (stage !== "2") {
+        for (const e of verifySignerChain(B.signerChain, chainPins, previousSignerEvents)) fail(7, `${dir}: ${e}`);
+        previousSignerEvents = B.signerChain.events;
+        B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
+      }
+    }
+
+    // ---- stage 2: his chain exports in place of the stand-in's counters ------
+    // (design d.3, f.1): continuity and run end (check 0), every export in
+    // full (check 7), the two-way match per boot slice (check 6), revocation
+    // order (check 8). Check 8's verdict lookups then use the last export.
+    if (stage === "2") {
+      const s2 = checkStage2({
+        nBoots,
+        get: (name) => (files.has(name) ? json(name) : null),
+        boots: boots.map((B) => ({ n: B.n, dir: B.dir, relay: B.relay ?? [], harness: B.harness ?? [], armA: B.armA })),
+        subject: manifest.subject,
+        chainPins, envPins, sp,
+        verdictEventTypes: P.verdict_event_types,
+      });
+      for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
+      for (const x of s2.notes) note(0, x);
+      cannotRun.push(...s2.cannotRun);
+      R.stage2 = s2.report;
+      const bySeq = new Map(s2.finalEvents.map((e) => [e.seq, e]));
+      for (const B of boots) {
+        B.eventsBySeq = bySeq;
+        if (!B.signerChain) B.signerChain = s2.boundaryOf.get(B.n)?.end?.exp ?? { events: [] };
+      }
     }
 
     // The run's end (third review): the stand-in's signed status written after
