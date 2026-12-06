@@ -229,6 +229,23 @@ export function loadPinsStage2(file = DEFAULT_PINS_STAGE2) {
   return { pins: JSON.parse(bytes.toString("utf8")), sha256: sha256hex(bytes), file };
 }
 
+// The signer values --online uses for a stage-2 record's live-chain check
+// (design f.3; dev-s2-20261206-55fa56 exited 3 because they were read from
+// pins.json, whose signers.2 entry names no chain URL). A mock record: its
+// own manifest's signer. Any other stage-2 record: pins.json signers.2
+// overlaid with pins_stage2.json's signer keys, as verifyRecord does for the
+// offline checks, so chain_url is pins_stage2.json's `chain_url`. A
+// pins_stage2.json that is not the pinned file gives an error (could not
+// check) unless `unpinned`. Stage 1 never calls this.
+export function stage2OnlineSignerPins({ kind, manifest, pins, stage2PinsFile = DEFAULT_PINS_STAGE2, unpinned = false }) {
+  if (kind === "mock") return { ...(manifest?.signer ?? {}) };
+  const l = loadPinsStage2(stage2PinsFile);
+  if (l.sha256 !== PINNED_PINS_STAGE2_SHA256 && !unpinned) {
+    throw new Error(`the stage-2 pins file ${stage2PinsFile} (SHA-256 ${l.sha256}) is not the pinned one (${PINNED_PINS_STAGE2_SHA256})`);
+  }
+  return { ...(pins?.signers?.["2"] ?? {}), ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in l.pins).map((k) => [k, l.pins[k]])) };
+}
+
 // reading3FirstRun: tests only; digests added to reading 3's first-run list
 // (it can only add: the constant list always applies).
 // stage2Pins: tests only (never a command-line option): a stage-2 pins
@@ -1597,12 +1614,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         if (R.stage === "2") {
           const { onlineSignerChain } = await import("./online_check.mjs");
           const m = JSON.parse(files.get("manifest.json").toString("utf8"));
-          const SP2 = pins.signers?.["2"] ?? {};
-          const src = R.kind === "mock" ? m.signer ?? {} : SP2;
           let c = { checked: [], mismatches: [], cannotRun: [] };
           try {
+            // The chain URL and chain pins: pins_stage2.json over pins.json
+            // signers.2 (a mock record: its manifest); stage2OnlineSignerPins.
+            const src = stage2OnlineSignerPins({ kind: R.kind, manifest: m, pins, unpinned: process.argv.includes("--unpinned") });
             const dp = pinsFromDid(JSON.parse(files.get("signer/did.json").toString("utf8")));
-            c = await onlineSignerChain(files, { chainUrl: R.kind === "mock" ? src.chain_url : SP2.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject });
+            c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject });
           } catch (e) {
             c.cannotRun.push(`RelicTek chain: ${e.message}`);
           }

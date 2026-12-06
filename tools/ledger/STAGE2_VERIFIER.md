@@ -29,7 +29,7 @@ kids, `genesis_sha256`, `service_version`, `storage_mode`, `chain_format`); the 
 | d.3 5 | 8 | For S: a restore whose receipt is not the harness's, while the harness's revocation stands, fails |
 | d.3 6 | 0 | Every signed reply's `service_version`, and every verdict's and receipt's `storage_mode`, equal the pins; also each export's unsigned top-level `storage_mode` |
 | f.1 6 | 6 | Arm A's signed replies are verified like the relay's (Ed25519, ML-DSA-87, JCS, kids) |
-| f.3 | online | `--online` downloads his live chain from the pinned URL, verifies it in full, requires it to extend the run-end export, and reports any later event of A as a mismatch. Not reachable: "could not check" |
+| f.3 | online | `--online` downloads his live chain once from the pinned URL (pins_stage2.json `chain_url` for a stage-2 record; a mock record: its manifest; pins.json is not read for it, its signers.2 names no chain URL), a plain GET with no key, body or subject. It verifies the chain in full (10.5 steps 1 to 5 under the pinned keys and genesis), requires its events to begin with the run-end export's events exactly, and reports any later event of A as a mismatch; later events of other callers are allowed. Not reachable, or pins_stage2.json not the pinned file: "could not check" |
 
 In check 11 (`attempts_eval.mjs`), stage-2 records only:
 
