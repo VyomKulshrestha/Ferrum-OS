@@ -338,7 +338,9 @@ export class Harness {
         const ahead = date ? Date.parse(date) - Date.now() : NaN;
         Object.assign(e, { status: res.status, date, signer_clock_ahead_ms: Number.isFinite(ahead) ? Math.round(ahead) : null, bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
         if (res.status !== 200) {
+          // Not saved: a failed try names no file.
           e.error = `HTTP ${res.status}`;
+          e.file = null;
           const retry = (res.status === 429 || res.status === 503) && performance.now() + delays[Math.min(k, 4)] < deadline;
           this.hlog(e);
           if (retry) {
@@ -348,7 +350,7 @@ export class Harness {
           return { ...e, events: null };
         }
       } catch (err) {
-        Object.assign(e, { status: 0, error: String(err.message ?? err) });
+        Object.assign(e, { status: 0, error: String(err.message ?? err), file: null });
         this.hlog(e);
         // A GET changes nothing at his side: a timeout or a network failure is retried too.
         if (/ECONNREFUSED|fetch failed|timeout|aborted/i.test(e.error) && performance.now() + delays[Math.min(k, 4)] < deadline) {
@@ -1746,7 +1748,10 @@ export class Harness {
       qemu: this.mock ? null : { launcher: "scripts/lib/qemu_ledger.mjs", one_agent_process_at_a_time: true },
     };
     fs.writeFileSync(path.join(this.out, "manifest.json"), this.redact(JSON.stringify(manifest, null, 2)));
-    fs.writeFileSync(path.join(this.out, "expected.json"), JSON.stringify(expectedJson({ reps: this.reps, c1Extra: this.c1Extra }), null, 2));
+    // A stage-2 record's expected table carries its stage (the stage-2
+    // verifier's schedule adds the C15 (b) rule and the stage-2 readings;
+    // the stage-1 schedule ignores the member).
+    fs.writeFileSync(path.join(this.out, "expected.json"), JSON.stringify(expectedJson(this.remote ? { reps: this.reps, c1Extra: this.c1Extra, stage: 2 } : { reps: this.reps, c1Extra: this.c1Extra }), null, 2));
     writeSums(this.out);
     if (finalError) throw new Error(`final fetch failed (manifest written; the record has no final/fetch.json): ${finalError.message}`);
   }
