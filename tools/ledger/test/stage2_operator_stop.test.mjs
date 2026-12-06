@@ -373,6 +373,13 @@ test("--dev-fault in a one-boot mock run: give_up_before_reply on C2 rep 1 and s
   // Injected requests are paced and counted like any other.
   assert.ok(Number.isInteger(g.pacer_window) && Number.isInteger(b.pacer_window));
   assert.ok(h.pacer.taken <= 120);
+  // R2-1: the given-up request's late outcome, one line, not a `signer` line.
+  const late = R.filter((e) => e.kind === "dev_fault_late_reply");
+  assert.equal(late.length, 1);
+  assert.deepEqual([late[0].nonce, late[0].fault, late[0].settled, late[0].status], [gf.nonce, "give_up_before_reply", true, 403]);
+  assert.ok(late[0].received_ms >= late[0].sent_ms);
+  assert.equal(R.filter((e) => e.kind === "signer" && e.request?.nonce === gf.nonce).length, 1, "one signer line for it, the TIMEOUT");
+  console.log(`example dev_fault_late_reply line: ${JSON.stringify(late[0])}`);
   // The verifier: each costs one lost repetition and nothing else. The
   // signed-400 and dev_faults rules are the stage-2 verifier's (lg/verifier-
   // stage2, d4ef2d5 and earlier); with an older verifier in the tree only the
@@ -424,6 +431,8 @@ test("a 3xx from the signer or a Testnet server is never followed: verdict, keye
     // The chain export.
     const x = await h.chainExport(null, "lookup", null, { save: false, maxMs: 2000 });
     assert.equal(x.events, null);
+    // R2-4: its line names the Location.
+    assert.ok(rd(h.harnessStream).some((e) => e.kind === "chain_export" && e.status === 307 && /^HTTP 307 redirect to http:\/\/127\.0\.0\.1:\d+\/api\/v1\/a2a\/pass\?format=raw&download=1, not followed$/.test(e.error ?? "")));
     // JSON-RPC to a Testnet server.
     const c = new XrplClient({ rpcUrl: `${red}/`, faucetUrl: `${red}/accounts`, mock: true });
     const p = await c.post(`${red}/`, { method: "server_info", params: [{}] }, 2000);
@@ -436,4 +445,45 @@ test("a 3xx from the signer or a Testnet server is never followed: verdict, keye
     target.close();
     redirector.close();
   }
+});
+
+// ---- review R2-1 and R2-2 (relay, with a stub fetch) --------------------------------------
+test("R2-1: a given-up request stays in flight until it settles (a verdict sent meanwhile is a signer_overlap), then one dev_fault_late_reply line; R2-2: a fault is applied only when its request is sent", { timeout: 30_000 }, async () => {
+  const { SignerPacer } = await import("../relay.mjs");
+  const reply = (status) => new Response(JSON.stringify({ x: 1 }), { status, headers: { "content-type": "application/json" } });
+  // Each call answers after 300 ms.
+  const fetchImpl = () => new Promise((r) => setTimeout(() => r(reply(403)), 300));
+  const rows = [], sent = [];
+  let applied = 0, offered = 0;
+  const pacer = new SignerPacer({ perWindow: 100, windowMs: 3000, budget: null });
+  const r = new Relay({
+    signerUrl: "http://127.0.0.1:9/api/v1/sir/verdict", xrpl: null, log: (e) => rows.push(e), onNext: () => "WAIT 1", signerTimeoutMs: 2000, stage2: true,
+    onVerdictResult: () => {}, fetchImpl, pacer,
+    devFaultFor: () => (applied ? null : (offered++, { kind: "give_up_before_reply", apply: () => { applied += 1; } })),
+  });
+  const conn = { id: 1, sock: { destroyed: false, write: (x) => sent.push(x.toString()) }, hello: { session: "s", pid: 1 } };
+  const v = (k) => ["ferrum-s2-x-agent", `${k}`.padStart(64, "a"), `${k}`.padStart(32, "b"), "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"];
+  // R2-2: a first request refused by the pacer (stopped) does not apply the fault.
+  pacer.stopped = true;
+  await r.verdict(conn, v(1));
+  assert.equal(applied, 0, "not applied: the request was not sent");
+  assert.ok(rows.some((e) => e.kind === "signer_not_sent"));
+  pacer.stopped = false;
+  // The given-up request, then at once a second verdict while his first answer is still on its way.
+  await r.verdict(conn, v(2));
+  assert.equal(applied, 1);
+  const g = rows.find((e) => e.kind === "signer" && e.request.nonce === `${2}`.padStart(32, "b"));
+  assert.deepEqual([g.status, g.error, g.dev_fault], [0, "TIMEOUT", "give_up_before_reply"]);
+  await r.verdict(conn, v(3));
+  const ov = rows.find((e) => e.kind === "signer_overlap");
+  assert.ok(ov, "the second verdict overlapped the given-up one");
+  assert.equal(ov.open[0].nonce, `${2}`.padStart(32, "b"));
+  // relay.stop() waits for the late reply.
+  await r.stop();
+  const late = rows.filter((e) => e.kind === "dev_fault_late_reply");
+  assert.equal(late.length, 1);
+  assert.deepEqual([late[0].settled, late[0].status, late[0].nonce], [true, 403, `${2}`.padStart(32, "b")]);
+  // No guest connection got the late reply: the guest's answers are one per request.
+  assert.equal(sent.filter((x) => /^ERR TIMEOUT 0/.test(x)).length, 1);
+  assert.equal(r.inFlight.size, 0);
 });

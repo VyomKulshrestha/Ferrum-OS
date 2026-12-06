@@ -486,10 +486,12 @@ export class Relay {
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }
-    // Development fault injection (--dev-fault; never in a counted run).
+    // Development fault injection (--dev-fault; never in a counted run). The
+    // fault is applied (body changed, `dev_fault` logged by the harness) only
+    // once the pacer has granted the slot and the request is about to go
+    // out (review R2-2); a request not sent leaves it pending.
     const devFault = this.stage2 && this.devFaultFor ? this.devFaultFor(conn, body) : null;
-    if (devFault?.kind === "signed_400_malformed_request") body.amount_drops = "0";
-    const devMark = devFault ? { dev_fault: devFault.kind } : {};
+    let devMark = {}, keepInFlight = false;
     let sent = null, deadline = null, pacerWaitMs = 0, pacerWindow = null, inFlightKey = null, internalError = null, reached = false;
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
@@ -542,6 +544,11 @@ export class Relay {
           inFlightKey = Symbol("verdict");
           this.inFlight.set(inFlightKey, { conn: conn.id, session: conn.hello?.session ?? null, nonce, sent_ms: sent });
         }
+        if (devFault) {
+          devFault.apply();
+          devMark = { dev_fault: devFault.kind };
+          if (devFault.kind === "signed_400_malformed_request") body.amount_drops = "0";
+        }
       }
       status = 0, date = null, text = "", json = null, error = null;
       let retryAfterMs = 1000;
@@ -565,7 +572,27 @@ export class Relay {
           const GIVE_UP = Symbol("give_up");
           const w = await Promise.race([pending, new Promise((r) => setTimeout(() => r(GIVE_UP), 0))]);
           if (w === GIVE_UP) {
-            pending.then((r) => r.text()).catch(() => {});
+            // Review R2-1: the request stays in flight until it settles (a
+            // verdict sent meanwhile is logged as signer_overlap), and its
+            // late outcome is logged as one `dev_fault_late_reply` line (his
+            // status and when it came; no body; not a `signer` line). The
+            // late reply goes to no guest connection. relay.stop() waits for
+            // it (this.background), bounded by the request's own 10 s.
+            keepInFlight = true;
+            const key = inFlightKey, sentAt = sent;
+            const job = pending.then(
+              async (r) => {
+                try {
+                  await r.text();
+                } catch {}
+                this.record({ kind: "dev_fault_late_reply", conn: conn.id, nonce, fault: devFault.kind, settled: true, status: r.status, sent_ms: sentAt, received_ms: this.clock() });
+              },
+              (e) => this.record({ kind: "dev_fault_late_reply", conn: conn.id, nonce, fault: devFault.kind, settled: false, status: null, reason: e?.name === "TimeoutError" ? "TIMEOUT: no reply within the request's own deadline" : `UNREACHABLE: ${String(e?.message ?? e).slice(0, 200)}`, sent_ms: sentAt, received_ms: this.clock() }),
+            ).catch(() => {}).finally(() => {
+              if (key) this.inFlight?.delete(key);
+              this.background.delete(job);
+            });
+            this.background.add(job);
             throw Object.assign(new Error("dev fault give_up: the relay stopped waiting for this reply"), { name: "TimeoutError" });
           }
           res = w;
@@ -600,7 +627,7 @@ export class Relay {
       break;
     }
     const received = this.clock();
-    if (inFlightKey) this.inFlight.delete(inFlightKey);
+    if (inFlightKey && !keepInFlight) this.inFlight.delete(inFlightKey);
     if (internalError) {
       // `reached`: false when the fault came before any response (the request
       // did not leave, or no reply came: e.g. a RangeError building the
