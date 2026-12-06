@@ -223,6 +223,10 @@ Departures 2 and 3 stand.
   and blobs are no longer used.
 - **Reading 6, requests not sent.** It reads `signer_not_sent` lines as written at 93817f2 (`conn`, `request` with
   the nonce, `reason`); `nonce` and `session` are used when present.
+  - A not-sent line belongs to a repetition by the relay's own line and the kernel, not by the agent's REPORTs:
+    its session (the line's `session`, else the newest HELLO on its connection at that point) and time inside the
+    repetition's window, and, when it names a nonce, that nonce ISSUED by the kernel to the repetition's pid. The
+    nonces of REPORTed records are added; they can only add a not-sent request, never remove one.
   - A C attack or supplementary step whose request was not sent is lost, with the reason.
   - A C1 is traced to our relay only when all four conditions hold.
   - C1 losses traced under readings 3, 4 and 6 are counted per run. Above 5 % the report prints "P2 NOT SHOWN".
