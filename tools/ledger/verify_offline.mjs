@@ -217,7 +217,7 @@ export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7
 // held by its own SHA-256 so that pins.json (published in the stage-1
 // amendment) stays byte-identical. Read only on the stage-2 path.
 export const DEFAULT_PINS_STAGE2 = path.join(HERE, "pins_stage2.json");
-export const PINNED_PINS_STAGE2_SHA256 = "3b8703800aad05fcf93dafd10e1ed2660939e80499e03f7c60613397e2c19e6c";
+export const PINNED_PINS_STAGE2_SHA256 = "649056ce0b48aaa1347737fe17b4b7e8882adb1fab688080dd705ea14c7226da";
 // The signer values the verifier takes from pins_stage2.json (flat keys, the
 // names the harness reads too).
 export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
