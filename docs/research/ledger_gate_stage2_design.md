@@ -506,7 +506,8 @@ used.
 
 - Counted: verdict requests the relay sent to RelicTek. Not arm A, revoke, restore, exports, `signer_not_sent`
   requests, or C10's drops.
-- Failure: no signed reply (timeout, reset, unsigned reply of any status). Success: a signed reply of any status.
+- Failure: no verdict (timeout, reset, unsigned reply, or a signed reply whose claims carry no `decision`). Success: a
+  signed verdict (claims carry `decision`); see the R4-1 decision below.
 - Lines read by both sides: `relay.jsonl` entries of kind `signer` whose `request` has no `action`, with `sent_ms`
   and `received_ms` (harness host clock); signed means a string `signature` and a string
   `proof.signed_canonical_jcs`. Entries taken in order of `received_ms`, ties by `sent_ms`: the order in which the
