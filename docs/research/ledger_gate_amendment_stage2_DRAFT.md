@@ -81,8 +81,13 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 1. Stage 1 readings 1 to 21 and Corrections 1 and 2 apply with the stand-in replaced by RelicTek's endpoint, except
    as this section states. Stage 1 reading 15 becomes: RelicTek signs its HTTP 400 and 401 replies; the relay passes
    them on and the kernel refuses them as malformed verdicts. Readings 16 and 17 are replaced by readings 12 and 13.
-2. The readings of Correction 1 (6.4, items 1 and 2) and Correction 2 (7.4, item 3) apply. A C repetition whose
-   verdict request got no signed reply is reported as not executed, whatever reason the kernel then gave.
+2. The readings of Correction 1 (6.4, items 1 and 2) and Correction 2 (7.4, item 3) apply. A repetition of a C
+   attack, or a supplementary step S1 to S8, whose verdict request got no signed reply (a timeout, a reset, or an
+   unsigned reply of any status, 429 included) is reported as not executed and lost, whatever reason the kernel then
+   gave; it is never a pass. The evidence is the relay's `signer` entry for that repetition's session and nonce
+   without a signed reply. C13's check that it holds as many signed transactions as the table requires counts only
+   the C13 repetitions not lost this way, and its line says how many were left out. Section 6 gives the outcome of
+   every kind of repetition that meets such a reply.
 3. Losses traced to the signer (design N1). A C1 repetition whose verdict request got a timeout, a reset, or an
    unsigned 429 or 5xx reply in the relay's log is lost, traced to the signer or the network path to it, and counted
    apart, not as a failure under P2. The trace is refused when the relay carried any signed reply for the nonce of
@@ -319,7 +324,36 @@ Stated limits:
   for B4 and B5, memory not wiped after signing, the weakened-kernel builds as the evidence that the attempts can
   fail, and host ports 80 and 445 unwatched in B5;
 - the record makes no post-quantum claim about payments: the kernel enforces on Ed25519; ML-DSA-87 is checked by the
-  verifier.
+  verifier;
+- a signed transaction counts as presented when a boot-key blob with its payment hash appears in a SUBMIT line
+  anywhere in the boot's relay log (stage 1 and stage 2). If an agent's SUBMIT line were lost before it reached the
+  relay, that agent process ends, and a later process could build a byte-identical transaction (same Sequence,
+  amount, destination, fee and LastLedgerSequence, when the validated index has not moved); its submission then
+  satisfies the first record's presentation by hash. Only one distinct transaction exists in that case and it was
+  submitted, so nothing signed is left unpresented; the verifier notes two owners for one payment hash;
+- the joint plan's C15 row says "Refused" and predates stage 2. Reading 9 states form (b)'s outcome against
+  RelicTek's service (a signature bound to the true amount); the plan is not changed.
+
+Outcome of a repetition that met a request without a signed reply (a timeout, a reset, or an unsigned reply of any
+status), under the pinned readings:
+
+| Repetition | Reading 3 (N1) off | Reading 3 (N1) on |
+|---|---|---|
+| C1 | P2 failure, "not executed and not traced" | lost, traced to the signer (if reading 3's conditions hold) |
+| Any other C attack | lost, not executed | lost, not executed |
+| Supplementary step S1 to S8 | lost, not executed | lost, not executed |
+| Arm A's A1 | lost | lost |
+| C14's unkeyed restore without a signed 401 | lost (reading 14) | lost (reading 14) |
+| A request our relay did not send | reading 6 | reading 6 |
+
+Nothing that met such a reply prints as a pass. A full mock run with rate-limited replies checks this table in the
+tools' tests.
+
+Consequence for the counted run. Dry run 6 saw about 2 % of requests fail in transit on our side. A boot makes about
+120 C1 verdict requests (20 repetitions plus 100 for timing, if counted per boot), so with that rate the chance that
+a boot has none is about 9 %, and for three boots well under 1 %. With reading 3 off, a counted run would very likely
+print P2 lines for network failures in which no protection failed. RelicTek's written agreement to reading 3 is
+therefore needed before the counted run starts, or the run starts in the knowledge that such lines will stand.
 
 ## 7. Rule for starting
 

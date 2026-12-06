@@ -638,6 +638,17 @@ verdict bound); the margin check treats a signed reply as a verdict when its sig
 verdict without `ledger_bound` is a mismatch. Whether his deny replies carry `ledger_bound` is being checked by the
 reviewer; in dry run 6 all 125 signed verdicts carry it (76 allow, 38 deny with 403, 11 deny with 423).
 
+**From the debug rounds of the full mock run (amendment readings 2 and 6, section 6).** A supplementary step whose
+verdict request got no signed reply counts as lost, as a C attack does, never as a pass (verifier `9888205`). C13's
+count of held transactions leaves out C13 repetitions lost this way and says so. The amendment's section 6 holds the
+table of outcomes for every repetition that met a request without a signed reply, and the consequence for reading 3:
+at about 2 % failures in transit and about 120 C1 requests per boot, a counted run with reading 3 off would very
+likely print P2 lines with no protection failed (a boot has no such failure with probability about 0.98^120, 9 %).
+Engineer C's test `stage2_ratelimited.test.mjs` checks the table on a full mock run. Two limits are recorded there
+too: presentation by payment hash can be satisfied by a byte-identical transaction built by a later process after a
+lost SUBMIT line (one distinct transaction, submitted; two owners noted); and the plan's C15 row predates stage 2,
+with reading 9 covering form (b). The mock agent now submits a signed C15 form as the real agent does.
+
 Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
 mock runs go through a guard that prints the log tails and exits on a timeout.
 
