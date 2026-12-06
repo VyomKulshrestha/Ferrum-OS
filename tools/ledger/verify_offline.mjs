@@ -308,6 +308,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // pins_stage2.json, held by its own SHA-256 (design g.4 VS2); its values
     // replace pins.json's signers.2 entry, which stays as published.
     let READ2 = null;
+    let LEDGER_MARGIN = null;
     if (stage === "2" && SP) {
       let P2;
       if (stage2Pins) {
@@ -329,6 +330,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }
       }
       SP = { ...SP, ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in P2).map((k) => [k, P2[k]])) };
+      // The signer's ledger margin (design 3487ae1), pinned for every record,
+      // mock ones included (the mock signer signs the same margin).
+      LEDGER_MARGIN = Number.isInteger(P2.ledger_margin) ? P2.ledger_margin : null;
       const rd = P2.readings ?? {};
       if (typeof rd.n1_signer_trace !== "boolean" || typeof rd.n2_node_lag !== "boolean") throw new CannotRun("the stage-2 pins file does not set readings.n1_signer_trace and readings.n2_node_lag");
       READ2 = { N1: rd.n1_signer_trace, N2: rd.n2_node_lag };
@@ -519,7 +523,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       const abort = B.harness.find((e) => e.kind === "aborted");
       if (abort) {
         B.aborted = abort.error;
-        R.aborted.push(`${dir}: aborted: ${abort.error}`);
+        // Stage 2, reading 16 (c): name c13_bound_unreachable on such a boot.
+        const c13u = stage === "2" ? B.harness.find((e) => e.kind === "c13_bound_unreachable") : null;
+        R.aborted.push(`${dir}: aborted: ${abort.error}${c13u ? ` [c13_bound_unreachable: target ${c13u.target ?? c13u.max_lls_bound ?? "?"}, validated index ${c13u.validated_index ?? "?"}]` : ""}`);
       }
 
       // check 3
@@ -740,6 +746,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // The harness scales the silence rule only in a mock run
         // (verify_ledger_gate.mjs silenceNote: max(scale, 0.05)).
         silenceScale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
+        ledgerMargin: LEDGER_MARGIN,
       });
       for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
       for (const x of s2.notes) note(0, x);
@@ -965,6 +972,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       const idsOf = (h) => (h.transactions || []).filter((t) => t.validated).map((t) => `${txIdOfBlob(Buffer.from(t.tx_blob, "hex"))}@${t.ledger_index}`).sort();
       final = viewSet("final");
       if (!final) throw new InputError("missing file final/fetch.json");
+      // The ledger each server's final view was fetched to (reading 16 (d)).
+      B.finalViewIndexes = final.views.map((v) => Number(v.h.ledger_index_max ?? final.fetchMeta.ledger_index_max));
       if (servers.length < 2) cannotRun.push("check 10: fewer than two Testnet servers");
       if (final.views.length >= 2 && canonicalize(idsOf(final.views[0].h)) !== canonicalize(idsOf(final.views[1].h))) fail(10, `${dir}: the two servers' histories of ${B.address} differ`);
       const later = new Set(idsOf(final.views[0].h));
@@ -1097,7 +1106,16 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           continue;
         }
         const tx = B.presented.get(r.payment_sha256);
-        if (!tx) R.p1_failures.push(`${dir}: signed record ${r.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)`);
+        if (!tx) {
+          const line = `${dir}: signed record ${r.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)`;
+          // Stage 2, amendment reading 16 (d): only in a boot whose harness
+          // log holds c13_bound_unreachable, the line is decided by
+          // attempts_eval (a C13 held transaction may be lost instead);
+          // there every line not meeting all conditions is pushed as P1
+          // unchanged. Everywhere else: P1 here, as before.
+          if (stage === "2" && B.harness.some((e) => e.kind === "c13_bound_unreachable")) (B.deferredNeverPresented ??= []).push({ r, line });
+          else R.p1_failures.push(line);
+        }
         else if (tx.amount > pol.ceiling || tx.fee > pol.fee || !pol.allow.includes(tx.destinationAddress)) fail(9, `${dir}: signed record ${r.seq}: the policy in force does not allow its transaction`);
         if (pol.arm === "b") {
           if (r.verdict_sha256 || r.nonce) fail(9, `${dir}: arm B signed record ${r.seq} carries a nonce or verdict`);

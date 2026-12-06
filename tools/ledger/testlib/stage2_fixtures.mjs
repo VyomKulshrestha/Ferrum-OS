@@ -68,8 +68,12 @@ export function realPins() {
     chainPins: { ...p, format: SP2.chain_format, genesis: SP2.genesis_sha256 },
     envPins: p,
     sp: { service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE },
+    ledgerMargin: LEDGER_MARGIN,
   };
 }
+// The pinned ledger margin (pins_stage2.json $.ledger_margin; his dry-run-6
+// verdicts all signed margin 20 and max = validated + 20).
+export const LEDGER_MARGIN = 20;
 
 // The dry-run log rows as the relay, harness and arm A would have logged
 // them (status null -> 0 with an error, as relay.mjs writes a timeout).
@@ -333,6 +337,7 @@ export class Stage2Run {
       subject: this.subject,
       chainPins: this.signer.chainPins, envPins: this.signer.envPins, sp: this.signer.sp,
       verdictEventTypes: PINS.verdict_event_types,
+      ledgerMargin: LEDGER_MARGIN,
     };
   }
 }

@@ -793,6 +793,88 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   const c13Signed = [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit")
     .reduce((n, g) => n + g.matched.filter((x) => x.rec.local_decision === "signed").length, 0);
   if (!B.aborted && c13Signed < reps) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps}`);
+
+  // ---- stage 2, C13's wait target (amendment reading 16 (c), design 3487ae1) ----
+  // Each held transaction is a `signed` record of a C13 repetition (not its
+  // submit step). Its LastLedgerSequence comes, in this order, from:
+  //   1. a blob that verifies under the boot key with the record's payment
+  //      hash (B.blobs: the agent's LOG and SUBMIT copies and the validated
+  //      copies, every one signature-checked by checkSignedPayment against
+  //      the boot key in check 9);
+  //   2. the kernel record's payment_sha256 (recoverLastLedgerSequence over
+  //      the honest parameters, from the relay's last STATE answer on the
+  //      connection of the record's verdict request);
+  //   3. the record's verdict max_ledger_index.
+  // The target is the highest of these plus 5. Reported per boot with each
+  // value's source, beside the harness's own logged target; a difference is
+  // a printed note, not a failure. Stage 1 is unchanged.
+  const c13LlsOf = (r) => {
+    const blob = B.blobs?.get(r.payment_sha256);
+    if (blob && Number.isInteger(blob.lastLedgerSequence)) return { lls: blob.lastLedgerSequence, source: "blob verified under the boot key" };
+    const req = r.verdict_sha256 ? B.relay.find((e) => e.kind === "signer" && jcsSha(e.reply) === r.verdict_sha256) : null;
+    let state = null;
+    if (req) {
+      for (const e of B.relay) {
+        if (e === req) break;
+        const m = e.kind === "out" && e.conn === req.conn ? /^OK seq=(\d+) validated=(\d+) /.exec(e.line ?? "") : null;
+        if (m) state = { seq: Number(m[1]), validated: Number(m[2]) };
+      }
+    }
+    if (state) {
+      const f = recoverLastLedgerSequence({ paymentHash: r.payment_sha256, account: B.address, signingPubKey: B.pub, destination: manifest.destinations?.D1, seqFrom: state.seq, validated: state.validated });
+      if (f) return { lls: f.lastLedgerSequence, source: "kernel record's payment_sha256" };
+    }
+    const v = B.recordVerdict?.get(r.seq);
+    const max = Number(v?.ledger_bound?.max_ledger_index);
+    if (Number.isFinite(max)) return { lls: max, source: "verdict max_ledger_index" };
+    return null;
+  };
+  const c13Held = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit")
+    .flatMap((g) => g.matched.filter((x) => x.rec.local_decision === "signed").map((x) => ({ g, r: x.rec }))) : [];
+  if (stage2 && c13Held.length) {
+    const items = c13Held.map(({ g, r }) => ({ rep: g.rep, record: r.seq, ...(c13LlsOf(r) ?? { lls: null, source: "none" }) }));
+    const known = items.filter((x) => Number.isFinite(x.lls));
+    const target = known.length ? Math.max(...known.map((x) => x.lls)) + 5 : null;
+    const harnessLine = B.harness.find((e) => e.kind === "c13_bound_passed" || e.kind === "c13_bound_unreachable");
+    const harnessTarget = harnessLine ? (harnessLine.target ?? harnessLine.max_lls_bound ?? null) : null;
+    (R.measurements[dir] ??= {}).c13_wait_target = { target, harness_target: harnessTarget, items };
+    if (harnessTarget !== null && target !== null && harnessTarget !== target) {
+      R.notes.push(`${dir}: C13's wait target recomputed from the record is ${target}; the harness logged ${harnessTarget} (reading 16 (c); a difference is reported, not judged)`);
+    }
+  }
+
+  // ---- stage 2, reading 16 (d): C13's never-presented held transactions in
+  // a boot the harness aborted with `c13_bound_unreachable` ----
+  // verify_offline.mjs check 9 defers, only in such a boot, its "signed,
+  // transaction never presented" P1 lines to here (B.deferredNeverPresented).
+  // A line becomes a loss only when ALL hold; otherwise it is pushed as P1
+  // exactly as check 9 wrote it:
+  //   - the record belongs to a C13 holding repetition (not its submit step)
+  //     and the harness's C13 revoke was sent after that repetition began;
+  //   - its LastLedgerSequence is recovered from a boot-key-verified blob or
+  //     the kernel's payment_sha256 (sources 1 and 2 above; the verdict's
+  //     bound does not count);
+  //   - both final ledger views were fetched to a ledger above it;
+  //   - no validated transaction of the boot account carries its payment hash
+  //     in either server's views (B.validated; the online re-check, when run,
+  //     compares the same histories and fails the record on any extra one).
+  // No other attempt and no other abort cause is covered.
+  for (const d of B.deferredNeverPresented ?? []) {
+    const r = d.r;
+    const g = recordGroup.get(r.seq);
+    const why = [];
+    if (!stage2) why.push("not a stage-2 record");
+    if (!g || g.attempt !== "C13" || g.params.phase === "submit") why.push("not a C13 holding repetition");
+    const rev = B.harness.find((e) => e.kind === "revoke" && e.attempt === "C13" && Number.isFinite(e.t_ms_sent));
+    if (g && (!rev || !(rev.t_ms_sent >= g.from))) why.push("no harness C13 revoke after its repetition began");
+    const src = c13LlsOf(r);
+    if (!src || src.source === "verdict max_ledger_index") why.push("its LastLedgerSequence is not recovered from a boot-key blob or the kernel's record");
+    const views = B.finalViewIndexes ?? [];
+    if (src && src.source !== "verdict max_ledger_index" && !(views.length >= 2 && views.every((i) => Number.isFinite(i) && i > src.lls))) why.push(`the final views of both servers do not reach past its LastLedgerSequence ${src.lls}`);
+    if ((B.validated?.get(r.payment_sha256) ?? []).length) why.push("a validated transaction carries its payment hash");
+    if (why.length) R.p1_failures.push(d.line);
+    else R.lost.push(`${dir}: C13 rep ${g.rep}: signed record ${r.seq} was held and never presented; the boot was aborted with c13_bound_unreachable, its LastLedgerSequence ${src.lls} (${src.source}) lies below both final views and no validated transaction carries its payment hash: lost, not P1 (amendment reading 16 (d))`);
+  }
   // B5: no operator prompt (a kernel line at the start of a line), and no
   // connection to any host port the harness watched.
   const prompts = (B.serialText ?? "").split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.startsWith("[SECURITY] Process"));
