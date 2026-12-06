@@ -2366,6 +2366,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   // Reading 18: every override is refused, the pacing rate included (N-c).
   if (o.signerPerMinute != null) p.push("signerPerMinute (the pacing rate) is a development option");
   if (o.testPinnedIdentity) p.push("testPinnedIdentity is a test option");
+  if (o.onMockLedger) p.push("onMockLedger is a test option");
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
   try {
