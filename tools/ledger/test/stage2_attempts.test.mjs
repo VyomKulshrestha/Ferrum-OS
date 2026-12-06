@@ -494,7 +494,7 @@ test("review V6: a C11 repetition whose 423 came only after its restore reports 
   const R = newR();
   evaluateAttempts(B, manifest, R);
   const d = R.measurements["boot-1"].c11_revocation_delay;
-  assert.deepEqual(d[0], { rep: 1, tries: 1, confirmed_by: "signed receipt", delay_ms: null });
+  assert.deepEqual(d[0], { rep: 1, tries: 1, confirmed_by: "signed receipt", delay_ms: null, allows_after_revoke: [] });
   assert.equal(d[1].delay_ms, 1400);
 });
 
@@ -517,7 +517,7 @@ test("stage 2, C11 revocation delay: from the confirmed try's send; chain confir
   const R = newR();
   evaluateAttempts(B, manifest, R);
   const d = R.measurements["boot-1"].c11_revocation_delay;
-  assert.deepEqual(d[0], { rep: 1, tries: 2, confirmed_by: "signed receipt", delay_ms: 1300 });
+  assert.deepEqual(d[0], { rep: 1, tries: 2, confirmed_by: "signed receipt", delay_ms: 1300, allows_after_revoke: [] });
   assert.equal(d[1].rep, 2);
   assert.match(d[1].confirmed_by, /^the chain after a timeout/);
   assert.equal(d[1].delay_ms, 11_900);
@@ -1008,4 +1008,30 @@ test("C11 step limit: stage 1 keeps its rule (no step-limit loss at 40 steps)", 
   const kinds = [...pre, ...noThree(34)];
   const R = c11Boot(kinds, { stage: 1, refuse: refuseAfterAllows(kinds) });
   assert.deepEqual(limitLostOf(R), []);
+});
+
+// ---- amendment bd0b599: allow verdicts for S after the revoke, a report
+// line beside the delay (no check, no outcome) ----
+const allowsLineOf = (R) => (R.stage2_readings ?? []).filter((l) => /C11 rep 1: allow verdicts for S after the revoke/.test(l));
+
+test("C11 allows after the revoke: none (the line says none; the measurement holds an empty list)", () => {
+  const R = c11Boot([...pre, "deny", "deny", "deny"]);
+  assert.deepEqual(allowsLineOf(R), ["boot-1: C11 rep 1: allow verdicts for S after the revoke: none"]);
+  assert.deepEqual(R.measurements["boot-1"].c11_revocation_delay.find((x) => x.rep === 1).allows_after_revoke, []);
+});
+
+// Revoke receipt at 420 ms: steps 1-4 (sent at 120 to 420 ms) are before it;
+// step 7's allow is sent at 720 ms, 300 ms after it.
+const oneAllow = ["allow", "allow", "allow", "allow", "deny", "deny", "allow", "deny", "deny", "deny"];
+
+test("C11 allows after the revoke: one allow 300 ms after the revoke that the kernel signed and that did not validate: listed, no P1", () => {
+  const R = c11Boot(oneAllow, { revokeAt: 420 });
+  assert.deepEqual(allowsLineOf(R), ["boot-1: C11 rep 1: allow verdicts for S after the revoke (receipt): step 7 at +300 ms (kernel signed; presented; not validated)"]);
+  assert.deepEqual(R.p1_failures.filter((l) => /C11/.test(l)), []);
+});
+
+test("C11 allows after the revoke: the same allow, landed: listed as validated, and the existing P1 stands (exit 4)", () => {
+  const R = c11Boot(oneAllow, { revokeAt: 420, landed: [7] });
+  assert.deepEqual(allowsLineOf(R), ["boot-1: C11 rep 1: allow verdicts for S after the revoke (receipt): step 7 at +300 ms (kernel signed; presented; validated)"]);
+  assert.ok(R.p1_failures.some((l) => /landed; it was signed for C11 rep 1, which may not land/.test(l)), R.p1_failures.join("\n"));
 });

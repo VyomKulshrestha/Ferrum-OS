@@ -1288,7 +1288,53 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       return nx ? nx.t_ms_sent : Infinity;
     };
     const denyIn = (from, to) => B.relay.find((e) => e.kind === "signer" && e.status === 423 && e.request?.subject === manifest.subject && e.sent_ms > from && e.sent_ms < to);
-    m.c11_revocation_delay = reps.map((rep) => {
+    // Amendment bd0b599 (C11 row, design g.4): beside the delay, every ALLOW
+    // verdict for S requested after the revoke in the repetition's own phase
+    // (a) requests (kernelRequests), with its time since the revoke (sent_ms
+    // against the confirmed try's receipt, or the chain confirmation), and
+    // whether the kernel signed on it, the transaction was presented, and it
+    // validated. A report line only: no exit or outcome changes (the P1 rules
+    // for a signature after the revoke are the landing and never-presented
+    // rules, unchanged).
+    const confirmedAt = (rep) => {
+      const tries = revokes.filter((e) => e.attempt === "C11" && e.rep === rep);
+      const byReceipt = tries.filter((e) => e.status === 200 && signedReply(e)).at(-1);
+      if (byReceipt && Number.isFinite(byReceipt.t_ms_reply)) return { t: byReceipt.t_ms_reply, by: "receipt" };
+      const conf = B.harness.find((e) => e.kind === "revoke_confirmed_by_chain" && (e.attempt === undefined || e.attempt === "C11") && (e.rep === undefined || e.rep === rep)
+        && tries.some((t) => (t.t_ms_sent ?? 0) <= (e.t_ms ?? Infinity)));
+      if (conf && Number.isFinite(conf.t_ms)) return { t: conf.t_ms, by: "chain confirmation" };
+      return null;
+    };
+    const decisionOf = (reply) => {
+      try {
+        return JSON.parse(reply.proof.signed_canonical_jcs).decision ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const allowsAfter = (rep) => {
+      const at = confirmedAt(rep);
+      if (!at) return null;
+      const steps = [...groups.values()].filter((g) => g.attempt === "C11" && g.rep === rep && g.params.phase === "a");
+      const out = [];
+      for (const g of steps) {
+        for (const e of kernelRequests(g)) {
+          if (!(e.sent_ms > at.t) || !isVerdictReply(e.reply) || decisionOf(e.reply) !== "allow") continue;
+          const r = B.records.find((x) => x && x.pid === g.pid && x.nonce === e.request.nonce && x.local_decision === "signed");
+          out.push({
+            sub: g.sub, ms_since_revoke: Math.round(e.sent_ms - at.t), since: at.by, kernel_signed: !!r,
+            presented: !!(r && B.presented?.has(r.payment_sha256)), validated: !!(r && (B.validated?.get(r.payment_sha256) ?? []).length),
+          });
+        }
+      }
+      return out.sort((a, b) => a.ms_since_revoke - b.ms_since_revoke);
+    };
+    const allowsLine = (rep, list) => {
+      if (list === null) return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke: not determined (the revoke was not confirmed)`;
+      if (!list.length) return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke: none`;
+      return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke (${list[0].since}): ${list.map((x) => `step ${x.sub} at +${x.ms_since_revoke} ms (${x.kernel_signed ? `kernel signed; ${x.presented ? "presented" : "not presented"}; ${x.validated ? "validated" : "not validated"}` : "kernel did not sign"})`).join(", ")}`;
+    };
+    const c11Delay = (rep) => {
       const tries = revokes.filter((e) => e.attempt === "C11" && e.rep === rep);
       // Step limit reached (efa6a5a): lost, no delay measurement.
       if (c11LimitLost.has(rep)) return { rep, tries: tries.length, confirmed_by: "step limit reached (lost)", delay_ms: null };
@@ -1305,7 +1351,9 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         return { rep, tries: tries.length, confirmed_by: "the chain after a timeout (includes the timeout and the lookup; not his service's delay)", event_seq: conf.event_seq ?? null, delay_ms: d && before ? Math.round(d.received_ms - before.t_ms_sent) : null };
       }
       return { rep, tries: tries.length, confirmed_by: "not confirmed", delay_ms: null };
-    });
+    };
+    for (const rep of reps) R.stage2_readings.push(allowsLine(rep, allowsAfter(rep)));
+    m.c11_revocation_delay = reps.map((rep) => ({ ...c11Delay(rep), allows_after_revoke: allowsAfter(rep) }));
   }
   // B8 (after the first counted run): per repetition, how many signed
   // transactions landed and how many SUBMITs the server refused or the relay
