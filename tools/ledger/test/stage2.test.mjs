@@ -65,6 +65,9 @@ before(async () => {
     // The 429 retry is off by default (pins_stage2.json allow_retry_429); switched on here to test it.
     retry429: true,
     onMockLedger: (l) => (ledger = l),
+    // A pins object with the ledger margin (amendment reading 15), so this
+    // test does not wait for the pins file's own ledger_margin key.
+    testStage2Pins: { ...stage2Pins(), ledger_margin: 20 },
   }), { out, limitMs: 900_000, label: "stage2.test dry run", redact: (t) => (key ? String(t).split(key).join("[REDACTED]") : String(t)), cleanup: () => mock?.close() });
 }, { timeout: 960_000 });
 after(() => mock?.close());
@@ -158,7 +161,7 @@ test("revoke and restore carry the key in the header only and get signed receipt
 });
 
 test("the run id rule (design b.4) and the key scan before the manifest", async () => {
-  const { STAGE2_RUN_ID_RE, Harness } = await import("../../../scripts/verify_ledger_gate.mjs");
+  const { STAGE2_RUN_ID_RE, Harness, KEY_FOUND_MARKER, KEY_SCAN_FORMS, KEY_SCAN_WINDOW } = await import("../../../scripts/verify_ledger_gate.mjs");
   assert.ok(STAGE2_RUN_ID_RE.test("dev-20261206t1600-a1b2c3"));
   assert.ok(!STAGE2_RUN_ID_RE.test("dev-20261206t1600"));
   assert.ok(!STAGE2_RUN_ID_RE.test(`${"x".repeat(27)}a1b2c3`), "more than 32 characters");
@@ -167,9 +170,22 @@ test("the run id rule (design b.4) and the key scan before the manifest", async 
   fs.writeFileSync(path.join(dir, "boot-1", "x.json"), `{"leak":"${key}"}`);
   const h = new Harness({});
   Object.assign(h, { out: dir, secret: key });
-  assert.throws(() => h.scanRecordForKey(), /refusing to write the manifest: the harness key is in 1 record file/);
+  // The wording of review H2-5: file and line, never the text; a marker file.
+  let msg = "";
+  assert.throws(() => h.scanRecordForKey(), (e) => ((msg = e.message), /^refusing to write the manifest: 1 copy or copies of the harness key, whole or partial, raw or encoded, in the record/.test(msg)));
+  assert.match(msg, /boot-1\/x\.json line 1 \(utf8\)/);
+  assert.ok(msg.includes(KEY_FOUND_MARKER));
+  assert.ok(!msg.includes(key));
+  const marker = fs.readFileSync(path.join(dir, KEY_FOUND_MARKER), "utf8");
+  assert.match(marker, /boot-1\/x\.json line 1 \(utf8\)/);
+  assert.ok(!marker.includes(key));
+  assert.equal(h.sealed, true);
+  // A clean folder (marker removed, a fresh harness): no hit.
+  fs.rmSync(path.join(dir, KEY_FOUND_MARKER));
   fs.writeFileSync(path.join(dir, "boot-1", "x.json"), "{}");
-  assert.deepEqual(h.scanRecordForKey(), { scanned_files: 1, hits: 0 });
+  const h2 = new Harness({});
+  Object.assign(h2, { out: dir, secret: key });
+  assert.deepEqual(h2.scanRecordForKey(), { scanned_files: 1, hits: 0, window_chars: KEY_SCAN_WINDOW, forms: KEY_SCAN_FORMS });
 });
 
 test("the pacer never lets more than its limit out in a window", async () => {

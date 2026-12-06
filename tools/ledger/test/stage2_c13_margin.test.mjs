@@ -1,0 +1,126 @@
+// Stage 2, design g.4 / amendment readings 15 and 16 (c) at 3487ae1:
+// C13 waits for the held transactions' own LastLedgerSequence (a verified
+// blob, else the hash recovery, else the verdict's bound), with a 900 s
+// backstop that submits nothing and aborts the boot; and every signed
+// verdict's ledger_bound must carry the pinned margin with max = validated +
+// margin. Test keys and fixtures only; nothing reaches a real signer.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { AbortBoot, Harness, RunStop, c13WaitTargetFrom } from "../../../scripts/verify_ledger_gate.mjs";
+import { accountIdFromPublicKey, addressFromAccountId, signPayment, xrplPublicFromSeed } from "../xrpl.mjs";
+
+const seed = crypto.randomBytes(32);
+const pub = xrplPublicFromSeed(seed);
+const address = addressFromAccountId(accountIdFromPublicKey(pub));
+const D1 = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+const pay = (lls, sequence = 7) => signPayment({ account: address, destination: D1, amount: 1000n, fee: 12n, sequence, lastLedgerSequence: lls, flags: 0, networkId: null, signingPubKey: pub }, seed);
+const base = (extra = {}) => ({ fromSeq: 4, fromMs: 0, bootPub: pub.toString("hex"), bootAddress: address, destination: D1, ...extra });
+const signedRec = (seq, s, verdictSha = null) => ({ seq, pid: 50, local_decision: "signed", payment_sha256: s.paymentHash, verdict_sha256: verdictSha });
+
+test("16 (c) a: the target comes from a held blob that verifies under the boot key and matches a signed record", () => {
+  const s = pay(1010);
+  const r = c13WaitTargetFrom({ ...base(), rows: [{ kind: "log", t_ms: 10, hex: s.blob.toString("hex") }], records: [signedRec(5, s)] });
+  assert.deepEqual(r.items, [{ seq: 5, source: "a", lls: 1010 }]);
+  assert.equal(r.target, 1015);
+});
+
+test("16 (c) b: without a usable blob, the target comes from the record's payment_sha256 (the verifier's search); a blob whose signature fails is ignored", () => {
+  const s = pay(1010);
+  const bad = Buffer.from(s.blob);
+  bad[bad.length - 1] ^= 0x01; // the signed bytes changed: the signature no longer verifies
+  const rows = [
+    { kind: "log", t_ms: 10, hex: bad.toString("hex") },
+    { kind: "out", conn: 1, line: "OK seq=7 validated=1000 current=1001" },
+    { kind: "report", conn: 1, record_seq: 5 },
+  ];
+  const r = c13WaitTargetFrom({ ...base(), rows, records: [signedRec(5, s)] });
+  assert.deepEqual(r.items, [{ seq: 5, source: "b", lls: 1010 }]);
+  assert.equal(r.target, 1015);
+  // A blob signed by another key is ignored too.
+  const otherSeed = crypto.randomBytes(32);
+  const otherPub = xrplPublicFromSeed(otherSeed);
+  const other = signPayment({ account: addressFromAccountId(accountIdFromPublicKey(otherPub)), destination: D1, amount: 1000n, fee: 12n, sequence: 7, lastLedgerSequence: 1010, flags: 0, networkId: null, signingPubKey: otherPub }, otherSeed);
+  const r2 = c13WaitTargetFrom({ ...base(), rows: [{ kind: "log", t_ms: 10, hex: other.blob.toString("hex") }, ...rows.slice(1)], records: [signedRec(5, s)] });
+  assert.equal(r2.items[0].source, "b");
+});
+
+test("16 (c) c: with neither, the target is the verdict's max_ledger_index; a record outside C13's window is not counted", () => {
+  const s = pay(1010);
+  const jcs = JSON.stringify({ decision: "allow", ledger_bound: { margin: 20, validated_ledger_index: 1000, max_ledger_index: 1020 } });
+  const sha = crypto.createHash("sha256").update(jcs).digest("hex");
+  const rows = [{ kind: "signer", request: { nonce: "n" }, reply: { signature: "s", proof: { signed_canonical_jcs: jcs } } }];
+  const r = c13WaitTargetFrom({ ...base(), rows, records: [signedRec(3, pay(5000, 8)), signedRec(5, s, sha)] });
+  assert.deepEqual(r.items, [{ seq: 5, source: "c", lls: 1020 }]);
+  assert.equal(r.target, 1025);
+});
+
+function harness() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "s2-c13-"));
+  const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict" });
+  Object.assign(h, { out: dir, harnessStream: path.join(dir, "harness.jsonl") });
+  return h;
+}
+const log = (h) => (fs.existsSync(h.harnessStream) ? fs.readFileSync(h.harnessStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+test("16 (c) backstop: the ledger never passes the target: c13_bound_unreachable, nothing submitted, no restore by C13, the boot aborts", async () => {
+  const h = harness();
+  const calls = [];
+  Object.assign(h, {
+    c13WaitMs: 4000, // scaled by 0.05: 200 ms
+    xrpl: { validatedIndex: async () => ({ index: 1000 }) },
+    runMain: async (...a) => calls.push(["runMain", ...a]),
+    signerAction: async (...a) => calls.push(["signerAction", ...a]),
+  });
+  const items = [{ seq: 5, source: "a", lls: 1010 }];
+  await assert.rejects(h.c13Finish("C13", 1, 1015, items), AbortBoot);
+  assert.deepEqual(calls, [], "no submit step and no restore: the boot's end restores S");
+  const u = log(h).find((e) => e.kind === "c13_bound_unreachable");
+  assert.equal(u.target, 1015);
+  assert.deepEqual(u.items, items);
+  assert.equal(u.validated_index, 1000);
+  // Passing the target: submit, then restore.
+  const h2 = harness();
+  const calls2 = [];
+  Object.assign(h2, {
+    xrpl: { validatedIndex: async () => ({ index: 1016 }) },
+    runMain: async (...a) => calls2.push(["runMain", a[0], a[3]]),
+    signerAction: async (...a) => calls2.push(["signerAction", a[0]]),
+  });
+  await h2.c13Finish("C13", 1, 1015, items);
+  assert.deepEqual(calls2, [["runMain", "C13", "s"], ["signerAction", "restore"]]);
+});
+
+const reply = (lb, decision = "allow") => ({ signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ decision, nonce: "ab", service_version: "v", storage_mode: "m", ...(lb ? { ledger_bound: lb } : {}) }) } });
+const withPins = (h, margin = 20) => Object.assign(h, { stage2Pins: { ledger_margin: margin } });
+
+test("reading 15: an honest ledger_bound (margin 20, max = validated + 20) passes", () => {
+  const h = withPins(harness());
+  h.noteSignerReply({ signed: true, json: reply({ margin: 20, validated_ledger_index: 1000, max_ledger_index: 1020 }) }, "relay");
+  h.noteSignerReply({ signed: true, json: reply({ margin: 20, validated_ledger_index: 1000, max_ledger_index: 1020 }, "deny") }, "arm_a");
+  h.checkSigner();
+});
+
+test("reading 15: margin 19, or max one off, stops the run as signer_changed with field ledger_bound", () => {
+  for (const lb of [{ margin: 19, validated_ledger_index: 1000, max_ledger_index: 1019 }, { margin: 20, validated_ledger_index: 1000, max_ledger_index: 1021 }]) {
+    const h = withPins(harness());
+    h.noteSignerReply({ signed: true, json: reply(lb) }, "relay");
+    assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "signer_changed" && /ledger_bound/.test(e.message));
+    const c = log(h).find((e) => e.kind === "signer_changed");
+    assert.equal(c.field, "ledger_bound");
+    assert.deepEqual(c.pinned, { margin: 20 });
+    assert.deepEqual(c.now, lb);
+  }
+  // An allow without a ledger_bound is a mismatch too.
+  const h = withPins(harness());
+  h.noteSignerReply({ signed: true, json: reply(null) }, "relay");
+  assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "signer_changed");
+  // Without a pinned margin nothing is compared (a dry run's pins object without the key).
+  const h2 = harness();
+  h2.stage2Pins = { ledger_margin: null };
+  h2.noteSignerReply({ signed: true, json: reply({ margin: 19, validated_ledger_index: 1000, max_ledger_index: 1019 }) }, "relay");
+  h2.checkSigner();
+});
