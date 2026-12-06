@@ -54,10 +54,10 @@ export function alterAmount(blob) {
   return b;
 }
 
-// Stage 2 (design e.1, g.3 item 3): the relay retries an unsigned 429 once,
-// only after RelicTek confirms that a 429 writes no chain event. Off until
-// then (no 429 was seen in dry run 6).
-export const RETRY_429_CONFIRMED = false;
+// Stage 2 (design e.1, g.3 item 3): the relay retries an unsigned 429 once
+// only when the harness passes retry429, which defaults to
+// tools/ledger/pins_stage2.json `allow_retry_429` (false until RelicTek
+// confirms that a 429 writes no chain event).
 
 // Stage 2 (a remote signer with a published limit, RelicTek: 120 requests per
 // 60 s): every request to the signer's host, the relay's and the harness's
@@ -501,7 +501,7 @@ export class Relay {
         error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
       }
       // Stage 2: an unsigned 429 is retried once, if its Retry-After ends
-      // inside the 10 s (only with RETRY_429_CONFIRMED; never after a timeout,
+      // inside the 10 s (only with retry429; never after a timeout,
       // a reset or a 5xx).
       if (this.retry429 && k === 1 && !error && status === 429 && !looksSigned(json) && performance.now() + retryAfterMs < deadline - 500) {
         this.record({ kind: "signer_try", conn: conn.id, try: k, status, date, retry_after_ms: retryAfterMs, reply: json ?? (text ? text.slice(0, 500) : null), t_ms: this.clock() });

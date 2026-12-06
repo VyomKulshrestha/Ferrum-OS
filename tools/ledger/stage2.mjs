@@ -576,7 +576,7 @@ export function nodeLag(boot) {
 }
 
 // Amendment reading 16 (a), the silent signer, one definition for harness
-// and verifier (design g.4 decision 3, final text 0785bea):
+// and verifier (design g.4 decision 3, final text dcdba9b):
 // - counted: relay.jsonl entries of kind `signer` whose request has no
 //   `action` (verdict requests the relay sent; not arm A, revoke, restore,
 //   exports, `signer_not_sent`, C10's `signer_dropped`), with `sent_ms`;
@@ -584,13 +584,13 @@ export function nodeLag(boot) {
 //   anything else (timeout, reset, unsigned reply of any status) failed;
 //   `received_ms` is the outcome time (for a timeout or reset, when the
 //   relay gave up);
-// - entries in `sent_ms` order; a window opens at the `sent_ms` of a failed
-//   entry when none is open and closes at the earliest `received_ms` of a
-//   signed entry after it; its clock adds the gaps between consecutive
-//   `sent_ms` inside it, each capped at 10,000 ms (idle time never counts);
-// - the deciding failure is the first failed entry whose clock (at its send)
-//   is at least 120,000 ms and whose `received_ms` comes before the window
-//   closes.
+// - entries in the order the harness learns their outcomes: by
+//   `received_ms`, ties by `sent_ms`; a window opens at a failed entry when
+//   none is open and closes at the next signed entry; its clock adds the
+//   absolute differences of consecutive `sent_ms` inside it, each capped at
+//   10,000 ms (idle time never counts);
+// - the deciding failure is the first failed entry whose clock is at least
+//   120,000 ms.
 // The rule itself is tools/ledger/silence.mjs (Engineer C, 0e329dd): the one
 // function the harness's live decision and this replay both call, so the two
 // sides compute one rule. `scale` is the harness's own: a mock record's time

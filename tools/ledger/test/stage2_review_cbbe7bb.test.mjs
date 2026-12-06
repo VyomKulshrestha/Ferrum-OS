@@ -7,7 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
-  AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, scanDirForKey, signerIdentityPins, stage2CountedProblems, STAGE2_COUNTED_ENABLED, STAGE2_PINNED_SIGNER_URL,
+  AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, loadStage2Pins, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, STAGE2_PINS,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, SignerPacer } from "../relay.mjs";
 import { silenceDecision, silenceEntries } from "../silence.mjs";
@@ -209,9 +209,28 @@ test("H2-4: a signed reply whose version or storage mode differs from the PINNED
   h2.pinnedIdentity = { signer: "2", service_version: null, storage_mode: "POSTGRES_SHARED_SERIALIZED" };
   h2.noteSignerReply({ signed: true, json: signedReply("anything") });
   h2.checkSigner();
-  // The pins file's entry is found by the DID document's hash.
-  assert.deepEqual(signerIdentityPins("b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2"), { signer: "2", service_version: null, storage_mode: "POSTGRES_SHARED_SERIALIZED" });
-  assert.equal(signerIdentityPins("0".repeat(64)), null);
+  // The pinned values come from tools/ledger/pins_stage2.json, checked
+  // against the verifier's constant.
+  assert.equal(STAGE2_PINS.pinned, true);
+  assert.equal(STAGE2_PINS.service_version, "2.3.0-joint-eval-frozen");
+  assert.equal(STAGE2_PINS.storage_mode, "POSTGRES_SHARED_SERIALIZED");
+  assert.equal(STAGE2_PINS.did_sha256, "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2");
+  assert.equal(STAGE2_PINS.allow_retry_429, false);
+  // Any other file is not the pinned one.
+  const other = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-pins-")), "pins_stage2.json");
+  fs.writeFileSync(other, fs.readFileSync(STAGE2_PINS.file, "utf8").replace("2.3.0-joint-eval-frozen", "2.3.1"));
+  const P2 = loadStage2Pins(other);
+  assert.equal(P2.pinned, false);
+  assert.ok(stage2CountedProblems({ signerUrl: P2.verdict_url, harnessKeyFile: "x" }, { enabled: true, pins: P2 }).some((p) => /not the pinned/.test(p)));
+});
+
+test("pins_stage2.json: a non-mock stage-2 run with another pins file refuses to start (before any request or file)", async () => {
+  const other = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-pins-")), "pins_stage2.json");
+  fs.writeFileSync(other, fs.readFileSync(STAGE2_PINS.file, "utf8").replace("POSTGRES_SHARED_SERIALIZED", "MEMORY"));
+  const never = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-never-")), "run");
+  const h = new Harness({ mock: false, runId: "dev-x-a1b2c3", out: never, signerUrl: STAGE2_PINS.verdict_url, testStage2Pins: loadStage2Pins(other) });
+  await assert.rejects(h.setup(), /not the pinned/);
+  assert.ok(!fs.existsSync(never), "nothing was written");
 });
 
 // ---- H2-1 / H2-6: the silent signer, amendment reading 16 (a) --------------------------
@@ -476,7 +495,7 @@ test("8: the other encoded forms, partial and at any alignment, are found; a cle
 // ---- item 9: the stage-2 counted preflight --------------------------------------------
 test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false; the pins and overrides are checked", () => {
   assert.equal(STAGE2_COUNTED_ENABLED, false);
-  const ok = { signerUrl: STAGE2_PINNED_SIGNER_URL, harnessKeyFile: "x" };
+  const ok = { signerUrl: STAGE2_PINS.verdict_url, harnessKeyFile: "x" };
   assert.ok(stage2CountedProblems(ok).some((p) => /not enabled/.test(p)));
   assert.deepEqual(stage2CountedProblems(ok, { enabled: true }), []);
   const one = (o, re) => assert.ok(stage2CountedProblems({ ...ok, ...o }, { enabled: true }).some((p) => re.test(p)), String(re));
