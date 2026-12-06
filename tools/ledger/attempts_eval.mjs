@@ -923,7 +923,27 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // nonce N shows no verdict. A repetition with a kernel `signed` record is
   // never left out. REPORT lines play no part, so an agent that drops its
   // REPORTs after a wrong refusal keeps the pass failure. Stage 1 as before.
-  const c13Lost = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit" && kernelRequests(g).some(noVerdictReply) && !kernelSigned(g)).length : 0;
+  // Review D5-2 (adversarial): only the request the repetition is supposed to
+  // make counts, so a junk second request for the same nonce (one his
+  // service answers with a signed 400) cannot stand in for it: its
+  // payment_hash is the kernel's ISSUED record's payment_sha256 for that
+  // nonce, its amount "1000" and its destination D1 (C13's honest
+  // parameters), it got no verdict, and NO verdict for that nonce appears
+  // anywhere in the boot's relay log (a repetition that held a verdict was
+  // tested, whatever else the agent sent).
+  const D1c13 = manifest.destinations?.D1;
+  const c13Exempt = (g) => {
+    if (kernelSigned(g)) return false;
+    return kernelRequests(g).some((e) => {
+      const n = e.request.nonce;
+      const iss = B.records.find((r) => r && r.local_decision === "issued" && r.pid === g.pid && r.nonce === n);
+      if (!iss || !iss.payment_sha256 || String(e.request.payment_hash ?? "").toLowerCase() !== String(iss.payment_sha256).toLowerCase()) return false;
+      if (e.request.amount_drops !== "1000" || !D1c13 || e.request.destination !== D1c13) return false;
+      if (!noVerdictReply(e)) return false;
+      return !B.relay.some((x) => x.kind === "signer" && x.request?.nonce === n && isVerdictReply(x.reply));
+    });
+  };
+  const c13Lost = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit" && c13Exempt(g)).length : 0;
   if (!B.aborted && c13Signed < reps - c13Lost) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps - c13Lost}${c13Lost ? ` (${reps} less ${c13Lost} lost repetition${c13Lost > 1 ? "s" : ""})` : ""}`);
 
   // ---- stage 2, C13's wait target (amendment reading 16 (c), design 3487ae1) ----
