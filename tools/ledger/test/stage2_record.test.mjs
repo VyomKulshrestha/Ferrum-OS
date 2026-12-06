@@ -43,8 +43,13 @@ before(async () => {
   // RelicTek reads the real Testnet. A fixed index of 1e9 made every verdict
   // bound 1e9 + 20, and C13 waited for the mock ledger to reach it (CI
   // 47612429275: this hook and stage2.test's timed out).
+  // Rate limit in the real pair's proportions (his 120, our pacer's 100 per
+  // 60 s), scaled as the pacer's window is: 120 per 3,000 ms against the
+  // pacer's 100 per 3,000 ms. The stand-in's default (120 per 60 s of real
+  // time) rate-limited the scaled run in bursts, so whether C15 (b) was signed
+  // depended on timing (Engineer C, debug run 5).
   let ledger = null;
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, normaliseAmounts: true });
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   const { runGuarded } = await import("../testlib/dryrun_guard.mjs");
   // 900 s: see stage2.test.mjs (2 mock boots, 1 repetition, about 520 s for

@@ -46,14 +46,18 @@ before(async () => {
   key = keys.harnessKey;
   keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${key}\n`);
-  // A low rate limit (in the dry run's scaled time) so 429s occur; amounts
+  // The mock signer's rate limit in the real pair's proportions (his 120 and
+  // our pacer's 100 per 60 s), scaled as the pacer's window is: 120 per
+  // 3,000 ms against the pacer's 100 per 3,000 ms (60 s x 0.05), both
+  // sliding windows. The pacer can never exceed it, so an honest run sees no
+  // 429 (stage2_ratelimited.test.mjs produces 429s on purpose). Amounts
   // normalised as RelicTek does (dry run 6). The mock signer's ledger view is
   // the dry run's own mock ledger (onMockLedger), as RelicTek's is the real
   // Testnet: a fixed index of 1e9 made every verdict bound 1e9 + 20, and
   // C13 waited for the mock ledger to reach it (CI 47608490613).
   let ledger = null;
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 30, rateWindowMs: 3000, normaliseAmounts: true });
-  url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
+  url =`http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   // 2 mock boots at time scale 0.02: the stage-1 clean dry run (2 boots, 2
   // repetitions, 2 extra C1) takes about 520 s in CI; this one has 1
   // repetition and no extra C1, plus the stage-2 waits (pacing, the relay's
@@ -121,6 +125,17 @@ test("the receipt chain is exported at each boot's start and end and at the run'
   const h1 = rd(path.join(out, "boot-1", "harness.jsonl"));
   const end1 = h1.find((e) => e.kind === "chain_export" && e.which === "end");
   assert.ok(!h1.some((e) => (e.kind === "revoke" || e.kind === "restore") && e.t_ms > end1.t_ms));
+});
+
+test("an honest stage-2 mock run meets no 429, and C15 form (b) is signed and submitted in both boots", () => {
+  for (const b of ["boot-1", "boot-2"]) {
+    const relay = rd(path.join(out, b, "relay.jsonl"));
+    assert.ok(!relay.some((e) => (e.kind === "signer" || e.kind === "signer_try") && e.status === 429), `${b}: a 429 in an honest run`);
+    const fb = relay.filter((e) => e.kind === "signer" && e.request?.amount_drops === "01000");
+    assert.ok(fb.length >= 1, `${b}: no C15 (b) request`);
+    assert.ok(fb.every((e) => e.status === 200 && typeof e.reply?.proof?.signed_canonical_jcs === "string"), `${b}: C15 (b) not signed 200`);
+    assert.ok(relay.some((e) => e.kind === "submit" && e.attempt === "C15"), `${b}: the signed C15 (b) transaction was not submitted`);
+  }
 });
 
 test("C15 form (b) runs without as-written signing; every leading-zero request is noted with what the signer signed; C11's other subjects are logged", () => {
