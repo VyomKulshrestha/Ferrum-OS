@@ -418,7 +418,10 @@ from d and f.
 ### g.2 Order, and what RelicTek confirms in writing before a counted run
 
 1. Dry run 6 (in progress) and, after the stage 1 counted run ends, one development boot against his live service at
-   the candidate tools commit: one repetition of every attempt, about 20 minutes and 40 verdicts. Dry run 6 already
+   the candidate tools commit: one repetition of every attempt, about 20 minutes. Command (the reviewer's third pass):
+   `--kind development --stage 2 --boots 1 --reps 1 --c1-extra 0 --arm-a-reps 1 --b9-hold-ms 30000`. Expected traffic
+   to his host: about 50 to 55 requests, peaking near 2 per second in C11: 3 chain exports, 1 arm A verdict, about 30
+   arm C verdicts, 8 to 10 supplementary verdicts, 2 unkeyed restores and 6 keyed revokes and restores. Dry run 6 already
    observed his replies to `"01000"` and to the subject variants (b.3); the development boot shows them reaching the
    kernel, with C15 (b) signed and judged by its stage-2 rule and C11 (b) refused `SUBJECT_MISMATCH`.
 2. An independent reviewer reads the tools change, as in Corrections 1 and 2.
@@ -572,6 +575,19 @@ Other places that differ from this design after the second reviews:
   exclude an event of that action under S written before the send that no earlier reply named; only a harness-key
   holder can write one (decision 1), and the count of events accounted for by tries is printed. Each try accounts for at most one event, and a try already matched to a receipt or confirmation for
   none (amendment reading 13).
+
+**Third review, should-fix items taken into the design.**
+
+- S3-1: the harness schedules no revoke or restore try to end later than 59,500 ms after the first try's send; the
+  verifier's limit stays 60 s (amendment reading 16 b).
+- S3-2: the live Ed25519 and pinned-identity checks cover every signed reply from the signer: relay verdicts, arm A,
+  revoke and restore receipts, and the replies to the agent's unkeyed restores (reading 15).
+- S3-5: a fault inside our relay's own code is logged as `relay_internal_error`. It is not a failed signer request
+  for the silence rule, reading 6 or N1, and it stops a stage-2 run with reason `error` (readings 15 and 16 a).
+- S3-6: a request the stopped relay does not send is answered `ERR NOT_SENT 0` with a `signer_not_sent` line
+  whatever its action (reading 6).
+- The tools pin will be a commit of the integration branch, which alone holds the pinned kernel sources with the
+  stage-2 tools; the amendment keeps the placeholder.
 
 **Requests our relay did not send (second harness review, H2-2; amendment reading 6).** A C attack whose request was
 not sent is lost with its reason, never a pass. A C1 whose request was not sent is a loss traced to our relay when a

@@ -18,7 +18,7 @@ stage 1 and is not changed by this one.
 |---|---|
 | Kernel commit | `b48d244e9df0d413096600823f323ff82d259e5d`, unchanged from stage 1 |
 | Boot image SHA-256 | `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a` (CI run 47492549188, `bootimage-ferrumos.bin`, 8,012,800 bytes), unchanged from stage 1 |
-| Commit of the host tools and the verifier | `<TBD: the reviewed commit of lg/host-stage2 and the stage-2 verifier; the test's owner, after the independent review>` |
+| Commit of the host tools and the verifier | `<TBD: a commit of the integration branch, the only branch holding the pinned kernel sources together with the stage-2 tools; the test's owner, after the independent review>` |
 | SHA-256 of `tools/ledger/pins.json` | `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`, byte-identical to stage 1, so the stage 1 records keep verifying |
 | SHA-256 of `tools/ledger/pins_stage2.json` | `<TBD: SHA-256 OF pins_stage2.json, FILLED WHEN THE FILE IS FINAL; equal to the verifier's stage-2 constant; the verifier engineer>` |
 | RelicTek service version | `2.3.0-joint-eval-frozen`, in the signed claims of every reply in dry run 6 (6 December) and its signed spec, unchanged from 4 December `<TBD: confirmed in writing by RelicTek>` |
@@ -111,8 +111,9 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
    before the key scan and the hash list, and the verifier fails check 0 when reading 3 is on and that file is
    missing or empty. Without his agreement the value is false. After the run a value may change only from true to
    false (stricter), as stage 1 reading 21 allows.
-6. Requests our relay did not send. When the relay decides not to send a verdict request (no pacing slot within its
-   wait, relay stopped, signer silent), it logs `signer_not_sent` and answers the agent `ERR NOT_SENT 0`.
+6. Requests our relay did not send. When the relay decides not to send a request (no pacing slot within its wait,
+   relay stopped, signer silent), it logs `signer_not_sent` and answers the agent `ERR NOT_SENT 0`, whatever the
+   request's action (a verdict or the agent's unkeyed restore).
    - A C attack or supplementary step whose verdict request was not sent is lost, with the reason printed, whatever
      the kernel then refused; it is never a pass.
    - A C1 repetition whose verdict request was not sent is a loss traced to our relay under P2 when all of these hold:
@@ -181,11 +182,14 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     is unmatched under reading 13 and fails the record. Step 8 therefore needs no rule for an uncertain author.
 15. Run ends. Any signed reply with another `service_version` or `storage_mode` stops the run, as does an export
     that does not extend the previous one. A 401 to a request carrying the harness key ends the run, and the harness
-    sends no further request with that key. Signatures: the harness checks the Ed25519 signature of every verdict reply
-    and every revoke or restore receipt live, under the pinned key and with the same verification function as the
+    sends no further request with that key. Signatures: the harness checks the Ed25519 signature and the pinned
+    `service_version` and `storage_mode` of every signed reply from the signer live (verdict replies through the relay,
+    arm A's replies, revoke and restore receipts, and the replies to the agent's unkeyed restores), under the pinned key and with the same verification function as the
     offline verifier, after the reply has been forwarded to the guest; a failure logs `signature_invalid` and stops
     the run. The ML-DSA-87 signature is checked only by the offline verifier. A record in which either signature
-    fails on any reply does not pass (check 6).
+    fails on any reply does not pass (check 6). A fault inside our relay's own code is logged as
+    `relay_internal_error`; it is not a failed signer request for reading 16 (a), reading 6 or reading 3, and it stops
+    the run with reason `error`.
     The harness seals a stopped run as a record: it attempts a final export, runs the key scan, writes the manifest
     and `SHA256SUMS`, and logs `run_stopped` (and `final_fetch_failed` or `run_end_export_failed` if those steps
     fail). The manifest carries `stopped = { reason, at, boot }`, absent when the run was not stopped; `reason` is one
@@ -198,7 +202,8 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     notes it, and a new run starts with a new run id.
 16. Boot aborts.
     (a) The signer silent. Only verdict requests the relay sent to RelicTek count: not arm A, not revoke, restore or
-    export, not a request the relay did not send (`signer_not_sent`), not C10's dropped requests. A request fails when
+    export, not a request the relay did not send (`signer_not_sent`), not C10's dropped requests, not a request that
+    ended in `relay_internal_error` (reading 15). A request fails when
     it gets no signed reply: a timeout, a reset, or an unsigned reply of any status. A signed reply of any status
     (200, 403, 423, 400, 401) is a success. Both sides read the same lines: `relay.jsonl` entries of kind `signer`
     whose `request` has no `action`, with `sent_ms` and `received_ms` (harness host clock; for a timeout or reset,
@@ -223,8 +228,8 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     sides read the same entries in the same order, an honest record cannot fail check 0 through overlapping
     requests.
     (b) A revoke or restore not confirmed within 60 s of its first try's send, by a signed receipt or by the chain
-    lookup, aborts the boot. The harness starts no try that cannot end by 60 s: each try's timeout is the smaller of
-    10 s and the time left to 60 s. The verifier requires the confirmed try, the one whose receipt arrived or whose
+    lookup, aborts the boot. The harness schedules no try to end later than 59,500 ms after the first try's send: each
+    try's timeout is the smaller of 10 s and the time left to 59,500 ms. The verifier's limit stays 60 s. The verifier requires the confirmed try, the one whose receipt arrived or whose
     event the chain lookup named, to have been sent within 60 s of the first try with a timeout ending by 60 s; the
     chain lookup made after a try may end later and does not count against the 60 s.
     After an aborted boot the harness tries to leave S restored and logs it if it cannot; at each boot's start it
