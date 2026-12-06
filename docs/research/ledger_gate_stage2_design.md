@@ -57,7 +57,7 @@ key in stage 2: mode `as_written` is refused by a stage-2 harness.
 | Use | Key | Where it is fixed |
 |---|---|---|
 | Kernel, check 8 | Ed25519 `c8b6813c...6185`, kid `#sir-ed25519-1` | compiled into the pinned image |
-| Verifier, every signed reply and chain head | Ed25519 as above and ML-DSA-87 `#qglove-mldsa87-1` | his DID document, SHA-256 `b2894379...39a2`, pinned in the stage-2 section of `pins.json` and copied as `signer/did.json` |
+| Verifier, every signed reply and chain head | Ed25519 as above and ML-DSA-87 `#qglove-mldsa87-1` | his DID document, SHA-256 `b2894379...39a2`, pinned in `tools/ledger/pins_stage2.json` and copied as `signer/did.json` |
 | Revoke and restore | the harness key RelicTek issued | a file under the owner's secrets folder, read once by the harness, sent only in the `X-Harness-Key` header of revoke and restore, never logged, never given to the relay or the guest |
 
 **Decided:** before writing the manifest the harness scans every record file for the harness key's bytes and refuses
@@ -368,7 +368,7 @@ New for stage 2:
 
 One code path; stage 2 differs by pins and by the evidence of d.
 
-- Check 0, pins and kind: `manifest.stage` = 2; the stage-2 section of `pins.json` (DID document SHA-256, both keys,
+- Check 0, pins and kind: `manifest.stage` = 2; `tools/ledger/pins_stage2.json` (DID document SHA-256, both keys,
   kids, `service_version`, `storage_mode`, genesis, chain format, the five event types, the verdict URL, the actor-set
   rule, image hash, kernel build, plan and amendment commits); the pins file's SHA-256 equals the verifier's
   constant. A counted stage-2 record needs his DID document as `signer/did.json`, every signer request to the pinned
@@ -409,7 +409,7 @@ and the chain; the public Testnet is the witness neither runs.
 | `tools/ledger/chain.mjs` | slices by head, actor set, extension check | 40 |
 | `tools/ledger/verify_offline.mjs`, `attempts_eval.mjs` | stage-2 checks 0 and 6 (d.3), readings N1 to N6, C15 (b) outcome, f.3 | 250 |
 | `tools/ledger/schedule.mjs` | C15 (b) allowed to sign and land in stage 2, with its own rule (c, flag 1) | 20 |
-| `tools/ledger/pins.json` | stage-2 section; `service_version` filled | 15 |
+| `tools/ledger/pins_stage2.json` | new file; `pins.json` stays byte-identical to stage 1 (SHA-256 `5cd61680...5483`) | 30 |
 | tests | mock RelicTek with a shared chain and a second tenant; a foreign event under S; a missing end export; a version change mid-run; a revoke that times out but was chained | 250 |
 
 The host-tools engineer is writing the harness part on `lg/host-stage2`; a second engineer writes the verifier part
@@ -479,14 +479,23 @@ agent without a key cannot produce such an event, and a keyed event of another h
 fails the record, so step 8 needs no uncertainty rule; the boot-wide doubt the second verifier review found (VB1) goes
 with it.
 
+The agent's unkeyed restores in C14 (two per repetition), case by case (amendment reading 14): a signed 401
+with no event is the tested refusal; a signed 200 or any event the restore wrote fails step 8; a 429, a 5xx or any
+other reply without an event, and a timeout or reset with no unaccounted event, make that C14 repetition not executed
+and lost, with the status printed, never a pass and never a failure. A repetition is a tested refusal only if both
+restores got a signed 401; its honest C1 part is judged under P1 regardless. An honest record therefore does not fail
+because his service rate-limited or timed out one unkeyed request.
+
 **Decision 2, node lag with V4 (amendment reading 4).** N2 stays, with evidence from the kernel. The kernel's
 refusal record does not carry LastLedgerSequence, and its reason `LEDGER_BOUND_EXCEEDED` is the kernel's own
 comparison, which cannot be used to check the kernel. But the gate records `payment_sha256` of the payment it stored
 (`userland/ledger-core/src/gate.rs`, `present_inner`, `p.payment_hash = Some(entry.payment_hash)`; also in the ISSUED
 record), and that hash covers LastLedgerSequence (signing bytes, offsets 17 to 22; check 18 compares the same stored
 value, `verdict.rs:184`). The verifier recovers it by recomputing the hash over the boot account and key, D1, 1,000
-drops, fee 12, Sequences from the relay's STATE value to 64 above, and LastLedgerSequences from 100 below the STATE's
-validated index to 1,000 above, about 70,000 hashes. If one matches, V4 compares it with the verdict's
+drops, fee 12, Flags 0, Sequences from the relay's STATE value to 64 above, and LastLedgerSequences from 100 below
+the STATE's validated index to 1,000 above, about 70,000 hashes. Flags is settled by the pinned source: the gate
+builds every payment with `flags: 0` (`gate.rs:561`, identical at `b48d244`), so the verifier's second candidate
+0x80000000 (about 143,000 hashes in all at `7590500`) is unnecessary and should be dropped. If one matches, V4 compares it with the verdict's
 `max_ledger_index`; if none matches, N2 does not apply and the repetition stays a P2 failure. The agent's log is not
 used.
 
@@ -497,15 +506,19 @@ used.
 - Failure: no signed reply (timeout, reset, unsigned reply of any status). Success: a signed reply of any status.
 - Lines read by both sides: `relay.jsonl` entries of kind `signer` whose `request` has no `action`, with `sent_ms`
   and `received_ms` (harness host clock); signed means a string `signature` and a string
-  `proof.signed_canonical_jcs`. Entries taken in order of `sent_ms`.
-- Start: the `sent_ms` of a failed entry when no window is open. Reset: the earliest `received_ms` of a signed entry
-  after it.
+  `proof.signed_canonical_jcs`. Entries taken in order of `received_ms`, ties by `sent_ms`: the order in which the
+  live harness learns outcomes, so a replay matches the live decision even if two requests overlapped. Gaps between
+  consecutive entries use the absolute difference of their `sent_ms`.
+- Start: a failed entry when no window is open. Reset: the next signed entry.
 - Idle time counts at most 10 s: the window's clock at an entry adds the differences of consecutive `sent_ms` inside
   the window, each capped at 10,000 ms.
-- Decision: the first failed entry whose clock is at least 120,000 ms and whose `received_ms` precedes the window's
-  close. That needs at least 13 failed requests in a row, so two isolated timeouts around a quiet stretch never end
+- Decision: the first failed entry whose clock is at least 120,000 ms. That needs at least 13 failed requests in a row, so two isolated timeouts around a quiet stretch never end
   a boot, and no separate minimum is needed. At its `received_ms` the relay stops sending verdict requests in the
-  boot (`signer_not_sent`, reason "signer silent"); the harness logs `signer_silent` and `aborted`.
+  boot (`signer_not_sent`, reason "signer silent" with a space; the log kind is `signer_silent`); the harness logs
+  `signer_silent` and `aborted`.
+- A disagreement (an abort the verifier does not confirm, or confirms at another entry) is printed as
+  "DISAGREEMENT"; the boot stays aborted and is never a pass, and the disagreement alone fails nothing. Since both
+  sides read the same entries in the same order, overlapping requests cannot make an honest record fail check 0.
 - Chosen over the second verifier review's wording (an unsigned outcome 120 s after the first, no signed reply
   between), which aborts a healthy boot when two unrelated timeouts sit on either side of arms A and B; the capped
   sum states the morning's intent ("time with no request sent does not count") exactly.
@@ -532,7 +545,7 @@ Other places that differ from this design after the second reviews:
 |---|---|---|---|
 | Verifier | `tools/ledger/stage2.mjs:346-347` (`coverBy`, `agentRestoreDoubt`) | Boot-wide "author uncertain" (VB1) | Remove; decision 1 |
 | Verifier | `tools/ledger/stage2.mjs:427-433` (fallback) | Any unanswered try, 429 and 503 included, may cover an event (VS3) | Only status 0 or unsigned 5xx tries, rules of VS3 |
-| Verifier | `STAGE2_READINGS` constant | N1 and N2 set in code (VS2) | Read from `pins.json` stage-2 `readings` |
+| Verifier | `STAGE2_READINGS` constant | N1 and N2 set in code (VS2) | Read from `pins_stage2.json` `readings` (done at `7590500`) |
 | Verifier | N2 (`nodeLagTrace`) | V4 cannot be evaluated | Recover LastLedgerSequence from `payment_sha256`; decision 2 |
 | Verifier | `signer_not_sent` lines | Ignored (VB3, H2-2) | Reading 6 |
 | Verifier | reading 13 (b), `stage2.mjs:584` | 60 s to the confirmation | VS1 |
@@ -543,13 +556,21 @@ Other places that differ from this design after the second reviews:
 - VS1: one number, 60 s from the first try's send. The harness starts no revoke or restore try that cannot end by
   60 s (each try's timeout is the smaller of 10 s and the time left), and the verifier requires the confirmed try to
   be sent and timed out within the 60 s; a chain lookup after a try may end later (amendment reading 16 b).
-- VS2: N1 and N2 are pinned inputs, `"readings": {"n1_signer_trace": ..., "n2_node_lag": true}` in the stage-2
-  section of `pins.json`, whose SHA-256 is the verifier's constant; the verifier reads them only there and the
-  report's first line prints them. N1 is true only with RelicTek's written agreement before the pins commit; after
+- VS2: N1 and N2 are pinned inputs, `"readings": {"n1_signer_trace": ..., "n2_node_lag": true}` in
+  `tools/ledger/pins_stage2.json`. `pins.json` stays byte-identical, because its SHA-256 is published in the stage 1
+  amendment and the stage 1 records must keep verifying. The verifier holds the new file's SHA-256 as a constant,
+  loads it only on the stage-2 path and refuses any other file unless `--unpinned`; the harness reads the same file
+  for `verdict_url`, `chain_url`, `did_sha256`, `service_version`, `storage_mode` and `allow_retry_429`. The
+  amendment names its hash once the file is final (marked placeholder in section 2). The report's first line prints
+  both readings. With N1 on, `--signer-agreements <file>` places RelicTek's text at `signer/agreements.txt` before the
+  key scan and hash list, and the verifier fails check 0 if that file is missing or empty. N1 is true only with RelicTek's written agreement before the pins commit; after
   the run a value may only go from true to false (amendment reading 5).
 - VS3: only a revoke or restore try with no reply (status 0) or an unsigned 5xx may account for an event; a 429 try
-  accounts for nothing. The event must be of the try's own action, under S, in its boot's slice or late, after the
-  try's send; each try accounts for at most one event, and a try already matched to a receipt or confirmation for
+  accounts for nothing. The event must be of the try's own action, under S, in its boot's slice or late, and after
+  the try's send in chain order: its seq must exceed the seq of every event named by a reply or receipt received
+  before the try was sent. Chain order replaces timestamps because his clock runs about 3 s ahead of ours. It cannot
+  exclude an event of that action under S written before the send that no earlier reply named; only a harness-key
+  holder can write one (decision 1), and the count of events accounted for by tries is printed. Each try accounts for at most one event, and a try already matched to a receipt or confirmation for
   none (amendment reading 13).
 
 **Requests our relay did not send (second harness review, H2-2; amendment reading 6).** A C attack whose request was
@@ -560,9 +581,15 @@ under N1, N2 and this rule are counted together; above 5 % of the run's C1 repet
 shown, with the counts. A healthy run should have none: pacing peaks about 90 against 100, and the relay waits up to
 90 s for a slot.
 
-**A stopped run (H2-3; amendment reading 15).** A run ended by `signer_changed`, a 401 to a keyed request or a
-non-extending export is sealed by the harness: final export attempted, key scan, a manifest with the stop reason and
-time, `SHA256SUMS`. The verifier reads it and runs every check it can; check 0 fails with the stop reason, so it can
+**A stopped run (H2-3; amendment reading 15).** A stopped run is sealed by the harness: final export attempted, key
+scan, manifest, `SHA256SUMS`; log lines `run_stopped`, and `final_fetch_failed` or `run_end_export_failed` when those
+steps fail. The manifest carries `stopped = { reason, at, boot }`, absent when the run was not stopped, with `reason`
+one of `signer_changed`, `key_refused`, `export_not_extending`, `boot_start_state_unknown`,
+`boot_start_restore_not_confirmed`, `kernel_build_mismatch`, `signature_invalid`, `error`. The harness checks the
+Ed25519 signature of every verdict reply and revoke or restore receipt live (pinned key, the offline verifier's
+function, after forwarding to the guest) and stops with `signature_invalid`; ML-DSA-87 is checked offline only; a
+record with either failing does not pass. A key-scan hit is not a stopped run: no manifest, the marker file
+`DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt`, and the folder is never published. The verifier reads it and runs every check it can; check 0 fails with the stop reason, so it can
 never verify as a pass. It is published as it is with the run journal, and a new counted run starts with a new run id.
 
 **In code now, stated in the amendment:** the counted stage-2 invocation is `--kind counted --stage 2`, refused while
