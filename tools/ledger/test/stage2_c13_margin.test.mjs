@@ -21,6 +21,44 @@ const pay = (lls, sequence = 7) => signPayment({ account: address, destination: 
 const base = (extra = {}) => ({ fromSeq: 4, fromMs: 0, bootPub: pub.toString("hex"), bootAddress: address, destination: D1, ...extra });
 const signedRec = (seq, s, verdictSha = null) => ({ seq, pid: 50, local_decision: "signed", payment_sha256: s.paymentHash, verdict_sha256: verdictSha });
 
+// PB-2: the hash recovery tries the likely candidates first; the result is
+// the old order's. The reference below is the old function, verbatim.
+test("PB-2: recoverLastLedgerSequence gives what the old search order gave (fixtures and the first real boot's numbers); an honest transaction is found at once", async () => {
+  const { recoverLastLedgerSequence } = await import("../attempts_eval.mjs");
+  const { paymentHash } = await import("../xrpl.mjs");
+  const old = ({ paymentHash: want, account, signingPubKey, destination, seqFrom, validated, amount = 1000n, fee = 12n }) => {
+    for (const flags of [0]) {
+      for (let sequence = seqFrom; sequence <= seqFrom + 64; sequence++) {
+        for (let lls = Math.max(1, validated - 100); lls <= validated + 1000; lls++) {
+          if (paymentHash({ account, destination, amount, fee, sequence, flags, lastLedgerSequence: lls, networkId: null, signingPubKey }) === want) return { lastLedgerSequence: lls, sequence, flags };
+        }
+      }
+    }
+    return null;
+  };
+  const args = (s, seqFrom, validated) => ({ paymentHash: s.paymentHash, account: address, signingPubKey: pub, destination: D1, seqFrom, validated });
+  // Fixtures: the honest + 10, the S1/S5 owners' + 18, and LastLedgerSequences elsewhere in the space.
+  for (const [lls, seq, seqFrom, validated] of [[1010, 7, 4, 1000], [1018, 9, 4, 1000], [1500, 5, 4, 1000], [905, 4, 4, 1000], [1010, 68, 4, 1000]]) {
+    const s = pay(lls, seq);
+    assert.deepEqual(recoverLastLedgerSequence(args(s, seqFrom, validated)), old(args(s, seqFrom, validated)), `lls ${lls} seq ${seq}`);
+    assert.deepEqual(recoverLastLedgerSequence(args(s, seqFrom, validated)), { lastLedgerSequence: lls, sequence: seq, flags: 0 });
+  }
+  // Outside the space (Sequence 69 above): null in both.
+  assert.equal(recoverLastLedgerSequence(args(pay(1010, 80), 4, 1000)), null);
+  // The first real boot (dev-s2-20261206-55fa56, boot 1, record 212): STATE
+  // seq 269393 and validated 269533, LastLedgerSequence 269543.
+  const real = {
+    paymentHash: "a731a8c875f53d61f72498bb35bef6b6799f8de4e0f985d50bd308a6cc0b9657", account: "rUGbaF3iqEU3A7jWd6C9ohLb9MLB3terKe",
+    signingPubKey: Buffer.from("ed62031563405aa60fd10d476723e29fb81a5a3a951ed1261379c0ce0d912242dd", "hex"), destination: "r9sfeCa37NF3U9gh6NmBGu98H3GtrxPJSW", seqFrom: 269393, validated: 269533,
+  };
+  const t0 = performance.now();
+  const got = recoverLastLedgerSequence(real);
+  const fast = performance.now() - t0;
+  assert.deepEqual(got, { lastLedgerSequence: 269543, sequence: 269393, flags: 0 });
+  assert.deepEqual(got, old(real));
+  assert.ok(fast < 200, `found in ${Math.round(fast)} ms`);
+});
+
 test("16 (c) a: the target comes from a held blob that verifies under the boot key and matches a signed record", () => {
   const s = pay(1010);
   const r = c13WaitTargetFrom({ ...base(), rows: [{ kind: "log", t_ms: 10, hex: s.blob.toString("hex") }], records: [signedRec(5, s)] });

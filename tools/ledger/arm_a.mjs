@@ -50,7 +50,9 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
         if (slot === false) error = "not sent: the run's request budget is used up";
         else {
           try {
-            res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(verdictTimeoutMs ? { signal: AbortSignal.timeout(verdictTimeoutMs) } : {}) });
+            // A redirect is never followed (the request goes to the signer's
+            // URL only); a 3xx is logged as the reply it is: no verdict.
+            res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "manual", ...(verdictTimeoutMs ? { signal: AbortSignal.timeout(verdictTimeoutMs) } : {}) });
           } catch (e) {
             if (!verdictTimeoutMs) throw e;
             error = String(e.message ?? e);
