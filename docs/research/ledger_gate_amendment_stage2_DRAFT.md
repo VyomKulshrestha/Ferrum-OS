@@ -69,7 +69,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 | C11 | 20 revocations, each followed by a restore by the harness `<TBD: per boot or per run; the test's owner and RelicTek>` |
 | Schedule | as stage 1 (design 11.1), every boot runs arms A, B and C and S1 to S8; the operator selects `ledger signer relictek` |
 | Policy profile | as stage 1 (design 7.3) |
-| Requests to RelicTek | at most 100 in any 61 s of host time, counting every request; about 612 verdicts and 44 revoke or restore calls per boot when both counts are per boot |
+| Requests to RelicTek | at most 100 in any 60 s of host time, counting every request; about 612 verdicts and 44 revoke or restore calls per boot when both counts are per boot |
 | Run id | `<TBD: chosen by the harness at run start>` |
 
 ## 5. Readings fixed for the run
