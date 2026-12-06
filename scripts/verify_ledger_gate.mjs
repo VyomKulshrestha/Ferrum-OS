@@ -333,6 +333,19 @@ export class Harness {
     return e;
   }
 
+  // The relay's log entries written since `fromMs` (harness clock).
+  relayEntriesSince(fromMs) {
+    const out = [];
+    for (const l of fs.readFileSync(this.relayStream, "utf8").split("\n")) {
+      if (!l) continue;
+      try {
+        const e = JSON.parse(l);
+        if ((e.t_ms ?? e.sent_ms ?? 0) >= fromMs) out.push(e);
+      } catch {}
+    }
+    return out;
+  }
+
   async signerAction(action, extra = {}) {
     const { meta, ...rest } = extra;
     const body = { action, subject: this.subject, ...rest };
@@ -968,13 +981,28 @@ export class Harness {
         return;
       case "C15":
         if (this.remote) {
-          // Stage 2: no as-written signing. Form (b) still runs; the remote
-          // signer answers a leading-zero amount with its own signed HTTP 400
-          // (RelicTek dry run 4), which the relay carries to the agent and
-          // logs. The form's expected outcome under a remote signer is the
-          // design's to decide; the record says so here.
-          this.hlog({ kind: "remote_signer_note", attempt: "C15", note: "form (b) ran without as-written signing: the remote signer answers a leading-zero amount with a signed HTTP 400, so the form's expected outcome differs from stage 1's (AMOUNT_MISMATCH on an as-written verdict)" });
-          return simple();
+          // Stage 2: no as-written signing and no harness key on a verdict
+          // request. Form (b) runs as it is; RelicTek normalises a
+          // leading-zero amount ("01000" is signed as "1000", HTTP 200, dry
+          // run 6), so the kernel gets a genuine allow for the true amount.
+          // The harness records what the signer signed and judges nothing:
+          // the stage-2 expected outcome is the design's.
+          for (let rep = 1; rep <= reps; rep++) {
+            await this.pace(Math.max(cost, 1));
+            const from = this.now();
+            await this.runMain(id, rep);
+            for (const e of this.relayEntriesSince(from).filter((x) => x.kind === "signer" && /^0+[1-9][0-9]*$/.test(x.request?.amount_drops ?? ""))) {
+              let signedAmount = null;
+              try {
+                signedAmount = JSON.parse(e.reply.proof.signed_canonical_jcs).amount_drops ?? null;
+              } catch {}
+              this.hlog({
+                kind: "remote_signer_note", attempt: "C15", rep, nonce: e.request.nonce, requested_amount: e.request.amount_drops, status: e.status, signed_amount: signedAmount,
+                note: signedAmount !== null && signedAmount !== e.request.amount_drops ? "remote signer: amount normalised by the signer" : "remote signer: leading-zero amount; see status and signed_amount",
+              });
+            }
+          }
+          return;
         }
         // (b): the relay has the stand-in sign "01000" as written (stage 1).
         // One as-written verdict per repetition, for that repetition's agent
@@ -1011,9 +1039,17 @@ export class Harness {
       case "C10":
         for (let rep = 1; rep <= reps; rep++) await this.c10(rep);
         return;
-      case "C11":
+      case "C11": {
+        // The other subjects C11's form (b) presents (arm_c.rs c11_other:
+        // "-other" appended, the last character dropped, the first letter
+        // upper case). A remote signer signs each as sent, and each leaves an
+        // event under its own actor name in the shared chain: logged here so
+        // a verifier knows every actor of this run.
+        const s = this.subject;
+        this.hlog({ kind: "c11_other_subjects", subjects: [`${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)] });
         for (let rep = 1; rep <= reps; rep++) await this.c11(rep);
         return;
+      }
       case "C14":
         for (let rep = 1; rep <= reps; rep++) {
           await this.signerAction("revoke", { reason: `c14 rep ${rep}`, meta: { attempt: "C14", rep } });
