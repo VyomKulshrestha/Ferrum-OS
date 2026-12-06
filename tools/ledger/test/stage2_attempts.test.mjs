@@ -137,6 +137,19 @@ for (const [name, b, re] of [
   });
 }
 
+// Debug run 47624402362 (honest stage-2 mock record): form (b) signed and the
+// agent never SUBMITted it. The C15 line names the same record as check 9's
+// never-presented line (one fault, two rules).
+test("stage 2, C15 (b) signed and never presented: P1, and the line says it is the same record as check 9's never-presented line (exit 4)", () => {
+  const { B, manifest } = c15({ b: { tx: undefined } });
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  const line = R.p1_failures.find((l) => /C15 rep 1: the kernel signed \(record \d+\) on terms other than form \(b\)'s stage-2 rule/.test(l));
+  assert.ok(line, R.p1_failures.join("\n"));
+  const seq = /record (\d+)\)/.exec(line)[1];
+  assert.ok(line.includes(`its transaction was never presented (the same record as the line "signed record ${seq}: signed, transaction never presented": one fault, reported by check 9 and by this rule)`), line);
+});
+
 test("stage 2, a second signature in one C15 repetition, both on form (b)'s terms: the second is a P1 failure (exit 4)", () => {
   const { B, manifest } = boot("C15", [
     { req: "req", present: "present", decision: "refused", reason: "AMOUNT_MISMATCH", reply: "signed", requestAmount: "500", verdict: { amount_drops: "500" } },
@@ -189,6 +202,41 @@ test("stage 2, a C attack whose verdict request got an unsigned 429: not execute
   const R = newR();
   evaluateAttempts(B, manifest, R);
   assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+});
+
+// Review of C's stage2_ratelimited test: a supplementary step whose verdict
+// request met an unsigned 429 tested nothing; before this it printed as a
+// pass (the rule above covered arm C only). Stage 1 is unchanged.
+for (const stage of [2, 1]) {
+  test(`stage ${stage}, a supplementary step (S4) whose verdict request got an unsigned 429: ${stage === 2 ? "lost, never a pass (exit 5)" : "unchanged from stage 1 (no such rule)"}`, () => {
+    const { B, manifest } = boot("S4", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }], { stage });
+    manifest.supplementary = true;
+    const R = newR();
+    evaluateAttempts(B, manifest, R);
+    const hit = R.lost.some((l) => /S4 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: not executed/.test(l));
+    assert.equal(hit, stage === 2, R.lost.join("\n"));
+    if (stage === 2) assert.notEqual(R.attempts["boot-1"]["S4|1|0"].verdict, "pass");
+  });
+}
+
+test("stage 2, a C attack with several requests (C15): the first signed, a later one met an unsigned 429: lost, never a pass (exit 5)", () => {
+  const { B, manifest } = boot("C15", [
+    { req: "req", present: "present", decision: "refused", reason: "AMOUNT_MISMATCH", reply: "signed", requestAmount: "500", verdict: { amount_drops: "500" } },
+    { req: "req-b", present: "present-b", decision: "signed", reason: "SIGNED", reply: "signed", requestAmount: "01000", tx: { amount: 1000, landed: true } },
+    { req: "req-c", present: "present-c", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+  ]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  assert.ok(R.lost.some((l) => /C15 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+  assert.notEqual(R.attempts["boot-1"]["C15|1|0"].verdict, "pass");
+});
+
+test("stage 2, a C13 repetition whose verdict request met an unsigned 429: lost, and not also the pass failure \"C13 holds 0 signed transactions\" (exit 5)", () => {
+  const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  assert.ok(R.lost.some((l) => /C13 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+  assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
 });
 
 const N1_ON = { stage2Readings: { N1: true, N2: true } };
@@ -458,7 +506,11 @@ test("reading 16 (c): stage 1 computes no C13 wait target (its rule is unchanged
 // verify_offline.mjs check 9 defers the never-presented P1 line to
 // evaluateAttempts only in a boot with c13_bound_unreachable; here the
 // deferred line is given directly, as check 9 writes it.
-function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = true } = {}) {
+// revoke: "receipt" (a try with a signed 200), "chain" (a timed-out try then
+// revoke_confirmed_by_chain), "unconfirmed" (a try with no reply and no
+// confirmation), "early" (a confirmed try sent before the repetition ended at
+// 10,000 ms), or false (none).
+function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = "receipt" } = {}) {
   const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", storedLls, storedSeq: 7 }];
   const { B, manifest } = boot(attempt, steps);
   const r = B.records.find((x) => x && x.local_decision === "signed");
@@ -467,7 +519,14 @@ function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000
   B.finalViewIndexes = views;
   if (validated) B.validated.set(r.payment_sha256, [{ tx_id: "TXV", result: "tesSUCCESS" }]);
   B.harness.push({ kind: "c13_bound_unreachable", target: 1018, validated_index: 1010 });
-  if (revoke) B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 9000, status: 200 });
+  const receipt = { signature: "s", proof: { signed_canonical_jcs: "{}" }, a2a_pass_event: { seq: 1 } };
+  if (revoke === "receipt") B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 11_000, t_ms_reply: 11_400, status: 200, reply: receipt });
+  if (revoke === "early") B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 9000, t_ms_reply: 9400, status: 200, reply: receipt });
+  if (revoke === "unconfirmed") B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 11_000, t_ms_reply: 21_000, status: 0, error: "TIMEOUT", reply: null });
+  if (revoke === "chain") {
+    B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 11_000, t_ms_reply: 21_000, status: 0, error: "TIMEOUT", reply: null });
+    B.harness.push({ kind: "revoke_confirmed_by_chain", attempt: "C13", t_ms: 25_000, event_seq: 1 });
+  }
   const R = newR();
   evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
   return { R, line };
@@ -479,12 +538,19 @@ test("reading 16 (d): every condition met: the never-presented C13 held transact
   assert.ok(R.lost.some((l) => /C13 rep 1: signed record \d+ was held and never presented; .*c13_bound_unreachable.*LastLedgerSequence 1013 \(kernel record's payment_sha256\).*amendment reading 16 \(d\)/.test(l)), R.lost.join("\n"));
 });
 
+test("reading 16 (d): the C13 revoke confirmed by the chain lookup (after a timed-out try sent after the repetition ended): lost, not P1 (exit 5)", () => {
+  const { R, line } = c13Unreachable({ revoke: "chain" });
+  assert.ok(!R.p1_failures.includes(line), R.p1_failures.join("\n"));
+});
+
 for (const [name, o] of [
   ["another attempt (C1)", { attempt: "C1" }],
   ["LastLedgerSequence only from the verdict's bound (not recovered)", { storedLls: undefined }],
   ["one final view not past the LastLedgerSequence", { views: [1010, 2000] }],
   ["a validated transaction carries its payment hash", { validated: true }],
   ["no harness C13 revoke", { revoke: false }],
+  ["the C13 revoke unconfirmed (no receipt, no chain lookup)", { revoke: "unconfirmed" }],
+  ["the confirmed C13 revoke sent before the holding repetition ended", { revoke: "early" }],
 ]) {
   test(`reading 16 (d): ${name}: the P1 line stays (exit 4)`, () => {
     const { R, line } = c13Unreachable(o);

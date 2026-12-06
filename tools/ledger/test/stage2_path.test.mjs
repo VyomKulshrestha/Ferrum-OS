@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runHarness } from "../../../scripts/verify_ledger_gate.mjs";
 import { formatReport, loadDir, sumsFor, verifyRecord } from "../verify_offline.mjs";
+import { expectExit } from "../testlib/report_dump.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -52,26 +53,26 @@ const withManifest = (edit) => {
 
 test("a stage-1 mock record verifies as before: exit 0 with --allow-mock, no stage-2 member in the report", () => {
   const R = verifyRecord(base, { allowMock: true });
-  assert.equal(R.exit, 0, formatReport(R).slice(0, 4000));
+  expectExit(R, 0, "stage-1 mock record", base);
   for (const k of ["stage", "stage2", "stage2_readings"]) assert.ok(!(k in R), `report has ${k}`);
   assert.doesNotMatch(formatReport(R), /STAGE 2|stage 2 /);
 });
 
 test("a stage-1 record claiming stage 2: check 0 fails (exit 1)", () => {
   const R = verifyRecord(withManifest((m) => (m.stage = 2)), { allowMock: true });
-  assert.equal(R.exit, 1, formatReport(R).slice(0, 4000));
+  expectExit(R, 1, "stage-1 record claiming stage 2");
   assert.ok(R.checks[0].errors.some((e) => /expected\.json differs|stand-in file/.test(e)), R.checks[0].errors.join("\n"));
 });
 
 test("a record with no stage: an explicit input error (exit 2), never a pass", () => {
   const R = verifyRecord(withManifest((m) => delete m.stage), { allowMock: true });
-  assert.equal(R.exit, 2);
+  expectExit(R, 2, "input error case");
   assert.ok(R.input_errors.some((e) => /manifest\.stage is missing/.test(e)), R.input_errors.join("\n"));
 });
 
 test("a record with an unknown stage (3): an explicit input error (exit 2)", () => {
   const R = verifyRecord(withManifest((m) => (m.stage = 3)), { allowMock: true });
-  assert.equal(R.exit, 2);
+  expectExit(R, 2, "input error case");
   assert.ok(R.input_errors.some((e) => /manifest\.stage is 3/.test(e)));
 });
 
@@ -79,7 +80,7 @@ test("a folder holding the harness's key-scan marker is not a record: an input e
   const files = new Map(base);
   files.set("DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt", Buffer.from("key found in boot-1/relay.jsonl\n"));
   const R = verifyRecord(files, { allowMock: true });
-  assert.equal(R.exit, 2);
+  expectExit(R, 2, "input error case");
   assert.ok(R.input_errors.some((e) => /DO_NOT_PUBLISH-SECRET_COPY_FOUND\.txt is present/.test(e)), R.input_errors.join("\n"));
 });
 
@@ -90,7 +91,7 @@ test("the stage-2 path refuses a stage-2 pins file that is not the pinned one (e
   p.readings.n1_signer_trace = true;
   fs.writeFileSync(alt, JSON.stringify(p, null, 2));
   const R = verifyRecord(withManifest((m) => (m.stage = 2)), { allowMock: true, stage2PinsFile: alt });
-  assert.equal(R.exit, 2);
+  expectExit(R, 2, "input error case");
   assert.ok(R.input_errors.some((e) => /the stage-2 pins file .* is not the pinned one/.test(e)), R.input_errors.join("\n"));
   // A stage-1 record with the same altered file: its report is exactly the
   // one with the pinned file (the stage-1 path never reads pins_stage2.json).

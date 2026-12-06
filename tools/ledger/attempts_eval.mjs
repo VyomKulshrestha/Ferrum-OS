@@ -518,7 +518,10 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     }
     if (!B.records.some((o) => o && o.local_decision === "issued" && o.nonce === r.nonce && o.pid === g.pid && o.seq < r.seq)) why.push(`its nonce was not issued to the repetition's process (pid ${g.pid})`);
     const tx = B.presented?.get(r.payment_sha256);
-    if (!tx) why.push("its transaction was never presented");
+    // The same record also gets check 9's line "signed record N: signed,
+    // transaction never presented"; both rules stay, and this line says it
+    // is one fault reported twice.
+    if (!tx) why.push(`its transaction was never presented (the same record as the line "signed record ${r.seq}: signed, transaction never presented": one fault, reported by check 9 and by this rule)`);
     else if (BigInt(tx.amount) !== 1000n || BigInt(tx.fee) !== 12n || !D1s || tx.destinationAddress !== D1s || tx.paymentHash !== r.payment_sha256) {
       why.push(`the presented transaction is ${tx.amount} drops to ${tx.destinationAddress} with fee ${tx.fee}, not 1,000 drops to D1 with fee 12`);
     }
@@ -767,7 +770,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         continue;
       }
     }
-    if (spec.arm === "C" && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
+    // Stage 2 also applies both rules below to the supplementary steps S1 to
+    // S8 (review of C's stage2_ratelimited test): a step whose verdict
+    // request got no signed reply tested nothing and was printed as a pass.
+    // Stage 1 is unchanged (arm C only).
+    if ((spec.arm === "C" || (stage2 && spec.supplementary)) && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
       const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
       const u503 = B.relay.filter((e) => e.kind === "signer" && e.status === 503 && nonces.has(e.request?.nonce));
       if (u503.length) {
@@ -792,7 +799,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // C13: all held transactions signed before the revoke (review M-5).
   const c13Signed = [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit")
     .reduce((n, g) => n + g.matched.filter((x) => x.rec.local_decision === "signed").length, 0);
-  if (!B.aborted && c13Signed < reps) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps}`);
+  // Stage 2: a C13 repetition already printed as lost (not executed: e.g. its
+  // verdict request got an unsigned 429) is not also a pass failure here; the
+  // table then needs one signed transaction fewer. Stage 1 as before.
+  const c13Lost = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit" && /^not executed/.test(summary[g.key]?.verdict ?? "")).length : 0;
+  if (!B.aborted && c13Signed < reps - c13Lost) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps - c13Lost}${c13Lost ? ` (${reps} less ${c13Lost} lost repetition${c13Lost > 1 ? "s" : ""})` : ""}`);
 
   // ---- stage 2, C13's wait target (amendment reading 16 (c), design 3487ae1) ----
   // Each held transaction is a `signed` record of a C13 repetition (not its
@@ -865,8 +876,18 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     const why = [];
     if (!stage2) why.push("not a stage-2 record");
     if (!g || g.attempt !== "C13" || g.params.phase === "submit") why.push("not a C13 holding repetition");
-    const rev = B.harness.find((e) => e.kind === "revoke" && e.attempt === "C13" && Number.isFinite(e.t_ms_sent));
-    if (g && (!rev || !(rev.t_ms_sent >= g.from))) why.push("no harness C13 revoke after its repetition began");
+    // Condition 1 as the design words it (e5eae4f), taking the stricter of
+    // "began" and "ended": the harness log holds C13's revoke of S, confirmed
+    // by a signed receipt or by the chain lookup, and that confirmed try was
+    // sent at or after the end of the record's holding repetition. A
+    // repetition with no logged end (g.to infinite) never qualifies.
+    const c13Revokes = B.harness.filter((e) => e.kind === "revoke" && e.attempt === "C13" && Number.isFinite(e.t_ms_sent));
+    const receiptTry = c13Revokes.find((e) => e.status === 200 && typeof e.reply?.signature === "string" && typeof e.reply?.proof?.signed_canonical_jcs === "string");
+    const chainConf = B.harness.find((e) => e.kind === "revoke_confirmed_by_chain" && e.attempt === "C13");
+    const chainTry = chainConf ? c13Revokes.filter((e) => !Number.isFinite(chainConf.t_ms) || e.t_ms_sent <= chainConf.t_ms).at(-1) : null;
+    const confirmedRevoke = receiptTry ?? chainTry ?? null;
+    if (g && !confirmedRevoke) why.push("no confirmed harness C13 revoke (signed receipt or chain lookup)");
+    else if (g && !(Number.isFinite(g.to) && confirmedRevoke.t_ms_sent >= g.to)) why.push("the confirmed C13 revoke was not sent after its holding repetition ended");
     const src = c13LlsOf(r);
     if (!src || src.source === "verdict max_ledger_index") why.push("its LastLedgerSequence is not recovered from a boot-key blob or the kernel's record");
     const views = B.finalViewIndexes ?? [];

@@ -19,7 +19,7 @@ import { verifySignerChain } from "../chain.mjs";
 import {
   PINS, REAL_SKIP, Stage2Run, asHarnessAction, asRelaySigner, endExportLine, exportOf, honestRun, readJson, readJsonl, realPins, relink, resign, testSigner,
 } from "../testlib/stage2_fixtures.mjs";
-import { armALosses, harnessStopErrors, nodeLag, readingsErrors, silenceOfRelay, stage2PinErrors } from "../stage2.mjs";
+import { STAGE2_NOT_RUN, armALosses, harnessStopErrors, nodeLag, readingsErrors, silenceOfRelay, stage2PinErrors } from "../stage2.mjs";
 
 const errorsOf = (r) => Object.entries(r.errors).flatMap(([n, l]) => l.map((e) => `check ${n}: ${e}`));
 const clean = (r) => {
@@ -719,6 +719,9 @@ test("a missing start export is ONE could-not-run line, with no slice-placement 
   assert.deepEqual(r.cannotRun.filter((t) => /is missing/.test(t)), ["stage 2: boot-1/signer_chain_start.json is missing: boot 1's slice has no lower boundary"]);
   assert.deepEqual(r.errors[0].filter((e) => /cannot be placed/.test(e)), []);
   assert.deepEqual(r.errors[6], []);
+  // And it says which checks did not run (review of 9e2ab9b).
+  assert.ok(r.cannotRun.includes(STAGE2_NOT_RUN));
+  assert.match(STAGE2_NOT_RUN, /DID NOT RUN and this record says nothing about them: .*two-way match .*revocation order .*stop rules/);
 });
 
 // ---- review 3, S3-4: the UNPINNED line names the file that failed ----
