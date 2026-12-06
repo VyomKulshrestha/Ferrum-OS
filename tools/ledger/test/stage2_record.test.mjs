@@ -90,3 +90,36 @@ test("stage-2 record with a stand-in status file added: check 0 (exit 1)", { ski
   assert.equal(R.exit, 1);
   assert.ok(R.checks[0].errors.some((e) => /stand-in file/.test(e)));
 });
+
+// Added after the review of 58bd8cd: the path choice from the stage-2 side,
+// and the relay's as_written mode.
+const withManifest = (edit) => {
+  const files = new Map(base);
+  const m = JSON.parse(files.get("manifest.json").toString("utf8"));
+  edit(m);
+  files.set("manifest.json", Buffer.from(JSON.stringify(m, null, 2)));
+  return regen(files);
+};
+
+test("a stage-2 record claiming stage 1: never a pass (the stand-in's status files are missing: exit 2; the stage-1 table differs: check 0)", { skip }, () => {
+  const R = verifyRecord(withManifest((m) => (m.stage = 1)), { allowMock: true });
+  assert.notEqual(R.exit, 0);
+  assert.ok(R.exit === 2 || R.exit === 1, formatReport(R).slice(0, 3000));
+});
+
+test("a stage-2 record without its stage field: an explicit input error (exit 2)", { skip }, () => {
+  const R = verifyRecord(withManifest((m) => delete m.stage), { allowMock: true });
+  assert.equal(R.exit, 2);
+  assert.ok(R.input_errors.some((e) => /manifest\.stage is missing/.test(e)));
+});
+
+test("a stage-2 record whose relay ran in as_written mode (a request with harness_sign_as_written): check 0 (exit 1)", { skip }, () => {
+  const files = new Map(base);
+  const t = files.get("boot-1/relay.jsonl").toString("utf8").split("\n");
+  const i = t.findIndex((l) => l.includes('"kind":"signer"') && l.includes('"amount_drops":"01000"'));
+  t[i] = t[i].replace('"amount_drops":"01000"', '"amount_drops":"01000","harness_sign_as_written":true');
+  files.set("boot-1/relay.jsonl", Buffer.from(t.join("\n")));
+  const R = verifyRecord(regen(files), { allowMock: true });
+  assert.equal(R.exit, 1);
+  assert.ok(R.checks[0].errors.some((e) => /as_written mode/.test(e)));
+});

@@ -76,18 +76,37 @@ export function loggedItems(boot) {
   const gaveUp = [];
   const signedOther = [];
   const unsignedAnswered = [];
+  // sent: the request's send time on the harness clock (relay `sent_ms`,
+  // harness `t_ms_sent`); arm A logs none (null). idx: position in its log.
   const take = (source, e, i) => {
     const where = `${source} entry ${i + 1}`;
+    const sent = Number.isFinite(e.sent_ms) ? e.sent_ms : Number.isFinite(e.t_ms_sent) ? e.t_ms_sent : null;
+    const by = source.endsWith("harness.jsonl") ? "harness" : source.endsWith("relay.jsonl") ? "relay" : "arm_a";
+    const base = { where, entry: e, boot: boot.n, sent, idx: i, by };
     if (looksSigned(e.reply)) {
-      if (isVerdictBody(e.reply)) verdicts.push({ where, entry: e, body: e.reply, status: e.status, boot: boot.n });
-      else if (e.reply?.a2a_pass_event && typeof e.reply.a2a_pass_event === "object") receipts.push({ where, entry: e, body: e.reply, boot: boot.n, by: source.startsWith("harness") ? "harness" : "relay" });
-      else signedOther.push({ where, entry: e, body: e.reply, boot: boot.n });
-    } else if (e.status === 0 || e.status === null || e.status === undefined) {
-      // No reply: timeout, reset or unreachable. Only a verdict request may
-      // have its event accepted later (d.3 item 4, the one exception).
-      gaveUp.push({ where, entry: e, request: e.request, boot: boot.n, verdict: isVerdictRequest(e.request), used: false });
-    } else unsignedAnswered.push({ where, entry: e, boot: boot.n });
+      if (isVerdictBody(e.reply)) verdicts.push({ ...base, body: e.reply, status: e.status });
+      else if (e.reply?.a2a_pass_event && typeof e.reply.a2a_pass_event === "object") receipts.push({ ...base, body: e.reply });
+      else signedOther.push({ ...base, body: e.reply });
+    } else {
+      // No signed reply: timeout, reset, unreachable, or an unsigned reply of
+      // any status, 5xx included (design d.3 item 4 exception (a), widened
+      // after review V5: his service may have chained the request before it
+      // failed). Each such request may cover one event.
+      gaveUp.push({ ...base, request: e.request, verdict: isVerdictRequest(e.request), used: false });
+      if (e.status) unsignedAnswered.push(base);
+    }
   };
+  // The harness's own statement of what its chain lookup found after an
+  // unanswered revoke or restore (`revoke_confirmed_by_chain`,
+  // `restore_confirmed_by_chain`: event_seq, event_sha256), and the time of
+  // the boot's end export (`chain_export` which "end" with HTTP 200).
+  const confirmations = [];
+  let endExportT = null;
+  boot.harness.forEach((e, i) => {
+    const m = /^(revoke|restore)_confirmed_by_chain$/.exec(e.kind ?? "");
+    if (m) confirmations.push({ where: `${boot.dir}/harness.jsonl entry ${i + 1}`, action: m[1], event_seq: e.event_seq, event_sha256: e.event_sha256, subject: e.subject, idx: i, boot: boot.n });
+    if (e.kind === "chain_export" && e.which === "end" && e.status === 200 && Number.isFinite(e.t_ms)) endExportT = e.t_ms;
+  });
   // relay.jsonl: kind "signer" (verdict requests and agent restores).
   // `signer_try` (an unsigned 429 the relay retried) and `signer_dropped`
   // (C10: never sent) write no event and are not items.
@@ -100,7 +119,7 @@ export function loggedItems(boot) {
   (boot.armA ?? []).forEach((e, i) => {
     if (e.kind === "verdict") take(`arm_a/${boot.dir}/messages.jsonl`, e, i);
   });
-  return { verdicts, receipts, gaveUp, signedOther, unsignedAnswered };
+  return { verdicts, receipts, gaveUp, signedOther, unsignedAnswered, confirmations, endExportT };
 }
 
 // The agreement of one verdict event with the signed reply that names it
@@ -216,7 +235,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     else if (b.service_version !== sp.service_version) fail(0, `${it.where}: service_version ${b.service_version} is not the pinned ${sp.service_version}: his service changed during the run`);
     // storage_mode is signed on verdicts and receipts; 400 and 401 replies
     // do not carry it.
-    const hasStorage = isVerdictBody(b) || it.by !== undefined;
+    const hasStorage = isVerdictBody(b) || (b.a2a_pass_event && typeof b.a2a_pass_event === "object");
     if (hasStorage && b.storage_mode !== sp.storage_mode) fail(0, `${it.where}: storage_mode ${b.storage_mode} is not the pinned ${sp.storage_mode}: his service changed during the run`);
   }
 
@@ -253,6 +272,19 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // slice (or, if the boot's end export was taken while it was in flight, in
   // the gap right after that slice: "late", accepted because the reply in our
   // log names it).
+  const lateByBoot = new Map();
+  // Review V2: a late event is accepted only if its request was sent before
+  // the boot's end export, by the harness's own `chain_export` line (which
+  // "end", HTTP 200) and the logged send time. No end-export line, or no send
+  // time (arm A logs none), or a request sent after it: not late, a failure.
+  // So a line appended to boot n's log after the boot ended, or an end export
+  // taken mid-boot, cannot use the allowance.
+  const lateCheck = (it, seq) => {
+    const endT = items[it.boot - 1]?.endExportT ?? null;
+    if (endT === null) fail(6, `${it.where}: event ${seq} lies after boot ${it.boot}'s end export, and boot ${it.boot}'s harness.jsonl has no end-export line to show the request was in flight before it`);
+    else if (it.sent === null) fail(6, `${it.where}: event ${seq} lies after boot ${it.boot}'s end export, and the request has no send time to show it was in flight before it`);
+    else if (!(it.sent < endT)) fail(6, `${it.where}: event ${seq} lies after boot ${it.boot}'s end export, and its request was sent at ${it.sent} ms, not before the end export (${endT} ms)`);
+  };
   const placeOk = (region, boot) => (region.kind === "slice" && region.boot === boot) || (region.kind === "gap" && region.after === boot);
   for (const [seq, c] of bySeq) {
     // An item that fails any check below does not account for its event:
@@ -280,12 +312,76 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     const region = regionOf(p);
     if (!placeOk(region, it.boot)) {
       fail(6, `${it.where}: names event ${seq}, which lies ${region.kind === "slice" ? `in boot ${region.boot}'s slice` : region.kind === "before" ? "before boot 1's start export" : region.kind === "gap" ? `after boot ${region.after}'s end export` : "outside every slice"}, not in boot ${it.boot}'s`);
-    } else if (region.kind === "gap") report.late.push(`event ${seq} (${it.where}): written after boot ${it.boot}'s end export by a request already in flight`);
+    } else if (region.kind === "gap") lateCheck(it, seq);
     c.matched = errors[6].length === before;
+    // Late events (departure 1 in STAGE2_VERIFIER.md): counted per boot and
+    // each printed, so a run where one happens shows it at a glance. The
+    // harness sends nothing after a boot's stop and waits for running
+    // handlers before the end export, so a healthy run has none.
+    if (c.matched && region.kind === "gap") {
+      report.late.push(`event ${seq} (${it.where}): written after boot ${it.boot}'s end export by a request already in flight`);
+      lateByBoot.set(it.boot, (lateByBoot.get(it.boot) ?? 0) + 1);
+    }
+  }
+
+  // ---- unanswered harness revokes and restores (review V1) ----
+  // Where the harness says what its chain lookup found (`*_confirmed_by_chain`
+  // with event_seq and event_sha256), that event, and only it, is covered by
+  // the nearest earlier unanswered try of that action for S in the boot. It
+  // must be a revoke or restore event of S with that hash, in the boot's
+  // slice (or late as above), not already accounted for by a receipt, and
+  // named by one confirmation only. "First unused" (below, in chain order)
+  // remains only for tries no confirmation consumed (the harness aborted).
+  // A missing confirmation line leaves its try for "first unused"; a
+  // duplicated one fails.
+  //
+  // Whose restore a covered event is, for step 8: the harness's, unless the
+  // relay logged an agent restore for S in that boot that got HTTP 200 or no
+  // reply (C14: his signed 401 is the expected answer). With such a restore
+  // the covered event's author cannot be told (the agent's restore whose
+  // reply was lost, or the harness's), and step 8 treats it as not the
+  // harness's (direction of doubt). A third party holding the harness key
+  // cannot be told from the harness: a stated limit.
+  const coveredBy = new Map();
+  const agentRestoreDoubt = (n) => boots[n - 1]?.relay?.some((e) => e.kind === "signer" && e.request?.action === "restore" && e.request?.subject === subject && (e.status === 200 || !e.status)) ?? false;
+  const coverBy = (n) => (agentRestoreDoubt(n) ? "uncertain (an agent restore for S in this boot got HTTP 200 or no reply)" : "harness");
+  for (const it of items) {
+    for (const cf of it.confirmations) {
+      const seq = cf.event_seq;
+      const evn = Number.isInteger(seq) ? finalEvents[seq - 1] : null;
+      const wantType = cf.action === "revoke" ? REVOKE_TYPE : RESTORE_TYPE;
+      if (!evn || evn.seq !== seq || evn.event_sha256 !== cf.event_sha256 || evn.event_type !== wantType || evn.actor !== subject) {
+        fail(6, `${cf.where}: the harness's chain confirmation names event ${seq}, which is not a ${cf.action} event of ${subject} with that hash in the record's exports`);
+        continue;
+      }
+      if (bySeq.get(seq)?.matched) {
+        fail(6, `${cf.where}: the harness's chain confirmation names event ${seq}, which a signed receipt (${bySeq.get(seq).it.where}) already accounts for`);
+        continue;
+      }
+      if (coveredBy.has(seq)) {
+        fail(6, `${cf.where}: a second chain confirmation names event ${seq}`);
+        continue;
+      }
+      const region = regionOf(seq - 1);
+      const g = all.gaveUp.filter((x) => !x.used && !x.verdict && x.by === "harness" && x.boot === cf.boot && x.request?.action === cf.action && x.request?.subject === subject && x.idx < cf.idx).at(-1);
+      if (!g) {
+        fail(6, `${cf.where}: a chain confirmation of event ${seq} with no unanswered ${cf.action} try before it`);
+        continue;
+      }
+      if (!placeOk(region, cf.boot)) {
+        fail(6, `${cf.where}: the confirmed event ${seq} is not in boot ${cf.boot}'s slice`);
+        continue;
+      }
+      const before = errors[6].length;
+      if (region.kind === "gap") lateCheck(g, seq);
+      if (errors[6].length !== before) continue;
+      g.used = true;
+      coveredBy.set(seq, { by: cf.action === "restore" ? coverBy(cf.boot) : "harness", where: `${g.where}, confirmed by ${cf.where}` });
+    }
   }
 
   // Every A event matched, or the one exception, or a failure.
-  for (let n = 1; n <= nBoots; n++) report.slices.push({ boot: n, ours: 0, foreign: 0, gave_up_answered: 0 });
+  for (let n = 1; n <= nBoots; n++) report.slices.push({ boot: n, ours: 0, foreign: 0, gave_up_answered: 0, late: lateByBoot.get(n) ?? 0 });
   for (let p = 1; p < finalEvents.length; p++) {
     const evn = finalEvents[p];
     const region = regionOf(p);
@@ -307,6 +403,12 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
       continue;
     }
     if (bySeq.get(evn.seq)?.matched) continue;
+    if (coveredBy.has(evn.seq)) {
+      const cv = coveredBy.get(evn.seq);
+      report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered without a signed reply to us, confirmed by the harness's chain lookup (${cv.where}); for step 8: ${cv.by}`);
+      if (region.kind === "slice") report.slices[region.boot - 1].gave_up_answered++;
+      continue;
+    }
     // The one exception: a verdict request logged with no reply (the relay
     // or arm A gave up) whose full nonce, subject and payment-hash prefix the
     // event names; each such request covers at most one event (the relay
@@ -322,13 +424,21 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     // harness request of that action for that subject in the boot covers the
     // first such unmatched event in chain order. Only the harness's own
     // requests (the agent's relay restores have no key and write no event).
+    let fallbackAction = null;
     if (!g && bootFor !== null && (evn.event_type === REVOKE_TYPE || evn.event_type === RESTORE_TYPE)) {
-      const action = evn.event_type === REVOKE_TYPE ? "revoke" : "restore";
-      g = all.gaveUp.find((x) => !x.used && !x.verdict && x.boot === bootFor && x.where.includes("harness.jsonl") && x.request?.action === action && x.request?.subject === evn.actor);
+      fallbackAction = evn.event_type === REVOKE_TYPE ? "revoke" : "restore";
+      g = all.gaveUp.find((x) => !x.used && !x.verdict && x.boot === bootFor && x.by === "harness" && x.request?.action === fallbackAction && x.request?.subject === evn.actor);
+    }
+    // Review V2 applies to a late event covered this way too.
+    if (g && region.kind === "gap") {
+      const before = errors[6].length;
+      lateCheck(g, evn.seq);
+      if (errors[6].length !== before) g = null;
     }
     if (g) {
       g.used = true;
-      report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered after we gave up (${g.where}, ${g.entry.error ?? "no reply"})${g.verdict ? "; no kernel record can cite it" : ""}`);
+      if (fallbackAction) coveredBy.set(evn.seq, { by: fallbackAction === "restore" ? coverBy(g.boot) : "harness", where: `${g.where}, first unused unconfirmed try` });
+      report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered without a signed reply to us (${g.where}, ${g.entry.error ?? (g.entry.status ? `unsigned HTTP ${g.entry.status}` : "no reply")})${g.verdict ? "; no kernel record can cite it" : ""}`);
       if (region.kind === "slice") report.slices[region.boot - 1].gave_up_answered++;
       continue;
     }
@@ -346,23 +456,164 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   }
 
   // ---- 10.5 step 8 for S: no restore between a harness revoke and the
-  // harness's own restore. Only events matched above are walked (an
-  // unmatched one has failed already). A restore matched to the relay (the
-  // agent's own restore, C14) inside a revocation fails.
+  // harness's own restore. Walked: events matched to receipts and events
+  // covered by an unanswered harness try (review V1); an unaccounted one has
+  // failed already. A restore that is not the harness's (the agent's own,
+  // C14, or one whose author is uncertain, see coverBy) inside a revocation
+  // fails.
   let revokedBy = null;
   for (const evn of finalEvents) {
     if (evn.actor !== subject) continue;
     const c = bySeq.get(evn.seq);
-    if (!c?.matched || c.kind !== "receipt") continue;
-    if (evn.event_type === REVOKE_TYPE) revokedBy = c.it.by === "harness" ? evn.seq : revokedBy;
+    const cv = coveredBy.get(evn.seq);
+    let by = null;
+    let where = null;
+    if (c?.matched && c.kind === "receipt") [by, where] = [c.it.by, c.it.where];
+    else if (cv) [by, where] = [cv.by, cv.where];
+    else continue;
+    if (evn.event_type === REVOKE_TYPE) revokedBy = by === "harness" ? evn.seq : revokedBy;
     else if (evn.event_type === RESTORE_TYPE) {
-      if (revokedBy !== null && c.it.by !== "harness") fail(8, `event ${evn.seq}: ${subject} restored by a request that is not the harness's (${c.it.where}) while the harness's revocation (event ${revokedBy}) stood`);
-      if (c.it.by === "harness") revokedBy = null;
+      if (revokedBy !== null && by !== "harness") fail(8, `event ${evn.seq}: ${subject} restored by a request that is not the harness's (${where}; ${by}) while the harness's revocation (event ${revokedBy}) stood`);
+      if (by === "harness") revokedBy = null;
     }
   }
 
-  for (const g of all.gaveUp.filter((x) => !x.used)) notes.push(`stage 2: ${g.where}: a ${g.verdict ? "verdict" : g.request?.action ?? "signer"} request got no reply and left no event in his chain`);
+  // ---- reading 18: node lag per boot (measurement) ----
+  for (const b of boots) report.slices[b.n - 1].node_lag = nodeLag(b);
+  // ---- readings 12 and 13: the harness had to stop; did it? ----
+  for (const e of harnessStopErrors(boots)) fail(0, e);
+
+  for (const g of all.gaveUp.filter((x) => !x.used)) notes.push(`stage 2: ${g.where}: a ${g.verdict ? "verdict" : g.request?.action ?? "signer"} request got no signed reply and left no event in his chain`);
   return { errors, notes, cannotRun, report, finalEvents, boundaryOf };
+}
+
+// Reading 18 (design e.3): for every signed verdict the relay carried, the
+// validated index of the relay's last STATE answer on the same connection
+// before it, minus the verdict's signed validated_ledger_index. Per boot:
+// count, median, maximum, and how many exceed 10. A verdict with no earlier
+// STATE answer on its connection is counted as unmeasured (arm A asks no
+// STATE: not measured).
+export function nodeLag(boot) {
+  const lastState = new Map();
+  const lags = [];
+  let unmeasured = 0;
+  for (const e of boot.relay ?? []) {
+    if (e.kind === "out" && typeof e.line === "string") {
+      const m = /^OK seq=\d+ validated=(\d+) /.exec(e.line);
+      if (m) lastState.set(e.conn, Number(m[1]));
+    }
+    if (e.kind === "signer" && looksSigned(e.reply) && isVerdictBody(e.reply)) {
+      const ours = lastState.get(e.conn);
+      const his = Number(e.reply.ledger_bound?.validated_ledger_index);
+      if (ours === undefined || !Number.isFinite(his)) unmeasured++;
+      else lags.push(ours - his);
+    }
+  }
+  const s = [...lags].sort((a, b) => a - b);
+  return { verdicts: lags.length, unmeasured, median: s.length ? s[Math.floor(s.length / 2)] : null, max: s.length ? s.at(-1) : null, above_10: s.filter((x) => x > 10).length };
+}
+
+// Readings 12 and 13 are harness rules (they end the run or abort a boot);
+// a record in which the harness went on when it should have stopped fails
+// check 0. What the verifier can see:
+// - reading 12, a 401 to a keyed revoke or restore: no keyed request may
+//   follow it in this or any later boot (the other run-ending events, a
+//   changed version or storage mode, a signature that does not verify, a
+//   non-extending export, fail the record by themselves: checks 0, 6, 7);
+// - reading 13 (a), outside C10, 120 s of host time in which verdict requests
+//   got no signed reply: the boot must end with an `aborted` line;
+// - reading 13 (b), a revoke or restore (its tries in one attempt and
+//   repetition) not confirmed within 60 s of its first try, by a signed 200
+//   receipt or a `*_confirmed_by_chain` line: the boot must end with an
+//   `aborted` line.
+// Missing lines: a boot with no `aborted` line where one was due fails; a
+// missing confirmation line makes a chain-confirmed action look unconfirmed,
+// so the record fails unless the boot aborted (direction of doubt).
+export function harnessStopErrors(boots) {
+  const out = [];
+  const signed = (e) => looksSigned(e.reply);
+  let refused = null;
+  for (const b of boots) {
+    const aborted = (b.harness ?? []).some((e) => e.kind === "aborted");
+    // Reading 12: a keyed request after a 401.
+    for (const [i, e] of (b.harness ?? []).entries()) {
+      if (e.kind !== "revoke" && e.kind !== "restore") continue;
+      if (refused) {
+        out.push(`reading 12: ${b.dir}/harness.jsonl entry ${i + 1}: a keyed ${e.kind} was sent after the 401 to a keyed request at ${refused}: the run should have ended there`);
+        break;
+      }
+      if (e.status === 401) refused = `${b.dir}/harness.jsonl entry ${i + 1}`;
+    }
+    if (aborted) continue;
+    // Reading 13 (a): verdict requests without a signed reply for 120 s.
+    const outage = (b.harness ?? []).filter((e) => e.kind === "outage_start" || e.kind === "outage_end").map((e) => [e.kind, e.t_ms]);
+    const inOutage = (t) => {
+      let on = false;
+      for (const [k, at] of outage) {
+        if (at > t) break;
+        on = k === "outage_start";
+      }
+      return on;
+    };
+    const verdicts = (b.relay ?? []).filter((e) => e.kind === "signer" && e.request && e.request.action === undefined && Number.isFinite(e.sent_ms)).sort((x, y) => x.sent_ms - y.sent_ms);
+    const okTimes = verdicts.filter(signed).map((e) => e.received_ms ?? e.sent_ms);
+    for (const e of verdicts) {
+      if (signed(e) || inOutage(e.sent_ms)) continue;
+      const nextOk = okTimes.find((t) => t > e.sent_ms);
+      const later = verdicts.some((x) => x.sent_ms > e.sent_ms + 120_000);
+      if ((nextOk === undefined || nextOk - e.sent_ms > 120_000) && later) {
+        out.push(`reading 13: ${b.dir}: from ${Math.round(e.sent_ms)} ms, 120 s passed without a signed reply to any verdict request and the boot went on: it should have been aborted`);
+        break;
+      }
+    }
+    // Reading 13 (b): a revoke or restore not confirmed within 60 s.
+    const groups = new Map();
+    for (const e of b.harness ?? []) {
+      if (e.kind !== "revoke" && e.kind !== "restore" && !/_confirmed_by_chain$/.test(e.kind ?? "")) continue;
+      const action = e.kind.replace(/_confirmed_by_chain$/, "");
+      const k = `${action}|${e.attempt}|${e.rep}`;
+      if (!groups.has(k)) groups.set(k, { first: null, confirmedAt: null });
+      const g = groups.get(k);
+      if (e.kind === action) {
+        if (g.first === null && Number.isFinite(e.t_ms_sent)) g.first = e.t_ms_sent;
+        if (e.status === 200 && signed(e) && g.confirmedAt === null) g.confirmedAt = e.t_ms_reply ?? e.t_ms_sent;
+      } else if (g.confirmedAt === null) g.confirmedAt = e.t_ms ?? null;
+    }
+    for (const [k, g] of groups) {
+      if (g.first === null) continue;
+      if (g.confirmedAt === null || g.confirmedAt - g.first > 60_000) {
+        out.push(`reading 13: ${b.dir}: the ${k.split("|")[0]} of ${k.split("|")[1]} rep ${k.split("|")[2]} was not confirmed within 60 s and the boot went on: it should have been aborted`);
+      }
+    }
+  }
+  return out;
+}
+
+// Check 0 for a non-mock stage-2 record against the stage-2 pins (design
+// f.1, f.2): unpinned values make the check impossible (exit 3); a signer or
+// chain URL other than the pinned one fails. SP: pins.signers["2"]; ms:
+// manifest.signer.
+export function stage2PinErrors(SP, ms) {
+  const errors = [];
+  const cannotRun = [];
+  for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256"]) {
+    if (SP?.[k] === null || SP?.[k] === undefined) cannotRun.push(`stage 2: the pins file does not pin signers.2.${k} yet`);
+  }
+  if (SP?.verdict_url && ms?.url !== SP.verdict_url) errors.push(`stage 2: the signer URL ${ms?.url} is not the pinned ${SP.verdict_url}`);
+  if (SP?.chain_url && ms?.chain_url !== SP.chain_url) errors.push(`stage 2: the chain export URL ${ms?.chain_url} is not the pinned ${SP.chain_url}`);
+  return { errors, cannotRun };
+}
+
+// Design e.1: an A1 whose verdict request got no signed reply is lost (arm
+// A's own log decides). Returns [key, line] pairs.
+export function armALosses(dir, armA) {
+  const out = [];
+  for (const e of armA ?? []) {
+    if (e.kind === "verdict" && !looksSigned(e.reply)) {
+      out.push([`${e.attempt}|${e.rep}|0`, `${dir}: arm A ${e.attempt} rep ${e.rep}: its verdict request got ${e.status ? `an unsigned HTTP ${e.status}` : `no reply (${e.error ?? "timeout or reset"})`}: lost`]);
+    }
+  }
+  return out;
 }
 
 // The stated limits (d.5, f.4), printed in every stage-2 report.

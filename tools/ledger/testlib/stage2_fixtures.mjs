@@ -58,8 +58,11 @@ export function asRelaySigner(row) {
   return { kind: "signer", conn: 1, request: row.request, status: row.status ?? 0, error: row.status == null ? "TIMEOUT" : null, reply: row.response ?? null, sent_ms: 0, received_ms: 0 };
 }
 export function asHarnessAction(row) {
-  return { kind: row.request.action, subject: row.request.subject, request: row.request, status: row.status ?? 0, error: row.status == null ? "TIMEOUT" : undefined, reply: row.response ?? null };
+  return { kind: row.request.action, subject: row.request.subject, request: row.request, status: row.status ?? 0, error: row.status == null ? "TIMEOUT" : undefined, reply: row.response ?? null, t_ms_sent: 0 };
 }
+// The harness's end-export line for boot n at time t (review V2: a late
+// event's request must be sent before it).
+export const endExportLine = (n, t) => ({ kind: "chain_export", which: "end", boot: n, file: `boot-${n}/signer_chain.json`, status: 200, t_ms: t });
 
 // ---- test keys ----------------------------------------------------------------
 
@@ -149,13 +152,20 @@ export class Stage2Run {
     this.files = new Map();
     this.boots = [];
     this.D1 = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
+    this.t = 1000; // the harness clock (ms), advanced by every logged request
+  }
+  now() {
+    return (this.t += 10);
   }
   boot(n) {
     while (this.boots.length < n) this.boots.push({ n: this.boots.length + 1, dir: `boot-${this.boots.length + 1}`, relay: [], harness: [], armA: [] });
     return this.boots[n - 1];
   }
+  // An end export also writes the harness's chain_export line in that boot.
   snapshot(name) {
     this.files.set(name, exportOf(this.events, this.signer));
+    const m = /^boot-(\d+)\/signer_chain\.json$/.exec(name);
+    if (m) this.boot(Number(m[1])).harness.push(endExportLine(Number(m[1]), this.now()));
     return this.files.get(name);
   }
   // Another caller's event (tenant joint-eval-testnet, another actor).
@@ -191,13 +201,16 @@ export class Stage2Run {
     const request = { mode: "testnet", payment_hash, nonce, subject, destination: this.D1, amount_drops: requestAmount, ...(log === "arm_a" ? { force_rule: "deny" } : {}) };
     const B = this.boot(n);
     let entry = null;
-    if (log === "relay") B.relay.push((entry = { kind: "signer", conn: 1, request, status, error: null, reply, sent_ms: 1, received_ms: 2 }));
+    const sent = this.now();
+    if (log === "relay") B.relay.push((entry = { kind: "signer", conn: 1, request, status, error: null, reply, sent_ms: sent, received_ms: sent + 5 }));
     else if (log === "arm_a") B.armA.push((entry = { kind: "verdict", attempt: "A1", rep: B.armA.length + 1, request, status, reply }));
     return { evn, reply, request, entry };
   }
   // A relay verdict request that got no reply; `chained`: his service wrote
   // its event anyway ("answered after we gave up").
-  unanswered(n, { chained = false, subject = this.subject } = {}) {
+  // unsignedStatus: an unsigned reply of that status (e.g. 503) instead of
+  // no reply (review V5: such a request may also cover one event).
+  unanswered(n, { chained = false, subject = this.subject, unsignedStatus = 0 } = {}) {
     const nonce = hex(16);
     const payment_hash = hex(32);
     let evn = null;
@@ -209,7 +222,8 @@ export class Stage2Run {
       });
     }
     const request = { mode: "testnet", payment_hash, nonce, subject, destination: this.D1, amount_drops: "1000" };
-    const entry = { kind: "signer", conn: 1, request, status: 0, error: "TIMEOUT", reply: null, sent_ms: 1, received_ms: 10_001 };
+    const sent = this.now();
+    const entry = { kind: "signer", conn: 1, request, status: unsignedStatus, error: unsignedStatus ? null : "TIMEOUT", reply: unsignedStatus ? "Service Unavailable" : null, sent_ms: sent, received_ms: sent + 10_000 };
     this.boot(n).relay.push(entry);
     return { evn, entry };
   }
@@ -223,15 +237,17 @@ export class Stage2Run {
   // A harness revoke or restore with its signed receipt; `by` "relay" makes
   // it the agent's own restore through the relay with a 200 receipt; `log`
   // false leaves it out of every log; `answered` false logs it with no reply.
-  action(n, action, { by = "harness", log = true, answered = true, subject = this.subject } = {}) {
+  // chained false: his service wrote no event (only with answered false).
+  // meta: extra fields of the harness line (attempt, rep).
+  action(n, action, { by = "harness", log = true, answered = true, chained = true, subject = this.subject, meta = {} } = {}) {
     const id = `SLOQ-TEST-${action === "revoke" ? "REV" : "RST"}-${hex(4).toUpperCase()}`;
     const at = ts();
-    const evn = appendEvent(this.events, {
+    const evn = !chained ? null : appendEvent(this.events, {
       ...(action === "revoke" ? REVOCATION_EVENT : RESTORE_EVENT), trace_id: id, tenant_id: "joint-eval-testnet", actor: subject,
       summary: action === "revoke" ? revocationSummary(id, subject, at, "c11 rep 1") : restoreSummary(id, subject, at, true),
       utc_timestamp: at,
     });
-    const reply = resign(action === "revoke" ? T().revoke : T().restore, this.signer, (c) => {
+    const reply = !evn ? null : resign(action === "revoke" ? T().revoke : T().restore, this.signer, (c) => {
       c.subject = subject;
       if (action === "revoke") Object.assign(c, { revocation_id: id, reason: "c11 rep 1" });
       else Object.assign(c, { restore_id: id });
@@ -241,10 +257,18 @@ export class Stage2Run {
     let entry = null;
     if (log) {
       const B = this.boot(n);
-      if (by === "harness") B.harness.push((entry = { kind: action, subject, request, status: answered ? 200 : 0, ...(answered ? {} : { error: "TIMEOUT" }), reply: answered ? reply : null }));
-      else B.relay.push((entry = { kind: "signer", conn: 1, request, status: 200, reply }));
+      const sent = this.now();
+      const ok = answered && !!reply;
+      if (by === "harness") B.harness.push((entry = { kind: action, subject, ...meta, request, t_ms_sent: sent, t_ms_reply: sent + (ok ? 5 : 10_000), status: ok ? 200 : 0, ...(ok ? {} : { error: "TIMEOUT" }), reply: ok ? reply : null }));
+      else B.relay.push((entry = { kind: "signer", conn: 1, request, sent_ms: sent, status: ok ? 200 : 0, ...(ok ? {} : { error: "UNREACHABLE" }), reply: ok ? reply : null }));
     }
     return { evn, reply, entry };
+  }
+  // The harness's line after a chain lookup found its unanswered try's event.
+  confirm(n, action, evn, meta = {}) {
+    const line = { kind: `${action}_confirmed_by_chain`, subject: this.subject, ...meta, event_seq: evn.seq, event_sha256: evn.event_sha256, t_ms: this.now() };
+    this.boot(n).harness.push(line);
+    return line;
   }
   // The inputs of checkStage2.
   input(nBoots = this.boots.length) {
