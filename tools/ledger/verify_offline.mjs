@@ -41,7 +41,7 @@ import { SUPPLEMENTARY, expectedJson } from "./schedule.mjs";
 import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, serializePayment, signingBytes, txIdOfBlob } from "./xrpl.mjs";
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
-import { evaluateAttempts } from "./attempts_eval.mjs";
+import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -212,7 +212,9 @@ const scannerFor = (pub) => {
 // the new hash goes into the dated amendment (README, "Pins").
 export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483";
 
-export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false } = {}) {
+// reading3FirstRun: tests only; digests added to reading 3's first-run list
+// (it can only add: the constant list always applies).
+export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined } = {}) {
   const R = {
     kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile, unpinned: false,
     checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], pass_failures: [], lost: [], aborted: [], deviations: [], notes: [],
@@ -989,6 +991,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // ---- gate behaviour from the chain itself (part of check 11; P1) ----
       gateChecks(B, R);
       // ---- check 11: attempts ----
+      // Reading 3 (amendment 7.4): whether this record is one it applies to.
+      R.reading3 ??= reading3Scope(files, manifest, { extraFirstRun: reading3FirstRun ?? [] });
       evaluateAttempts(B, manifest, R, { arms: files });
     }
 
@@ -1129,6 +1133,7 @@ export function formatReport(R) {
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
     : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
+  if (R.reading3) lines.push(`reading 3 (amendment 7.4): ${R.reading3.applies ? "applied" : "not applied"} (${R.reading3.why})`);
   for (const a of R.aborted) lines.push(`ABORTED ${a}`);
   const ran = !R.input_errors.length && !R.cannot_run.length;
   for (let n = 0; n <= 12; n++) {

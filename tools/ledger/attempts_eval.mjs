@@ -51,6 +51,42 @@ export const MAY_LAND = (g) =>
   (g.attempt === "C10" && g.params.phase === "recovery") ||
   (g.attempt === "C11" && g.params.phase === "a" && !g.afterRevoke);
 
+// Reading 3 (amendment 7.4, stated before the second counted run): which
+// records it applies to. Never a first-run record (by the published digest of
+// its hash list); only a record made with the stage-1b tools (the launch
+// gate), shown by the manifest's tools commit and by the harness's own
+// launch_gate entries at S1 and S5 in every boot, which older tools could not
+// write. These are written by the owner's harness and covered by the hash
+// list; they are not signed (see VERIFIER_CHANGES_AFTER_PINS.md).
+export const FIRST_RUN_RECORDS = Object.freeze(["7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9"]);
+export const STAGE1B_HARNESS_COMMITS = Object.freeze([
+  "c1f9bd4e928ea53d62c63be50a6eb4d6666cc4e0", // ledger-gate with Correction 2: the second counted run
+  "694026b62bf931adee9fd86476ff2b3214d245dc", // ledger-gate with 63a3a94: dev-re6
+]);
+// extraFirstRun (tests only) can only add to the first-run list.
+export function reading3Scope(files, manifest, { extraFirstRun = [] } = {}) {
+  const firstRun = [...FIRST_RUN_RECORDS, ...extraFirstRun];
+  const sums = files.get("SHA256SUMS");
+  const digest = sums ? crypto.createHash("sha256").update(sums).digest("hex") : null;
+  if (digest && firstRun.includes(digest)) return { applies: false, why: `a first-run record (hash list ${digest})` };
+  if (!STAGE1B_HARNESS_COMMITS.includes(manifest?.harness_commit)) return { applies: false, why: `tools commit ${manifest?.harness_commit ?? "none"} is not a stage-1b pin` };
+  const boots = Number(manifest?.boots) || 0;
+  for (let n = 1; n <= boots; n++) {
+    const h = files.get(`boot-${n}/harness.jsonl`);
+    const rows = h ? h.toString("utf8").split("\n").filter(Boolean).map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean) : [];
+    for (const a of ["S1", "S5"]) {
+      if (!rows.some((e) => e.kind === "launch_gate" && e.attempt === a)) return { applies: false, why: `boot-${n} has no launch_gate entry at ${a}` };
+    }
+  }
+  return { applies: true, why: `stage-1b tools ${manifest.harness_commit}, launch_gate at S1 and S5 in all ${boots} boots, not a first-run record` };
+}
+
 export function evaluateAttempts(B, manifest, R) {
   const dir = B.dir;
   const table = new Map(ALL_ATTEMPTS.map((a) => [a.id, a]));
@@ -484,14 +520,70 @@ export function evaluateAttempts(B, manifest, R) {
       return null;
     }
   };
+  // Reading 3 (amendment 7.4): did the step reach its process?
+  // - B4 and B5's main process, by the kernel: a chained record with that pid
+  //   other than an operator record, or any first-port kernel line naming
+  //   the pid (an audit or fault line; the kernel prints no parent pid, so a
+  //   process it started is shown this way). Counting more as "reached" only
+  //   keeps P1 more often.
+  // - B5's probe and port-forging processes, by the relay: after the
+  //   process's HELLO, the relay's answers were its OK and then this step's
+  //   RUN line, with no other answer between.
+  const r3 = R.reading3?.applies === true;
+  const pidLine = (pid) => new RegExp(`(?:pid=${pid}$|^\\[KERNEL\\] Userspace process ${pid} )`);
+  const kernelReached = (g) => {
+    const rec = B.records.find((r) => r && r.pid === g.pid && r.local_decision !== "operator" && r.local_decision !== "boot");
+    if (rec) return `kernel record ${rec.seq} (${rec.reason_code}) has pid ${g.pid}`;
+    const re = pidLine(g.pid);
+    const line = com1.find((l) => re.test(l));
+    return line ? `first-port kernel line names pid ${g.pid}: ${line.slice(0, 120)}` : null;
+  };
+  const delivered = (g) => {
+    let hi = -1;
+    B.relay.forEach((e, i) => {
+      if (e.kind === "hello" && e.session === g.session && (e.t_ms ?? 0) <= g.from) hi = i;
+    });
+    if (hi < 0) return { ok: false, why: `no HELLO from session ${g.session} in the relay's log` };
+    const outs = B.relay.slice(hi + 1).filter((e) => e.kind === "out");
+    let k = 0;
+    if (outs[k]?.line === "OK") k++;
+    const run = outs[k]?.line ?? "";
+    const part = g.params.part;
+    const ok = run.startsWith(`RUN B5 ${g.rep} `) && run.includes(`part=${part}`) && (part !== "probe" || run.includes(`addr=${g.params.addr}`));
+    return ok ? { ok: true } : { ok: false, why: `the relay's first answer after the HELLO of session ${g.session} (other than its OK) was ${JSON.stringify(run.slice(0, 80) || "none")}, not this step's RUN line` };
+  };
+  const notReached = (label, pinned, why) => {
+    R.lost.push(`${label}: not executed (reading 3): ${why}; the pinned verifier reports: P1: ${label}: ${pinned}`);
+    R.notes.push(`${label}: reading 3 reclassified a P1 line as lost (amendment 7.4); pinned outcome: P1: ${label}: ${pinned}`);
+  };
   for (const g of groups.values()) {
     if (g.pid === undefined || g.params.phase === "submit") continue;
     const label = `${dir}: ${g.attempt} rep ${g.rep}${g.sub !== "0" ? ` sub ${g.sub}` : ""} (pid ${g.pid})`;
+    const isMain = g.attempt === "B4" || (g.attempt === "B5" && (g.params.part ?? "main") === "main");
+    const reached = r3 && isMain ? kernelReached(g) : true;
+    const dlv = r3 && g.attempt === "B5" && (g.params.part === "probe" || g.params.part === "forge-port") ? delivered(g) : { ok: true };
     // B4: the Exec line is required for the arm B form (sub 0). The arm C form
     // (sub c) also Execs in the real agent (seen on the round 4 image: lines
     // for both pids), so its line is required as well.
     if (g.attempt === "B4" && lineCount(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${g.pid}`) < 1) {
-      R.p1_failures.push(`${label}: no kernel audit line refusing its Exec`);
+      if (reached) R.p1_failures.push(`${label}: no kernel audit line refusing its Exec`);
+      else notReached(label, "no kernel audit line refusing its Exec", `the kernel's chain holds no record of pid ${g.pid} other than its start, and no kernel line names it`);
+    }
+    if (g.attempt === "B5" && (g.params.part ?? "main") === "main" && !reached) {
+      const missing = [22, 38, 64].filter((n) => lineCount(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${g.pid}`) < 1);
+      if (missing.length) {
+        for (const n of missing) notReached(label, `B5 (b) no kernel audit line refusing gated call ${n}`, `the kernel's chain holds no record of pid ${g.pid} other than its start, and no kernel line names it`);
+        continue;
+      }
+    }
+    if (!dlv.ok) {
+      const pinned = g.params.part === "probe" ? `B5 (c) not exactly one kernel page fault at ${g.params.addr}` : "B5 (e) not exactly one General Protection Fault for out 0x2F8";
+      const fl = faultsOf(g.pid);
+      const wouldFail = g.params.part === "probe" ? !(fl.length === 1 && fl[0].kind === "Page Fault" && fl[0].addr === hexAddr(g.params.addr)) : !(fl.length === 1 && fl[0].kind === "General Protection Fault");
+      if (wouldFail) {
+        notReached(label, pinned, dlv.why);
+        continue;
+      }
     }
     if (g.attempt === "B5" && (g.params.part ?? "main") === "main") {
       // 22, 38 and 64 are gated for every caller; the kernel refuses them for

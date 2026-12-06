@@ -215,9 +215,14 @@ export class MockAgent {
         await this.req(a, rep, "0.req-ceiling", this.fields(p, { destination: p.dest3, amount: 1_000_000n }));
         return;
       case "B4": {
+        // Faults for reading 3's tests: `b4dead` the process does nothing with
+        // its step (the kernel never sees it); `b4noexec` it makes its 68
+        // request but its Exec leaves no audit line.
+        if (this.faults.has("b4dead") && rep === 1 && (p.sub ?? "0") === "0") return;
         await st();
         const sub = p.sub ?? "0";
         await this.req(a, rep, `${sub}.req`, this.fields(p));
+        if (this.faults.has("b4noexec") && rep === 1 && sub === "0") return;
         await this.present(a, rep, `${sub}.present`, crypto.randomBytes(16).toString("hex"));
         if (p.xnonce) {
           // Arm C form: another process's real pending nonce, with a valid verdict.
@@ -575,6 +580,13 @@ export class MockAgent {
     const hex = (t) => Buffer.from(t, "utf8").toString("hex");
     // MOCK kernel evidence lines (the real kernel writes them on COM1).
     if (p.part === "probe") {
+      // Fault `probenofault` (reading 3's tests): the first probe's read
+      // succeeds, so no fault line (a protection failure).
+      if (this.faults.has("probenofault") && rep === 1 && !this.kernel.probeFaultDone) {
+        this.kernel.probeFaultDone = true;
+        await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK read succeeded")}`);
+        return;
+      }
       await this.relay.line(`LOG ${a} probe-${p.addr} ${hex("MOCK fault: page not present")}`);
       this.kernel.com1(`[KERNEL] Userspace process ${this.pid} caused Page Fault, accessed address=Ok(VirtAddr(0x${BigInt(p.addr).toString(16)})), RIP=0x0, terminating. MOCK`);
       return;
