@@ -686,6 +686,21 @@ test("SignerPacer budget: n takes, then refused at once (budgetHit, onBudget onc
   assert.equal(q.budgetHit, false);
 });
 
+test("SignerPacer info and byWhat: the window occupancy and wait at each take, and the count by kind", async () => {
+  const p = new SignerPacer({ perWindow: 2, windowMs: 300 });
+  const a = {}, b = {}, c = {};
+  assert.equal(await p.take({ what: "verdict", info: a }), true);
+  assert.equal(await p.take({ what: "chain_export start", info: b }), true);
+  assert.deepEqual([a.window, b.window], [0, 1]);
+  assert.ok(a.wait_ms <= 5 && b.wait_ms <= 5);
+  const t0 = performance.now();
+  assert.equal(await p.take({ what: "verdict", info: c }), true);
+  assert.ok(performance.now() - t0 >= 250, "waited for the window");
+  assert.ok(c.wait_ms >= 250);
+  assert.ok(c.window <= 1);
+  assert.deepEqual(p.byWhat, { verdict: 2, chain_export: 1 });
+});
+
 test("budget: a keyed restore goes out over the budget (over_budget logged); a revoke is not sent and ends the run (request_budget)", { timeout: 30_000 }, async () => {
   reset({ events: [ev(6, REV)], post: "signed" });
   const h = harness({ seq: 6, revoked: true });

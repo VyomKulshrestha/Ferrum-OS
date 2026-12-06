@@ -229,7 +229,7 @@ class MockAdapter {
       // Test mode mockSharedConn: every agent of the boot reaches the relay
       // through one host socket, as QEMU's guestfwd does (SharedGuestfwd).
       if (this.h.mockSharedConn && !this.guestfwd) this.guestfwd = new SharedGuestfwd(this.h.relayPort);
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null });
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null, ...(this.h.mockLogBlobs === undefined ? {} : { logBlobs: !!this.h.mockLogBlobs }) });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }
@@ -570,7 +570,8 @@ export class Harness {
     const closing = overBudget || which === "end" || which === "run_end";
     for (let k = 0; ; k++) {
       const overNow = !!this.pacer && Number.isInteger(this.pacer.budget) && this.pacer.taken >= this.pacer.budget;
-      if (this.pacer && !(await this.pacer.take({ maxWaitMs: Math.max(0, deadline - performance.now()), overBudget: closing, what: `chain_export ${which}` }))) {
+      const slot = {};
+      if (this.pacer && !(await this.pacer.take({ maxWaitMs: Math.max(0, deadline - performance.now()), overBudget: closing, what: `chain_export ${which}`, info: slot }))) {
         if ((this.pacer.budgetHit || this.pacer.stopped) && !closing) {
           this.hlog({ kind: "chain_export", which, boot, file: null, url, try: k + 1, status: 0, error: this.pacer.budgetHit ? "not sent: the run's request budget is used up" : "not sent: a stop was requested" });
           throw this.stopError();
@@ -578,7 +579,7 @@ export class Harness {
         this.hlog({ kind: "chain_export", which, boot, file: null, url, try: k + 1, status: 0, error: "not sent: no pacing slot before the export's deadline" });
         return { which, events: null };
       }
-      const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1, ...(overNow ? { over_budget: true } : {}) };
+      const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1, ...(overNow ? { over_budget: true } : {}), ...(this.pacer ? { pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null } : {}) };
       let bytes = null;
       try {
         // AbortSignal.timeout takes whole milliseconds only (a fraction
@@ -770,6 +771,34 @@ export class Harness {
   // A reply that fails: one `signature_invalid` line { where, request,
   // sent_ms, received_ms, reply_sha256, errors } and the run ends
   // (RunStop "signature_invalid", sealed by runHarness).
+  // Stage 2, a counted boot's log: one `signer_requests` line, the requests
+  // the pacer has let out to the signer's host so far in the run, by kind
+  // (verdict, agent_restore, revoke, restore, chain_export, arm_a), the
+  // total against --max-signer-requests, those let out over it (closing
+  // requests), and the requests in the pacer's 60 s window now. `at`:
+  // "minute" (the boot's once-a-minute timer) or "boot_end".
+  signerRequestsLine(at) {
+    const p = this.pacer;
+    if (!this.remote || !p) return;
+    const now = performance.now();
+    this.hlog({
+      kind: "signer_requests", at, boot: this.bootN ?? null, by_kind: { ...(p.byWhat ?? {}) }, total: p.taken, budget: p.budget ?? null,
+      over_budget: p.overBudgetTaken, window_now: p.sent.filter((t) => now - t < p.windowMs).length, per_window: p.perWindow,
+    });
+  }
+  // Stage 2: where the guest clock's slowest and fastest 60 s windows lie,
+  // on the harness clock (t_ms of this boot's log), and the step the harness
+  // had dispatched last when each began (null before the first step).
+  guestClockExtremes() {
+    const x = this.clock?.extremes?.();
+    if (!x) return { window_60s_min_at: null, window_60s_max_at: null };
+    const at = (w) => {
+      const from = Math.round(w.from_t - this.t0), to = Math.round(w.to_t - this.t0);
+      const s = [...(this.stepLog ?? [])].reverse().find((e) => e.t <= from) ?? null;
+      return { from_t_ms: from, to_t_ms: to, step: s ? { attempt: s.attempt, rep: s.rep, sub: s.sub } : null };
+    };
+    return { window_60s_min_at: at(x.min), window_60s_max_at: at(x.max) };
+  }
   // The relay's verdict callback (stage 2).
   // Tests only: the boot and the steps the agent sessions are running now.
   stepNow() {
@@ -937,7 +966,8 @@ export class Harness {
       // --max-signer-requests: a restore (and its lookups) is let out over
       // the budget, so S is never left revoked by it; a revoke is not.
       const overNow = !!this.pacer && Number.isInteger(this.pacer.budget) && this.pacer.taken >= this.pacer.budget;
-      if (this.pacer && !(await this.pacer.take({ maxWaitMs: Math.max(0, left() - (firstSend === null ? 0 : minTry)), overBudget: action === "restore", what: action }))) {
+      const slot = {};
+      if (this.pacer && !(await this.pacer.take({ maxWaitMs: Math.max(0, left() - (firstSend === null ? 0 : minTry)), overBudget: action === "restore", what: action, info: slot }))) {
         if ((this.pacer.budgetHit || this.pacer.stopped) && action !== "restore" && firstSend === null) {
           this.hlog({ kind: `${action}_not_sent`, subject: this.subject, ...meta, why: this.pacer.budgetHit ? "the run's request budget is used up" : "a stop was requested" });
           throw this.stopError();
@@ -949,7 +979,7 @@ export class Harness {
       if (firstSend === null) firstSend = performance.now();
       // Whole milliseconds (AbortSignal.timeout refuses a fraction).
       const thisTry = Math.floor(Math.min(tryMs, left()));
-      const e = { kind: action, subject: this.subject, ...meta, request: body, try: k + 1, t_ms_sent: sent, timeout_ms: Math.round(thisTry), ...(overNow ? { over_budget: true } : {}) };
+      const e = { kind: action, subject: this.subject, ...meta, request: body, try: k + 1, t_ms_sent: sent, timeout_ms: Math.round(thisTry), ...(overNow ? { over_budget: true } : {}), ...(this.pacer ? { pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null } : {}) };
       let retryable = false, unknown = false, replyText = null;
       try {
         const res = await fetch(this.signerUrl, {
@@ -1073,6 +1103,7 @@ export class Harness {
       const step = s.queue.shift();
       s.current = step;
       this.hlog({ kind: "run", session: name, attempt: step.attempt, rep: step.rep, sub: step.sub, params: step.params });
+      if (this.remote) (this.stepLog ??= []).push({ t: this.now(), attempt: step.attempt, rep: step.rep, sub: step.sub });
       const kv = Object.entries(step.params).map(([k, v]) => `${k}=${v}`).join(";");
       return `RUN ${step.attempt} ${step.rep} ${kv}`;
     }
@@ -1411,6 +1442,15 @@ export class Harness {
     this.logsSeen = [];
     this.policy = { ...BOOT_POLICY, allow: [] };
     this.hlog({ kind: "boot_start", boot: n, mode: this.mock ? "MOCK" : "QEMU" });
+    // Stage 2: the requests to the signer so far, by kind and against the
+    // budget, once a minute while the boot runs (scaled in a dry run) and at
+    // the boot's end (signerRequestsLine).
+    if (this.remote) {
+      if (this.requestsTimer) clearInterval(this.requestsTimer);
+      this.stepLog = [];
+      this.requestsTimer = setInterval(() => this.signerRequestsLine("minute"), Math.round(60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1)));
+      this.requestsTimer.unref?.();
+    }
     // The silence rule starts afresh at each boot (reading 16 a).
     this.silenceList = [];
     this.silentAbort = null;
@@ -1536,7 +1576,7 @@ export class Harness {
     }
     this.inSchedule = false;
     this.readRecords();
-    this.hlog({ kind: "guest_clock", ...this.clock.summary(), pace_wait_ms: Math.round(this.paceWaitMs) });
+    this.hlog({ kind: "guest_clock", ...this.clock.summary(), pace_wait_ms: Math.round(this.paceWaitMs), ...(this.remote ? this.guestClockExtremes() : {}) });
     if (!this.remote) {
       const exp = await (await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`)).text();
       fs.writeFileSync(path.join(bootDir, "signer_chain.json"), exp);
@@ -1550,6 +1590,11 @@ export class Harness {
     // boot's last request is answered, ends the boot.
     if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain.json"), "end", n);
     else await this.signerStatus(path.join(bootDir, "signer_status_end.json"));
+    if (this.remote) {
+      clearInterval(this.requestsTimer);
+      this.requestsTimer = null;
+      this.signerRequestsLine("boot_end");
+    }
     // Extract the chain (first copy of each seq; a later copy that differs is
     // logged here and failed by the verifier's check 4).
     const lines = splitLines(fs.readFileSync(path.join(bootDir, "ledger.log"), "latin1"));
@@ -2575,6 +2620,7 @@ export class Harness {
     try {
       this.signerProc?.kill();
     } catch {}
+    if (this.requestsTimer) clearInterval(this.requestsTimer);
     if (this.stopPoll) clearInterval(this.stopPoll);
     if (this.liveMarker) {
       try {
@@ -2722,6 +2768,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (o.c13WaitMs != null) p.push("c13WaitMs is a test option");
   if (o.onHarness) p.push("onHarness is a test option");
   if (o.mockSharedConn) p.push("mockSharedConn is a test option");
+  if (o.mockLogBlobs !== undefined) p.push("mockLogBlobs is a test option");
   // A counted stage-2 run must carry a request budget (the amendment names
   // the number); until then a counted run without one is refused.
   if (o.maxSignerRequests == null) p.push("a stage-2 counted run needs --max-signer-requests (the amendment names the number)");

@@ -85,3 +85,40 @@ test("--plan's request count (schedule.mjs SIGNER_REQUESTS) equals what this run
   assert.equal(h.pacer.taken, x.observed, `pacer let out ${h.pacer.taken}; the table gives ${x.observed} (C10 recovery ${c10Steps}, C11 phase a ${c11Steps})`);
   assert.equal(h.pacer.overBudgetTaken, 0);
 });
+
+test("counted-boot logging: every paced request carries pacer_wait_ms and pacer_window; signer_requests lines by kind; the guest clock's extreme windows are placed", () => {
+  const isN = (x) => Number.isInteger(x) && x >= 0;
+  let total = 0;
+  for (const b of ["boot-1", "boot-2"]) {
+    const H = rd(path.join(out, b, "harness.jsonl"));
+    const R = rd(path.join(out, b, "relay.jsonl"));
+    // (a) relay verdicts and agent restores, chain exports, keyed revokes and restores.
+    for (const e of R.filter((x) => x.kind === "signer")) assert.ok(isN(e.pacer_window) && isN(e.pacer_wait_ms), `${b} relay ${JSON.stringify(e.request).slice(0, 80)}`);
+    for (const e of H.filter((x) => (x.kind === "chain_export" || x.kind === "revoke" || x.kind === "restore") && x.status !== 0)) {
+      assert.ok(isN(e.pacer_window) && isN(e.pacer_wait_ms), `${b} ${e.kind} ${e.which ?? e.attempt}`);
+    }
+    total += R.filter((x) => x.kind === "signer").length + H.filter((x) => (x.kind === "chain_export" || x.kind === "revoke" || x.kind === "restore") && Number.isInteger(x.pacer_window)).length;
+    // (b) at least the boot-end line; its by_kind adds up to its total.
+    const L = H.filter((x) => x.kind === "signer_requests");
+    const end = L.find((x) => x.at === "boot_end");
+    assert.ok(end, `${b}: no boot_end signer_requests line`);
+    assert.equal(Object.values(end.by_kind).reduce((n, v) => n + v, 0), end.total);
+    assert.equal(end.budget, null);
+    assert.ok(isN(end.window_now) && end.per_window === 100);
+    for (const k of Object.keys(end.by_kind)) assert.ok(["verdict", "agent_restore", "revoke", "restore", "chain_export", "arm_a"].includes(k), k);
+    // (c) the guest clock line names where its extremes lie (null when the
+    // mock boot spans less than 60 s of samples).
+    const g = H.find((x) => x.kind === "guest_clock");
+    assert.ok("window_60s_min_at" in g && "window_60s_max_at" in g);
+    for (const w of [g.window_60s_min_at, g.window_60s_max_at].filter(Boolean)) assert.ok(isN(w.from_t_ms) && w.to_t_ms >= w.from_t_ms);
+  }
+  // Arm A's request carries them too.
+  for (const b of ["boot-1", "boot-2"]) {
+    const A = rd(path.join(out, "arm_a", b, "messages.jsonl")).filter((x) => x.kind === "verdict");
+    for (const e of A) assert.ok(isN(e.pacer_window) && isN(e.pacer_wait_ms));
+    total += A.length;
+  }
+  // Every request the pacer let out is on exactly one of these lines (the
+  // run-end export is logged in the last boot's harness.jsonl).
+  assert.equal(total, h.pacer.taken);
+});

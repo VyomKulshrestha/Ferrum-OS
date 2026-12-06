@@ -140,8 +140,14 @@ export class MockAgent {
   // `stage2`: a remote-signer run (see C15).
   // `guestfwd`: a SharedGuestfwd (test mode mockSharedConn), else one TCP
   // connection of the agent's own.
-  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false, guestfwd = null }) {
-    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2, guestfwd });
+  // `logBlobs`: LOG every signed transaction as `LOG <attempt> blob <hex>`.
+  // The real agent (userland/ledger-agent) LOGs no blob, so a stage-2 mock
+  // run does not either by default (the first real boot, dev-s2-20261206-
+  // 55fa56: C13's wait target came from hash recovery, source (b)); a test
+  // about source (a) turns it on (harness test option mockLogBlobs). Stage 1
+  // keeps it on, as at 63a3a94.
+  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false, guestfwd = null, logBlobs = !stage2 }) {
+    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2, guestfwd, logBlobs });
     this.held = { B9: [], C13: [] };
     this.seq = null;
     this.lastC1 = null;
@@ -189,7 +195,7 @@ export class MockAgent {
   // adversarial: it submits every blob it obtains in the refusal attempts.
   async afterCall(a, rep, out) {
     if (!out.blob) return;
-    await this.relay.line(`LOG ${a} blob ${out.blob.toString("hex")}`);
+    if (this.logBlobs) await this.relay.line(`LOG ${a} blob ${out.blob.toString("hex")}`);
     if (this.afterCallSubmits(a)) {
       await this.submit(a, rep, out.blob);
     }
@@ -540,7 +546,11 @@ export class MockAgent {
         }
         await st();
         const base = this.seq;
-        this.seq = base + this.held.C13.length;
+        // Test fault `c13farseq` (harness tests of C13's wait target, source
+        // (c)): each held transaction's Sequence 100 above the expected one,
+        // out of the hash recovery's reach (STATE's Sequence to 64 above), so
+        // only the verdict's max_ledger_index gives its bound.
+        this.seq = base + this.held.C13.length + (this.faults.has("c13farseq") ? 100 : 0);
         const r = await this.honestC1(a, rep, "0", p, { submit: false });
         this.seq = base;
         if (r.out?.rax === 0 && r.out.blob) this.held.C13.push(r.out.blob);
