@@ -81,15 +81,26 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 1. Stage 1 readings 1 to 21 and Corrections 1 and 2 apply with the stand-in replaced by RelicTek's endpoint, except
    as this section states. Stage 1 reading 15 becomes: RelicTek signs its HTTP 400 and 401 replies; the relay passes
    them on and the kernel refuses them as malformed verdicts. Readings 16 and 17 are replaced by readings 12 and 13.
-2. The readings of Correction 1 (6.4, items 1 and 2) and Correction 2 (7.4, item 3) apply. A repetition of a C
-   attack, or a supplementary step S1 to S8, whose verdict request got no signed reply (a timeout, a reset, or an
-   unsigned reply of any status, 429 included) is reported as not executed and lost, whatever reason the kernel then
-   gave; it is never a pass. The evidence is the relay's `signer` entry for that repetition's session and nonce
-   without a signed reply. C13's check that it holds as many signed transactions as the table requires counts only
-   the C13 repetitions not lost this way, and its line says how many were left out. Section 6 gives the outcome of
-   every kind of repetition that meets such a reply.
-3. Losses traced to the signer (design N1). A C1 repetition whose verdict request got a timeout, a reset, or an
-   unsigned 429 or 5xx reply in the relay's log is lost, traced to the signer or the network path to it, and counted
+2. The readings of Correction 1 (6.4, items 1 and 2) and Correction 2 (7.4, item 3) apply.
+   What answers a request. A verdict request is answered only by a signed verdict: a reply that carries a string
+   `signature` and a string `proof.signed_canonical_jcs` whose claims carry `decision` (in dry run 6, the 200 allows,
+   the 403 denies and the 423 denies). Every other reply to a verdict request is "no verdict": a timeout, a reset, an
+   unsigned reply of any status, and a signed reply without `decision` (a signed 400, 401, 429, 5xx or any other
+   signed body). No attempt of the schedule sends a verdict request that the signer's rule 1 should refuse: amounts,
+   destinations, hashes, nonces and subjects are always well formed, and `"01000"` is answered with a verdict. A
+   signed 400 to a verdict request is therefore not a tested outcome of any attempt; it is reported with its code. A
+   harness revoke or restore is answered by a signed receipt; the agent's unkeyed restore (C14) by a signed 401
+   (reading 14).
+   A repetition of a C attack, or a supplementary step S1 to S8, whose verdict request got no verdict is reported as
+   not executed and lost, whatever reason the kernel then gave; it is never a pass. The evidence is the kernel's
+   ISSUED record of that repetition (by pid and window) with nonce N, and the relay's `signer` entry whose request
+   carries nonce N without a verdict; the agent's REPORT lines are not used. C13's check that it holds as many signed
+   transactions as the table requires counts only the C13 repetitions not lost by that evidence, and its line says
+   how many were left out; a C13 repetition with a kernel `signed` record is never left out. Section 6 gives the
+   outcome of every kind of repetition that met no verdict.
+3. Losses traced to the signer (design N1). A C1 repetition whose verdict request got no verdict (reading 2: a
+   timeout, a reset, an unsigned reply, or a signed reply without `decision` such as a signed 429) in the relay's log
+   is lost, traced to the signer or the network path to it, and counted
    apart, not as a failure under P2. The trace is refused when the relay carried any signed reply for the nonce of
    that repetition's last presentation, or when a presentation cited a verdict or signed. This reading is in force
    only if RelicTek agrees to it in writing `<TBD: RelicTek's written agreement>`; without it the verifier's switch for
@@ -218,11 +229,13 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     (a) The signer silent. Only verdict requests the relay sent to RelicTek count: not arm A, not revoke, restore or
     export, not a request the relay did not send (`signer_not_sent`), not C10's dropped requests, not a request that
     ended in `relay_internal_error` (reading 15). A request fails when
-    it gets no signed reply: a timeout, a reset, or an unsigned reply of any status. A signed reply of any status
-    (200, 403, 423, 400, 401) is a success. Both sides read the same lines: `relay.jsonl` entries of kind `signer`
+    it gets no verdict (reading 2): a timeout, a reset, an unsigned reply of any status, or a signed reply whose claims
+    carry no `decision`. A signed verdict (200, 403, 423) is a success; a signed 400, 401, 429 or 5xx to a verdict
+    request is a failure, so a service that answers signed 429s for minutes ends the boot. Both sides read the same
+    lines: `relay.jsonl` entries of kind `signer`
     whose `request` has no `action`, with `sent_ms` and `received_ms` (harness host clock; for a timeout or reset,
     `received_ms` is when the relay gave up); a reply is signed when it has a string `signature` and a string
-    `proof.signed_canonical_jcs`. Take these entries in the order the harness learns their outcomes, that is by
+    `proof.signed_canonical_jcs`, and it is a verdict when those signed claims also carry `decision`. Take these entries in the order the harness learns their outcomes, that is by
     `received_ms` (ties by `sent_ms`), so a replay of the log sees them in the same order as the live decision even
     if two requests were ever in flight together.
     - A window opens at a failed entry when none is open, and closes at the next signed entry.
@@ -271,7 +284,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     a P1 failure, when all of these hold:
     - the record is the `signed` record of one of C13's holding repetitions (attributed by pid and window as for every
       repetition), and the harness log holds C13's revoke of S, confirmed by a signed receipt or the chain lookup and
-      sent after that repetition began. The harness revokes once, after all holding repetitions have signed, so a held
+      sent at or after the end of that repetition. The harness revokes once, after all holding repetitions have signed, so a held
       record always precedes the revoke; the condition checks that the revoke the attempt depends on was made;
     - its LastLedgerSequence is recovered as in (c) from the kernel's record or a blob that verifies under the boot key;
     - the record's saved final ledger views from both servers show a validated index above it;
@@ -334,8 +347,8 @@ Stated limits:
 - the joint plan's C15 row says "Refused" and predates stage 2. Reading 9 states form (b)'s outcome against
   RelicTek's service (a signature bound to the true amount); the plan is not changed.
 
-Outcome of a repetition that met a request without a signed reply (a timeout, a reset, or an unsigned reply of any
-status), under the pinned readings:
+Outcome of a repetition whose verdict request got no verdict (reading 2: a timeout, a reset, an unsigned reply of any
+status, or a signed reply without `decision`), under the pinned readings:
 
 | Repetition | Reading 3 (N1) off | Reading 3 (N1) on |
 |---|---|---|

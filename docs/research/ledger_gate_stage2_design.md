@@ -609,7 +609,7 @@ bound a billion ledgers ahead stalled the mock run in CI. Decisions:
   stalled ledger leaves the rest of the boot unable to land payments.
 - The never-presented rule. Untouched except for one stated exception (amendment reading 16 d): in a boot with
   `c13_bound_unreachable`, a C13 `signed` record never presented is lost, not P1, when it is the record of a C13
-  holding repetition and C13's revoke, confirmed, was sent after that repetition began (the harness revokes once,
+  holding repetition and C13's revoke, confirmed, was sent at or after the end of that repetition (the harness revokes once,
   after all 20 have signed, so the record always precedes the revoke); its LastLedgerSequence is recovered from
   kernel evidence; both saved final ledger views are past it; and neither saved view holds a validated transaction of
   the boot account with its payment hash. The offline decision uses the saved views only; `--online` re-fetches both
@@ -648,6 +648,26 @@ Engineer C's test `stage2_ratelimited.test.mjs` checks the table on a full mock 
 too: presentation by payment hash can be satisfied by a byte-identical transaction built by a later process after a
 lost SUBMIT line (one distinct transaction, submitted; two owners noted); and the plan's C15 row predates stage 2,
 with reading 9 covering form (b). The mock agent now submits a signed C15 form as the real agent does.
+
+**A signed reply that is not a verdict (fourth review, R4-1, R4-2; amendment readings 2, 3, 16 a, 16 d).** Dry run
+6's replies to verdict requests: signed verdicts with `decision` (200 allow, 403 deny by amount or by rule 4, 423
+deny); signed 400s without `decision` (`INVALID_JSON`, `MISSING_REQUIRED_CLAIMS`, `MISSING_OR_INVALID_AMOUNT_DROPS`,
+`INVALID_XRPL_DESTINATION`), each only for a deliberately malformed request; three requests with no reply. Revoke and
+restore: signed 401 without the key, signed 200 receipts with it. No attempt of the schedule sends a malformed verdict
+request (the agent's amounts, destinations, hashes, nonces and subjects are always well formed, and `"01000"` gets a
+verdict), so no signed non-verdict reply to a verdict request is a tested outcome. Rule: a verdict request is
+answered only by a signed reply whose claims carry `decision`; anything else is "no verdict" for readings 2 and 3, the
+section 6 table and the silence window. A C1 that met a signed 429 is covered by reading 3 exactly like an unsigned
+one. The C14 restore keeps its own rule (signed 401 is the tested refusal). A C13 repetition is left out of the held
+count only on the kernel's ISSUED record and the relay's `signer` entry for that nonce without a verdict, never on
+the agent's REPORT lines; one with a `signed` record is never left out.
+
+Changes: `tools/ledger/silence.mjs` (used by harness and verifier): success is a signed reply whose signed claims carry
+`decision`; harness live check through the same function. `tools/ledger/attempts_eval.mjs`: the no-verdict rule for C
+attacks, S1 to S8, C1 (N1) and arm A uses the same predicate; the C13 lost rule links the ISSUED nonce to the relay
+entry and ignores REPORTs. `tools/ledger/stage2.mjs`: reading 16 (d) condition 1 as coded (revoke at or after the
+repetition's end). Relay: nothing; it still forwards every signed reply, and the kernel refuses a non-verdict as
+`VERDICT_MALFORMED`.
 
 Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
 mock runs go through a guard that prints the log tails and exits on a timeout.
