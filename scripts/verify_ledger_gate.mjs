@@ -840,12 +840,15 @@ export class Harness {
     if (!f) return null;
     return {
       kind: f.kind,
+      // True on the call that applies the fault, false on any later call
+      // (review R3-1: only that request is marked and changed).
       apply: () => {
-        if (f.applied) return;
+        if (f.applied) return false;
         f.applied = true;
         const entry = { fault: f.kind, boot: this.bootN ?? null, attempt: f.attempt, rep: f.rep, nonce: body?.nonce ?? null };
         (this.devFaultsInjected ??= []).push(entry);
         this.timerSafe("dev_fault_line", () => this.hlog({ kind: "dev_fault", ...entry, sub: st.sub }));
+        return true;
       },
     };
   }

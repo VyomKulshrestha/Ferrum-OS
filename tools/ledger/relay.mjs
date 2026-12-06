@@ -491,7 +491,7 @@ export class Relay {
     // once the pacer has granted the slot and the request is about to go
     // out (review R2-2); a request not sent leaves it pending.
     const devFault = this.stage2 && this.devFaultFor ? this.devFaultFor(conn, body) : null;
-    let devMark = {}, keepInFlight = false;
+    let devMark = {}, keepInFlight = false, faultKind = null;
     let sent = null, deadline = null, pacerWaitMs = 0, pacerWindow = null, inFlightKey = null, internalError = null, reached = false;
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
@@ -544,10 +544,12 @@ export class Relay {
           inFlightKey = Symbol("verdict");
           this.inFlight.set(inFlightKey, { conn: conn.id, session: conn.hello?.session ?? null, nonce, sent_ms: sent });
         }
-        if (devFault) {
-          devFault.apply();
-          devMark = { dev_fault: devFault.kind };
-          if (devFault.kind === "signed_400_malformed_request") body.amount_drops = "0";
+        // Review R3-1: only the call that applies the fault (apply() true,
+        // once) marks this request and changes it.
+        if (devFault && devFault.apply() === true) {
+          faultKind = devFault.kind;
+          devMark = { dev_fault: faultKind };
+          if (faultKind === "signed_400_malformed_request") body.amount_drops = "0";
         }
       }
       status = 0, date = null, text = "", json = null, error = null;
@@ -566,7 +568,7 @@ export class Relay {
           redirect: "manual",
         });
         let res;
-        if (devFault?.kind === "give_up_before_reply" && k === 1) {
+        if (faultKind === "give_up_before_reply" && k === 1) {
           // The request is not aborted: it goes out and his service answers;
           // the relay just stops waiting for the answer (a TIMEOUT to us).
           const GIVE_UP = Symbol("give_up");
