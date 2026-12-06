@@ -51,7 +51,7 @@ before(async () => {
   await runHarness({
     mock: true, runId: RUN_ID, out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
     signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
-    // The 429 retry is off by default (RETRY_429_CONFIRMED); switched on here to test it.
+    // The 429 retry is off by default (pins_stage2.json allow_retry_429); switched on here to test it.
     retry429: true,
   });
 }, { timeout: 1_800_000 });

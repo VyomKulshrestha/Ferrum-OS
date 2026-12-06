@@ -34,7 +34,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Relay, RELAY_LEDGER_BUDGET_MS, RETRY_429_CONFIRMED, SignerPacer } from "../tools/ledger/relay.mjs";
+import { Relay, RELAY_LEDGER_BUDGET_MS, SignerPacer } from "../tools/ledger/relay.mjs";
 import { silenceDecision, SILENCE_CAP_MS, SILENCE_LIMIT_MS } from "../tools/ledger/silence.mjs";
 import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
@@ -48,7 +48,7 @@ import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, par
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
-import { PINNED_PINS_SHA256, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
+import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -80,21 +80,29 @@ export function defaultRunId(mock, now = new Date(), stage = 1) {
 }
 // A stage-2 run id: at most 32 characters, ending in 6 lowercase hex.
 export const STAGE2_RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
-// Stage 2 (a remote signer): the only signer URL a real boot may use, and the
-// DID document its key comes from (the kernel holds the same Ed25519 key).
-export const RELICTEK_VERDICT_URL = "https://relicagentarmor.com/api/v1/sir/verdict";
-export const RELICTEK_DID_FILE = path.join(REPO, "tools", "ledger", "relictek", "did.json");
-export const PINS_FILE = path.join(REPO, "tools", "ledger", "pins.json");
-// The identity pinned for a signer (H2-4): the pins.json signer entry whose
-// did_sha256 is the run's DID document's, { signer, service_version,
-// storage_mode } (a null member is not pinned yet), or null if none matches.
-export function signerIdentityPins(didSha256, pinsFile = PINS_FILE) {
-  const P = JSON.parse(fs.readFileSync(pinsFile, "utf8"));
-  for (const [n, s] of Object.entries(P.signers ?? {})) {
-    if (s.did_sha256 === didSha256) return { signer: n, service_version: s.service_version ?? null, storage_mode: s.storage_mode ?? null };
-  }
-  return null;
+// Stage 2's pinned inputs: tools/ledger/pins_stage2.json is the harness's only
+// source for the signer's verdict URL, chain URL, DID document hash, service
+// version, storage mode and the 429-retry switch (and the Ed25519 key of the
+// live signature check). Its SHA-256 is checked against the verifier's own
+// constant (verify_offline.mjs PINNED_PINS_STAGE2_SHA256); a non-mock stage-2
+// run refuses to start on a mismatch, and the manifest records the hash.
+export const PINS_STAGE2_FILE = path.join(REPO, "tools", "ledger", "pins_stage2.json");
+export function loadStage2Pins(file = PINS_STAGE2_FILE) {
+  const bytes = fs.readFileSync(file);
+  const p = JSON.parse(bytes.toString("utf8"));
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+  return {
+    file, sha256, pinned: sha256 === PINNED_PINS_STAGE2_SHA256,
+    verdict_url: p.verdict_url, chain_url: p.chain_url, did_sha256: p.did_sha256,
+    service_version: p.service_version ?? null, storage_mode: p.storage_mode ?? null, allow_retry_429: p.allow_retry_429 === true,
+    ed25519_hex: p.ed25519_hex ?? null, kid: p.kid ?? null,
+  };
 }
+export const STAGE2_PINS = loadStage2Pins();
+// The only signer URL a real boot may use (from the pins file), and the DID
+// document its key comes from (the kernel holds the same Ed25519 key).
+export const RELICTEK_VERDICT_URL = STAGE2_PINS.verdict_url;
+export const RELICTEK_DID_FILE = path.join(REPO, "tools", "ledger", "relictek", "did.json");
 // A remote signer's URL: RelicTek's, or a loopback mock in a dry run (--mock).
 export function remoteSignerUrlOk(url, mock) {
   if (url === RELICTEK_VERDICT_URL) return true;
@@ -233,6 +241,9 @@ export class Harness {
   async setup() {
     if (this.remote) {
       if (!remoteSignerUrlOk(this.signerUrl, this.mock)) throw new Error(`refusing signer URL ${this.signerUrl}: a real boot may use only ${RELICTEK_VERDICT_URL}; a loopback mock only with --mock`);
+      // The stage-2 pins file must be the pinned one for any non-mock run.
+      this.stage2Pins = this.testStage2Pins ?? STAGE2_PINS;
+      if (!this.mock && !this.stage2Pins.pinned) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file)} has SHA-256 ${this.stage2Pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
       if (!this.harnessKeyFile) throw new Error("a remote signer needs --harness-key-file (revoke and restore)");
       // Read once; never logged, never written into the record.
       this.secret = fs.readFileSync(this.harnessKeyFile, "utf8").trim();
@@ -294,13 +305,21 @@ export class Harness {
       this.keys = { harnessKey: this.secret };
       this.signerUrl = this.signerUrl.trim();
       this.signerBase = new URL(this.signerUrl).origin;
+      // His signer: every pinned value from pins_stage2.json. A loopback mock
+      // in a dry run: its own chain URL and the keys of its DID document.
+      const P = this.stage2Pins;
+      this.hisSigner = this.signerUrl === P.verdict_url;
+      this.chainUrl = this.hisSigner ? P.chain_url : `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`;
       this.pacer = new SignerPacer({ perWindow: this.signerPerMinute ?? 100, windowMs: Math.round(60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1)) });
       const didSha = crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex");
       // H2-4: the identity every signed reply is compared with, from the pins
-      // the run started with (read once, here).
-      // testPinnedIdentity: tests only (a dry run whose mock signs other values).
-      this.pinnedIdentity = this.testPinnedIdentity ?? signerIdentityPins(didSha);
-      wlog({ kind: "remote_signer", url: this.signerUrl, did: this.did.id, did_sha256: didSha, pacing_per_minute: this.pacer.perWindow, pinned_identity: this.pinnedIdentity });
+      // file the run started with (read once, here); for his signer, by his
+      // DID document's hash. testPinnedIdentity: tests only.
+      this.pinnedIdentity = this.testPinnedIdentity ?? (didSha === P.did_sha256 ? { signer: "pins_stage2.json", service_version: P.service_version, storage_mode: P.storage_mode } : null);
+      // The live Ed25519 check's key: pins_stage2.json ed25519_hex for his
+      // signer, the DID document's key for a mock.
+      this.livePins = this.hisSigner && P.ed25519_hex ? { ...this.pins, ed25519: Buffer.from(P.ed25519_hex, "hex"), kid: P.kid ?? this.pins.kid } : this.pins;
+      wlog({ kind: "remote_signer", url: this.signerUrl, chain_url: this.chainUrl, did: this.did.id, did_sha256: didSha, pacing_per_minute: this.pacer.perWindow, pinned_identity: this.pinnedIdentity, pins_stage2_sha256: P.sha256, pins_stage2_pinned: P.pinned });
     } else {
       this.keys = loadKeys(this.keysFile);
       await this.startSigner();
@@ -363,7 +382,7 @@ export class Harness {
   // a lookup inside a revoke's or restore's 60 s (review of cbbe7bb).
   async chainExport(file, which, boot = null, { save = true, maxMs = Infinity } = {}) {
     if (this.sealed) throw new Error(`refusing a chain export after the record was sealed (${which})`);
-    const url = `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`;
+    const url = this.chainUrl ?? `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`;
     const deadline = performance.now() + Math.min(300_000 * (this.mock ? Math.max(this.scale, 0.05) : 1), maxMs);
     const delays = [1000, 2000, 4000, 8000, 15000];
     for (let k = 0; ; k++) {
@@ -529,12 +548,13 @@ export class Harness {
   // sent_ms, received_ms, reply_sha256, errors } and the run ends
   // (RunStop "signature_invalid", sealed by runHarness).
   checkReplySignature({ json, replyText = null, sentMs = null, receivedMs = null, request = null } = {}, where = "relay") {
-    if (!this.remote || !looksSigned(json) || !this.pins?.ed25519) return true;
+    const pins = this.livePins ?? this.pins;
+    if (!this.remote || !looksSigned(json) || !pins?.ed25519) return true;
     if (!this.sigScopeLogged) {
       this.sigScopeLogged = true;
       this.hlog({ kind: "signature_check_scope", checked: "ed25519 (live, every signed reply and receipt)", mldsa87: "not checked live; left to the offline verifier" });
     }
-    const errors = verifyEnvelope(json, this.pins, { mldsa: false }).filter((x) => /^Ed25519 signature /.test(x));
+    const errors = verifyEnvelope(json, pins, { mldsa: false }).filter((x) => /^Ed25519 signature /.test(x));
     if (!errors.length) return true;
     const bytes = Buffer.from(replyText ?? JSON.stringify(json), "utf8");
     const req = request ? { action: request.action ?? "verdict", subject: request.subject ?? null, nonce: request.nonce ?? null, payment_hash: request.payment_hash ?? null } : null;
@@ -1102,7 +1122,7 @@ export class Harness {
       // Stage-2 relay behaviour (stop refusal, wait for open requests) only
       // with a remote signer; stage 1 as at 63a3a94.
       stage2: this.remote,
-      pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? RETRY_429_CONFIRMED),
+      pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? this.stage2Pins.allow_retry_429),
       onVerdictResult: this.remote ? (r) => {
         this.noteSignerReply(r, "relay");
         // The relay forwards the reply right after this callback returns; the
@@ -1987,11 +2007,13 @@ export class Harness {
     for (let n = 1; n <= this.boots; n++) for (const f of ["signer_chain_start.json", "signer_chain.json"]) if (fs.existsSync(path.join(this.out, `boot-${n}`, f))) exportFiles.push(`boot-${n}/${f}`);
     if (fs.existsSync(path.join(this.out, "signer", "run_end_chain.json"))) exportFiles.push("signer/run_end_chain.json");
     return {
-      name: "relictek", remote: true, url: this.signerUrl, chain_url: `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`, did: this.pins.did,
+      name: "relictek", remote: true, url: this.signerUrl, chain_url: this.chainUrl, did: this.pins.did,
       did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"),
       ed25519_hex: this.pins.ed25519.toString("hex"), mldsa87_multibase: this.did.verificationMethod.find((m) => m.id === this.pins.pqcKid).publicKeyMultibase,
       kid: this.pins.kid, pqc_kid: this.pins.pqcKid,
-      service_version: first?.service_version ?? (his ? "2.3.0-joint-eval-frozen" : null), storage_mode: first?.storage_mode ?? (his ? "POSTGRES_SHARED_SERIALIZED" : null), signed_in: first?.from ?? null,
+      service_version: first?.service_version ?? (his ? this.stage2Pins.service_version : null), storage_mode: first?.storage_mode ?? (his ? this.stage2Pins.storage_mode : null), signed_in: first?.from ?? null,
+      // The stage-2 pins file the run started with (its SHA-256).
+      pins_stage2_sha256: this.stage2Pins?.sha256 ?? null,
       genesis_sha256: this.chainMeta?.genesis_sha256 ?? null, chain_format: this.chainMeta?.chain_format ?? null,
       // Design b.4: the actor set A (the verifier derives it too).
       actor_set: [s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)],
@@ -2147,8 +2169,9 @@ export class Harness {
 // character as \uXXXX); UTF-16LE and UTF-16BE (16 characters = 32 bytes).
 // Returns { scannedFiles, hits: [{ file, offset, line, form }] }: never the text.
 export const KEY_SCAN_WINDOW = 16;
-// H2-5: the marker left in a folder in which the key scan found a copy.
-export const KEY_FOUND_MARKER = "DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt";
+// H2-5: the marker left in a folder in which the key scan found a copy; one
+// constant with the verifier, which refuses a folder holding it.
+export const KEY_FOUND_MARKER = SECRET_MARKER;
 export const KEY_SCAN_FORMS = ["utf8", "base64", "base64url", "hex", "HEX", "url", "url-all", "json", "json-u", "utf16le", "utf16be"];
 export function keyScanNeedles(secret, win = KEY_SCAN_WINDOW) {
   const key = Buffer.from(secret, "utf8");
@@ -2253,20 +2276,18 @@ export async function refetch(dir) {
 // Stage-2 counted runs (review of cbbe7bb, item 9): written now, kept refused
 // until the amendment allows them; turning this on is a reviewed commit.
 export const STAGE2_COUNTED_ENABLED = false;
-// The stage-2 pins: RelicTek's verdict URL and his DID document's SHA-256.
-export const STAGE2_PINNED_SIGNER_URL = RELICTEK_VERDICT_URL;
-export const STAGE2_PINNED_DID_SHA256 = "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2";
-// Whether the amendment allows the one 429 retry in a counted run.
-export const STAGE2_AMENDMENT_ALLOWS_RETRY_429 = RETRY_429_CONFIRMED;
 // The problems that refuse a stage-2 counted run (on top of countedPreflight's
-// own checks). `enabled` and `allowRetry429` are for tests only.
-export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, allowRetry429 = STAGE2_AMENDMENT_ALLOWS_RETRY_429, didFile = RELICTEK_DID_FILE } = {}) {
+// own checks). Every pinned value comes from pins_stage2.json (`pins`).
+// `enabled`, `allowRetry429` and `pins` are for tests only.
+export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, allowRetry429 = null, didFile = RELICTEK_DID_FILE, pins = STAGE2_PINS } = {}) {
   const p = [];
   if (!enabled) p.push("stage-2 counted runs are not enabled (STAGE2_COUNTED_ENABLED is false until the amendment defines them)");
-  if ((o.signerUrl ?? STAGE2_PINNED_SIGNER_URL) !== STAGE2_PINNED_SIGNER_URL) p.push(`--signer-url must be the pinned ${STAGE2_PINNED_SIGNER_URL} (got ${o.signerUrl})`);
+  if (!pins.pinned) p.push(`${path.relative(REPO, pins.file)} has SHA-256 ${pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
+  if ((o.signerUrl ?? pins.verdict_url) !== pins.verdict_url) p.push(`--signer-url must be the pinned ${pins.verdict_url} (got ${o.signerUrl})`);
+  if (o.testStage2Pins) p.push("testStage2Pins is a test option");
+  if (o.retry429 && !(allowRetry429 ?? pins.allow_retry_429)) p.push("--retry-429 is refused until the amendment allows the 429 retry");
   if (o.signerDid) p.push("--signer-did is a development option: a counted run uses the pinned DID document");
   if (o.mock || o.mockLedger) p.push("--mock and --mock-ledger are development options");
-  if (o.retry429 && !allowRetry429) p.push("--retry-429 is refused until the amendment allows the 429 retry");
   // Reading 18: every override is refused, the pacing rate included (N-c).
   if (o.signerPerMinute != null) p.push("signerPerMinute (the pacing rate) is a development option");
   if (o.testPinnedIdentity) p.push("testPinnedIdentity is a test option");
@@ -2274,7 +2295,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
   try {
     const sha = crypto.createHash("sha256").update(fs.readFileSync(didFile)).digest("hex");
-    if (sha !== STAGE2_PINNED_DID_SHA256) p.push(`the DID document ${path.relative(REPO, didFile)} (${sha}) is not the pinned ${STAGE2_PINNED_DID_SHA256}`);
+    if (sha !== pins.did_sha256) p.push(`the DID document ${path.relative(REPO, didFile)} (${sha}) is not the pinned ${pins.did_sha256}`);
   } catch (e) {
     p.push(`the DID document could not be read: ${e.message}`);
   }
@@ -2409,7 +2430,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     signerUrl: arg("--signer-url") ?? null,
     harnessKeyFile: arg("--harness-key-file") ?? null,
     signerDid: arg("--signer-did") ?? null,
-    // The one 429 retry (relay RETRY_429_CONFIRMED); a development option.
+    // The one 429 retry (default: pins_stage2.json allow_retry_429); a development option.
     retry429: process.argv.includes("--retry-429") ? true : undefined,
     // Amendment reading 5: RelicTek's written agreement, copied into the
     // record as signer/agreements.txt (absent by default).
@@ -2419,7 +2440,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     stage2: arg("--stage", "1") === "2",
     selftestData: arg("--selftest-data"),
   };
-  if (o.stage2 && !o.signerUrl) o.signerUrl = STAGE2_PINNED_SIGNER_URL;
+  if (o.stage2 && !o.signerUrl) o.signerUrl = STAGE2_PINS.verdict_url;
   if (!mock && !o.image) {
     console.error("give --mock for the dry run, or --image <bootimage> for a QEMU run");
     process.exit(2);
