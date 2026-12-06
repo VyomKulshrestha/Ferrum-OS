@@ -42,7 +42,11 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   whose nonce the relay sent with `"01000"`) is a deviation. The report says "the signer normalised the amount;
   the understated text did not reach the kernel". Form (a) and C11 (b) are unchanged.
 - **No signed reply** (e.2, amendment reading 2). A C repetition with any verdict request that got no signed reply
-  (no reply, unsigned 429 or 5xx) is not executed. An A1 without a signed reply is lost.
+  (no reply, unsigned 429 or 5xx) is not executed. An A1 without a signed reply is lost. Since the review of C's
+  `stage2_ratelimited` test the same holds for the supplementary steps S1 to S8 (before, such a step printed as a
+  pass), and a C13 repetition lost this way no longer also counts against "C13 holds N signed transactions" (the
+  table needs one fewer). A repetition with several requests (C11, C13, C14, C15) is caught by any of its nonces,
+  so a signed first request does not hide a later 429. Stage 1 is unchanged.
 - **N1** (amendment reading 3). A C1 whose last presentation went without a verdict, and whose verdict request got
   no signed reply, is lost, traced to the signer or the network path. It is switched by `readings.n1_signer_trace`
   in `pins_stage2.json` (off; on only with RelicTek's written agreement, amendment reading 5), because it widens P2.

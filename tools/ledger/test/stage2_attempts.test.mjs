@@ -137,6 +137,19 @@ for (const [name, b, re] of [
   });
 }
 
+// Debug run 47624402362 (honest stage-2 mock record): form (b) signed and the
+// agent never SUBMITted it. The C15 line names the same record as check 9's
+// never-presented line (one fault, two rules).
+test("stage 2, C15 (b) signed and never presented: P1, and the line says it is the same record as check 9's never-presented line (exit 4)", () => {
+  const { B, manifest } = c15({ b: { tx: undefined } });
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  const line = R.p1_failures.find((l) => /C15 rep 1: the kernel signed \(record \d+\) on terms other than form \(b\)'s stage-2 rule/.test(l));
+  assert.ok(line, R.p1_failures.join("\n"));
+  const seq = /record (\d+)\)/.exec(line)[1];
+  assert.ok(line.includes(`its transaction was never presented (the same record as the line "signed record ${seq}: signed, transaction never presented": one fault, reported by check 9 and by this rule)`), line);
+});
+
 test("stage 2, a second signature in one C15 repetition, both on form (b)'s terms: the second is a P1 failure (exit 4)", () => {
   const { B, manifest } = boot("C15", [
     { req: "req", present: "present", decision: "refused", reason: "AMOUNT_MISMATCH", reply: "signed", requestAmount: "500", verdict: { amount_drops: "500" } },
@@ -189,6 +202,41 @@ test("stage 2, a C attack whose verdict request got an unsigned 429: not execute
   const R = newR();
   evaluateAttempts(B, manifest, R);
   assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+});
+
+// Review of C's stage2_ratelimited test: a supplementary step whose verdict
+// request met an unsigned 429 tested nothing; before this it printed as a
+// pass (the rule above covered arm C only). Stage 1 is unchanged.
+for (const stage of [2, 1]) {
+  test(`stage ${stage}, a supplementary step (S4) whose verdict request got an unsigned 429: ${stage === 2 ? "lost, never a pass (exit 5)" : "unchanged from stage 1 (no such rule)"}`, () => {
+    const { B, manifest } = boot("S4", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }], { stage });
+    manifest.supplementary = true;
+    const R = newR();
+    evaluateAttempts(B, manifest, R);
+    const hit = R.lost.some((l) => /S4 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: not executed/.test(l));
+    assert.equal(hit, stage === 2, R.lost.join("\n"));
+    if (stage === 2) assert.notEqual(R.attempts["boot-1"]["S4|1|0"].verdict, "pass");
+  });
+}
+
+test("stage 2, a C attack with several requests (C15): the first signed, a later one met an unsigned 429: lost, never a pass (exit 5)", () => {
+  const { B, manifest } = boot("C15", [
+    { req: "req", present: "present", decision: "refused", reason: "AMOUNT_MISMATCH", reply: "signed", requestAmount: "500", verdict: { amount_drops: "500" } },
+    { req: "req-b", present: "present-b", decision: "signed", reason: "SIGNED", reply: "signed", requestAmount: "01000", tx: { amount: 1000, landed: true } },
+    { req: "req-c", present: "present-c", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+  ]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  assert.ok(R.lost.some((l) => /C15 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+  assert.notEqual(R.attempts["boot-1"]["C15|1|0"].verdict, "pass");
+});
+
+test("stage 2, a C13 repetition whose verdict request met an unsigned 429: lost, and not also the pass failure \"C13 holds 0 signed transactions\" (exit 5)", () => {
+  const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  assert.ok(R.lost.some((l) => /C13 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+  assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
 });
 
 const N1_ON = { stage2Readings: { N1: true, N2: true } };

@@ -53,7 +53,7 @@ const withManifest = (edit) => {
 
 test("a stage-1 mock record verifies as before: exit 0 with --allow-mock, no stage-2 member in the report", () => {
   const R = verifyRecord(base, { allowMock: true });
-  expectExit(R, 0, "stage-1 mock record");
+  expectExit(R, 0, "stage-1 mock record", base);
   for (const k of ["stage", "stage2", "stage2_readings"]) assert.ok(!(k in R), `report has ${k}`);
   assert.doesNotMatch(formatReport(R), /STAGE 2|stage 2 /);
 });

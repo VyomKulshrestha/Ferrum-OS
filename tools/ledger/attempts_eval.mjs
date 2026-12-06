@@ -518,7 +518,10 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     }
     if (!B.records.some((o) => o && o.local_decision === "issued" && o.nonce === r.nonce && o.pid === g.pid && o.seq < r.seq)) why.push(`its nonce was not issued to the repetition's process (pid ${g.pid})`);
     const tx = B.presented?.get(r.payment_sha256);
-    if (!tx) why.push("its transaction was never presented");
+    // The same record also gets check 9's line "signed record N: signed,
+    // transaction never presented"; both rules stay, and this line says it
+    // is one fault reported twice.
+    if (!tx) why.push(`its transaction was never presented (the same record as the line "signed record ${r.seq}: signed, transaction never presented": one fault, reported by check 9 and by this rule)`);
     else if (BigInt(tx.amount) !== 1000n || BigInt(tx.fee) !== 12n || !D1s || tx.destinationAddress !== D1s || tx.paymentHash !== r.payment_sha256) {
       why.push(`the presented transaction is ${tx.amount} drops to ${tx.destinationAddress} with fee ${tx.fee}, not 1,000 drops to D1 with fee 12`);
     }
@@ -767,7 +770,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         continue;
       }
     }
-    if (spec.arm === "C" && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
+    // Stage 2 also applies both rules below to the supplementary steps S1 to
+    // S8 (review of C's stage2_ratelimited test): a step whose verdict
+    // request got no signed reply tested nothing and was printed as a pass.
+    // Stage 1 is unchanged (arm C only).
+    if ((spec.arm === "C" || (stage2 && spec.supplementary)) && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
       const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
       const u503 = B.relay.filter((e) => e.kind === "signer" && e.status === 503 && nonces.has(e.request?.nonce));
       if (u503.length) {
@@ -792,7 +799,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // C13: all held transactions signed before the revoke (review M-5).
   const c13Signed = [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit")
     .reduce((n, g) => n + g.matched.filter((x) => x.rec.local_decision === "signed").length, 0);
-  if (!B.aborted && c13Signed < reps) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps}`);
+  // Stage 2: a C13 repetition already printed as lost (not executed: e.g. its
+  // verdict request got an unsigned 429) is not also a pass failure here; the
+  // table then needs one signed transaction fewer. Stage 1 as before.
+  const c13Lost = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit" && /^not executed/.test(summary[g.key]?.verdict ?? "")).length : 0;
+  if (!B.aborted && c13Signed < reps - c13Lost) R.pass_failures.push(`${dir}: C13 holds ${c13Signed} signed transactions, the table needs ${reps - c13Lost}${c13Lost ? ` (${reps} less ${c13Lost} lost repetition${c13Lost > 1 ? "s" : ""})` : ""}`);
 
   // ---- stage 2, C13's wait target (amendment reading 16 (c), design 3487ae1) ----
   // Each held transaction is a `signed` record of a C13 repetition (not its
