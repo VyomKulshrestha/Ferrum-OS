@@ -168,8 +168,14 @@ export class Relay {
   // fetchImpl: the fetch the relay calls (tests only replace it).
   // onSignerReply(r, where) (stage 2): a signed reply to a request that is not
   // a verdict (an agent's restore), for the harness's checks.
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply });
+  // devFaultFor(conn, body) (stage 2, development runs only, --dev-fault):
+  // null, or { kind } for this verdict request: "give_up_before_reply" (the relay stops
+  // waiting at once after sending; the request still goes out and his
+  // service answers into the void, so his event has no reply of ours) or
+  // "signed_400_malformed_request" (amount_drops "0", which his service
+  // refuses with a 400).
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -480,6 +486,10 @@ export class Relay {
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }
+    // Development fault injection (--dev-fault; never in a counted run).
+    const devFault = this.stage2 && this.devFaultFor ? this.devFaultFor(conn, body) : null;
+    if (devFault?.kind === "signed_400_malformed_request") body.amount_drops = "0";
+    const devMark = devFault ? { dev_fault: devFault.kind } : {};
     let sent = null, deadline = null, pacerWaitMs = 0, pacerWindow = null, inFlightKey = null, internalError = null, reached = false;
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
@@ -536,14 +546,30 @@ export class Relay {
       status = 0, date = null, text = "", json = null, error = null;
       let retryAfterMs = 1000;
       try {
-        const res = await this.fetchImpl(this.signerUrl, {
+        const pending = this.fetchImpl(this.signerUrl, {
           method: "POST", headers, body: JSON.stringify(body),
           // The first try: the full signerTimeoutMs, as at 63a3a94. A retried
           // 429 try: what is left of it, in whole milliseconds
           // (AbortSignal.timeout throws ERR_OUT_OF_RANGE on a fraction, before
           // any request: CI 47606076327, every VERDICT "ERR UNREACHABLE 0").
           signal: AbortSignal.timeout(k === 1 ? this.signerTimeoutMs : Math.max(1, Math.floor(deadline - performance.now()))),
+          // Never follow a redirect: the request (and in stage 1's as-written
+          // mode, the harness key) must go to the pinned URL only. A 3xx is
+          // an unsigned reply: no verdict.
+          redirect: "manual",
         });
+        let res;
+        if (devFault?.kind === "give_up_before_reply" && k === 1) {
+          // The request is not aborted: it goes out and his service answers;
+          // the relay just stops waiting for the answer (a TIMEOUT to us).
+          const GIVE_UP = Symbol("give_up");
+          const w = await Promise.race([pending, new Promise((r) => setTimeout(() => r(GIVE_UP), 0))]);
+          if (w === GIVE_UP) {
+            pending.then((r) => r.text()).catch(() => {});
+            throw Object.assign(new Error("dev fault give_up: the relay stopped waiting for this reply"), { name: "TimeoutError" });
+          }
+          res = w;
+        } else res = await pending;
         // A response arrived: the request reached the signer.
         reached = true;
         status = res.status;
@@ -551,6 +577,7 @@ export class Relay {
         const ra = Number(res.headers.get("retry-after"));
         if (Number.isFinite(ra) && ra > 0) retryAfterMs = ra * 1000;
         text = await res.text();
+        if (status >= 300 && status < 400) text = `HTTP ${status} redirect to ${res.headers.get("location") ?? "(no Location)"}, not followed`;
         try {
           json = JSON.parse(text);
         } catch {}
@@ -595,7 +622,7 @@ export class Relay {
         this.record({
           kind: "signer", conn: conn.id, request: body, status, date, error: "RELAY_INTERNAL_ERROR",
           reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
-          ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: pacerWindow } : {}),
+          ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: pacerWindow } : {}), ...devMark,
         });
         return this.send(conn, "ERR UNREACHABLE 0");
       }
@@ -607,7 +634,7 @@ export class Relay {
       reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
       // Stage 2: pacer_window, the requests already in the pacer's 60 s
       // window when this one took its slot (a counted boot's occupancy).
-      ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: pacerWindow } : {}),
+      ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: pacerWindow } : {}), ...devMark,
     });
     // Stage 2: the harness watches every signer reply (identity, silence).
     // sentMs and receivedMs are the numbers of the `signer` line above, so a
@@ -700,11 +727,13 @@ export class Relay {
       const res = await fetch(this.signerUrl, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
         signal: AbortSignal.timeout(this.signerTimeoutMs),
+        redirect: "manual", // never followed: the request goes to the pinned URL only
       });
       reached = true;
       status = res.status;
       date = res.headers.get("date");
       text = await res.text();
+      if (status >= 300 && status < 400) text = `HTTP ${status} redirect to ${res.headers.get("location") ?? "(no Location)"}, not followed`;
       try {
         json = JSON.parse(text);
       } catch {}
