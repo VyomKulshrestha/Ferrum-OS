@@ -331,6 +331,15 @@ Departures 2 and 3 stand.
     The run's own line prints `manifest.stopped.reason` and check 0 fails, as for every stopped run;
   - none of these: the line says so, and the harness's error text is the only reason.
   Exit (5) and check outcomes do not change. Stage 1 prints the error only, as before.
+- **Development faults (manifest `dev_faults`).** A stage-2 development record may carry faults the harness
+  injected on purpose: a list of `{ fault, boot, attempt, rep, nonce }`, `fault` one of `give_up_before_reply` (the
+  relay stops waiting before his reply arrives) and `signed_400_malformed_request` (a malformed verdict request,
+  answered with a signed 400). The report's first lines print "DEVELOPMENT FAULTS INJECTED ..." with each fault's
+  boot, attempt, repetition and nonce. A counted record carrying the member at all fails check 0, and so does an
+  entry not of that shape. The affected repetitions are judged by the ordinary rules: the request we gave up on is a
+  no-verdict request (a C attack is lost, a C1 is a P2 failure with N1 off), and his event for it is accounted for
+  by reading 13 ("answered without a signed reply to us"); the signed 400 is a no-verdict reply (the repetition is
+  lost, the 400 named with its code) and writes no event. A declared fault the relay log does not show is a note.
 - **Stopped runs and the request budget (83dfe00).** A `signer_not_sent` line with reason `request_budget` is read
   like any other: a C attack or supplementary step is lost naming the reason; a C1 meeting reading 6's four
   conditions is a loss traced to our relay naming `request_budget`. That cannot matter: such a run is stopped, so
