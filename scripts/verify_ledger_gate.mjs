@@ -40,7 +40,7 @@ import { recoverLastLedgerSequence } from "../tools/ledger/attempts_eval.mjs";
 import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
-import { MockAgent } from "../tools/ledger/agent_mock.mjs";
+import { MockAgent, SharedGuestfwd } from "../tools/ledger/agent_mock.mjs";
 import { runArmA } from "../tools/ledger/arm_a.mjs";
 import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_PQC_KID, SERVICE_VERSION, STORAGE_MODE } from "../tools/ledger/standin_signer.mjs";
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
@@ -225,13 +225,22 @@ class MockAdapter {
     if (w[1] === "run" && typeof pid === "number") {
       // stage2: the mock agent submits what C15 gets signed, as the real
       // agent always does (only stage 2's signer ever signs a C15 form).
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote });
+      // Test mode mockSharedConn: every agent of the boot reaches the relay
+      // through one host socket, as QEMU's guestfwd does (SharedGuestfwd).
+      if (this.h.mockSharedConn && !this.guestfwd) this.guestfwd = new SharedGuestfwd(this.h.relayPort);
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }
   async quit() {
     // Agents end on DONE; never wait for good on one that does not (M-1).
     await Promise.race([Promise.allSettled(this.agents), sleepReal(5000)]);
+    if (this.guestfwd) {
+      // For tests (no log line): what real guestfwd would have misdelivered.
+      (this.h.mockGuestfwd ??= []).push({ boot: this.h.bootN ?? null, guests: this.guestfwd.guests, misrouted: this.guestfwd.misrouted });
+      this.guestfwd.close();
+      this.guestfwd = null;
+    }
     return true;
   }
 }
@@ -2524,6 +2533,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (o.onMockLedger) p.push("onMockLedger is a test option");
   if (o.c13WaitMs != null) p.push("c13WaitMs is a test option");
   if (o.onHarness) p.push("onHarness is a test option");
+  if (o.mockSharedConn) p.push("mockSharedConn is a test option");
   if (pins.ledger_margin === null || pins.ledger_margin === undefined) p.push("the stage-2 pins have no ledger_margin (amendment reading 15)");
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");

@@ -40,7 +40,10 @@ import { runGuarded } from "../testlib/dryrun_guard.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-ratelimited-"));
-const out = path.join(REPO, "target", "ledger-runs", "test-stage2-ratelimited");
+// stage2_ratelimited_shared.test.mjs runs this file again with every agent
+// session of a boot on ONE relay connection (mockSharedConn), as under QEMU.
+const SHARED = process.env.LEDGER_TEST_SHARED_CONN === "1";
+const out = path.join(REPO, "target", "ledger-runs", SHARED ? "test-stage2-ratelimited-shared" : "test-stage2-ratelimited");
 const rd = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 const LATE_MS = 11_000; // past the relay's 10 s deadline (signerTimeoutMs, not scaled)
 // Targets: boot, (attempt, rep, sub), which verdict request of that step, and the mock's answer.
@@ -100,7 +103,7 @@ before(async () => {
   mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true, refuse });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   await runGuarded(() => runHarness({
-    mock: true, runId: "test-s2rl-9f8e7d", out, boots: 2, reps: 1, c1Extra: 1, timeScale: 0.02, armAReps: 1,
+    mock: true, runId: SHARED ? "test-s2rs-9f8e7d" : "test-s2rl-9f8e7d", out, mockSharedConn: SHARED, boots: 2, reps: 1, c1Extra: 1, timeScale: 0.02, armAReps: 1,
     signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
     onMockLedger: (l) => (ledger = l),
     onHarness: (x) => (h = x),
@@ -142,6 +145,15 @@ test("the mock withheld a signed reply from exactly the chosen requests, by rule
     }
   }
   assert.ok(armaRefused, "arm A's A1 request was not reached");
+});
+
+test("shared mode only: one relay connection per boot, and no answer real guestfwd would have misdelivered", { skip: !SHARED }, () => {
+  for (const b of ["boot-1", "boot-2"]) {
+    const conns = new Set(rd(path.join(out, b, "relay.jsonl")).filter((e) => e.conn !== undefined && e.conn !== null).map((e) => e.conn));
+    assert.equal(conns.size, 1, `${b}: conn values ${[...conns].join(", ")}`);
+  }
+  for (const g of h?.mockGuestfwd ?? []) assert.deepEqual(g.misrouted, [], `boot ${g.boot}: ${JSON.stringify(g.misrouted.slice(0, 5))}`);
+  assert.ok((h?.mockGuestfwd ?? []).length >= 2);
 });
 
 test("a late reply never reaches the guest: the relay answers ERR TIMEOUT 0 and nothing else for that request", () => {
