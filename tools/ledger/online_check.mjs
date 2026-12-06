@@ -145,3 +145,56 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
   }
   return out;
 }
+
+// Stage 2 (design f.3): RelicTek's live chain, downloaded once, must verify
+// in full under the pinned keys and genesis, extend the record's run-end
+// export exactly, and hold no event of the run's actors after it (a boot run
+// after the record ended). Reported with the online result, apart from the
+// offline checks. A chain that cannot be fetched or read is "could not
+// check", never skipped; one that does not extend the export, or carries a
+// later event of ours, is a mismatch. It depends on RelicTek not trimming the
+// chain after the run.
+//   chainUrl: the pinned export URL (null: could not check).
+//   chainPins: { ed25519, mldsa87, kid, pqcKid, format, genesis }.
+//   fetchText(url): for tests; by default an HTTPS GET with a 60 s timeout.
+export async function onlineSignerChain(files, { chainUrl, chainPins, subject, fetchText = defaultFetchText }) {
+  const out = { checked: [], mismatches: [], cannotRun: [] };
+  if (!chainUrl) {
+    out.cannotRun.push("RelicTek chain: the pins file names no chain export URL (signers.2.chain_url)");
+    return out;
+  }
+  if (!files.has("signer/run_end_chain.json")) {
+    out.cannotRun.push("RelicTek chain: the record has no signer/run_end_chain.json to compare with");
+    return out;
+  }
+  let runEnd;
+  let live;
+  try {
+    runEnd = JSON.parse(files.get("signer/run_end_chain.json").toString("utf8"));
+  } catch (e) {
+    out.cannotRun.push(`RelicTek chain: the run-end export does not parse (${e.message})`);
+    return out;
+  }
+  try {
+    live = JSON.parse(await fetchText(chainUrl));
+  } catch (e) {
+    out.cannotRun.push(`RelicTek chain: ${chainUrl}: ${e.message}`);
+    return out;
+  }
+  const { verifySignerChain } = await import("./chain.mjs");
+  const { actorSet } = await import("./stage2.mjs");
+  const errs = verifySignerChain(live, chainPins, runEnd.events ?? []);
+  for (const e of errs) out.mismatches.push(`RelicTek live chain: ${e}`);
+  const A = actorSet(subject);
+  const n = (runEnd.events ?? []).length;
+  const later = (live.events ?? []).slice(n).filter((e) => A.has(e.actor));
+  for (const e of later) out.mismatches.push(`RelicTek live chain: event ${e.seq} (${e.event_type}, actor ${e.actor}) follows the record's run-end export: a request under the run's actors after the record ended (its source is unknown)`);
+  if (!errs.length && !later.length) out.checked.push(`RelicTek live chain: ${(live.events ?? []).length} events, verifies, extends the run-end export (${n} events), no later event of the run's actors`);
+  return out;
+}
+
+async function defaultFetchText(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+  if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
+  return await res.text();
+}

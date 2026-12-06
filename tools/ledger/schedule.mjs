@@ -124,8 +124,22 @@ export const TIMING = {
   c1ExtraTiming: 100,
 };
 
-export function expectedJson({ reps, c1Extra }) {
-  return {
+// Stage 2 (design c, flag 1; e.4; amendment draft section 5): what differs
+// from the stage-1 table. Written to expected.json only for a stage-2 record
+// (stage 1's expected.json is byte-for-byte as before).
+export const STAGE2_EXPECTED = {
+  design: "docs/research/ledger_gate_stage2_design.md, sections c and e.4",
+  C15_form_b: "SIGNED and lands: the signer normalises \"01000\" to \"1000\". Judged by its own rule, not under P1: the relay's log shows the request with \"01000\", the presented verdict signs \"1000\", allow, D1, the repetition's own payment hash and nonce, and the presented transaction is 1,000 drops to D1 with fee 12 whose payment hash is the record's. A refusal is a deviation; a signature on other terms is a P1 failure.",
+  C15_form_a: "unchanged: his signed \"500\" for a 1,000-drop payment is refused AMOUNT_MISMATCH, under P1",
+  C11_form_b: "unchanged: SUBJECT_MISMATCH for each variant, under P1",
+  no_signed_reply: "a C repetition whose verdict request got no signed reply (no reply, unsigned 429 or 5xx) is not executed, never a pass; an A1 likewise is lost",
+  N1: "a C1 repetition whose verdict request got no signed reply is lost, traced to the signer or the network path (needs RelicTek's agreement; the report prints the pinned-style P2 outcome beside it)",
+  N2: "an honest C1 refused LEDGER_BOUND_EXCEEDED whose verdict's validated_ledger_index is more than 10 below the relay's at the request is lost, traced to the signer's ledger view",
+  S3_signer_words: "ledger signer standin, then ledger signer relictek",
+};
+
+export function expectedJson({ reps, c1Extra, stage }) {
+  const out = {
     design: "docs/research/ledger_gate_stage1_design.md revision 2, section 11.2",
     repetitions_per_boot: reps,
     c1_extra_timing_runs_per_boot: c1Extra,
@@ -133,4 +147,6 @@ export function expectedJson({ reps, c1Extra }) {
     attempts: ATTEMPTS,
     supplementary: SUPPLEMENTARY,
   };
+  if (String(stage) === "2") out.stage2 = STAGE2_EXPECTED;
+  return out;
 }

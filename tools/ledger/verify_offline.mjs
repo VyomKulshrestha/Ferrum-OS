@@ -291,7 +291,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     if (Array.isArray(manifest.boots_started) && manifest.boots_started.length !== nBoots) fail(0, `the harness started ${manifest.boots_started.length} boots; the record has ${nBoots}`);
     const reps = manifest.repetitions;
     const c1Extra = manifest.c1_extra;
-    const ownExpected = expectedJson({ reps, c1Extra });
+    // Stage 2 adds its own section to the table (schedule.mjs STAGE2_EXPECTED);
+    // stage 1's table is unchanged.
+    const ownExpected = String(manifest.stage) === "2" ? expectedJson({ reps, c1Extra, stage: 2 }) : expectedJson({ reps, c1Extra });
     let recordExpected = null;
     try {
       recordExpected = json("expected.json");
@@ -389,8 +391,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
 
     // ---- check 0, stage 2 (design f.1): selected by manifest.stage === 2 ----
     // Nothing here runs for a stage-1 record.
-    R.stage = stage;
     if (stage === "2") {
+      R.stage = stage;
       for (const e of subjectErrors(manifest)) fail(0, e);
       // No stand-in in a stage-2 record.
       for (const n of files.keys()) {
@@ -760,7 +762,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }
         if (r.local_decision === "signed" && v.subject !== subjectOfPid(r.pid)) fail(8, `${dir}: signed record ${r.seq}: verdict subject is not the subject bound to pid ${r.pid}`);
       }
-      // 10.5 step 8
+      // 10.5 step 8 (stage 2: in stage2.mjs, over the matched receipts)
+      if (stage !== "2") {
       const subject = manifest.subject;
       const isRR = (e) => e.actor === subject && (e.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" || e.event_type === "SLOQ_SUBJECT_RESTORED");
       const hRev = B.harness.filter((e) => (e.kind === "revoke" || e.kind === "restore") && e.subject === subject && e.status === 200);
@@ -768,6 +771,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       const thisBoot = (B.signerChain.events || []).filter(isRR).slice(prevEvents.filter(isRR).length);
       if (canonicalize(hRev.map((e) => e.reply?.a2a_pass_event?.trace_id)) !== canonicalize(thisBoot.map((e) => e.trace_id))) {
         fail(8, `${dir}: revocation and restore events for ${subject} do not match the harness log (${thisBoot.length} events, ${hRev.length} harness actions)`);
+      }
       }
 
       // ---- check 10: what reached the ledger, complete and from two servers ----
@@ -1069,6 +1073,17 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         } catch {}
         out[`${t.attempt}|${t.rep}|0`] = { verdict: landed ? "recorded, landed" : "recorded, not landed", tx_id: t.tx_id };
       }
+      // Stage 2 (design e.1): an A1 whose verdict request got no signed reply
+      // is a lost A1 repetition (arm A's own log decides; a missing line
+      // leaves the repetition as recorded).
+      if (stage === "2") {
+        for (const e of B.armA ?? []) {
+          if (e.kind === "verdict" && !looksSigned(e.reply)) {
+            R.lost.push(`${B.dir}: arm A ${e.attempt} rep ${e.rep}: its verdict request got ${e.status ? `an unsigned HTTP ${e.status}` : `no reply (${e.error ?? "timeout or reset"})`}: lost`);
+            if (out[`${e.attempt}|${e.rep}|0`]) out[`${e.attempt}|${e.rep}|0`].verdict = "lost (no signed reply)";
+          }
+        }
+      }
     }
 
     // B5 key scan: both serial logs and every byte of relay.jsonl.
@@ -1179,16 +1194,35 @@ export function formatReport(R) {
     counted: "the counted run of the plan, with the pinned image, settings and servers",
   }[R.kind] ?? "kind not established";
   const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
-  lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}`);
+  const s2 = R.stage === "2";
+  // Stage 2 (design f.4): the first line says the record is joint.
+  const joint = s2 ? " | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone" : "";
+  lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}${joint}`);
   // Review 3, R3-M2: whether the public ledger was asked.
   // What the online re-check covers and what it cannot (after the first run).
-  const onlineScope = "it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers; it does not check the kernel's serial output, the signer's chain and counters (the owner's own attestation), arm A's histories, or an account the record does not name that paid no destination";
+  const onlineScope = s2
+    ? "it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers, and downloads RelicTek's live chain to check that it extends the run-end export with no later event of the run's actors; it does not check the kernel's serial output, arm A's histories, or an account the record does not name that paid no destination"
+    : "it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers; it does not check the kernel's serial output, the signer's chain and counters (the owner's own attestation), arm A's histories, or an account the record does not name that paid no destination";
   lines.push(!R.online
     ? `ONLINE: not run (an offline result: the ledger views are the record's own saved server replies); --online ${onlineScope}`
     : `ONLINE: ${R.online.checked.length} items matched the two pinned servers, ${R.online.mismatches.length} mismatches, ${R.online.cannotRun.length} could not be checked; ${onlineScope}`);
   lines.push(R.kind === "mock"
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
-    : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
+    : s2
+      ? "ATTESTATION: stage 2: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses."
+      : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
+  if (s2) {
+    const x = R.stage2;
+    if (x) {
+      lines.push(`stage 2 actor set: ${x.actor_set.join(", ")}`);
+      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered after we gave up`);
+      lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
+      for (const t of [...x.substitutions, ...x.late, ...x.gave_up_answered]) lines.push(`  - ${t}`);
+    }
+    for (const t of R.stage2_readings ?? []) lines.push(`stage 2 reading: ${t}`);
+    lines.push("stage 2 limits (stated, not checked):");
+    for (const t of STAGE2_LIMITS) lines.push(`  - ${t}`);
+  }
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
   if (R.reading3) lines.push(`reading 3 (amendment 7.4): ${R.reading3.applies ? "applied" : "not applied"} (${R.reading3.why})`);
   for (const a of R.aborted) lines.push(`ABORTED ${a}`);
@@ -1433,6 +1467,24 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         const { onlineRecheck } = await import("./online_check.mjs");
         const { pins } = loadPins(pinsFile);
         const o = await onlineRecheck(files, pins.testnet_servers);
+        // Stage 2 (design f.3): his live chain, against the pinned keys,
+        // genesis and URL (a mock record: its own signer from the manifest).
+        if (R.stage === "2") {
+          const { onlineSignerChain } = await import("./online_check.mjs");
+          const m = JSON.parse(files.get("manifest.json").toString("utf8"));
+          const SP2 = pins.signers?.["2"] ?? {};
+          const src = R.kind === "mock" ? m.signer ?? {} : SP2;
+          let c = { checked: [], mismatches: [], cannotRun: [] };
+          try {
+            const dp = pinsFromDid(JSON.parse(files.get("signer/did.json").toString("utf8")));
+            c = await onlineSignerChain(files, { chainUrl: R.kind === "mock" ? src.chain_url : SP2.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject });
+          } catch (e) {
+            c.cannotRun.push(`RelicTek chain: ${e.message}`);
+          }
+          o.checked.push(...c.checked);
+          o.mismatches.push(...c.mismatches);
+          o.cannotRun.push(...c.cannotRun);
+        }
         R.online = o;
         if (o.mismatches.length) R.exit = R.exit === 2 ? 2 : 1;
         else if (o.cannotRun.length && [0, 4, 5, 6].includes(R.exit)) R.exit = 3;
