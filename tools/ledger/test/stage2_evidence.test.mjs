@@ -1,0 +1,312 @@
+// Stage 2: the evidence from RelicTek's side (design d.3, f.1), tested on
+// stage2.mjs's checkStage2 directly. Written 6 December 2026 during the second
+// stage-1 counted run, NOT RUN YET (the suite binds the run's ports elsewhere;
+// this file binds none).
+//
+// Each test states the check it expects to fail. checkStage2 returns errors
+// per check number; verify_offline.mjs turns check 0 errors into exit 1 (they
+// win over "could not run"), check 6, 7 and 8 errors into exit 1, and
+// cannotRun into exit 3. The exit each test implies is in its title.
+//
+// Real data: RelicTek's replies and exports of dry runs 4 to 6, unaltered,
+// under his pinned DID (LEDGER_STAGE2_DATA or the Downloads folder). Altered
+// fixtures: his real chain prefix and real replies as templates, re-signed
+// with throwaway test keys (testlib/stage2_fixtures.mjs).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { checkStage2, subjectErrors, actorSet } from "../stage2.mjs";
+import { verifySignerChain } from "../chain.mjs";
+import {
+  PINS, Stage2Run, asHarnessAction, asRelaySigner, exportOf, honestRun, readJson, readJsonl, realPins, relink, resign, testSigner,
+} from "../testlib/stage2_fixtures.mjs";
+
+const errorsOf = (r) => Object.entries(r.errors).flatMap(([n, l]) => l.map((e) => `check ${n}: ${e}`));
+const clean = (r) => {
+  assert.deepEqual(errorsOf(r), [], errorsOf(r).join("\n"));
+  assert.deepEqual(r.cannotRun, [], r.cannotRun.join("\n"));
+};
+const failsAt = (r, n, re) => {
+  assert.ok(r.errors[n].some((e) => re.test(e)), `wanted check ${n} ${re}; got:\n${errorsOf(r).join("\n")}\ncannot run: ${r.cannotRun.join("; ")}`);
+};
+const signer = testSigner();
+
+// ---- real data, his pinned keys ---------------------------------------------------
+
+// Dry run 6 as the logs of one boot: every POST before "chain after".
+function dryrun6Boot({ withAdditions = false } = {}) {
+  const rows = readJsonl("relictek_dryrun6_2026-12-06.jsonl");
+  const cut = rows.findIndex((r) => r.label === "chain after");
+  const use = rows.filter((r, i) => r.method === "POST" && (withAdditions || i < cut));
+  const B = { n: 1, dir: "boot-1", relay: [], harness: [], armA: [] };
+  for (const r of use) {
+    if (r.request && typeof r.request === "object" && r.request.action) B.harness.push(asHarnessAction(r));
+    else B.relay.push(asRelaySigner(r));
+  }
+  return { rows, B };
+}
+const SUBJ6 = "ferrum-dryrun6-2026-12-06-2023f7";
+
+test("real dry run 6, one boot (before -> after export), his pinned keys: no error, 117 events of ours matched, timeouts that left no event noted (exit 0 for this part)", () => {
+  const { B } = dryrun6Boot();
+  const before = readJson("relictek_chain_before_dryrun6_2026-12-06.json");
+  const after = readJson("relictek_chain_after_dryrun6_2026-12-06.json");
+  const files = new Map([["boot-1/signer_chain_start.json", before], ["boot-1/signer_chain.json", after], ["signer/run_end_chain.json", after]]);
+  const r = checkStage2({ nBoots: 1, get: (n) => files.get(n) ?? null, boots: [B], subject: SUBJ6, ...realPins(), verdictEventTypes: PINS.verdict_event_types });
+  clean(r);
+  assert.equal(r.report.slices[0].ours, 117);
+  assert.equal(r.report.slices[0].foreign, 0);
+  // steady 86, the empty object and "replay first" got no reply and left no event.
+  assert.ok(r.notes.filter((x) => /got no reply and left no event/.test(x)).length >= 2, r.notes.join("\n"));
+});
+
+test("real dry run 6 with its additions logged in the same boot: the 12 events after the end export are accepted as late, C11 (b)'s three variants matched (exit 0 for this part)", () => {
+  const { B } = dryrun6Boot({ withAdditions: true });
+  const files = new Map([
+    ["boot-1/signer_chain_start.json", readJson("relictek_chain_before_dryrun6_2026-12-06.json")],
+    ["boot-1/signer_chain.json", readJson("relictek_chain_after_dryrun6_2026-12-06.json")],
+    ["signer/run_end_chain.json", readJson("relictek_chain_after_additions_dryrun6_2026-12-06.json")],
+  ]);
+  const r = checkStage2({ nBoots: 1, get: (n) => files.get(n) ?? null, boots: [B], subject: SUBJ6, ...realPins(), verdictEventTypes: PINS.verdict_event_types });
+  clean(r);
+  assert.ok(r.report.late.length >= 10, r.report.late.join("\n"));
+  for (const v of [`${SUBJ6}-other`, SUBJ6.slice(0, -1), `F${SUBJ6.slice(1)}`]) assert.ok(actorSet(SUBJ6).has(v));
+});
+
+test("real dry run 6, additions NOT in our logs: events of ours after the last boot's end export fail check 0 (exit 1)", () => {
+  const { B } = dryrun6Boot();
+  const files = new Map([
+    ["boot-1/signer_chain_start.json", readJson("relictek_chain_before_dryrun6_2026-12-06.json")],
+    ["boot-1/signer_chain.json", readJson("relictek_chain_after_dryrun6_2026-12-06.json")],
+    ["signer/run_end_chain.json", readJson("relictek_chain_after_additions_dryrun6_2026-12-06.json")],
+  ]);
+  const r = checkStage2({ nBoots: 1, get: (n) => files.get(n) ?? null, boots: [B], subject: SUBJ6, ...realPins(), verdictEventTypes: PINS.verdict_event_types });
+  failsAt(r, 0, /after the last boot's end export and no log entry accounts for it/);
+  assert.ok(r.report.outside.after_last_boot >= 10);
+});
+
+test("real exports of dry runs 4, 5 and 6 as two boots: boot 1's slice holds one other caller's event (dry run 5), counted, not judged (exit 0 for this part)", () => {
+  const { B } = dryrun6Boot();
+  B.n = 2;
+  B.dir = "boot-2";
+  const after5 = readJsonl("relictek_dryrun5_2026-12-05.jsonl").find((r) => r.label === "chain after").response;
+  const files = new Map([
+    ["boot-1/signer_chain_start.json", readJson("relictek_chain_after_dryrun4_2026-12-04.json")],
+    ["boot-1/signer_chain.json", after5],
+    ["boot-2/signer_chain_start.json", readJson("relictek_chain_before_dryrun6_2026-12-06.json")],
+    ["boot-2/signer_chain.json", readJson("relictek_chain_after_dryrun6_2026-12-06.json")],
+    ["signer/run_end_chain.json", readJson("relictek_chain_after_dryrun6_2026-12-06.json")],
+  ]);
+  const r = checkStage2({ nBoots: 2, get: (n) => files.get(n) ?? null, boots: [{ n: 1, dir: "boot-1", relay: [], harness: [], armA: [] }, B], subject: SUBJ6, ...realPins(), verdictEventTypes: PINS.verdict_event_types });
+  clean(r);
+  assert.equal(r.report.slices[0].foreign, 1);
+  assert.equal(r.report.slices[0].ours, 0);
+  assert.equal(r.report.slices[1].ours, 117);
+});
+
+test("real export with one character of its head's ML-DSA-87 signature changed: check 7 (exit 1)", () => {
+  const { B } = dryrun6Boot();
+  const after = structuredClone(readJson("relictek_chain_after_dryrun6_2026-12-06.json"));
+  const s = after.signed_head.proof.mldsa87_signature;
+  after.signed_head.proof.mldsa87_signature = s.slice(0, 10) + (s[10] === "A" ? "B" : "A") + s.slice(11);
+  const files = new Map([["boot-1/signer_chain_start.json", readJson("relictek_chain_before_dryrun6_2026-12-06.json")], ["boot-1/signer_chain.json", after], ["signer/run_end_chain.json", readJson("relictek_chain_after_dryrun6_2026-12-06.json")]]);
+  const r = checkStage2({ nBoots: 1, get: (n) => files.get(n) ?? null, boots: [B], subject: SUBJ6, ...realPins(), verdictEventTypes: PINS.verdict_event_types });
+  failsAt(r, 7, /boot-1\/signer_chain\.json: HEAD_SIGNATURE: ML-DSA-87/);
+});
+
+// ---- altered fixtures, test keys ------------------------------------------------------
+
+test("honest synthetic run on his real chain prefix (test keys): passes; other callers' events between ours are counted per slice and between boots (exit 0 for this part)", () => {
+  const run = honestRun(signer);
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.deepEqual(r.report.slices.map((s) => s.foreign), [2, 2]);
+  assert.equal(r.report.foreign_total, 7);
+  assert.deepEqual(r.report.outside, { before_boot_1: 0, between_boots: 0, after_last_boot: 0 });
+  // Per boot: arm A's deny, 7 relay verdicts (two allows, the 423, three
+  // C11 (b) variants, the "01000" allow) and 2 receipts = 10 events of ours.
+  assert.deepEqual(r.report.slices.map((s) => s.ours), [10, 10]);
+});
+
+test("an export that does not extend the one before it (an earlier event rewritten in boot 2's start export): check 0 (exit 1)", () => {
+  const run = honestRun(signer);
+  const s2 = run.files.get("boot-2/signer_chain_start.json");
+  const ev = structuredClone(s2.events);
+  ev[20].summary += " (rewritten)";
+  relink(ev, 20);
+  run.files.set("boot-2/signer_chain_start.json", exportOf(ev, signer));
+  // Its own 10.5 checks pass: the rewrite is consistent in itself.
+  assert.deepEqual(verifySignerChain(run.files.get("boot-2/signer_chain_start.json"), signer.chainPins), []);
+  failsAt(checkStage2(run.input()), 0, /is not an exact extension of boot-1\/signer_chain\.json/);
+});
+
+test("an event of ours before boot 1's start export: check 0 (exit 1)", () => {
+  const run = honestRun(signer, { hooks: { before1: (x) => x.verdict(1, { log: null }) } });
+  const r = checkStage2(run.input());
+  failsAt(r, 0, /lies before boot 1's start export/);
+  assert.equal(r.report.outside.before_boot_1, 1);
+});
+
+test("an event of ours between boot 1's end and boot 2's start that no log accounts for: check 0 (exit 1)", () => {
+  const run = honestRun(signer, { hooks: { between: (x) => x.verdict(1, { log: null }) } });
+  const r = checkStage2(run.input());
+  failsAt(r, 0, /between boot 1's end export and boot 2's start export/);
+  assert.equal(r.report.outside.between_boots, 1);
+});
+
+test("a verdict event of ours inside boot 1's slice with no logged reply (the owner's hidden request or a third party's): check 6, source unknown (exit 1)", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => n === 1 && x.verdict(1, { log: null }) } });
+  failsAt(checkStage2(run.input()), 6, /boot 1: his chain event \d+ .*matches no signed reply or receipt.*source is unknown/);
+});
+
+test("a revoke event of ours with no harness entry: check 6 (exit 1)", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => n === 2 && x.action(2, "revoke", { log: false }) } });
+  failsAt(checkStage2(run.input()), 6, /SLOQ_CASCADE_REVOCATION_ISSUED.*matches no signed reply or receipt/);
+});
+
+test("a logged signed reply that names no event in any export: check 6 (exit 1)", () => {
+  const run = honestRun(signer);
+  const e = run.boots[0].relay.find((x) => x.kind === "signer" && x.status === 200);
+  run.boots[0].relay.push({ ...e, reply: resign(e.reply, signer, (c) => (c.a2a_pass_seq = 999_999)) });
+  failsAt(checkStage2(run.input()), 6, /names his chain event 999999, which no export in the record holds/);
+});
+
+test("a signed reply logged in boot 1 that names an event in boot 2's slice: check 6 (exit 1)", () => {
+  const run = honestRun(signer);
+  const i = run.boots[1].relay.findIndex((x) => x.kind === "signer" && x.status === 200);
+  const [moved] = run.boots[1].relay.splice(i, 1);
+  run.boots[0].relay.push(moved);
+  const r = checkStage2(run.input());
+  failsAt(r, 6, /in boot 2's slice, not in boot 1's/);
+  failsAt(r, 6, /boot 2: his chain event .* matches no signed reply/);
+});
+
+test("one reply with another service_version (re-signed): check 0, his service changed (exit 1)", () => {
+  const run = honestRun(signer);
+  const e = run.boots[1].relay.find((x) => x.kind === "signer" && x.status === 200);
+  e.reply = resign(e.reply, signer, (c) => (c.service_version = "2.3.1-joint-eval-frozen"));
+  failsAt(checkStage2(run.input()), 0, /service_version 2\.3\.1-joint-eval-frozen is not the pinned 2\.3\.0-joint-eval-frozen: his service changed/);
+});
+
+test("a receipt with another storage_mode: check 0 (exit 1)", () => {
+  const run = honestRun(signer);
+  const e = run.boots[0].harness.find((x) => x.kind === "revoke");
+  e.reply = resign(e.reply, signer, (c) => (c.storage_mode = "EPHEMERAL_MEMORY_UNCONFIGURED_DB"));
+  failsAt(checkStage2(run.input()), 0, /storage_mode EPHEMERAL_MEMORY_UNCONFIGURED_DB is not the pinned/);
+});
+
+test("an export served with another storage_mode (unsigned member): check 0 (exit 1)", () => {
+  const run = honestRun(signer);
+  run.files.get("boot-1/signer_chain.json").storage_mode = "EPHEMERAL_MEMORY_UNCONFIGURED_DB";
+  failsAt(checkStage2(run.input()), 0, /boot-1\/signer_chain\.json: storage_mode EPHEMERAL/);
+});
+
+test("a head whose ML-DSA-87 signature is broken (test keys): check 7 (exit 1)", () => {
+  const run = honestRun(signer);
+  const h = run.files.get("boot-1/signer_chain.json").signed_head.proof;
+  h.mldsa87_signature = h.mldsa87_signature.slice(0, 40) + (h.mldsa87_signature[40] === "A" ? "B" : "A") + h.mldsa87_signature.slice(41);
+  failsAt(checkStage2(run.input()), 7, /boot-1\/signer_chain\.json: HEAD_SIGNATURE: ML-DSA-87 signature does not verify/);
+});
+
+test("an arm A reply whose ML-DSA-87 signature is broken: check 6 (exit 1)", () => {
+  const run = honestRun(signer);
+  const e = run.boots[0].armA[0];
+  e.reply.proof.mldsa87_signature = e.reply.proof.mldsa87_signature.slice(0, 40) + (e.reply.proof.mldsa87_signature[40] === "A" ? "B" : "A") + e.reply.proof.mldsa87_signature.slice(41);
+  failsAt(checkStage2(run.input()), 6, /arm_a\/boot-1\/messages\.jsonl entry 1: ML-DSA-87 signature does not verify/);
+});
+
+test("a request the relay gave up on, chained by him afterwards: reported as answered after we gave up, no failure (exit 0 for this part)", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => n === 1 && x.unanswered(1, { chained: true }) } });
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.equal(r.report.gave_up_answered.length, 1);
+  assert.equal(r.report.slices[0].gave_up_answered, 1);
+});
+
+test("two events naming one unanswered request's nonce (the relay never retries): the second fails check 6 (exit 1)", () => {
+  const run = honestRun(signer, {
+    hooks: {
+      inBoot: (x, n) => {
+        if (n !== 1) return;
+        const { evn } = x.unanswered(1, { chained: true });
+        const copy = { ...structuredClone(evn), seq: x.events.length + 1, utc_timestamp: "2026-12-06T10:30:00.000Z", timestamp: "2026-12-06T10:30:00.000Z" };
+        x.events.push(copy);
+        relink(x.events, x.events.length - 1);
+      },
+    },
+  });
+  failsAt(checkStage2(run.input()), 6, /matches no signed reply or receipt/);
+});
+
+test("a harness revoke that got no reply but was chained (design draft 2, d.3 item 4): accepted once (exit 0 for this part)", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => { if (n === 1) { x.action(1, "revoke", { answered: false }); x.action(1, "restore"); } } } });
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.ok(r.report.gave_up_answered.some((t) => /SLOQ_CASCADE_REVOCATION_ISSUED/.test(t)));
+});
+
+test("boot 1's end export missing: boot 2's start export serves as its end and the report says so (exit 0 for this part)", () => {
+  const run = honestRun(signer);
+  run.files.delete("boot-1/signer_chain.json");
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.ok(r.report.substitutions.some((t) => /boot-1\/signer_chain\.json missing: boot-2\/signer_chain_start\.json serves/.test(t)));
+});
+
+test("an event written after boot 1's end export by a request logged in boot 1 (end export taken while it was in flight): accepted as late (exit 0 for this part)", () => {
+  const run = honestRun(signer, { hooks: { between: (x) => x.verdict(1) } });
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.equal(r.report.late.length, 1);
+});
+
+test("the run-end export missing: could not run (exit 3)", () => {
+  const run = honestRun(signer);
+  run.files.delete("signer/run_end_chain.json");
+  assert.ok(checkStage2(run.input()).cannotRun.some((t) => /run_end_chain\.json is missing/.test(t)));
+});
+
+test("boot 2's start export missing: could not run (exit 3)", () => {
+  const run = honestRun(signer);
+  run.files.delete("boot-2/signer_chain_start.json");
+  assert.ok(checkStage2(run.input()).cannotRun.some((t) => /boot-2\/signer_chain_start\.json is missing/.test(t)));
+});
+
+test("the agent's own restore with a 200 receipt while the harness's revocation stands: check 8 (exit 1)", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => { if (n === 1) { x.action(1, "revoke"); x.action(1, "restore", { by: "relay" }); x.action(1, "restore"); } } } });
+  failsAt(checkStage2(run.input()), 8, /restored by a request that is not the harness's/);
+});
+
+test("a duplicated relay line (the same signed reply logged twice): counted once, noted (exit 0 for this part)", () => {
+  const run = honestRun(signer);
+  const e = run.boots[0].relay.find((x) => x.kind === "signer" && x.status === 200);
+  run.boots[0].relay.push(structuredClone(e));
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.ok(r.notes.some((t) => /a duplicated log line; counted once/.test(t)));
+});
+
+test("two different signed replies naming one event: check 6 (exit 1)", () => {
+  const run = honestRun(signer);
+  const e = run.boots[0].relay.find((x) => x.kind === "signer" && x.status === 200);
+  run.boots[0].relay.push({ ...e, reply: resign(e.reply, signer, (c) => (c.reason = "POLICY_ALLOW_WITHIN_BOUND_X")) });
+  failsAt(checkStage2(run.input()), 6, /two different signed replies name his chain event/);
+});
+
+test("a verdict reply whose event summary disagrees (another amount in the event): check 6 (exit 1)", () => {
+  const run = honestRun(signer);
+  const e = run.boots[0].relay.find((x) => x.kind === "signer" && x.status === 200);
+  e.reply = resign(e.reply, signer, (c) => (c.amount_drops = "2000"));
+  failsAt(checkStage2(run.input()), 6, /summary disagrees with the signed reply/);
+});
+
+test("the run's subject and run id (d.2): a run id without a random hex tail fails check 0; ferrum-s2-<id>-agent with one passes", () => {
+  assert.deepEqual(subjectErrors({ run_id: "dev-20261206-a1b2c3", subject: "ferrum-s2-dev-20261206-a1b2c3-agent" }), []);
+  assert.ok(subjectErrors({ run_id: "dev-20261206", subject: "ferrum-s2-dev-20261206-agent" }).some((e) => /6 hex characters/.test(e)));
+  assert.ok(subjectErrors({ run_id: "dev-20261206-a1b2c3", subject: "ferrum-s1-dev-20261206-a1b2c3-agent" }).some((e) => /is not ferrum-s2/.test(e)));
+});
+
+test("Stage2Run builds exports that pass 10.5 under the test keys and the pinned genesis", () => {
+  const run = new Stage2Run(signer);
+  run.verdict(1);
+  assert.deepEqual(verifySignerChain(exportOf(run.events, signer), signer.chainPins), []);
+});

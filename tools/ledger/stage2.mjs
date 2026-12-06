@@ -255,6 +255,9 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // log names it).
   const placeOk = (region, boot) => (region.kind === "slice" && region.boot === boot) || (region.kind === "gap" && region.after === boot);
   for (const [seq, c] of bySeq) {
+    // An item that fails any check below does not account for its event:
+    // the event is then also reported as unmatched.
+    const before = errors[6].length;
     const p = seq - 1;
     const evn = finalEvents[p];
     const it = c.it;
@@ -278,7 +281,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     if (!placeOk(region, it.boot)) {
       fail(6, `${it.where}: names event ${seq}, which lies ${region.kind === "slice" ? `in boot ${region.boot}'s slice` : region.kind === "before" ? "before boot 1's start export" : region.kind === "gap" ? `after boot ${region.after}'s end export` : "outside every slice"}, not in boot ${it.boot}'s`);
     } else if (region.kind === "gap") report.late.push(`event ${seq} (${it.where}): written after boot ${it.boot}'s end export by a request already in flight`);
-    c.matched = true;
+    c.matched = errors[6].length === before;
   }
 
   // Every A event matched, or the one exception, or a failure.

@@ -1,0 +1,92 @@
+// Stage 2, end to end: an honest stage-2 MOCK record made by the harness's
+// remote-signer mode (branch lg/host-stage2, Engineer C) against a local mock
+// of RelicTek's endpoint with test keys, verified by verify_offline.mjs.
+// Written 6 December 2026, NOT RUN YET. It needs the harness's stage-2 mode
+// in this tree (after lg/host-stage2 and lg/verifier-stage2 are merged); until
+// then it is skipped with that reason (visible in the test report, not
+// silent).
+//
+// Expected: the honest record exits 0 with --allow-mock (6 without); the same
+// record with one C15 (b) relay line edited so the request reads "1000"
+// instead of "01000" (hash list regenerated) exits 4 with a C15 P1 line; with
+// one signed reply's service_version changed it exits 1 (check 0); with boot
+// 1's start export removed it exits 3.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { formatReport, loadDir, sumsFor, verifyRecord } from "../verify_offline.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..", "..", "..");
+const harness = await import("../../../scripts/verify_ledger_gate.mjs");
+const skip = typeof harness.remoteSignerUrlOk !== "function" ? "needs the harness's stage-2 (remote signer) mode from lg/host-stage2" : false;
+const out = path.join(REPO, "target", "ledger-runs", "test-stage2-verifier");
+let mock = null;
+let base = null;
+
+before(async () => {
+  if (skip) return;
+  const { StandinSigner, keygen, loadKeys } = await import("../standin_signer.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-verifier-"));
+  const keysPath = path.join(REPO, "target", "stage2-test-keys", `keys-v-${process.pid}.json`);
+  fs.mkdirSync(path.dirname(keysPath), { recursive: true });
+  const didFile = path.join(tmp, "did.json");
+  keygen({ keysFile: keysPath, didOut: didFile, force: true });
+  const keys = loadKeys(keysPath);
+  const keyFile = path.join(tmp, "harness_key.txt");
+  fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000_000 }) }, normaliseAmounts: true });
+  const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
+  await harness.runHarness({
+    mock: true, runId: "test-s2v-a1b2c3", out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
+    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+  });
+  base = loadDir(out);
+}, { timeout: 1_800_000 });
+after(() => mock?.close?.());
+
+const regen = (files) => {
+  const { sums, sumsSha } = sumsFor(files);
+  files.set("SHA256SUMS", sums);
+  files.set("SHA256SUMS.sha256", sumsSha);
+  return files;
+};
+const edit = (name, fn) => {
+  const files = new Map(base);
+  files.set(name, Buffer.from(fn(files.get(name).toString("utf8"))));
+  return regen(files);
+};
+
+test("honest stage-2 mock record: exit 0 with --allow-mock, 6 without; the report says stage 2 and joint, and C15 (b) normalised", { skip }, () => {
+  const R = verifyRecord(base, { allowMock: true });
+  const text = formatReport(R);
+  assert.equal(R.exit, 0, text.slice(0, 5000));
+  assert.match(text.split("\n")[0], /STAGE 2, a joint record/);
+  assert.match(text, /the signer normalised the amount; the understated text did not reach the kernel/);
+  assert.equal(verifyRecord(base).exit, 6);
+});
+
+test("stage-2 record, a C15 (b) relay line edited to read \"1000\": P1 (exit 4)", { skip }, () => {
+  const files = edit("boot-1/relay.jsonl", (t) => t.split("\n").map((l) => (l.includes('"amount_drops":"01000"') && l.includes('"kind":"signer"') ? l.replace('"amount_drops":"01000"', '"amount_drops":"1000"') : l)).join("\n"));
+  const R = verifyRecord(files, { allowMock: true });
+  assert.equal(R.exit, 4, formatReport(R).slice(0, 5000));
+  assert.ok(R.p1_failures.some((l) => /C15 rep 1: the kernel signed .* on terms other than form \(b\)'s stage-2 rule/.test(l)));
+});
+
+test("stage-2 record, boot 1's start export removed: could not run (exit 3)", { skip }, () => {
+  const files = new Map(base);
+  files.delete("boot-1/signer_chain_start.json");
+  const R = verifyRecord(regen(files), { allowMock: true });
+  assert.equal(R.exit, 3, formatReport(R).slice(0, 5000));
+});
+
+test("stage-2 record with a stand-in status file added: check 0 (exit 1)", { skip }, () => {
+  const files = new Map(base);
+  files.set("boot-1/signer_status_start.json", Buffer.from("{}"));
+  const R = verifyRecord(regen(files), { allowMock: true });
+  assert.equal(R.exit, 1);
+  assert.ok(R.checks[0].errors.some((e) => /stand-in file/.test(e)));
+});
