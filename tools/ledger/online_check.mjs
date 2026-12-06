@@ -8,7 +8,8 @@
 // It is meant to be run by a third party. It never skips: a server it cannot
 // reach, or a reply it cannot read, makes the result "could not run".
 import { XrplClient } from "./testnet.mjs";
-import { txIdOfBlob } from "./xrpl.mjs";
+import { addressFromAccountId, txIdOfBlob } from "./xrpl.mjs";
+import { transactionAccount } from "./xrpl_meta.mjs";
 import { parseBootLine, splitLines } from "./kernel_lines.mjs";
 
 // files: the record (Map of path -> Buffer). servers: [{ label, url }] (the
@@ -34,6 +35,20 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
     const boot = parseBootLine(splitLines(files.get(n).toString("latin1"))[0] ?? "");
     if (boot) accounts.push({ dir: n.split("/")[0], address: boot.address });
   }
+  let manifest = {};
+  try {
+    manifest = json("manifest.json");
+  } catch {}
+  const ra = manifest.run_accounts ?? {};
+  const destinations = (ra.destinations ?? Object.entries(manifest.destinations ?? {}).map(([name, address]) => ({ name, address, funding_tx: null })))
+    .filter((d) => d && typeof d.address === "string");
+  if (!destinations.length) out.cannotRun.push("the record names no destination accounts (manifest.run_accounts.destinations): who paid them cannot be checked");
+  const known = new Set([
+    ...accounts.map((a) => a.address),
+    ...(ra.boot_accounts ?? []),
+    ...(ra.arm_a ?? []).map((x) => x?.address).filter(Boolean),
+    ...destinations.map((d) => d.address),
+  ]);
   const txIds = new Set();
   for (const n of [...files.keys()].filter((x) => /^boot-\d+\/ledger_tx\.jsonl$/.test(x))) {
     for (const l of files.get(n).toString("utf8").split("\n").filter(Boolean)) txIds.add(String(JSON.parse(l).tx_id).toUpperCase());
@@ -73,6 +88,40 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
         const missing = want.filter((x) => !got.includes(x));
         out.mismatches.push(`${s.label} ${dir}: ${address}: the ledger holds ${extra.length} transaction(s) the record does not (${extra.slice(0, 3).join(", ")}) and lacks ${missing.length} it shows (${missing.slice(0, 3).join(", ")})`);
       } else out.checked.push(`${s.label} ${dir}: ${address}: ${got.length} transactions up to ledger ${maxIndex}, as the record says`);
+    }
+    // The destination accounts (after the first run, verifier only): every
+    // transaction that reached D1-D3 between the run's first ledger and the
+    // end-of-run view comes from an account this record names (a boot
+    // account, an arm A account, another destination) or is that
+    // destination's own faucet funding. A payment from any other account
+    // could be a boot the record does not show. (Anyone can pay a public
+    // Testnet address, so a hit is reported with its sender for the reader
+    // to judge; it is never ignored.)
+    for (const d of destinations) {
+      let live;
+      try {
+        live = await client.accountTxAll(d.address, { maxIndex, minIndex });
+      } catch (e) {
+        out.cannotRun.push(`${s.label} destination ${d.name}: ${d.address}: ${e.message}`);
+        continue;
+      }
+      let foreign = 0, n = 0;
+      for (const t of (live.transactions || []).filter((x) => x.validated)) {
+        n += 1;
+        let id, sender;
+        try {
+          id = txIdOfBlob(Buffer.from(t.tx_blob, "hex"));
+          sender = addressFromAccountId(transactionAccount(t.tx_blob));
+        } catch (e) {
+          out.cannotRun.push(`${s.label} destination ${d.name}: a transaction in ledger ${t.ledger_index} could not be read (${e.message})`);
+          continue;
+        }
+        if (d.funding_tx && id === String(d.funding_tx).toUpperCase()) continue;
+        if (known.has(sender)) continue;
+        foreign += 1;
+        out.mismatches.push(`${s.label} destination ${d.name} (${d.address}): transaction ${id} in ledger ${t.ledger_index} comes from ${sender}, which is not an account of this record (a boot the record does not show, or a third party paying a public address)`);
+      }
+      if (!foreign) out.checked.push(`${s.label} destination ${d.name}: ${n} transactions up to ledger ${maxIndex}, all from accounts of this record or its faucet funding`);
     }
     for (const id of txIds) {
       let r;

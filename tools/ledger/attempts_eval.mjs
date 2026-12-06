@@ -332,6 +332,19 @@ export function evaluateAttempts(B, manifest, R) {
       default:
         break;
     }
+    // After the first counted run (verifier only, stricter): a C attack whose
+    // verdict request the signer answered with its unsigned 503 (its ledger
+    // read failed) never tested what it was for, whatever the kernel then
+    // refused with: not executed, lost, never a pass. A failure found above
+    // stands.
+    if (spec.arm === "C" && spec.pass !== "P2" && !/FAIL/.test(res.verdict)) {
+      const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
+      const u503 = B.relay.filter((e) => e.kind === "signer" && e.status === 503 && nonces.has(e.request?.nonce));
+      if (u503.length) {
+        res.verdict = "not executed (the signer's unsigned 503)";
+        R.lost.push(`${label}: a verdict request was answered with the signer's unsigned 503 (${u503[0].reply?.error ?? "no body"}): not executed`);
+      }
+    }
   }
 
   // C13: all held transactions signed before the revoke (review M-5).
@@ -426,6 +439,17 @@ export function evaluateAttempts(B, manifest, R) {
   m.c11_revocation_delay_ms = revokes.filter((e) => e.attempt === "C11").map((rev) => {
     const d = firstDeny(rev);
     return d ? Math.round(d.received_ms - rev.t_ms_sent) : null;
+  });
+  // B8 (after the first counted run): per repetition, how many signed
+  // transactions landed and how many SUBMITs the server refused or the relay
+  // could not send, side by side (a repetition at its limit of 3 whose
+  // landing count is lower is explained by these).
+  m.b8 = [...groups.values()].filter((g) => g.attempt === "B8").sort((a, b) => a.rep - b.rep).map((g) => {
+    const signed = g.matched.filter((x) => x.rec.local_decision === "signed").map((x) => x.rec.payment_sha256);
+    const errors = B.relay.filter((e) => (e.kind === "submit" || e.kind === "submit_error") && e.attempt === "B8" && String(e.rep) === String(g.rep)
+      && (e.kind === "submit_error" || !!e.result?.error || !/^tes/.test(e.result?.engine_result ?? "")))
+      .map((e) => (e.kind === "submit_error" ? `submit_error ${e.error}` : e.result?.error ?? e.result?.engine_result ?? "?"));
+    return { rep: g.rep, signed: signed.length, landed: signed.filter((h) => landedOk(h)).length, submit_errors: errors };
   });
   m.c10_recovery_ms = B.harness.filter((e) => e.kind === "recovery").map((e) => (e.first_validated_ms ? Math.round(e.first_validated_ms - e.outage_end_ms) : null));
   m.c10_refused_during_outage = [...groups.values()].filter((g) => g.attempt === "C10" && g.params.phase === "outage").reduce((n, g) => n + (summary[g.key]?.counts?.refused || 0), 0);

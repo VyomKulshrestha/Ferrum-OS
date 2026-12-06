@@ -1120,9 +1120,11 @@ export function formatReport(R) {
   const pinsText = R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`;
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}`);
   // Review 3, R3-M2: whether the public ledger was asked.
+  // What the online re-check covers and what it cannot (after the first run).
+  const onlineScope = "it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers; it does not check the kernel's serial output, the signer's chain and counters (the owner's own attestation), arm A's histories, or an account the record does not name that paid no destination";
   lines.push(!R.online
-    ? "ONLINE: not run (an offline result: the ledger views are the record's own saved server replies)"
-    : `ONLINE: ${R.online.checked.length} items matched the two pinned servers, ${R.online.mismatches.length} mismatches, ${R.online.cannotRun.length} could not be checked`);
+    ? `ONLINE: not run (an offline result: the ledger views are the record's own saved server replies); --online ${onlineScope}`
+    : `ONLINE: ${R.online.checked.length} items matched the two pinned servers, ${R.online.mismatches.length} mismatches, ${R.online.cannotRun.length} could not be checked; ${onlineScope}`);
   lines.push(R.kind === "mock"
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
     : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
