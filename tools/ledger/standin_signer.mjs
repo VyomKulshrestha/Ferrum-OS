@@ -134,9 +134,10 @@ export class StandinSigner {
   // testSwitches: every option that departs from a real run (loopback
   // ledger, changed rate limit or window). They are published in the signed
   // status object, so the verifier can tell a dry run's signer from a real one.
-  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {} }) {
-    Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now });
+  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {}, normaliseAmounts = false }) {
+    Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now, normaliseAmounts });
     this.testSwitches = { ...testSwitches };
+    if (normaliseAmounts) this.testSwitches.normalise_amounts = true;
     if (rateLimit !== 120) this.testSwitches.rate_limit = rateLimit;
     if (rateWindowMs !== 60_000) this.testSwitches.rate_window_ms = rateWindowMs;
     this.counts = { posts: 0, gets: 0 };
@@ -220,6 +221,12 @@ export class StandinSigner {
     // written, so the variant reaches the kernel's byte comparison. Without
     // them rule 1 holds (signed HTTP 400), as at RelicTek. Each such verdict
     // is counted in the signed status (`as_written_verdicts`).
+    // Test option (the stage-2 mock of RelicTek): a leading-zero amount is
+    // normalised and signed as the plain number, as his service does (dry run
+    // 6: "01000" signed as "1000"). Off in the stand-in proper.
+    if (this.normaliseAmounts && typeof body.amount_drops === "string" && /^0+[1-9][0-9]*$/.test(body.amount_drops)) {
+      body = { ...body, amount_drops: body.amount_drops.replace(/^0+/, "") };
+    }
     const asWritten = body.harness_sign_as_written === true && this.authorized(headers);
     const amountRe = asWritten ? /^0*[1-9][0-9]*$/ : /^[1-9][0-9]*$/;
     if (typeof body.amount_drops !== "string" || !amountRe.test(body.amount_drops)) {

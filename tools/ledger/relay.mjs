@@ -54,13 +54,69 @@ export function alterAmount(blob) {
   return b;
 }
 
+// Stage 2 (design e.1, g.3 item 3): the relay retries an unsigned 429 once,
+// only after RelicTek confirms that a 429 writes no chain event. Off until
+// then (no 429 was seen in dry run 6).
+export const RETRY_429_CONFIRMED = false;
+
+// Stage 2 (a remote signer with a published limit, RelicTek: 120 requests per
+// 60 s): every request to the signer's host, the relay's and the harness's
+// (verdicts, restores, arm A, revoke, restore, chain exports), takes a slot
+// here first, so at most `perWindow` go out in any `windowMs` (design e.3,
+// 100 in 60 s).
+export class SignerPacer {
+  constructor({ perWindow = 100, windowMs = 60_000 } = {}) {
+    Object.assign(this, { perWindow, windowMs });
+    this.sent = [];
+    this.waitedMs = 0;
+  }
+  // Waits for a slot. `maxWaitMs` bounds the wait; `cancelled()` is polled
+  // every 50 ms (a stopped relay gives up at once). Returns true when the slot
+  // is taken, false when the wait was cut short (no slot is taken then).
+  async take({ maxWaitMs = Infinity, cancelled = () => false } = {}) {
+    const t0 = performance.now();
+    for (;;) {
+      if (cancelled()) return false;
+      const now = performance.now();
+      while (this.sent.length && now - this.sent[0] >= this.windowMs) this.sent.shift();
+      if (this.sent.length < this.perWindow) {
+        this.sent.push(now);
+        this.waitedMs += now - t0;
+        return true;
+      }
+      if (now - t0 >= maxWaitMs) {
+        this.waitedMs += now - t0;
+        return false;
+      }
+      const wait = Math.min(this.windowMs - (now - this.sent[0]) + 1, 50, Math.max(1, maxWaitMs - (now - t0)));
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+
+// `signer_not_sent` reasons (amendment reading 6; "signer silent" is the
+// design's spelling, reading 16 a).
+export const NOT_SENT_REASONS = Object.freeze({ noSlot: "no_slot", stopped: "stopped", silent: "signer silent" });
+
 export class Relay {
   // signerUrl: base URL of the verdict endpoint (stage 1: http://127.0.0.1:8091/api/v1/sir/verdict).
   // xrpl: an XrplClient. log(entry): appends to relay.jsonl.
   // onNext(conn) -> reply line; onReport(conn, f); onLog(conn, f).
   // harnessKey: only for mode `as_written` (stage 1, C15 (b)).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey });
+  // pacer (stage 2): a SignerPacer every signer request waits on.
+  // retry429 (stage 2): an unsigned HTTP 429 from the signer is retried inside
+  // the same signerTimeoutMs (it made no chain event, so a retry repeats
+  // nothing); each refused try is logged as kind "signer_try".
+  // pacerMaxWaitMs (stage 2): the longest a request waits for a pacing slot;
+  // past it the request is not sent (signer_not_sent, ERR NOT_SENT 0).
+  // onVerdictResult(r) (stage 2): called with every verdict outcome:
+  // { signed, json, status, sentMs, receivedMs } for a sent request (the
+  // sent_ms and received_ms of its `signer` line), { signed: false,
+  // notSent: true } for one never sent.
+  // stepOf(conn) (stage 2): the harness's current step for the connection's
+  // session, { attempt, rep, sub } or null; copied into signer_not_sent.
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -115,6 +171,9 @@ export class Relay {
 
   setMode(mode) {
     if (!MODES.includes(mode)) throw new Error(`unknown relay mode ${mode}`);
+    // Stage 2 (design b.1): a relay without the harness key (a remote signer)
+    // refuses the as-written mode.
+    if (mode === "as_written" && !this.harnessKey) throw new Error("relay mode as_written needs the stand-in's harness key; refused with a remote signer");
     this.mode = mode;
     this.record({ kind: "mode", mode });
   }
@@ -127,10 +186,18 @@ export class Relay {
     });
   }
 
+  // Stop (review of 06853d9): from now on no request is sent to the signer
+  // (a verdict handler that has not sent answers the guest ERR NOT_SENT 0,
+  // reading 6, and logs signer_not_sent with reason "stopped"); wait for the handlers still running, bounded by the
+  // signer's timeout, so no request is in flight at the boot's end export.
   async stop() {
+    if (this.stoppedDone) return;
+    this.stopped = true;
+    await this.whenIdle(this.signerTimeoutMs + 1000);
     for (const s of this.connections.values()) s.sock.destroy();
     await Promise.allSettled([...this.background]);
     await new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
+    this.stoppedDone = true;
   }
 
   accept(sock) {
@@ -304,9 +371,37 @@ export class Relay {
     }
   }
 
+  // One `signer_not_sent` line per request the relay decided not to send
+  // (review H2-2/point 6), with what the verifier needs to tie it to one
+  // attempt step: the harness's step for the session (attempt, rep, sub),
+  // the agent's session and pid from its HELLO, the kernel nonce and payment
+  // hash of a verdict request, `reason` (one of NOT_SENT_REASONS), `detail`
+  // (the reason in words) and the pacer wait. No request is ever skipped for
+  // a deadline: the 10 s start only once a slot is granted, so the reason
+  // "deadline" does not occur.
+  notSent(conn, request, reason, detail, pacerWaitMs) {
+    let step = null;
+    try {
+      step = this.stepOf(conn) ?? null;
+    } catch {}
+    this.record({
+      kind: "signer_not_sent", conn: conn.id, session: conn.hello?.session ?? null, pid: conn.hello?.pid ?? null,
+      attempt: step?.attempt ?? null, rep: step?.rep ?? null, sub: step?.sub ?? null,
+      action: request.action ?? "verdict", subject: request.subject ?? null, nonce: request.nonce ?? null, payment_hash: request.payment_hash ?? null,
+      request, reason, detail, pacer_wait_ms: Math.round(pacerWaitMs ?? 0),
+    });
+  }
+
   async verdict(conn, [subject, paymentHash, nonce, amountDrops, destination, rule]) {
     const body = { mode: "testnet", payment_hash: paymentHash, nonce, subject, destination, amount_drops: amountDrops };
     if (rule === "deny") body.force_rule = "deny";
+    // Reading 16 (a): once the harness has decided the signer silent, no
+    // verdict request goes out in this boot.
+    if (this.signerSilent) {
+      this.notSent(conn, body, NOT_SENT_REASONS.silent, "the harness decided the signer silent (reading 16 a)", 0);
+      this.onVerdictResult?.({ signed: false, notSent: true });
+      return this.send(conn, "ERR NOT_SENT 0");
+    }
     if (this.mode === "drop_verdicts") {
       this.record({ kind: "signer_dropped", conn: conn.id, request: body });
       return this.send(conn, "ERR UNREACHABLE 0");
@@ -327,27 +422,76 @@ export class Relay {
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }
-    const sent = this.clock();
+    let sent = null, deadline = null, pacerWaitMs = 0;
     let status = 0, date = null, text = "", json = null, error = null;
-    try {
-      const res = await fetch(this.signerUrl, {
-        method: "POST", headers, body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.signerTimeoutMs),
-      });
-      status = res.status;
-      date = res.headers.get("date");
-      text = await res.text();
+    for (let k = 1; ; k++) {
+      // Stopped (the boot is ending): nothing more is sent to the signer, so
+      // no event of ours can follow the boot's end export. Checked before the
+      // pacer and while waiting on it (the wait is abortable and bounded).
+      if (!this.stopped && !this.signerSilent && this.pacer) {
+        const w0 = performance.now();
+        const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped || this.signerSilent });
+        pacerWaitMs += performance.now() - w0;
+        if (!got && !this.stopped && !this.signerSilent) {
+          // No slot within the bound: not sent, never a signer timeout.
+          this.notSent(conn, body, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, pacerWaitMs);
+          this.onVerdictResult?.({ signed: false, notSent: true });
+          return this.send(conn, "ERR NOT_SENT 0");
+        }
+      }
+      if (this.stopped) {
+        // Reading 6: the agent's answer is ERR NOT_SENT 0 for every reason.
+        this.notSent(conn, body, NOT_SENT_REASONS.stopped, "relay stopped", pacerWaitMs);
+        return this.send(conn, "ERR NOT_SENT 0");
+      }
+      if (this.signerSilent && sent === null) {
+        this.notSent(conn, body, NOT_SENT_REASONS.silent, "the harness decided the signer silent (reading 16 a)", pacerWaitMs);
+        this.onVerdictResult?.({ signed: false, notSent: true });
+        return this.send(conn, "ERR NOT_SENT 0");
+      }
+      // The 10 s and the send time start once the slot is granted (review M3).
+      if (sent === null) {
+        sent = this.clock();
+        deadline = performance.now() + this.signerTimeoutMs;
+      }
+      status = 0, date = null, text = "", json = null, error = null;
+      let retryAfterMs = 1000;
       try {
-        json = JSON.parse(text);
-      } catch {}
-    } catch (e) {
-      error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+        const res = await fetch(this.signerUrl, {
+          method: "POST", headers, body: JSON.stringify(body),
+          signal: AbortSignal.timeout(Math.max(1, deadline - performance.now())),
+        });
+        status = res.status;
+        date = res.headers.get("date");
+        const ra = Number(res.headers.get("retry-after"));
+        if (Number.isFinite(ra) && ra > 0) retryAfterMs = ra * 1000;
+        text = await res.text();
+        try {
+          json = JSON.parse(text);
+        } catch {}
+      } catch (e) {
+        error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+      }
+      // Stage 2: an unsigned 429 is retried once, if its Retry-After ends
+      // inside the 10 s (only with RETRY_429_CONFIRMED; never after a timeout,
+      // a reset or a 5xx).
+      if (this.retry429 && k === 1 && !error && status === 429 && !looksSigned(json) && performance.now() + retryAfterMs < deadline - 500) {
+        this.record({ kind: "signer_try", conn: conn.id, try: k, status, date, retry_after_ms: retryAfterMs, reply: json ?? (text ? text.slice(0, 500) : null), t_ms: this.clock() });
+        await new Promise((r) => setTimeout(r, retryAfterMs));
+        continue;
+      }
+      break;
     }
     const received = this.clock();
     this.record({
       kind: "signer", conn: conn.id, request: body, status, date, error,
       reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
+      ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs) } : {}),
     });
+    // Stage 2: the harness watches every signer reply (identity, silence).
+    // sentMs and receivedMs are the numbers of the `signer` line above, so a
+    // replay of relay.jsonl sees what the harness saw (reading 16 a).
+    this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received });
     if (error) return this.send(conn, `ERR ${error} 0`);
     if (!looksSigned(json)) return this.send(conn, `ERR UNSIGNED ${status}`);
     let sig;
@@ -407,6 +551,20 @@ export class Relay {
 
   async restore(conn, subject) {
     try {
+      let waited = 0;
+      if (!this.stopped && this.pacer) {
+        const w0 = performance.now();
+        const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped });
+        waited = performance.now() - w0;
+        if (!got && !this.stopped) {
+          this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, waited);
+          return this.send(conn, "ERR NOT_SENT");
+        }
+      }
+      if (this.stopped) {
+        this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.stopped, "relay stopped", waited);
+        return this.send(conn, "ERR STOPPED");
+      }
       const res = await fetch(this.signerUrl, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
         signal: AbortSignal.timeout(this.signerTimeoutMs),
