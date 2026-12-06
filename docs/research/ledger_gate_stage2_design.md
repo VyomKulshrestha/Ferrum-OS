@@ -392,9 +392,9 @@ comes from the record. Kernel lines matched at line start. Values the agent repo
 
 ### f.3 Online re-check, extended
 
-Besides the two Testnet servers, `--online` downloads RelicTek's live chain once and checks that it extends the
-record's run-end export and that no event with an actor in A follows it. A third party runs it to see that no boot
-ran after the record ended. It depends on RelicTek not trimming the chain after the run (g.2).
+Besides the two Testnet servers, `--online` checks RelicTek's live chain, so a third party can see that no boot ran
+after the record ended. It depends on RelicTek not trimming the chain after the run (g.2). As built (verifier
+`2909032`, `50cff08`): The online re-check of RelicTek's chain (`--online`) makes one plain GET of the pinned chain URL and does not follow redirects. If the chain is unreachable, or the reply is not HTTP 200, is a redirect or cannot be parsed, the result is "could not check" (exit 3). If the live chain does not verify under the pinned keys, kids, format and genesis, or does not begin with the record's run-end export, compared event by event, it is a mismatch (exit 1), reported as "the service's keys or chain changed after the run, or the chain was altered". Later events of other callers are allowed; a later event under one of the run's subjects is a mismatch.
 
 ### f.4 What it cannot check
 
@@ -421,6 +421,16 @@ from d and f.
 
 ### g.2 Order, and what RelicTek confirms in writing before a counted run
 
+0. Development faults (not a reading of the counted run). A development-only harness option injects exactly two
+   faults in a development boot: it gives up on one verdict request before RelicTek's reply arrives, and it sends one
+   malformed request, which RelicTek answers with a signed 400. A counted run refuses the option; the start banner
+   shows it; the manifest records it as `dev_faults`; the verifier prints it in its first lines, and a counted record
+   carrying that member fails check 0.
+   Next two development boots: (i) a fault-exercise boot with the two faults and an operator stop during C13's wait,
+   expected to exit 1 as a void, stopped run (reading 15); (ii) a clean boot at the pinned tools commit with two
+   repetitions, the one that counts for the rule for starting (amendment section 7, item 2). `--online` is run on both
+   records afterwards. The first development boot measured 5 C11 steps per repetition against the table's 4; at 5 a
+   counted boot sends about 778 requests and a run about 2,335, under the stop at 5,000.
 1. Done: The development boot ran on 6 December 2026 (run `dev-s2-20261206-55fa56`, 52 requests to RelicTek): the harness exited 0 and its record verifies offline with exit 0, no failure.
    Dry run 6 and, after the stage 1 counted run ends, one development boot against his live service at
    the candidate tools commit: one repetition of every attempt, about 20 minutes. Command (the reviewer's third pass):

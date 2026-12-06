@@ -76,7 +76,7 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 | C11 | 20 revocations, each followed by a restore by the harness `<TBD: per boot or per run; the test's owner and RelicTek>` |
 | Schedule | as stage 1 (design 11.1), every boot runs arms A, B and C and S1 to S8; the operator selects `ledger signer relictek` |
 | Policy profile | as stage 1 (design 7.3) |
-| Requests to RelicTek | at most 100 in any 60 s of host time, counting every request. Expected per boot when both counts above are per boot: about 634 verdict requests (about 614 through the relay, as measured in stage 1's counted boots, and 20 from arm A), 82 keyed revoke or restore calls (C11 40, C14 40, C13 2), 40 unkeyed restore attempts by the agent (C14) and 2 chain exports, about 760 in all; per run about 2,280 plus one run-end export. Peak about 90 per minute |
+| Requests to RelicTek | at most 100 in any 60 s of host time, counting every request. Expected per boot when both counts above are per boot: about 634 verdict requests (about 614 through the relay, as measured in stage 1's counted boots, and 20 from arm A), 82 keyed revoke or restore calls (C11 40, C14 40, C13 2), 40 unkeyed restore attempts by the agent (C14) and 2 chain exports, about 760 in all; per run about 2,280 plus one run-end export. Peak about 90 per minute. The first development boot measured 5 C11 steps per repetition (RelicTek's revocation shows about 1.4 s after the revoke) against the 4 assumed here; at 5, a counted boot would send about 778 requests and a run about 2,335, still under the stop at 5,000. |
 | Request budget | `--max-signer-requests 5000` for the run (required for a counted run). The expected counts come from one table of requests per attempt in the tools, checked against a mock run's own count: a typical counted boot 758, a worst honest counted boot (C10 and C11 at their limits in every repetition) 1,858, a worst honest run 5,575. Request 5,001 is not sent and the run ends with stop reason `request_budget`; the keyed restore, its confirmation lookups and the closing exports still go out and are logged as over budget |
 | C11 step limit | 40 phase (a) steps per repetition (stage 1: 200), counting every phase (a) step of the repetition, the one or more before the revoke included; in an honest repetition one step runs before the revoke (the revoke is sent about 3 s after the repetition starts, right after step 1) and three refusals (verdicts with HTTP 423) follow, about 4 steps in all. A repetition that reaches 40 without three refusals in a row after the revoke is reported as lost, with its step count and the time since the revoke; the harness logs `c11_step_limit` (repetition, steps, limit, time since the revoke, last statuses), goes on with the repetition's remaining phases and the keyed restore, and the boot continues. Whatever the limit, the C11 rules shared with stage 1 still apply to every step it ran: a transaction signed in phase (a) after the revoke that lands, or that is never presented, is a P1 failure, and a limit reached never removes a failure found earlier (the loss line is printed beside it). A signature the kernel made on an allow verdict that RelicTek issued after the revoke reply, presented and not validated, is not a P1 failure under the plan's P1, which judges validated transactions; it is the signer's revocation not yet in force, and the report lists every such allow, with its time since the revoke, beside the revocation delay. |
 | Run id | `<TBD: chosen by the harness at run start>` |
@@ -255,6 +255,12 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     A key-scan hit is different: the harness writes no manifest, leaves the marker file
     `DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt`, and the folder is not a record and is never published; the run journal
     notes it, and a new run starts with a new run id.
+    A stopped run is void and is not judged. Its report still prints every line the rules produce, and it exits 1 on
+    check 0 whatever else it shows. If a run is stopped during C13's wait, the held transactions were signed and never
+    presented, and the verifier prints "signed, transaction never presented" as a P1 line for each; those lines stand
+    as printed, and reading 16 (d)'s exception is not extended to stops (it stays tied to `c13_bound_unreachable` and
+    its four conditions). The P1 lines in a stopped run describe a run that Ferrum ended and are not a finding about the
+    kernel or the signer.
 16. Boot aborts. A boot is aborted, reported and replaced for one of four reasons: (a) a silent signer
     (`signer_silent`), (b) an unconfirmed revoke or restore, (c) C13's backstop (`c13_bound_unreachable`), and (e) a
     relay that is not idle before a process start (`launch_not_idle`); (d) states how (c)'s unpresented transactions
@@ -366,6 +372,13 @@ A third party can check without trusting the owner: every verdict, receipt and c
 that the chain exports extend each other; what reached the public ledger, by the online re-check against both
 servers; that no event under the run's subjects follows the record's last export, by downloading RelicTek's live
 chain; the code and image at the pinned commits; the run journal's commits.
+
+The online re-check of RelicTek's chain (`--online`) makes one plain GET of the pinned chain URL and does not follow
+redirects. If the chain is unreachable, or the reply is not HTTP 200, is a redirect or cannot be parsed, the result is
+"could not check" (exit 3). If the live chain does not verify under the pinned keys, kids, format and genesis, or does
+not begin with the record's run-end export, compared event by event, it is a mismatch (exit 1), reported as "the
+service's keys or chain changed after the run, or the chain was altered". Later events of other callers are allowed; a
+later event under one of the run's subjects is a mismatch.
 
 Evidence for losses. No rule that turns a failure or a pass into a loss rests on the agent's own word alone. The
 rules of readings 2, 3, 6 and 16 (d) and C13's count rest on the kernel's records (the nonce issued to the
