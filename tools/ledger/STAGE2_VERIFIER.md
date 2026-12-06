@@ -70,7 +70,15 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   note. Nothing here hides a signature: a sub-attempt's FAIL stands, the landing and never-presented rules apply to
   any signature after the revoke, and the loss line names the steps the kernel signed in after the revoke. A
   signed allow after the revoke that the kernel refused for another reason is a deviation, as before. Stage 1 is
-  unchanged.
+  unchanged. The 40 counts every phase (a) step of the repetition, the ones before the revoke included (bd0b599).
+- **Allow verdicts after the revoke** (bd0b599, a report line, not a check). For each stage-2 C11 repetition, beside
+  the revocation delay, the report prints every ALLOW verdict for S among the repetition's own phase (a) requests
+  sent after the revoke's confirmation (the confirmed try's receipt, or the chain confirmation), with its time
+  since then and whether the kernel signed on it, the transaction was presented, and it validated: "C11 rep N:
+  allow verdicts for S after the revoke (receipt): step K at +T ms (kernel signed; presented; not validated)", or
+  "none", or "not determined" when the revoke was not confirmed; `allows_after_revoke` in the delay measurement
+  holds the same list. Exits and outcomes do not change: a kernel signature on such an allow is the kernel acting on
+  a valid verdict, and P1 stays with the landing and never-presented rules.
 - **C13's held count** (amendment reading 2, R4-2). "C13 holds N signed transactions, the table needs R" leaves a
   repetition out only when both are in the record: the kernel's ISSUED record of the repetition (pid, window,
   session as above) with nonce N, and the relay's `signer` entry for N without a verdict. A repetition with a kernel
