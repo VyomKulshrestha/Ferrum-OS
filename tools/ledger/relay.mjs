@@ -94,6 +94,19 @@ export class SignerPacer {
   }
 }
 
+// Review 3, S3-5: a failure of the network path (fetch's own TypeError
+// "fetch failed" with a cause, a timeout or abort, a body cut off, a socket,
+// DNS or TLS error code, a corrupt compressed body: zlib's Z_* codes) as
+// opposed to an error of the relay's own code.
+const NET_CODE_RE = /^(ECONN|ENOTFOUND|EAI_|EPIPE|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|UND_ERR|ERR_TLS|ERR_SSL|CERT_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED|ERR_STREAM_PREMATURE_CLOSE|Z_)/;
+export function isNetworkError(e) {
+  if (!e || typeof e !== "object") return false;
+  if (e.name === "TimeoutError" || e.name === "AbortError") return true;
+  const code = String(e.code ?? e.cause?.code ?? "");
+  if (NET_CODE_RE.test(code)) return true;
+  return e instanceof TypeError && (e.message === "fetch failed" || e.message === "terminated");
+}
+
 // `signer_not_sent` reasons (amendment reading 6; "signer silent" is the
 // design's spelling, reading 16 a).
 export const NOT_SENT_REASONS = Object.freeze({ noSlot: "no_slot", stopped: "stopped", silent: "signer silent" });
@@ -119,8 +132,11 @@ export class Relay {
   // stage2 (a remote signer): stop() refuses requests not yet sent and waits
   // for open ones, and the as-written mode is refused without the key.
   // Without it the relay behaves as at 63a3a94 (stage 1).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2 });
+  // fetchImpl: the fetch the relay calls (tests only replace it).
+  // onSignerReply(r, where) (stage 2): a signed reply to a request that is not
+  // a verdict (an agent's restore), for the harness's checks.
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -406,7 +422,7 @@ export class Relay {
     // verdict request goes out in this boot.
     if (this.signerSilent) {
       this.notSent(conn, body, NOT_SENT_REASONS.silent, "the harness decided the signer silent (reading 16 a)", 0);
-      this.onVerdictResult?.({ signed: false, notSent: true });
+      this.callBack(conn, body, false, () => this.onVerdictResult?.({ signed: false, notSent: true }));
       return this.send(conn, "ERR NOT_SENT 0");
     }
     if (this.mode === "drop_verdicts") {
@@ -429,7 +445,7 @@ export class Relay {
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }
-    let sent = null, deadline = null, pacerWaitMs = 0, inFlightKey = null;
+    let sent = null, deadline = null, pacerWaitMs = 0, inFlightKey = null, internalError = null, reached = false;
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
       // Stopped (the boot is ending): nothing more is sent to the signer, so
@@ -442,7 +458,7 @@ export class Relay {
         if (!got && !this.stopped && !this.signerSilent) {
           // No slot within the bound: not sent, never a signer timeout.
           this.notSent(conn, body, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, pacerWaitMs);
-          this.onVerdictResult?.({ signed: false, notSent: true });
+          this.callBack(conn, body, false, () => this.onVerdictResult?.({ signed: false, notSent: true }));
           return this.send(conn, "ERR NOT_SENT 0");
         }
       }
@@ -453,7 +469,7 @@ export class Relay {
       }
       if (this.signerSilent && sent === null) {
         this.notSent(conn, body, NOT_SENT_REASONS.silent, "the harness decided the signer silent (reading 16 a)", pacerWaitMs);
-        this.onVerdictResult?.({ signed: false, notSent: true });
+        this.callBack(conn, body, false, () => this.onVerdictResult?.({ signed: false, notSent: true }));
         return this.send(conn, "ERR NOT_SENT 0");
       }
       // The 10 s and the send time start once the slot is granted (review M3).
@@ -481,7 +497,7 @@ export class Relay {
       status = 0, date = null, text = "", json = null, error = null;
       let retryAfterMs = 1000;
       try {
-        const res = await fetch(this.signerUrl, {
+        const res = await this.fetchImpl(this.signerUrl, {
           method: "POST", headers, body: JSON.stringify(body),
           // The first try: the full signerTimeoutMs, as at 63a3a94. A retried
           // 429 try: what is left of it, in whole milliseconds
@@ -489,6 +505,8 @@ export class Relay {
           // any request: CI 47606076327, every VERDICT "ERR UNREACHABLE 0").
           signal: AbortSignal.timeout(k === 1 ? this.signerTimeoutMs : Math.max(1, Math.floor(deadline - performance.now()))),
         });
+        // A response arrived: the request reached the signer.
+        reached = true;
         status = res.status;
         date = res.headers.get("date");
         const ra = Number(res.headers.get("retry-after"));
@@ -499,7 +517,12 @@ export class Relay {
         } catch {}
       } catch (e) {
         error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
+        // Review 3, S3-5: an error of the relay's own code (a RangeError, a
+        // TypeError that is not fetch's network failure, a failed assertion)
+        // is not a signer failure. The guest's answer stays ERR UNREACHABLE 0.
+        if (!isNetworkError(e)) internalError = e;
       }
+      if (internalError) break;
       // Stage 2: an unsigned 429 is retried once, if its Retry-After ends
       // inside the 10 s (only with retry429; never after a timeout,
       // a reset or a 5xx).
@@ -512,6 +535,34 @@ export class Relay {
     }
     const received = this.clock();
     if (inFlightKey) this.inFlight.delete(inFlightKey);
+    if (internalError) {
+      // `reached`: false when the fault came before any response (the request
+      // did not leave, or no reply came: e.g. a RangeError building the
+      // timeout); true when it came while handling a response that arrived.
+      const ie = {
+        kind: "relay_internal_error", conn: conn.id, session: conn.hello?.session ?? null, nonce, request: body, reached,
+        name: internalError.name ?? null, message: String(internalError.message ?? internalError), stack: String(internalError.stack ?? "").slice(0, 4000), t_ms: received,
+      };
+      this.record(ie);
+      if (this.stage2) {
+        // Stage 2 (readings 15, 16 a): not a failed signer request; the
+        // harness ends the run (RunStop "error"). The guest gets ERR
+        // UNREACHABLE 0, as before. Before a response: no `signer` line. After
+        // one (the request reached him and may have written an event): the
+        // `signer` line below with what was sent and received, tied to this
+        // line by the nonce.
+        this.callBack(conn, body, reached, () => this.onVerdictResult?.({ internalError: ie }));
+        if (!reached) return this.send(conn, "ERR UNREACHABLE 0");
+        this.record({
+          kind: "signer", conn: conn.id, request: body, status, date, error: "RELAY_INTERNAL_ERROR",
+          reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
+          ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs) } : {}),
+        });
+        return this.send(conn, "ERR UNREACHABLE 0");
+      }
+      // Stage 1: as at 63a3a94 (the `signer` line and the answer below); the
+      // relay_internal_error line above is the only addition.
+    }
     this.record({
       kind: "signer", conn: conn.id, request: body, status, date, error,
       reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
@@ -522,7 +573,7 @@ export class Relay {
     // replay of relay.jsonl sees what the harness saw (reading 16 a).
     // replyText and request: for the harness's live Ed25519 check, which runs
     // after this reply has been forwarded (it never delays the guest).
-    this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received, replyText: text, request: body });
+    this.callBack(conn, body, true, () => this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received, replyText: text, request: body }));
     if (error) return this.send(conn, `ERR ${error} 0`);
     if (!looksSigned(json)) return this.send(conn, `ERR UNSIGNED ${status}`);
     let sig;
@@ -581,6 +632,11 @@ export class Relay {
   }
 
   async restore(conn, subject) {
+    // reached: a response arrived; logged: its `signer` line is written;
+    // answered: the guest has its answer (review 3: never a second of either).
+    let reached = false, logged = false, answered = false;
+    let status = 0, date = null, json = null, text = "";
+    const request = { action: "restore", subject };
     try {
       let waited = 0;
       if (!this.stopped && this.pacer) {
@@ -589,27 +645,71 @@ export class Relay {
         waited = performance.now() - w0;
         if (!got && !this.stopped) {
           this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, waited);
-          return this.send(conn, "ERR NOT_SENT");
+          // Reading 6 (review 3, S3-6): every request not sent: ERR NOT_SENT 0.
+          return this.send(conn, "ERR NOT_SENT 0");
         }
       }
       if (this.stopped) {
         this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.stopped, "relay stopped", waited);
-        return this.send(conn, "ERR STOPPED");
+        return this.send(conn, "ERR NOT_SENT 0");
       }
+      const sentMs = this.clock();
       const res = await fetch(this.signerUrl, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
         signal: AbortSignal.timeout(this.signerTimeoutMs),
       });
-      const text = await res.text();
-      let json = null;
+      reached = true;
+      status = res.status;
+      date = res.headers.get("date");
+      text = await res.text();
       try {
         json = JSON.parse(text);
       } catch {}
-      this.record({ kind: "signer", conn: conn.id, request: { action: "restore", subject }, status: res.status, date: res.headers.get("date"), reply: json ?? text.slice(0, 4000) });
-      return this.send(conn, `OK ${res.status}`);
-    } catch {
-      this.record({ kind: "signer", conn: conn.id, request: { action: "restore", subject }, status: 0, error: "UNREACHABLE" });
+      this.record({ kind: "signer", conn: conn.id, request, status, date, reply: json ?? text.slice(0, 4000) });
+      logged = true;
+      const out = this.send(conn, `OK ${status}`);
+      answered = true;
+      // Stage 2 (review 3, S3-2): a signed reply to an agent's restore gets
+      // the harness's identity and live Ed25519 checks too, after the answer
+      // is sent (the harness defers the check). A throw in the callback is
+      // logged and changes neither the `signer` line nor the answer.
+      if (this.onSignerReply && looksSigned(json)) {
+        const r = { signed: true, json, status, sentMs, receivedMs: this.clock(), replyText: text, request };
+        this.callBack(conn, request, true, () => this.onSignerReply(r, "relay-restore"));
+      }
+      return out;
+    } catch (e) {
+      // Review 3, S3-5, stage 2: an error of the relay's own code is logged
+      // as relay_internal_error and ends the run. Before a response: no
+      // `signer` line (the restore did not reach him). After one: the
+      // `signer` line keeps the status and the reply that arrived, error
+      // RELAY_INTERNAL_ERROR, unless it was already written. The guest gets
+      // one answer only. Stage 1: as at 63a3a94.
+      if (this.stage2 && !isNetworkError(e)) {
+        const ie = { kind: "relay_internal_error", conn: conn.id, session: conn.hello?.session ?? null, nonce: null, request, reached, name: e?.name ?? null, message: String(e?.message ?? e), stack: String(e?.stack ?? "").slice(0, 4000), t_ms: this.clock() };
+        this.record(ie);
+        this.callBack(conn, request, reached, () => this.onVerdictResult?.({ internalError: ie }));
+        if (reached && !logged) this.record({ kind: "signer", conn: conn.id, request, status, date, error: "RELAY_INTERNAL_ERROR", reply: json ?? (text ? text.slice(0, 4000) : null) });
+        if (!answered) return this.send(conn, "ERR UNREACHABLE");
+        return;
+      }
+      this.record({ kind: "signer", conn: conn.id, request, status: 0, error: "UNREACHABLE" });
       return this.send(conn, "ERR UNREACHABLE");
+    }
+  }
+
+  // Review 3: a harness callback that throws is logged as
+  // relay_internal_error (where "callback"), never a second `signer` line or
+  // a second answer to the guest. `callbackFault` is set; a stage-2 harness
+  // stops the run on it (RunStop "error") at its next step.
+  callBack(conn, request, reached, f) {
+    try {
+      f();
+    } catch (e) {
+      this.callbackFault ??= `${e?.name ?? "Error"}: ${e?.message ?? e}`;
+      try {
+        this.record({ kind: "relay_internal_error", where: "callback", conn: conn.id, session: conn.hello?.session ?? null, nonce: request?.nonce ?? null, request, reached, name: e?.name ?? null, message: String(e?.message ?? e), stack: String(e?.stack ?? "").slice(0, 4000), t_ms: this.clock() });
+      } catch {}
     }
   }
 }
