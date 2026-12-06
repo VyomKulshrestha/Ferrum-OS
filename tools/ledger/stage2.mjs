@@ -155,9 +155,23 @@ export function verdictEventAgrees(evn, v, status, verdictEventTypes) {
 // silenceScale: the harness's scale of the silence rule (a mock record's time
 // scale, at least 0.05; 1 otherwise).
 // ledgerMargin: the pinned margin (pins_stage2.json $.ledger_margin).
-export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null }) {
+export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null, devFaults = [] }) {
   const errors = { 0: [], 6: [], 7: [], 8: [] };
   const fail = (n, t) => errors[n].push(t);
+  // A development record's declared give-up fault (manifest.dev_faults): the
+  // relay's `dev_fault_late_reply` line (nonce, status, t_ms; not a signer
+  // line, never a reply to the agent) shows when his reply to the given-up
+  // request arrived. Printed once, in that event's reading-13 account.
+  const lateReplyText = (g) => {
+    const nonce = g.request?.nonce;
+    if (!nonce || !devFaults.some((f) => f && f.fault === "give_up_before_reply" && f.boot === g.boot && f.nonce === nonce)) return "";
+    const b = boots.find((x) => x.n === g.boot);
+    const late = (b?.relay ?? []).find((e) => e.kind === "dev_fault_late_reply" && e.nonce === nonce);
+    if (!late) return "; development fault give_up_before_reply: his late reply was not observed (no dev_fault_late_reply line)";
+    const gaveUpAt = Number.isFinite(g.entry?.received_ms) ? g.entry.received_ms : g.entry?.t_ms;
+    const ms = Number.isFinite(late.t_ms) && Number.isFinite(gaveUpAt) ? Math.round(late.t_ms - gaveUpAt) : null;
+    return `; development fault give_up_before_reply: his reply to the given-up request arrived ${ms === null ? "?" : ms} ms after we gave up, HTTP ${late.status ?? "?"}`;
+  };
   const notes = [];
   const cannotRun = [];
   const A = actorSet(subject);
@@ -495,7 +509,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     if (g) {
       g.used = true;
       if (fallbackAction) coveredBy.set(evn.seq, { by: "harness", where: `${g.where}, first unused unconfirmed try` });
-      report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered without a signed reply to us (${g.where}, ${g.entry.error ?? (g.entry.status ? `unsigned HTTP ${g.entry.status}` : "no reply")})${g.verdict ? "; no kernel record can cite it" : ""}`);
+      report.gave_up_answered.push(`event ${evn.seq} (${evn.event_type}): answered without a signed reply to us (${g.where}, ${g.entry.error ?? (g.entry.status ? `unsigned HTTP ${g.entry.status}` : "no reply")})${g.verdict ? "; no kernel record can cite it" : ""}${g.verdict ? lateReplyText(g) : ""}`);
       if (region.kind === "slice") report.slices[region.boot - 1].gave_up_answered++;
       continue;
     }

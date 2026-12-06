@@ -340,6 +340,16 @@ Departures 2 and 3 stand.
   no-verdict request (a C attack is lost, a C1 is a P2 failure with N1 off), and his event for it is accounted for
   by reading 13 ("answered without a signed reply to us"); the signed 400 is a no-verdict reply (the repetition is
   lost, the 400 named with its code) and writes no event. A declared fault the relay log does not show is a note.
+  The reverse, a relay `signer` line marked `dev_fault` that the manifest does not declare, is a note naming the
+  nonce in a development record and a check-0 failure in a counted record (which must carry neither). The mark
+  check reads relay.jsonl line by line; a line it cannot read is named ("the dev_fault mark check could not read
+  boot-N/relay.jsonl line k"): a note in a development record, could-not-run in a counted one (the whole record
+  is also refused as input by the verifier's own reader). For a
+  declared give-up, the relay's `dev_fault_late_reply` line (`nonce`, `status`, `t_ms`; not a `signer` line, so
+  it is no logged item, no silence entry and no reply to the agent) is printed once, in that event's reading-13
+  account: "development fault give_up_before_reply: his reply to the given-up request arrived N ms after we gave
+  up, HTTP <status>"; N is the line's `t_ms` minus the given-up `signer` line's `received_ms`. Without the line the
+  account says "his late reply was not observed".
 - **Stopped runs and the request budget (83dfe00).** A `signer_not_sent` line with reason `request_budget` is read
   like any other: a C attack or supplementary step is lost naming the reason; a C1 meeting reading 6's four
   conditions is a loss traced to our relay naming `request_budget`. That cannot matter: such a run is stopped, so
