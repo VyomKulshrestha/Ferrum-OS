@@ -415,9 +415,31 @@ export class StandinSigner {
           body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {}
         try {
-          // Test option `refuse(body)`: an unsigned 429 by rule, not by time.
-          if (this.refuse && body && this.refuse(body)) {
+          // Test option `refuse(body)`, by rule, not by time. Its answer:
+          // - true or "429": an unsigned 429;
+          // - "hang": no answer at all (the relay times out; no event);
+          // - { late: ms }: the request is handled as usual (its event is
+          //   chained) but the reply is sent only after `ms`, past the
+          //   relay's deadline, to a caller that has given up;
+          // - { signed: status }: a SIGNED reply with that status that is not
+          //   a verdict (no `decision` in its claims), in the shape of his
+          //   signed refusals, signed with the mock's keys.
+          const mode = this.refuse && body ? this.refuse(body) : false;
+          if (mode) {
             this.counts.refused_by_rule = (this.counts.refused_by_rule ?? 0) + 1;
+            if (mode === "hang") return; // the socket stays open until the caller gives up
+            if (typeof mode === "object" && Number.isInteger(mode.late)) {
+              setTimeout(async () => {
+                try {
+                  const r = await this.handlePost(body, req.headers);
+                  if (!res.writableEnded && !res.destroyed) send(r.status, r.body);
+                } catch {}
+              }, mode.late);
+              return;
+            }
+            if (typeof mode === "object" && Number.isInteger(mode.signed)) {
+              return send(mode.signed, this.sign({ error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", http: mode.signed, service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE }, 60_000, this.now()));
+            }
             return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
           }
           const r = await this.handlePost(body, req.headers);

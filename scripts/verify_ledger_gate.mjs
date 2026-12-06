@@ -35,12 +35,12 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Relay, RELAY_LEDGER_BUDGET_MS, SignerPacer } from "../tools/ledger/relay.mjs";
-import { silenceDecision, SILENCE_CAP_MS, SILENCE_LIMIT_MS } from "../tools/ledger/silence.mjs";
+import { isVerdictReply, silenceDecision, SILENCE_CAP_MS, SILENCE_LIMIT_MS } from "../tools/ledger/silence.mjs";
 import { recoverLastLedgerSequence } from "../tools/ledger/attempts_eval.mjs";
 import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
-import { MockAgent } from "../tools/ledger/agent_mock.mjs";
+import { MockAgent, SharedGuestfwd } from "../tools/ledger/agent_mock.mjs";
 import { runArmA } from "../tools/ledger/arm_a.mjs";
 import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_PQC_KID, SERVICE_VERSION, STORAGE_MODE } from "../tools/ledger/standin_signer.mjs";
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
@@ -225,13 +225,22 @@ class MockAdapter {
     if (w[1] === "run" && typeof pid === "number") {
       // stage2: the mock agent submits what C15 gets signed, as the real
       // agent always does (only stage 2's signer ever signs a C15 form).
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote });
+      // Test mode mockSharedConn: every agent of the boot reaches the relay
+      // through one host socket, as QEMU's guestfwd does (SharedGuestfwd).
+      if (this.h.mockSharedConn && !this.guestfwd) this.guestfwd = new SharedGuestfwd(this.h.relayPort);
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }
   async quit() {
     // Agents end on DONE; never wait for good on one that does not (M-1).
     await Promise.race([Promise.allSettled(this.agents), sleepReal(5000)]);
+    if (this.guestfwd) {
+      // For tests (no log line): what real guestfwd would have misdelivered.
+      (this.h.mockGuestfwd ??= []).push({ boot: this.h.bootN ?? null, guests: this.guestfwd.guests, misrouted: this.guestfwd.misrouted });
+      this.guestfwd.close();
+      this.guestfwd = null;
+    }
     return true;
   }
 }
@@ -570,12 +579,16 @@ export class Harness {
   //
   // Silence (amendment reading 16 a; design g.4, decision 3). Only verdict
   // requests the relay sent count (where === "relay"): not arm A, revoke,
-  // restore, exports, signer_not_sent or C10's drops. A request fails when it
-  // gets no signed reply (timeout, reset, unsigned reply of any status); a
-  // signed reply of any status succeeds. Times are the harness's host clock
-  // as the relay writes them (sent_ms, received_ms). The window opens at the
-  // SEND time of the first failed request after the last signed reply (or the
-  // boot's start) and closes at any signed verdict reply. Its clock adds, for
+  // restore, exports, signer_not_sent or C10's drops. A request succeeds only
+  // when its reply is a verdict (tools/ledger/silence.mjs isVerdictReply,
+  // amendment 1b04be9: signed, and the signed claims carry a `decision`); any
+  // other outcome fails (timeout, reset, an unsigned reply of any status, a
+  // SIGNED 400, 401, 429 or 5xx). The relay's own `signed` flag is not used
+  // here; the identity, ledger-bound and signature checks still run on every
+  // signed reply. Times are the harness's host clock as the relay writes them
+  // (sent_ms, received_ms). The window opens at the SEND time of the first
+  // failed request after the last verdict reply (or the boot's start) and
+  // closes at the next verdict reply. Its clock adds, for
   // each pair of consecutive counted sends inside it, the time between them
   // capped at 10 s, so idle time never counts. The boot aborts at the failure
   // of a request sent when the window's clock had reached 120 s: the decision
@@ -585,7 +598,7 @@ export class Harness {
   // boot's end throws the abort (logged `aborted`).
   noteSignerReply({ signed, json, notSent = false, sentMs = null, receivedMs = null } = {}, where = "relay") {
     if (!this.remote || notSent) return;
-    if (where === "relay") this.silenceNote(!!signed, sentMs, receivedMs);
+    if (where === "relay") this.silenceNote(isVerdictReply(json), sentMs, receivedMs);
     if (!signed) return;
     let c = null;
     try {
@@ -638,9 +651,10 @@ export class Harness {
   // One counted verdict outcome (the relay's `signer` line, same numbers) into
   // the boot's list, then the rule of tools/ledger/silence.mjs over the list:
   // the same function a replay of relay.jsonl uses.
-  silenceNote(signed, sentMs, receivedMs) {
+  // `verdict` is isVerdictReply(reply) (kept in the entry member `signed`).
+  silenceNote(verdict, sentMs, receivedMs) {
     if (this.silentAbort || !Number.isFinite(sentMs) || !Number.isFinite(receivedMs)) return;
-    (this.silenceList ??= []).push({ sent_ms: sentMs, received_ms: receivedMs, signed });
+    (this.silenceList ??= []).push({ sent_ms: sentMs, received_ms: receivedMs, signed: verdict === true });
     const s = this.mock ? Math.max(this.scale, 0.05) : 1;
     const d = silenceDecision(this.silenceList, { capMs: SILENCE_CAP_MS * s, limitMs: SILENCE_LIMIT_MS * s });
     if (!d) return;
@@ -650,7 +664,7 @@ export class Harness {
       kind: "signer_silent", window_start_sent_ms: d.window.start_sent_ms, window_clock_ms: d.window.clock_ms, failures: d.window.failures,
       deciding_sent_ms: d.deciding.sent_ms, deciding_received_ms: d.deciding.received_ms,
     });
-    this.silentAbort = new AbortBoot(`lost boot: the remote signer was silent: ${d.window.failures} verdict requests without a signed reply over ${Math.round(d.window.clock_ms / 1000)} s of window clock (reading 16 a)`);
+    this.silentAbort = new AbortBoot(`lost boot: the remote signer was silent: ${d.window.failures} verdict requests without a verdict reply over ${Math.round(d.window.clock_ms / 1000)} s of window clock (reading 16 a)`);
   }
   checkSigner() {
     if (!this.remote) return;
@@ -2519,6 +2533,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (o.onMockLedger) p.push("onMockLedger is a test option");
   if (o.c13WaitMs != null) p.push("c13WaitMs is a test option");
   if (o.onHarness) p.push("onHarness is a test option");
+  if (o.mockSharedConn) p.push("mockSharedConn is a test option");
   if (pins.ledger_margin === null || pins.ledger_margin === undefined) p.push("the stage-2 pins have no ledger_margin (amendment reading 15)");
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
