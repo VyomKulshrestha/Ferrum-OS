@@ -165,10 +165,18 @@ export class Relay {
     });
   }
 
+  // Stop (review of 06853d9): from now on no request is sent to the signer
+  // (a handler that has not sent answers the guest with ERR STOPPED and logs
+  // signer_not_sent); wait for the handlers still running, bounded by the
+  // signer's timeout, so no request is in flight at the boot's end export.
   async stop() {
+    if (this.stoppedDone) return;
+    this.stopped = true;
+    await this.whenIdle(this.signerTimeoutMs + 1000);
     for (const s of this.connections.values()) s.sock.destroy();
     await Promise.allSettled([...this.background]);
     await new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
+    this.stoppedDone = true;
   }
 
   accept(sock) {
@@ -370,6 +378,12 @@ export class Relay {
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
       if (this.pacer) await this.pacer.take();
+      // Stopped (the boot is ending): nothing more is sent to the signer, so
+      // no event of ours can follow the boot's end export.
+      if (this.stopped) {
+        this.record({ kind: "signer_not_sent", conn: conn.id, request: body, reason: "relay stopped" });
+        return this.send(conn, "ERR STOPPED 0");
+      }
       status = 0, date = null, text = "", json = null, error = null;
       let retryAfterMs = 1000;
       try {
@@ -463,6 +477,10 @@ export class Relay {
   async restore(conn, subject) {
     try {
       if (this.pacer) await this.pacer.take();
+      if (this.stopped) {
+        this.record({ kind: "signer_not_sent", conn: conn.id, request: { action: "restore", subject }, reason: "relay stopped" });
+        return this.send(conn, "ERR STOPPED");
+      }
       const res = await fetch(this.signerUrl, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
         signal: AbortSignal.timeout(this.signerTimeoutMs),

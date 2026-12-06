@@ -430,15 +430,52 @@ export class Harness {
   // 200 receipt or by the event. Not confirmed within 60 s: the boot is
   // aborted (design e.2). A 401 to a keyed request ends the run (e.2: the
   // key was changed). The key travels only in the X-Harness-Key header.
+  //
+  // What S's state is believed to be is kept in `sState`: { seq } of S's
+  // last known revoke-or-restore event (from the start export, a signed
+  // receipt's a2a_pass_event, or a chain confirmation) and `revoked`
+  // (true, false, or null when an unconfirmed request leaves it unknown).
+  // A chain confirmation (review of 06853d9) must be S's LAST
+  // revoke-or-restore event in the lookup export, of the wanted type, and
+  // later than every such event already known; an earlier repetition's event
+  // never confirms a later request. Without a known baseline (the start
+  // export failed), a lookup before the first keyed try sets it. A lookup
+  // that cannot be read is retried inside the budget and never leads to a
+  // keyed retry; still unreadable at the budget's end: the boot aborts.
   async remoteSignerAction(action, extra = {}) {
     const { meta, ...rest } = extra;
     const body = { action, subject: this.subject, ...rest };
     this.signerLog.push(performance.now());
-    const budget = 60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1);
+    const s = this.mock ? Math.max(this.scale, 0.05) : 1;
+    const budget = 60_000 * s;
+    const tryMs = 10_000 * s;
     const start = performance.now();
-    const delays = [1000, 2000, 4000, 8000, 15000];
+    const left = () => budget - (performance.now() - start);
+    const delays = [1000, 2000, 4000, 8000, 15000].map((d) => d * s);
     const want = action === "revoke" ? "SLOQ_CASCADE_REVOCATION_ISSUED" : "SLOQ_SUBJECT_RESTORED";
-    const headSeq = this.lastChain?.at(-1)?.seq ?? 0;
+    const abort = (why) => {
+      this.sState = { ...(this.sState ?? {}), revoked: null };
+      this.hlog({ kind: `${action}_not_confirmed`, subject: this.subject, ...meta, why });
+      return new AbortBoot(`lost boot: the remote signer's ${action} of ${this.subject} was not confirmed within ${Math.round(budget / 1000)} s (${why})`);
+    };
+    // S's last revoke-or-restore event in a lookup export, retried inside
+    // the budget; null if it could not be read.
+    const lookup = async () => {
+      for (let j = 0; ; j++) {
+        const x = await this.chainExport(null, "lookup", this.bootN ?? null, { save: false });
+        if (x.eventsList) return { last: this.lastRevocationEvent(x.eventsList) };
+        const d = delays[Math.min(j, 4)];
+        if (left() < d) return null;
+        await sleepReal(d);
+      }
+    };
+    if (this.sState?.seq === undefined) {
+      const b = await lookup();
+      if (!b) throw abort("no baseline: the chain could not be read before the request");
+      this.sState = { seq: b.last?.seq ?? 0, revoked: b.last ? b.last.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" : false };
+      this.hlog({ kind: "subject_state_baseline", subject: this.subject, seq: this.sState.seq, revoked: this.sState.revoked });
+    }
+    const knownSeq = this.sState.seq;
     let last = null;
     for (let k = 0; ; k++) {
       if (this.pacer) await this.pacer.take();
@@ -448,13 +485,14 @@ export class Harness {
       try {
         const res = await fetch(this.signerUrl, {
           method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body),
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(tryMs),
         });
         const reply = await res.json().catch(() => null);
         Object.assign(e, { t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply });
         retryable = res.status === 429 || res.status === 503;
         if (res.status === 401) {
           this.hlog(e);
+          this.sState = { ...this.sState, revoked: null };
           throw new Error(`run ended: the remote signer answered 401 to a keyed ${action} (the harness key was refused)`);
         }
       } catch (err) {
@@ -465,22 +503,44 @@ export class Harness {
       }
       this.hlog(e);
       last = e;
-      if (e.status === 200 && e.reply?.proof?.signed_canonical_jcs) return e;
+      if (e.status === 200 && e.reply?.proof?.signed_canonical_jcs) {
+        const seq = Number(e.reply.a2a_pass_event?.seq);
+        this.sState = { seq: Number.isInteger(seq) ? seq : this.sState.seq, revoked: action === "revoke" };
+        return e;
+      }
       if (unknown) {
-        const x = await this.chainExport(null, "lookup", this.bootN ?? null, { save: false });
-        const ev = (x.eventsList ?? []).find((v) => v.seq > headSeq && v.actor === this.subject && v.event_type === want);
-        if (ev) {
+        const l = await lookup();
+        if (!l) throw abort("after a timeout the chain could not be read, so the request is neither confirmed nor shown absent");
+        const ev = l.last;
+        if (ev && ev.seq > knownSeq && ev.event_type === want) {
           const c = { kind: `${action}_confirmed_by_chain`, subject: this.subject, ...meta, event_seq: ev.seq, event_sha256: ev.event_sha256 };
           this.hlog(c);
+          this.sState = { seq: ev.seq, revoked: action === "revoke" };
           return { ...last, confirmed_by_chain: c };
         }
-        retryable = true;
+        if (ev && ev.seq > knownSeq) {
+          // A later event of the other type: S's state moved without this
+          // request being confirmed; not a retry case.
+          throw abort(`after a timeout S's last event is ${ev.event_type} (seq ${ev.seq}), not the wanted ${want}`);
+        }
+        retryable = true; // shown absent: no event of S after the known one
       }
       const d = delays[Math.min(k, 4)];
-      if (!retryable || performance.now() - start + d > budget) {
-        throw new AbortBoot(`lost boot: the remote signer's ${action} of ${this.subject} was not confirmed within ${Math.round(budget / 1000)} s (last: ${e.status ? `HTTP ${e.status}` : e.error})`);
-      }
+      if (!retryable || left() < d) throw abort(`last try: ${e.status ? `HTTP ${e.status}` : e.error}`);
       await sleepReal(d);
+    }
+  }
+
+  // At a boot's end after an abort, and when the run stops, S must not be
+  // left revoked: if the harness's belief is revoked, or unknown, restore S
+  // (with its own confirmation), or say plainly that it could not.
+  async restoreIfRevoked(why) {
+    if (!this.remote || !this.sState || this.sState.revoked === false) return;
+    try {
+      await this.remoteSignerAction("restore", { meta: { attempt: why } });
+      this.hlog({ kind: "subject_restored_at_end", subject: this.subject, why });
+    } catch (e) {
+      this.hlog({ kind: "subject_may_be_left_revoked", subject: this.subject, why, error: String(e.message ?? e), note: "the next boot's boot-start restore reads the chain and restores S if its last event is a revoke" });
     }
   }
 
@@ -778,6 +838,9 @@ export class Harness {
       // that ended early left S revoked), restore S first, with a signed
       // receipt, before arm A. Not confirmed: the run stops here.
       const last = this.lastRevocationEvent(x.eventsList);
+      // S's known state from the start export (kept from the previous boot if
+      // the export could not be read: no request is made between boots).
+      if (x.eventsList) this.sState = { seq: last?.seq ?? 0, revoked: last?.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" };
       if (last?.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED") {
         this.hlog({ kind: "boot_start_restore", boot: n, revoke_event_seq: last.seq });
         try {
@@ -880,6 +943,9 @@ export class Harness {
     }
     await this.kernel.quit();
     await this.relay.stop();
+    // An aborted boot must not leave S revoked (review of 06853d9): restored
+    // here, before the end export, or the log says it could not be.
+    if (this.remote && aborted) await this.restoreIfRevoked("abort");
     // A remote signer has no signed status: its chain, exported once the
     // boot's last request is answered, ends the boot.
     if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain.json"), "end", n);
@@ -1844,6 +1910,15 @@ export async function runHarness(o) {
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));
     return { out: h.out, work: h.work, report: R, aborted };
   } finally {
+    // A run that stopped with S revoked (or unknown) restores S before the
+    // run-end export, or logs that it could not; a run that ended normally
+    // has S restored already and makes no request here.
+    if (!h.runEndWritten) {
+      try {
+        await h.relay?.stop();
+      } catch {}
+      await h.restoreIfRevoked("run-stop");
+    }
     await h.writeRunEnd(); // also when the run stopped early
     await h.close();
   }
