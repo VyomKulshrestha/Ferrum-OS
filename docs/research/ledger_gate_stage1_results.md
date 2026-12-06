@@ -25,6 +25,13 @@ because 11 steps did not execute (10 sub-steps of C11 repetition 10 and C14 repe
 failures of the test machine's own internet connection; the plan counts these as lost, neither as passes nor as
 failures. The S1/S5 launch race of the first record did not recur.
 
+Neither counted record exits 0. The first record's pinned output has one P1 line and exits 4; that output stands,
+and section 3.3 traces the line to a step that never executed: pid 79 made no ledger call and started no process
+before it exited, after a race in the harness (3.4) handed it another process's verdict reply. The second record has
+no P1 or P2 line and exits 5 with 11 lost steps. The tamper self-test relative to a baseline (P3) has not been
+completed on either record. The verifier made after the run has been run on the first record (section 4) and not yet
+on the second.
+
 ## 2. What was tested
 
 ### 2.1 The test
@@ -492,7 +499,14 @@ commits, who paid the destination accounts. The verifier made after the run adds
 | S2 and S3 typing race against the agent's sleep | 5 December, before any counted boot | Fixed before the run |
 | The relay gave up a read about 15 s in when the server refused quickly, and after about 33 s on timeouts, inside a 40 s budget | Shown in a development boot before the run; the test's owner kept the harness for the first run | C2 repetition 1 of the unfinished run lost; <CHECK: any cost in counted-20261205b>; fixed at `63a3a94` |
 | The test machine ran on battery | 5 December, 19:10 | The unfinished run: boot 1 and about 1 h 56 min of boot 2 |
-| S1 and S5 started the second process while the owner's verdict was still out, and the shared guest connection handed the reply to the new process | First counted record, boot 1 | 4 lost steps, 2 agent restarts, B4's verdict-arm form in boot 1, and the record's one P1 line |
+| S1 and S5 started the second process while the owner's verdict was still out, and the shared guest connection handed the reply to the new process | First counted record, boot 1 | 4 lost steps, 2 agent restarts, B4's verdict-arm form in boot 1, and the record's one P1 line; fixed at `63a3a94`; did not recur in the second counted record |
 | The verifier's B4 rule asks for the Exec refusal line even in a repetition it reports as not executed | First counted record | That P1 line; the pinned output stands |
 | The stand-in gave each try of its ledger read 2 s, so two slow replies made an unsigned 503 | First counted record, boot 2 | 4 lost C5 repetitions and 4 passes in which the case under test did not run; fixed at `63a3a94` (3 s per try) |
 | The pinned tamper self-test stops on a baseline that does not exit 0, and verifying each of its 1,074 variants from scratch would take about two weeks on a counted record | After the first counted run | P3 not shown under the pinned tool; reported from the self-test made after the run, labelled so |
+
+### 8.1 A cost outside our tooling
+
+In boot 2 of the second counted record, from 07:04Z to 07:15Z, the test machine's internet connection failed DNS
+lookups and then ran over an unstable alternative path (section 5). This cost 11 lost steps (C11 repetition 10
+sub-steps 1 to 10 and C14 repetition 1) and 2 deviations (C14 repetitions 3 and 5), and the record exits 5. The cause
+is on the test machine's side, and no kernel behaviour is involved.
