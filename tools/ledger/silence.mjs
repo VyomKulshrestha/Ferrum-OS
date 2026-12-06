@@ -6,13 +6,17 @@
 // `action` (verdict requests the relay sent; not arm A, revoke, restore,
 // exports, signer_not_sent or C10's drops), with `sent_ms` and `received_ms`
 // on the harness host clock (for a timeout or reset, `received_ms` is when the
-// relay gave up). A reply is signed when it has a string `signature` and a
-// string `proof.signed_canonical_jcs` (envelope.mjs looksSigned), whatever its
-// status. Entries are taken in the order the harness learns their outcomes:
-// by `received_ms`, ties by `sent_ms`.
+// relay gave up). A request succeeds only when its reply is a VERDICT
+// (isVerdictReply, amendment readings 2, 3, 16 (a) at 1b04be9): signed (a
+// string `signature` and a string `proof.signed_canonical_jcs`) and its
+// signed claims carry a `decision`. Any other reply, signed or not (a signed
+// 400, 401, 429 or 5xx, an unsigned reply, no reply), is "no verdict" and a
+// failure. Entries are taken in the order the harness learns their outcomes:
+// by `received_ms`, ties by `sent_ms`. (The entry member keeps its name
+// `signed`; it means "a verdict reply".)
 //
 // - A window opens at a failed entry when none is open, and closes at the
-//   next signed entry.
+//   next verdict reply.
 // - The window's clock at an entry is the sum, over each pair of consecutive
 //   entries inside the window up to that one, of the absolute difference of
 //   their `sent_ms`, each capped at 10,000 ms.
@@ -23,14 +27,28 @@ import { looksSigned } from "./envelope.mjs";
 export const SILENCE_CAP_MS = 10_000;
 export const SILENCE_LIMIT_MS = 120_000;
 
+// A verdict reply (amendment 1b04be9): signed, and its signed claims, parsed
+// from the signed canonical text, carry a `decision`. Anything that does not
+// parse is not a verdict reply.
+export function isVerdictReply(reply) {
+  if (!looksSigned(reply)) return false;
+  try {
+    const c = JSON.parse(reply.proof.signed_canonical_jcs);
+    return !!c && typeof c === "object" && !Array.isArray(c) && c.decision !== undefined && c.decision !== null;
+  } catch {
+    return false;
+  }
+}
+
 // The counted entries of a relay log (parsed rows), as { sent_ms,
-// received_ms, signed, i } where i is the row's index in the log.
+// received_ms, signed, i } where i is the row's index in the log and
+// `signed` means isVerdictReply(reply).
 export function silenceEntries(rows) {
   const out = [];
   (rows ?? []).forEach((e, i) => {
     if (!e || e.kind !== "signer" || !e.request || typeof e.request !== "object" || "action" in e.request) return;
     if (!Number.isFinite(e.sent_ms) || !Number.isFinite(e.received_ms)) return;
-    out.push({ sent_ms: e.sent_ms, received_ms: e.received_ms, signed: looksSigned(e.reply), i });
+    out.push({ sent_ms: e.sent_ms, received_ms: e.received_ms, signed: isVerdictReply(e.reply), i });
   });
   return out;
 }
