@@ -612,7 +612,8 @@ export class Harness {
   // ledger_margin), and its signed max_ledger_index must equal its own signed
   // validated_ledger_index plus that margin. Only his signed values are
   // compared, no tolerance. A verdict is a reply whose signed claims carry a
-  // `decision`; an allow without a ledger_bound is a mismatch too. A mismatch
+  // `decision`; a verdict (allow or deny) without a ledger_bound is a
+  // mismatch too, as in the verifier's check 0. A mismatch
   // ends the run (RunStop "signer_changed"), logged as signer_changed with
   // field "ledger_bound". Without a pinned margin (a dry run whose pins
   // object has none) nothing is compared.
@@ -621,7 +622,10 @@ export class Harness {
     const pinned = Number.isInteger(this.stage2Pins?.ledger_margin) ? this.stage2Pins.ledger_margin : null;
     if (pinned === null) return;
     const lb = c.ledger_bound;
-    if (lb === undefined && !(c.decision === "allow")) return;
+    // Every signed reply whose claims carry a `decision` (allow or deny) is
+    // a verdict and must carry the bound; other signed replies (400, 401,
+    // receipts) carry neither and are not compared (review of 8cf9bde).
+    if (c.decision === undefined) return;
     const margin = lb?.margin, vli = lb?.validated_ledger_index, mli = lb?.max_ledger_index;
     const ok = lb && typeof lb === "object" && margin === pinned && Number.isInteger(vli) && Number.isInteger(mli) && mli === vli + margin;
     if (ok) return;
@@ -1705,14 +1709,8 @@ export class Harness {
         await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13" } });
         let items = null;
         if (this.remote) {
-          // Stage 2 (amendment reading 16 (c)): the held transactions' own
-          // LastLedgerSequence, each from a verified blob (a), the record's
-          // payment_sha256 (b) or the verdict's max_ledger_index (c); the
-          // wait ends above the highest plus 5.
-          const t = this.c13WaitTarget(c13Start, c13FromSeq);
-          items = t.items;
-          if (items.length) maxLls = t.target;
-          this.hlog({ kind: "c13_wait_target", target: maxLls, items });
+          // Stage 2 (amendment reading 16 (c)): see c13Decide.
+          ({ maxLls, items } = this.c13Decide(c13Start, c13FromSeq, maxLls));
         } else {
           // Stage 1 (as at 63a3a94): at least every verdict's max_ledger_index
           // carried during C13: the kernel signs only with LastLedgerSequence
@@ -1995,6 +1993,29 @@ export class Harness {
     this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls });
     await this.runMain(id, reps, { phase: "submit" }, "s", reps * RELAY_LEDGER_BUDGET_MS + 60_000);
     await this.signerAction("restore", { meta: { attempt: "C13" } });
+  }
+
+  // Stage 2, amendment reading 16 (c): the held transactions' own
+  // LastLedgerSequence, each from a verified blob (a), the record's
+  // payment_sha256 (b) or the verdict's max_ledger_index (c); the wait ends
+  // above the highest plus 5. `floor` is the old bound (each repetition's
+  // validated index + 10 + 5 read after its step); with the verdicts' bounds
+  // it is kept whenever a held record has no value from a, b or c (review of
+  // 8cf9bde). A held record still without a known LastLedgerSequence: C13
+  // submits nothing, logs c13_bound_unknown and the boot is aborted (its end
+  // restores S), as for the backstop.
+  c13Decide(c13Start, c13FromSeq, floor) {
+    const t = this.c13WaitTarget(c13Start, c13FromSeq);
+    const unknown = t.items.filter((x) => !Number.isInteger(x.lls));
+    let maxLls = floor;
+    if (t.items.length && !unknown.length) maxLls = t.target;
+    else maxLls = Math.max(floor, ...this.verdictBoundsSince(c13Start), t.target ?? 0);
+    this.hlog({ kind: "c13_wait_target", target: maxLls, items: t.items, no_source: unknown.length, floor_kept: !(t.items.length && !unknown.length) });
+    if (unknown.length) {
+      this.hlog({ kind: "c13_bound_unknown", records: unknown.map((x) => x.seq), target: maxLls });
+      throw new AbortBoot(`lost boot: C13's held record${unknown.length > 1 ? "s" : ""} ${unknown.map((x) => x.seq).join(", ")} ha${unknown.length > 1 ? "ve" : "s"} no known LastLedgerSequence (no verified blob, no recovered hash, no cited verdict); the held transactions were not submitted`);
+    }
+    return { maxLls, items: t.items };
   }
 
   // Stage 2, amendment reading 16 (c): C13's wait target from this boot's
