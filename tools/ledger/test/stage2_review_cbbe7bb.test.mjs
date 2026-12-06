@@ -7,9 +7,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
-  AbortBoot, Harness, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, STAGE2_PINNED_SIGNER_URL,
+  AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, scanDirForKey, signerIdentityPins, stage2CountedProblems, STAGE2_COUNTED_ENABLED, STAGE2_PINNED_SIGNER_URL,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, SignerPacer } from "../relay.mjs";
+import { silenceDecision, silenceEntries } from "../silence.mjs";
 
 const SUBJ = "ferrum-s2-test-a1b2c3-agent";
 const REV = "SLOQ_CASCADE_REVOCATION_ISSUED";
@@ -46,7 +47,7 @@ before(async () => {
       const seq = (fake.events.at(-1)?.seq ?? 0) + 1;
       fake.events.push(ev(seq, action === "revoke" ? REV : RST));
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ proof: { signed_canonical_jcs: JSON.stringify({ service_version: fake.version, storage_mode: "POSTGRES_SHARED_SERIALIZED" }) }, a2a_pass_event: { seq } }));
+      res.end(JSON.stringify({ signature: "c2lnbmF0dXJl", proof: { signed_canonical_jcs: JSON.stringify({ service_version: fake.version, storage_mode: "POSTGRES_SHARED_SERIALIZED" }) }, a2a_pass_event: { seq } }));
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -111,11 +112,18 @@ test("3: a verdict that gets no pacing slot within the bound is not sent (ERR NO
   assert.match(sent.at(-1), /^ERR NOT_SENT 0/);
   const ns = entries.find((e) => e.kind === "signer_not_sent");
   assert.ok(ns.pacer_wait_ms >= 150, "the wait is logged");
+  // Point 6: what ties the line to one attempt step.
+  assert.equal(ns.reason, "no_slot");
+  assert.equal(ns.session, "s");
+  assert.equal(ns.nonce, "b".repeat(32));
+  assert.equal(ns.payment_hash, "a".repeat(64));
+  assert.equal(ns.action, "verdict");
+  for (const k of ["attempt", "rep", "sub", "pid", "detail", "conn"]) assert.ok(k in ns, k);
   assert.ok(!entries.some((e) => e.kind === "signer"), "no request, so no signer record and no timeout");
   assert.deepEqual(results, [{ signed: false, notSent: true }]);
 });
 
-test("3/7: the pacer wait is abortable: stopping the relay ends a waiting verdict at once with ERR STOPPED", { timeout: 30_000 }, async () => {
+test("3/7: the pacer wait is abortable: stopping the relay ends a waiting verdict at once with ERR NOT_SENT 0 (reading 6)", { timeout: 30_000 }, async () => {
   const pacer = new SignerPacer({ perWindow: 1, windowMs: 60_000 });
   await pacer.take();
   const entries = [], sent = [];
@@ -126,8 +134,8 @@ test("3/7: the pacer wait is abortable: stopping the relay ends a waiting verdic
   setTimeout(() => r.stop(), 100);
   await p;
   assert.ok(performance.now() - t0 < 2000, "ended well before the pacer bound");
-  assert.match(sent.at(-1), /^ERR STOPPED 0/);
-  assert.equal(entries.find((e) => e.kind === "signer_not_sent").reason, "relay stopped");
+  assert.match(sent.at(-1), /^ERR NOT_SENT 0/);
+  assert.equal(entries.find((e) => e.kind === "signer_not_sent").reason, "stopped");
 });
 
 test("7: SignerPacer.take returns false at its bound or when cancelled, and true with a free slot", { timeout: 10_000 }, async () => {
@@ -189,20 +197,117 @@ test("5: a changed version in a keyed restore's signed receipt stops the run too
   assert.throws(() => h.checkSigner(), /changed from 2.3.0-joint-eval-frozen to 2.4.0 \(restore\)/);
 });
 
-test("5: 120 s (scaled) with verdict requests and no signed reply aborts the boot (signer_silent logged); a signed reply resets it", () => {
+test("H2-4: a signed reply whose version or storage mode differs from the PINNED values stops the run at the first reply", () => {
   const h = harness({ seq: 1, revoked: false });
-  const limit = 120_000 * Math.max(h.scale, 0.05);
-  h.bootStartedAt = performance.now() - limit - 1000;
-  h.noteSignerReply({ signed: true, json: signedReply("v") });
-  h.noteSignerReply({ signed: false, json: null });
-  h.checkSigner(); // a signed reply just now
-  h.lastSignedAt = performance.now() - limit - 1000;
-  h.noteSignerReply({ signed: false, notSent: true }); // not sent: not counted either way
-  assert.throws(() => h.checkSigner(), AbortBoot);
-  const s = log(h).find((e) => e.kind === "signer_silent");
-  assert.ok(s.seconds_without_signed_reply >= Math.floor(limit / 1000));
-  // No unsigned reply since: no abort, however long.
+  h.pinnedIdentity = { signer: "2", service_version: "2.3.0-joint-eval-frozen", storage_mode: "POSTGRES_SHARED_SERIALIZED" };
+  h.noteSignerReply({ signed: true, json: signedReply("2.4.0") }, "relay");
+  assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "signer_changed" && /2\.4\.0 differs from the pinned 2\.3\.0-joint-eval-frozen/.test(e.message));
+  const c = log(h).find((e) => e.kind === "signer_changed");
+  assert.equal(c.against, "pins");
+  // A null pin (not pinned yet) is not compared; the first-reply rule still holds.
+  const h2 = harness({ seq: 1, revoked: false });
+  h2.pinnedIdentity = { signer: "2", service_version: null, storage_mode: "POSTGRES_SHARED_SERIALIZED" };
+  h2.noteSignerReply({ signed: true, json: signedReply("anything") });
+  h2.checkSigner();
+  // The pins file's entry is found by the DID document's hash.
+  assert.deepEqual(signerIdentityPins("b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2"), { signer: "2", service_version: null, storage_mode: "POSTGRES_SHARED_SERIALIZED" });
+  assert.equal(signerIdentityPins("0".repeat(64)), null);
+});
+
+// ---- H2-1 / H2-6: the silent signer, amendment reading 16 (a) --------------------------
+// Dry-run scale (timeScale 0.02 -> 0.05): the 10 s cap is 500 ms, the 120 s limit 6,000 ms.
+const CAP = 500, LIMIT = 6000;
+const fail = (sent, rec = sent + 100) => ({ sent_ms: sent, received_ms: rec, signed: false });
+const ok = (sent, rec = sent + 100) => ({ sent_ms: sent, received_ms: rec, signed: true });
+test("16 a: a failure, a 10-minute idle stretch, one more failure, then signed replies: no abort (idle adds at most the cap)", () => {
+  const E = [ok(0), fail(1000), fail(1000 + 600_000), ok(1000 + 600_500), ok(1000 + 601_000)];
+  assert.equal(silenceDecision(E, { capMs: 10_000, limitMs: 120_000 }), null);
+  assert.equal(silenceDecision(E, { capMs: CAP, limitMs: LIMIT }), null);
+  const h = harness({ seq: 1, revoked: false });
+  for (const e of E) h.noteSignerReply({ signed: e.signed, json: e.signed ? { signature: "s", proof: { signed_canonical_jcs: "{}" } } : null, sentMs: e.sent_ms, receivedMs: e.received_ms }, "relay");
+  assert.equal(h.silentAbort ?? null, null);
   h.checkSigner();
+  assert.ok(!log(h).some((e) => e.kind === "signer_silent"));
+});
+
+test("16 a: failures across 120 s of window clock decide at the 13th (full scale), never earlier", () => {
+  const E = Array.from({ length: 20 }, (_, i) => fail(5000 + i * 10_000, 5000 + i * 10_000 + 10_000));
+  const d = silenceDecision(E, { capMs: 10_000, limitMs: 120_000 });
+  assert.equal(d.deciding.sent_ms, 5000 + 12 * 10_000);
+  assert.equal(d.window.failures, 13);
+  assert.equal(d.window.clock_ms, 120_000);
+  // A signed reply received before the 13th failure's outcome resets the window.
+  const E2 = [...E.slice(0, 12), ok(5000 + 11 * 10_000 + 1, 5000 + 11 * 10_000 + 2), ...E.slice(12)];
+  const d2 = silenceDecision(E2, { capMs: 10_000, limitMs: 120_000 });
+  assert.ok(!d2 || d2.deciding.sent_ms > 5000 + 12 * 10_000);
+});
+
+test("16 a: a signed revoke or restore receipt in the middle does not reset the window; arm A and not-sent lines do not count", () => {
+  const h = harness({ seq: 1, revoked: false });
+  const relay = { signerSilent: false };
+  h.relay = relay;
+  for (let i = 0; i < 13; i++) {
+    h.noteSignerReply({ signed: false, json: null, sentMs: 1000 + i * CAP, receivedMs: 1000 + i * CAP + 50 }, "relay");
+    if (i === 6) {
+      h.noteSignerReply({ signed: true, json: { signature: "s", proof: { signed_canonical_jcs: "{}" } } }, "revoke");
+      h.noteSignerReply({ signed: false, notSent: true }, "relay");
+    }
+    if (i < 12) assert.equal(h.silentAbort ?? null, null, `no decision at failure ${i + 1}`);
+  }
+  assert.ok(h.silentAbort instanceof AbortBoot, "decided at the 13th failure");
+  assert.equal(relay.signerSilent, true, "the relay stops sending at the decision");
+  const s = log(h).find((e) => e.kind === "signer_silent");
+  assert.equal(s.failures, 13);
+  assert.equal(s.deciding_sent_ms, 1000 + 12 * CAP);
+  assert.throws(() => h.checkSigner(), AbortBoot);
+});
+
+test("16 a: live through the relay: the decision is made inside the step, later verdicts of the step are refused 'signer silent', and a replay of relay.jsonl agrees", { timeout: 60_000 }, async () => {
+  reset({ post: "hang" });
+  const h = harness({ seq: 1, revoked: false });
+  const rows = [], sent = [];
+  const r = new Relay({
+    signerUrl: url, xrpl: null, log: (e) => {
+      rows.push(e);
+      fs.appendFileSync(h.relayStream, JSON.stringify(e) + "\n");
+    },
+    onNext: () => "WAIT 1", signerTimeoutMs: 300, clock: () => h.now(),
+    onVerdictResult: (x) => h.noteSignerReply(x, "relay"),
+  });
+  h.relay = r;
+  const conn = { id: 7, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "main", pid: 41 } };
+  let k = 0;
+  for (; k < 60 && !r.signerSilent; k++) await r.verdict(conn, ["S", `${k}`.padStart(64, "a"), `${k}`.padStart(32, "b"), "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"]);
+  assert.ok(r.signerSilent, "decided");
+  // Two more requests of the same step: refused, not sent.
+  for (let j = 0; j < 2; j++) await r.verdict(conn, ["S", "c".repeat(64), `${j}`.padStart(32, "d"), "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"]);
+  assert.match(sent.at(-1), /^ERR NOT_SENT 0/);
+  const ns = rows.filter((e) => e.kind === "signer_not_sent");
+  assert.equal(ns.length, 2);
+  for (const e of ns) assert.equal(e.reason, "signer silent");
+  assert.equal(rows.filter((e) => e.kind === "signer").length, k, "nothing more went to the signer");
+  // Every counted line carries both times.
+  for (const e of rows.filter((x) => x.kind === "signer")) assert.ok(Number.isFinite(e.sent_ms) && Number.isFinite(e.received_ms));
+  // Replay of the written relay.jsonl with the same function.
+  const written = fs.readFileSync(h.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const d = silenceDecision(silenceEntries(written), { capMs: CAP, limitMs: LIMIT });
+  const s = log(h).find((e) => e.kind === "signer_silent");
+  assert.ok(d, "the replay decides too");
+  assert.equal(d.deciding.sent_ms, s.deciding_sent_ms);
+  assert.equal(d.deciding.received_ms, s.deciding_received_ms);
+  assert.throws(() => h.checkSigner(), AbortBoot);
+});
+
+test("16 a: silenceEntries counts only relay verdict lines with both times (not restores, drops or not-sent lines)", () => {
+  const rows = [
+    { kind: "signer", request: { nonce: "n1" }, sent_ms: 1, received_ms: 2, reply: null },
+    { kind: "signer", request: { action: "restore", subject: "S" }, sent_ms: 3, received_ms: 4, reply: null },
+    { kind: "signer_dropped", request: { nonce: "n2" } },
+    { kind: "signer_not_sent", request: { nonce: "n3" }, reason: "no_slot" },
+    { kind: "signer", request: { nonce: "n4" }, sent_ms: 5, received_ms: 6, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" } } },
+    { kind: "signer", request: { nonce: "n5" }, sent_ms: 7, received_ms: 8, reply: { proof: { signed_canonical_jcs: "{}" } } },
+  ];
+  assert.deepEqual(silenceEntries(rows).map((e) => [e.i, e.signed]), [[0, false], [4, true], [5, false]]);
 });
 
 // ---- item 6: M4, a failed start export -------------------------------------------------
@@ -244,6 +349,20 @@ test("7: a hanging lookup export is cut at the budget: the action ends within it
   assert.equal(fake.posts, 1);
 });
 
+test("VS1 (reading 16 b): every try is sent and timed out within 60 s (scaled) of the first try's send", { timeout: 60_000 }, async () => {
+  reset({ events: [ev(6, RST)], post: "hang" });
+  const h = harness({ seq: 6, revoked: false });
+  const budget = 60_000 * Math.max(h.scale, 0.05);
+  await assert.rejects(h.remoteSignerAction("revoke", { reason: "x", meta: { attempt: "C11" } }), AbortBoot);
+  const tries = log(h).filter((e) => e.kind === "revoke" && e.try);
+  assert.ok(tries.length >= 2, `${tries.length} tries`);
+  const first = tries[0].t_ms_sent;
+  for (const t of tries) {
+    assert.ok(t.timeout_ms <= 10_000 * Math.max(h.scale, 0.05));
+    assert.ok(t.t_ms_sent - first + t.timeout_ms <= budget + 5, `try ${t.try} ends at ${t.t_ms_sent - first + t.timeout_ms} ms`);
+  }
+});
+
 // ---- item 8: the key scan --------------------------------------------------------------
 // A made-up test key: it is no one's key.
 const TEST_KEY = "made-up-TEST-key_0123456789abcdefGHIJKLmnop+/=";
@@ -278,9 +397,33 @@ test("8: a planted partial copy and a planted base64 copy of a made-up key are f
   Object.assign(h, { out: dir, secret: TEST_KEY });
   let msg = "";
   assert.throws(() => h.scanRecordForKey(), (e) => ((msg = e.message), /refusing to write the manifest/.test(msg)));
-  assert.match(msg, /boot-1\/harness\.jsonl at byte 20/);
+  assert.match(msg, /boot-1\/harness\.jsonl line 1 \(utf8\)/);
   for (let i = 0; i + 8 <= TEST_KEY.length; i++) assert.ok(!msg.includes(TEST_KEY.slice(i, i + 8)), "no piece of the key in the message");
   assert.ok(!msg.includes(b64.slice(0, 8)), "no piece of the encoded key in the message");
+  // H2-5: the marker in the folder names file and line, never the text; no
+  // manifest, no hash list; the folder is sealed against further writes.
+  const marker = fs.readFileSync(path.join(dir, KEY_FOUND_MARKER), "utf8");
+  assert.match(marker, /DO NOT PUBLISH OR COPY/);
+  assert.match(marker, /boot-1\/harness\.jsonl line 1 \(utf8\)/);
+  assert.match(marker, /boot-2\/relay\.jsonl line 1 \(base64/);
+  for (let i = 0; i + 8 <= TEST_KEY.length; i++) assert.ok(!marker.includes(TEST_KEY.slice(i, i + 8)), "no piece of the key in the marker");
+  assert.ok(!marker.includes(b64.slice(0, 8)));
+  assert.ok(!fs.existsSync(path.join(dir, "manifest.json")) && !fs.existsSync(path.join(dir, "SHA256SUMS")));
+  assert.equal(h.sealed, true);
+  assert.equal(h.keyFound, true);
+});
+
+test("H2-5: the key_found harness line names files and lines only", () => {
+  const dir = plant({ "boot-1/relay.jsonl": `{"a":1}\n{"b":"${TEST_KEY.slice(10, 30)}"}\n` });
+  const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: url });
+  const hs = path.join(dir, "boot-1", "harness.jsonl");
+  Object.assign(h, { out: dir, secret: TEST_KEY, harnessStream: hs, runId: "test-s2-a1b2c3" });
+  assert.throws(() => h.scanRecordForKey(), /refusing to write the manifest/);
+  const text = fs.readFileSync(hs, "utf8");
+  const line = JSON.parse(text.trim().split("\n").at(-1));
+  assert.equal(line.kind, "key_found");
+  assert.deepEqual(line.where, [{ file: "boot-1/relay.jsonl", line: 2, form: "utf8" }]);
+  for (let i = 0; i + 8 <= TEST_KEY.length; i++) assert.ok(!text.includes(TEST_KEY.slice(i, i + 8)));
 });
 
 test("8: the other encoded forms, partial and at any alignment, are found; a clean record passes", () => {
@@ -301,7 +444,7 @@ test("8: the other encoded forms, partial and at any alignment, are found; a cle
   const r = scanDirForKey(dir, TEST_KEY);
   const files = [...new Set(r.hits.map((x) => x.file))].sort();
   assert.deepEqual(files, ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.bin", "j.bin"]);
-  for (const x of r.hits) assert.deepEqual(Object.keys(x).sort(), ["file", "form", "offset"]);
+  for (const x of r.hits) assert.deepEqual(Object.keys(x).sort(), ["file", "form", "line", "offset"]);
   const clean = plant({ "x.json": JSON.stringify({ a: "0123456789", b: "made-up", c: "abcdef".repeat(5) }) });
   assert.equal(scanDirForKey(clean, TEST_KEY).hits.length, 0);
 });
