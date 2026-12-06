@@ -305,6 +305,42 @@ test("the run's subject and run id (d.2): a run id without a random hex tail fai
   assert.ok(subjectErrors({ run_id: "dev-20261206-a1b2c3", subject: "ferrum-s1-dev-20261206-a1b2c3-agent" }).some((e) => /is not ferrum-s2/.test(e)));
 });
 
+// ---- --online (design f.3), with a stubbed fetch (no network) ----
+import { onlineSignerChain } from "../online_check.mjs";
+const recordOf = (run) => new Map([["signer/run_end_chain.json", Buffer.from(JSON.stringify(run.files.get("signer/run_end_chain.json")))]]);
+
+test("--online: his live chain extends the run-end export with only other callers' events after it: checked, no mismatch", async () => {
+  const run = honestRun(signer);
+  const files = recordOf(run);
+  run.foreign();
+  const live = JSON.stringify(exportOf(run.events, signer));
+  const o = await onlineSignerChain(files, { chainUrl: "https://example.invalid/chain", chainPins: signer.chainPins, subject: run.subject, fetchText: async () => live });
+  assert.deepEqual(o.mismatches, []);
+  assert.equal(o.checked.length, 1);
+});
+
+test("--online: an event of the run's actors after the run-end export (a boot after the record ended): mismatch (exit 1)", async () => {
+  const run = honestRun(signer);
+  const files = recordOf(run);
+  run.verdict(2, { log: null });
+  const live = JSON.stringify(exportOf(run.events, signer));
+  const o = await onlineSignerChain(files, { chainUrl: "https://example.invalid/chain", chainPins: signer.chainPins, subject: run.subject, fetchText: async () => live });
+  assert.ok(o.mismatches.some((m) => /follows the record's run-end export/.test(m)), o.mismatches.join("\n"));
+});
+
+test("--online: a live chain that does not extend the run-end export (rewritten): mismatch (exit 1); unreachable: could not check (exit 3)", async () => {
+  const run = honestRun(signer);
+  const files = recordOf(run);
+  const ev = structuredClone(run.events);
+  ev[30].summary += " (rewritten)";
+  relink(ev, 30);
+  const live = JSON.stringify(exportOf(ev, signer));
+  const o = await onlineSignerChain(files, { chainUrl: "https://example.invalid/chain", chainPins: signer.chainPins, subject: run.subject, fetchText: async () => live });
+  assert.ok(o.mismatches.some((m) => /PREFIX/.test(m)), o.mismatches.join("\n"));
+  const o2 = await onlineSignerChain(files, { chainUrl: "https://example.invalid/chain", chainPins: signer.chainPins, subject: run.subject, fetchText: async () => { throw new Error("fetch failed"); } });
+  assert.ok(o2.cannotRun.some((m) => /fetch failed/.test(m)));
+});
+
 test("Stage2Run builds exports that pass 10.5 under the test keys and the pinned genesis", () => {
   const run = new Stage2Run(signer);
   run.verdict(1);

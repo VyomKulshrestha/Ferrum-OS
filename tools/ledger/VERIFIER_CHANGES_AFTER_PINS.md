@@ -19,6 +19,11 @@ change, and every change only makes the verifier refuse more. One line per chang
 | b95a7a3 | The tamper self-test (P3) refused to run on a record whose baseline is not exit 0, and counted "exit non-zero" as caught | `--tamper-selftest --baseline-relative`: the untouched record's report is the baseline whatever its exit; a variant is caught only if its report has a failure item (check error, P1, P2, pass failure, lost, aborted, could not run, input error) the baseline lacks; per file class the variants made and caught, and every missed variant with what was changed. On an exit-0 baseline it gives the pinned rule's answers flip for flip (tested on dev-re5 and a dry run). The key scan's window cache is now shared for the process: no result changes (a dev record's 60 s verification was almost all key scan) |
 | 7298499 | Not stated (review 3, R3-m2; review 2, N-M3 remainder) | Nothing new is refused; the report's "covered by the hash list only" list now states that a form's own parameters (C12's LastLedgerSequence 2^32 - 1, S7's 4,180-byte presentation) are not recomputed, and that the kernel's fault line carries no access type or error code |
 
+## Stage 2
+
+The stage-2 path, selected by `manifest.stage === 2`, is described in `STAGE2_VERIFIER.md`. It changes nothing for
+a stage-1 record.
+
 ## Reading 3 (amendment 7.4, Correction 2 `91eaf2e`, merged in ledger-gate `c1f9bd4`): in code, tests written, not yet run
 
 Stated before the second counted run; refuses less in one named case; applies only to records made under Correction 2. A step it reclassifies is reported as "not executed (reading 3)" with the records that decide it and, beside it, the pinned verifier's P1 line; the report's header says whether reading 3 was applied and why.
