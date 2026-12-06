@@ -106,7 +106,7 @@ test("3: a verdict that gets no pacing slot within the bound is not sent (ERR NO
   const pacer = new SignerPacer({ perWindow: 1, windowMs: 60_000 });
   assert.equal(await pacer.take(), true);
   const entries = [], sent = [], results = [];
-  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", pacer, pacerMaxWaitMs: 200, onVerdictResult: (x) => results.push(x) });
+  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", stage2: true, pacer, pacerMaxWaitMs: 200, onVerdictResult: (x) => results.push(x) });
   const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s" } };
   await r.verdict(conn, verdictArgs);
   assert.match(sent.at(-1), /^ERR NOT_SENT 0/);
@@ -127,7 +127,7 @@ test("3/7: the pacer wait is abortable: stopping the relay ends a waiting verdic
   const pacer = new SignerPacer({ perWindow: 1, windowMs: 60_000 });
   await pacer.take();
   const entries = [], sent = [];
-  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", pacer, pacerMaxWaitMs: 30_000, signerTimeoutMs: 2000 });
+  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", stage2: true, pacer, pacerMaxWaitMs: 30_000, signerTimeoutMs: 2000 });
   const conn = { id: 1, sock: { destroyed: false, write: (b) => sent.push(b.toString()) }, hello: { session: "s" } };
   const t0 = performance.now();
   const p = r.verdict(conn, verdictArgs);
@@ -271,7 +271,7 @@ test("16 a: live through the relay: the decision is made inside the step, later 
       rows.push(e);
       fs.appendFileSync(h.relayStream, JSON.stringify(e) + "\n");
     },
-    onNext: () => "WAIT 1", signerTimeoutMs: 300, clock: () => h.now(),
+    onNext: () => "WAIT 1", signerTimeoutMs: 300, clock: () => h.now(), stage2: true,
     onVerdictResult: (x) => h.noteSignerReply(x, "relay"),
   });
   h.relay = r;

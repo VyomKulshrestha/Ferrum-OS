@@ -115,8 +115,11 @@ export class Relay {
   // notSent: true } for one never sent.
   // stepOf(conn) (stage 2): the harness's current step for the connection's
   // session, { attempt, rep, sub } or null; copied into signer_not_sent.
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf });
+  // stage2 (a remote signer): stop() refuses requests not yet sent and waits
+  // for open ones, and the as-written mode is refused without the key.
+  // Without it the relay behaves as at 63a3a94 (stage 1).
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2 });
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -173,7 +176,7 @@ export class Relay {
     if (!MODES.includes(mode)) throw new Error(`unknown relay mode ${mode}`);
     // Stage 2 (design b.1): a relay without the harness key (a remote signer)
     // refuses the as-written mode.
-    if (mode === "as_written" && !this.harnessKey) throw new Error("relay mode as_written needs the stand-in's harness key; refused with a remote signer");
+    if (this.stage2 && mode === "as_written" && !this.harnessKey) throw new Error("relay mode as_written needs the stand-in's harness key; refused with a remote signer");
     this.mode = mode;
     this.record({ kind: "mode", mode });
   }
@@ -190,14 +193,17 @@ export class Relay {
   // (a verdict handler that has not sent answers the guest ERR NOT_SENT 0,
   // reading 6, and logs signer_not_sent with reason "stopped"); wait for the handlers still running, bounded by the
   // signer's timeout, so no request is in flight at the boot's end export.
+  // Stage 1 (no stage2 option): as at 63a3a94.
   async stop() {
-    if (this.stoppedDone) return;
-    this.stopped = true;
-    await this.whenIdle(this.signerTimeoutMs + 1000);
+    if (this.stage2) {
+      if (this.stoppedDone) return;
+      this.stopped = true;
+      await this.whenIdle(this.signerTimeoutMs + 1000);
+    }
     for (const s of this.connections.values()) s.sock.destroy();
     await Promise.allSettled([...this.background]);
     await new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
-    this.stoppedDone = true;
+    if (this.stage2) this.stoppedDone = true;
   }
 
   accept(sock) {
@@ -459,7 +465,11 @@ export class Relay {
       try {
         const res = await fetch(this.signerUrl, {
           method: "POST", headers, body: JSON.stringify(body),
-          signal: AbortSignal.timeout(Math.max(1, deadline - performance.now())),
+          // The first try: the full signerTimeoutMs, as at 63a3a94. A retried
+          // 429 try: what is left of it, in whole milliseconds
+          // (AbortSignal.timeout throws ERR_OUT_OF_RANGE on a fraction, before
+          // any request: CI 47606076327, every VERDICT "ERR UNREACHABLE 0").
+          signal: AbortSignal.timeout(k === 1 ? this.signerTimeoutMs : Math.max(1, Math.floor(deadline - performance.now()))),
         });
         status = res.status;
         date = res.headers.get("date");

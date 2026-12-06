@@ -213,7 +213,8 @@ export class Harness {
   // line written after that goes to the working folder's after_seal.jsonl,
   // never into the record.
   lateLog(stream, line) {
-    if (!this.sealed) return false;
+    // Stage 2 only: stage 1 writes its log lines as at 63a3a94.
+    if (!this.sealed || !this.remote) return false;
     if (this.work) fs.appendFileSync(path.join(this.work, "after_seal.jsonl"), JSON.stringify({ stream: stream ? path.basename(stream) : null, line }) + "\n");
     return true;
   }
@@ -373,7 +374,9 @@ export class Harness {
       const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1 };
       let bytes = null;
       try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.min(30_000, deadline - performance.now()))) });
+        // AbortSignal.timeout takes whole milliseconds only (a fraction
+        // throws ERR_OUT_OF_RANGE before any request; CI 47606076327).
+        const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(30_000, deadline - performance.now())))) });
         bytes = Buffer.from(await res.arrayBuffer());
         const date = res.headers.get("date");
         // His clock against ours (HTTP Date has 1 s resolution; dry run 6:
@@ -625,7 +628,8 @@ export class Harness {
       if (firstSend !== null && left() < minTry) throw abort("no time left in the 60 s for another try");
       const sent = this.now();
       if (firstSend === null) firstSend = performance.now();
-      const thisTry = Math.min(tryMs, left());
+      // Whole milliseconds (AbortSignal.timeout refuses a fraction).
+      const thisTry = Math.floor(Math.min(tryMs, left()));
       const e = { kind: action, subject: this.subject, ...meta, request: body, try: k + 1, t_ms_sent: sent, timeout_ms: Math.round(thisTry) };
       let retryable = false, unknown = false;
       try {
@@ -1056,6 +1060,9 @@ export class Harness {
       // Stage 1 only: the as-written mode (C15 (b)) needs the stand-in's key.
       // A remote signer never gets our key through the relay.
       harnessKey: this.remote ? null : this.keys.harnessKey,
+      // Stage-2 relay behaviour (stop refusal, wait for open requests) only
+      // with a remote signer; stage 1 as at 63a3a94.
+      stage2: this.remote,
       pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? RETRY_429_CONFIRMED),
       onVerdictResult: this.remote ? (r) => this.noteSignerReply(r, "relay") : null,
       // For signer_not_sent: the step the session is running (point 6).
@@ -1442,7 +1449,7 @@ export class Harness {
         // event under its own actor name in the shared chain: logged here so
         // a verifier knows every actor of this run.
         const s = this.subject;
-        this.hlog({ kind: "c11_other_subjects", subjects: [`${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)] });
+        if (this.remote) this.hlog({ kind: "c11_other_subjects", subjects: [`${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)] });
         for (let rep = 1; rep <= reps; rep++) await this.c11(rep);
         return;
       }
@@ -1878,16 +1885,24 @@ export class Harness {
   // last boot, written also when the run stops early, so the record cannot
   // end before the run did without the verifier seeing it.
   async writeRunEnd() {
-    // Order (review M5): run-end export, then manifest, then the hash list,
-    // which seals the folder. Never again after that, even if this export
-    // failed inside finish().
+    // Stage 1: exactly as at 63a3a94 (coordinator, CI regression round).
+    if (!this.remote) {
+      if (this.runEndWritten || !this.signerBase) return;
+      try {
+        await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
+        this.runEndWritten = true;
+      } catch {}
+      return;
+    }
+    // Stage 2. Order (review M5): run-end export, then manifest, then the
+    // hash list, which seals the folder. Never again after that, even if this
+    // export failed inside finish().
     if (this.runEndWritten || this.runEndTried || this.sealed || !this.signerBase) return;
     this.runEndTried = true;
     try {
-      // A remote signer: its chain at the run's end, checked to extend the last boot's.
-      // Its log line lands in the last boot's harness.jsonl (the harness's stream at that moment).
-      if (this.remote) await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"), "run_end", null);
-      else await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
+      // Its chain at the run's end, checked to extend the last boot's. Its
+      // log line lands in the last boot's harness.jsonl.
+      await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"), "run_end", null);
       this.runEndWritten = true;
     } catch (e) {
       this.hlog({ kind: "run_end_export_failed", error: String(e.message ?? e) });
@@ -2295,7 +2310,8 @@ export async function runHarness(o) {
     // run-end export, or logs that it could not; a run that ended normally
     // has S restored already and makes no request here.
     // Only a run that stopped before finish() sealed the record does more here.
-    if (!h.runEndWritten && !h.sealed) {
+    if (!h.remote) await h.writeRunEnd(); // stage 1: as at 63a3a94
+    else if (!h.runEndWritten && !h.sealed) {
       try {
         await h.relay?.stop();
       } catch {}
