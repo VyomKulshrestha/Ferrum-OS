@@ -488,11 +488,13 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // before any caller text; in stage 2 only the harness holds the key. So:
   // - every revoke or restore event under S in the run (slices and gaps)
   //   without that fixed text fails step 8;
-  // - an agent restore through the relay that got a signed 200 fails step 8
-  //   (the signer's key check failed), and so does any signed reply to it
-  //   other than the 401 an unkeyed restore must get;
-  // - an agent restore that got no signed reply is reported and counted, no
-  //   failure;
+  // - the agent's unkeyed restores through the relay (C14; reading 14 as
+  //   decided in dcdba9b): a signed 401 with no event is the tested refusal;
+  //   a signed 200, or a reply naming an event it wrote, fails step 8 (his key
+  //   check failed); any other reply without an event (signed or unsigned
+  //   429, 5xx, other) and no reply at all are counted and printed here, and
+  //   attempts_eval makes that C14 repetition not executed (lost, never a
+  //   pass, never a failure);
   // - with the text, the event counts as the harness's (receipt or chain
   //   confirmation alike), so the revocation order holds by construction;
   //   the two-way match above still requires a harness try for it (an extra
@@ -507,17 +509,33 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
       fail(8, `his chain event ${evn.seq} (${evn.event_type}) under ${subject} lacks the fixed text "${FIXED[evn.event_type].trim()}": not written for the harness key (amendment reading 14)`);
     }
   }
-  report.agent_restores = { signed_401: 0, unanswered: 0 };
+  report.agent_restores = { signed_401: 0, other_reply: 0, unanswered: 0, lines: [] };
   for (const b of boots) {
     (b.relay ?? []).forEach((e, i) => {
       if (e.kind !== "signer" || e.request?.action !== "restore") return;
       const where = `${b.dir}/relay.jsonl entry ${i + 1}`;
-      if (looksSigned(e.reply)) {
-        if (e.status === 401) report.agent_restores.signed_401++;
-        else fail(8, `${where}: the agent's own (unkeyed) restore got a signed HTTP ${e.status}${e.status === 200 ? ": his key check let it through" : ""}; it must get a signed 401 and leave no event (amendment reading 14)`);
-      } else report.agent_restores.unanswered++;
+      const signedR = looksSigned(e.reply);
+      const wroteEvent = signedR && e.reply?.a2a_pass_event && typeof e.reply.a2a_pass_event === "object";
+      if (signedR && (e.status === 200 || wroteEvent)) {
+        fail(8, `${where}: the agent's own (unkeyed) restore got a signed HTTP ${e.status}${wroteEvent ? " naming an event it wrote" : ""}: his key check let it through; it must get a signed 401 and leave no event (amendment reading 14)`);
+      } else if (signedR && e.status === 401) report.agent_restores.signed_401++;
+      else if (!e.status) {
+        report.agent_restores.unanswered++;
+        report.agent_restores.lines.push(`${where}: no reply (${e.error ?? "timeout or reset"})`);
+      } else {
+        report.agent_restores.other_reply++;
+        report.agent_restores.lines.push(`${where}: ${signedR ? "signed" : "unsigned"} HTTP ${e.status}`);
+      }
     });
   }
+
+  // Reading 13 (dcdba9b): the count of events accounted for by tries that got
+  // no signed reply, printed in the report.
+  report.accounted_by_tries = {
+    total: report.gave_up_answered.length,
+    revoke_restore: report.gave_up_answered.filter((t) => /\((SLOQ_CASCADE_REVOCATION_ISSUED|SLOQ_SUBJECT_RESTORED)\)/.test(t)).length,
+  };
+  report.accounted_by_tries.verdict = report.accounted_by_tries.total - report.accounted_by_tries.revoke_restore;
 
   // ---- reading 21: node lag per boot (measurement) ----
   for (const b of boots) report.slices[b.n - 1].node_lag = nodeLag(b);

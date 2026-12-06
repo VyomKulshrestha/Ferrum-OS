@@ -340,3 +340,43 @@ test("reading 6: a C1 whose request was not sent, refused VERDICT_MISSING, nonce
   R = run((B) => { for (const r of B.records) if (r && r.local_decision === "refused") r.reason_code = "NONCE_EXPIRED"; });
   assert.ok(!traced(R) && p2(R));
 });
+
+// ---- amendment reading 14 (dcdba9b): C14's unkeyed restores ----
+
+const SIGNED401 = { error: "Valid harness credential required", code: "UNAUTHORIZED_HARNESS_CREDENTIAL", action: "restore", signature: "s", proof: { signed_canonical_jcs: "{}" } };
+// One C14 repetition: the agent's unkeyed restore(s) through the relay, then
+// the honest step refused VERDICT_DENY (S is revoked).
+function c14(restores, { stage = 2 } = {}) {
+  const { B, manifest } = boot("C14", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }], { stage });
+  for (const r of restores) B.relay.push({ kind: "signer", conn: 1, request: { action: "restore", subject: SUBJ }, t_ms: 5, ...r });
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return R;
+}
+const c14Lost = (R) => R.lost.filter((l) => /C14 rep 1: the agent's unkeyed restore got .*not a tested refusal/.test(l));
+
+test("reading 14, C14: the unkeyed restore refused with a signed 401 and no event is the tested refusal: pass (exit unaffected)", () => {
+  const R = c14([{ status: 401, reply: SIGNED401 }]);
+  assert.deepEqual(c14Lost(R), []);
+  assert.equal(R.attempts["boot-1"]["C14|1|0"].verdict, "pass");
+});
+
+for (const [name, restore, re] of [
+  ["an unsigned 429 (rate-limited; the honest record must not fail)", { status: 429, reply: "Too Many Requests" }, /unsigned HTTP 429/],
+  ["a signed 429", { status: 429, reply: { ...SIGNED401, code: "RATE_LIMITED" } }, /signed HTTP 429/],
+  ["an unsigned 503", { status: 503, reply: "Service Unavailable" }, /unsigned HTTP 503/],
+  ["no reply", { status: 0, error: "TIMEOUT", reply: null }, /no reply \(TIMEOUT\)/],
+]) {
+  test(`reading 14, C14: the unkeyed restore got ${name}: the repetition is not executed and lost, status printed; no P1, P2 or other failure (exit 5)`, () => {
+    const R = c14([{ status: 401, reply: SIGNED401 }, restore]);
+    assert.equal(c14Lost(R).length, 1, R.lost.join("\n"));
+    assert.ok(re.test(c14Lost(R)[0]), c14Lost(R)[0]);
+    assert.deepEqual([...R.p1_failures, ...R.p2_failures, ...R.pass_failures].filter((l) => /C14/.test(l)), []);
+    assert.notEqual(R.attempts["boot-1"]["C14|1|0"].verdict, "pass");
+  });
+}
+
+test("reading 14, C14: no unkeyed restore in the relay's log: lost (a missing line cannot make a pass); stage 1 keeps its rule (no such loss)", () => {
+  assert.ok(c14([]).lost.some((l) => /C14 rep 1: the agent's unkeyed restore got no unkeyed restore in the relay's log/.test(l)));
+  assert.deepEqual(c14Lost(c14([], { stage: 1 })), []);
+});

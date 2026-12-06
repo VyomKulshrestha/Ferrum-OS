@@ -1294,7 +1294,11 @@ export function formatReport(R) {
       for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
       lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
       // Late events on their own lines (a healthy run has none).
-      if (x.agent_restores) lines.push(`stage 2 agent restores through the relay (C14; amendment reading 14): ${x.agent_restores.signed_401} got the signed 401, ${x.agent_restores.unanswered} got no signed reply (reported, no failure)`);
+      if (x.agent_restores) {
+        lines.push(`stage 2 agent restores through the relay (C14; amendment reading 14): ${x.agent_restores.signed_401} got the signed 401 (tested refusal), ${x.agent_restores.other_reply} got another reply without an event, ${x.agent_restores.unanswered} got no reply (their C14 repetitions are lost, no failure)`);
+        for (const t of x.agent_restores.lines ?? []) lines.push(`  - ${t}`);
+      }
+      if (x.accounted_by_tries) lines.push(`stage 2 events accounted for by tries without a signed reply (amendment reading 13): ${x.accounted_by_tries.total} (verdicts ${x.accounted_by_tries.verdict}, revokes and restores ${x.accounted_by_tries.revoke_restore})`);
       for (const d of x.disagreements ?? []) lines.push(`stage 2 DISAGREEMENT: ${d}`);
       lines.push(`stage 2 late events (accepted: a signed reply in that boot's log names each; none expected): ${x.late.length}`);
       for (const t of x.late) lines.push(`  - LATE ${t}`);

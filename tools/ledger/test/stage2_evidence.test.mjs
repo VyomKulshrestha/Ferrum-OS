@@ -498,6 +498,66 @@ test("reading 16 (a), two requests in flight (Engineer C's edge): the live harne
   assert.ok(r.notes.some((n) => /names the failure sent at 126000 ms, the replay .* sent at 121000 ms \(a disagreement; no failure\)/.test(n)), r.notes.join("\n"));
 });
 
+// Design dcdba9b: both sides take the entries in received_ms order (ties by
+// sent_ms), gaps by the absolute sent_ms difference capped at 10 s, so the
+// live decision (made as each request finishes) equals the replay. This case
+// has overlapping requests that finish out of send order; it holds only once
+// tools/ledger/silence.mjs has the received_ms order (Engineer C's change).
+const SILENCE_RECEIVED_ORDER = false; // set true when silence.mjs takes received_ms order
+test("reading 16 (a), overlapping requests: the live decision (each finished prefix, in received order) and the replay decide on the same entry", { skip: SILENCE_RECEIVED_ORDER ? false : "enable when tools/ledger/silence.mjs takes entries in received_ms order (design dcdba9b)" }, () => {
+  const relay = [vr(0, true)];
+  // Pairs of failures: a slow one (10 s timeout) and a fast one (reset after 1 s) sent 2 s later.
+  for (let i = 0; i < 40; i++) {
+    const t = 1000 + i * 6000;
+    relay.push({ ...vr(t, false), received_ms: t + 10_000 });
+    relay.push({ ...vr(t + 2000, false), received_ms: t + 3000 });
+  }
+  const finished = [...relay].sort((a, b) => a.received_ms - b.received_ms || a.sent_ms - b.sent_ms);
+  let live = null;
+  for (let k = 1; k <= finished.length && !live; k++) {
+    const d = silenceOfRelay(finished.slice(0, k));
+    if (d.decided) live = d.decided;
+  }
+  const replay = silenceOfRelay(relay).decided;
+  assert.ok(replay && live, "both decide");
+  assert.equal(live.sent_ms, replay.sent_ms);
+});
+
+test("reading 14: an agent restore that got an unsigned 429 (rate-limited): counted and printed, no failure in the evidence checks (exit unaffected here; the C14 repetition is lost in check 11)", () => {
+  const run = honestRun(signer, {
+    hooks: {
+      inBoot: (x, n) => {
+        if (n !== 1) return;
+        x.boot(1).relay.push({ kind: "signer", conn: 1, request: { action: "restore", subject: x.subject }, status: 429, reply: "Too Many Requests", sent_ms: x.now() });
+      },
+    },
+  });
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.equal(r.report.agent_restores.other_reply, 1);
+  assert.ok(r.report.agent_restores.lines.some((t) => /unsigned HTTP 429/.test(t)));
+});
+
+test("reading 14: an agent restore answered with a signed 401 that nevertheless names an event it wrote: step 8 fails (exit 1)", () => {
+  const run = honestRun(signer, {
+    hooks: {
+      inBoot: (x, n) => {
+        if (n !== 1) return;
+        const { entry } = x.action(1, "restore", { by: "relay" });
+        entry.status = 401;
+      },
+    },
+  });
+  failsAt(checkStage2(run.input()), 8, /signed HTTP 401 naming an event it wrote/);
+});
+
+test("reading 13: the count of events accounted for by tries without a signed reply is in the report", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => { if (n === 1) { x.unanswered(1, { chained: true }); x.action(1, "revoke", { answered: false }); x.action(1, "restore"); } } } });
+  const r = checkStage2(run.input());
+  clean(r);
+  assert.deepEqual(r.report.accounted_by_tries, { total: 2, revoke_restore: 1, verdict: 1 });
+});
+
 test("reading 16 (a): a signer_silent abort the verifier cannot confirm prints as a disagreement, no error", () => {
   const relay = [vr(0, true), vr(1000, false), vr(2000, true)];
   const r = harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [{ kind: "signer_silent" }, { kind: "aborted", error: "signer silent" }] }]);

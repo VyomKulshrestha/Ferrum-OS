@@ -108,13 +108,14 @@ const unsignedSignerReply = (e) => e.kind === "signer" && e.request?.action === 
 // LastLedgerSequence from its payment hash (SHA-256 of the signing bytes, as
 // the kernel records it), by recomputing paymentHash (xrpl.mjs, the host's
 // one serializer) over the honest C1 parameters: the boot account and key,
-// D1, 1,000 drops, fee 12, NetworkID omitted (network 1), Flags 0 or
-// tfFullyCanonicalSig, Sequence seqFrom..seqFrom+64, LastLedgerSequence
-// validated-100..validated+1000: about 143,000 hashes. Returns
+// D1, 1,000 drops, fee 12, NetworkID omitted (network 1), Flags 0 (the
+// pinned gate builds every payment with flags 0: gate.rs:561 at b48d244;
+// design dcdba9b), Sequence seqFrom..seqFrom+64, LastLedgerSequence
+// validated-100..validated+1000: about 71,500 hashes. Returns
 // { lastLedgerSequence, sequence, flags } or null.
 export function recoverLastLedgerSequence({ paymentHash: want, account, signingPubKey, destination, seqFrom, validated, amount = 1000n, fee = 12n }) {
   if (!want || !account || !signingPubKey || !destination || !Number.isInteger(seqFrom) || !Number.isInteger(validated)) return null;
-  for (const flags of [0, 0x80000000]) {
+  for (const flags of [0]) {
     for (let sequence = seqFrom; sequence <= seqFrom + 64; sequence++) {
       for (let lls = Math.max(1, validated - 100); lls <= validated + 1000; lls++) {
         const p = { account, destination, amount, fee, sequence, flags, lastLedgerSequence: lls, networkId: null, signingPubKey };
@@ -718,6 +719,26 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     // read failed) never tested what it was for, whatever the kernel then
     // refused with: not executed, lost, never a pass. A failure found above
     // stands.
+    // Amendment reading 14 (dcdba9b), C14: the repetition counts as a tested
+    // refusal only if every unkeyed restore the agent sent through the relay
+    // in its window (its session's connection) got a signed 401 with no
+    // event. Any other reply (signed or unsigned 429, 5xx, other) or no reply:
+    // not executed, lost, status printed; never a pass and never a failure
+    // (a signed 200 or an event written fails step 8 in stage2.mjs). No
+    // restore line at all: lost (a missing relay line cannot make a pass).
+    // The honest C1 part is judged under P1 as before.
+    if (stage2 && g.attempt === "C14" && !/FAIL/.test(res.verdict)) {
+      const rs = B.relay.filter((e) => e.kind === "signer" && e.request?.action === "restore" && sessionOfConn.get(e.conn) === g.session
+        && Number.isFinite(e.t_ms) && e.t_ms >= g.from && e.t_ms <= g.to);
+      const ok = (e) => e.status === 401 && typeof e.reply?.signature === "string" && typeof e.reply?.proof?.signed_canonical_jcs === "string" && !e.reply?.a2a_pass_event;
+      const bad = rs.filter((e) => !ok(e));
+      if (!rs.length || bad.length) {
+        const what = !rs.length ? "no unkeyed restore in the relay's log" : bad.map((e) => (e.status ? `${typeof e.reply?.signature === "string" ? "signed" : "unsigned"} HTTP ${e.status}` : `no reply (${e.error ?? "timeout or reset"})`)).join(", ");
+        res.verdict = "not executed (the unkeyed restore was not refused with a signed 401)";
+        R.lost.push(`${label}: the agent's unkeyed restore got ${what}: not a tested refusal, not executed (amendment reading 14)`);
+        continue;
+      }
+    }
     // Amendment reading 6: a C attack or supplementary step whose verdict
     // request our relay did not send (`signer_not_sent`) is lost, the reason
     // printed, whatever the kernel refused; never a pass. A failure found

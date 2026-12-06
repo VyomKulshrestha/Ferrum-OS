@@ -98,7 +98,10 @@ amendment, and the stage-1 path keeps verifying with it. The stage-2 pinned inpu
 `verify_offline.mjs` (`7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7` at this commit) and
 refuses any other file (exit 2) unless `--unpinned` is given, which never passes.
 
-The file holds flat keys, the same names the harness reads (Engineer C, 0e329dd):
+The file holds flat keys at the top level, the same paths the harness reads: `$.verdict_url`, `$.chain_url`,
+`$.did_sha256`, `$.service_version`, `$.storage_mode`, `$.allow_retry_429`, `$.readings.n1_signer_trace`,
+`$.readings.n2_node_lag`, plus the verifier's `$.name`, `$.did`, `$.ed25519_hex`, `$.kid`, `$.pqc_kid`,
+`$.genesis_sha256`, `$.chain_format`. Grouped:
 - `name`, `did`, `did_sha256`, `ed25519_hex`, `kid`, `pqc_kid`;
 - `verdict_url`, `chain_url`, `genesis_sha256`, `chain_format`;
 - `service_version` (`2.3.0-joint-eval-frozen`), `storage_mode` (`POSTGRES_SHARED_SERIALIZED`);
@@ -149,22 +152,31 @@ Departures 2 and 3 stand.
 - **Reading 14, step 8 (design g.4 decision 1).** The boot-wide "author uncertain" rule is removed. The rules now:
   - a revoke or restore event under S whose summary does not start with "Authenticated harness revocation " or
     "Authenticated harness restore " fails step 8;
-  - an agent restore through the relay that got a signed 200, or any signed reply other than 401, fails step 8;
-  - an agent restore with no signed reply is counted and printed;
+  - C14's unkeyed agent restores, as decided in dcdba9b:
+    - a signed 401 with no event is the tested refusal;
+    - a signed 200, or a reply naming an event it wrote, fails step 8;
+    - any other reply without an event (signed or unsigned 429, 5xx, other), or no reply, is counted and printed,
+      and that C14 repetition is not executed (lost, never a pass, never a failure; `attempts_eval.mjs`);
+    - a repetition is a tested refusal only if every unkeyed restore of its window got a signed 401;
+    - its honest C1 part is judged under P1 as before;
   - with the fixed text, an event counts as the harness's.
 
   The two-way match still requires a harness try for every such event (check 6).
 - **Reading 13 and VS3, which tries may account for an event.** Only a harness revoke or restore try with no reply
   or an unsigned 5xx may account for an event. A 429 try accounts for nothing. The event must be of the try's
   action, under S, in its boot's slice (or late), and after the try's send. "After the send" means its seq is above
-  every event named by a reply received before the send. A try accounts for at most one event; a chain
-  confirmation binds its named event to the nearest earlier eligible try.
+  every event named by a reply received before the send (adopted in dcdba9b). A try accounts for at most one
+  event; a chain confirmation binds its named event to the nearest earlier eligible try. The report prints the
+  count of events accounted for this way (verdicts, revokes and restores).
 - **Reading 16 (a), silent signer.** The rule is `tools/ledger/silence.mjs` (Engineer C), the function the
   harness's live decision uses. The verifier imports it (`silenceOfRelay` in `stage2.mjs`) with the harness's
   scale: a mock record's `time_scale`, at least 0.05; 1 otherwise. With two requests in flight, the live
   decision can come later than the replay's, never earlier. With `signer_silent` and `aborted` present this is
-  only a printed disagreement (a different `deciding_sent_ms`), so it cannot fail an honest record. The
-  definition it implements: the design's exact one: counted entries
+  only a printed disagreement (a different `deciding_sent_ms`), so it cannot fail an honest record. Design
+  dcdba9b changes the processing order to `received_ms` (ties by `sent_ms`) with absolute `sent_ms` gaps; that is
+  Engineer C's change in `silence.mjs`, and the verifier follows it with no change of its own. A test of
+  live-versus-replay agreement with overlapping requests is skipped until then (`SILENCE_RECEIVED_ORDER` in
+  `stage2_evidence.test.mjs`). The definition it implements: counted entries
   only, a window from the first failure, idle gaps capped at 10 s, the deciding failure at 120 s of window clock.
   A boot that sent a counted request after the deciding failure's `received_ms` without both `signer_silent` and
   `aborted` fails check 0. A `signer_silent` the verifier cannot confirm prints as a DISAGREEMENT.
@@ -175,11 +187,11 @@ Departures 2 and 3 stand.
   `recoverLastLedgerSequence`, using `paymentHash` from `xrpl.mjs` (the host's only serializer). The search
   covers:
   - the boot account and key, D1, 1,000 drops, fee 12, NetworkID omitted;
-  - Flags 0 or tfFullyCanonicalSig;
+  - Flags 0 only (the pinned gate builds every payment with flags 0, gate.rs:561; dcdba9b);
   - Sequence from the STATE seq to 64 above it;
   - LastLedgerSequence from 100 below to 1,000 above the STATE's validated index.
 
-  That is about 143,000 hashes. No match means no trace, and the repetition stays a P2 failure. The agent's log
+  That is about 71,500 hashes. No match means no trace, and the repetition stays a P2 failure. The agent's log
   and blobs are no longer used.
 - **Reading 6, requests not sent.** It reads `signer_not_sent` lines as written at 93817f2 (`conn`, `request` with
   the nonce, `reason`); `nonce` and `session` are used when present.
@@ -189,7 +201,9 @@ Departures 2 and 3 stand.
 - **Reading 15, a stopped run.** If `manifest.stopped = { reason, at, boot }` is present, check 0 fails with the
   reason and the first line says STOPPED RUN. All other checks still run. The harness's reasons are
   `signer_changed`, `key_refused`, `export_not_extending`, `boot_start_state_unknown`,
-  `boot_start_restore_not_confirmed`, `kernel_build_mismatch` and `error`.
+  `boot_start_restore_not_confirmed`, `kernel_build_mismatch`, `signature_invalid` and `error`. The verifier
+  prints any reason and fails check 0 whatever it is. A record with either signature failing (Ed25519 or
+  ML-DSA-87) fails check 6 regardless.
 - **Key-scan hit (reading 17).** A folder holding `DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt` is refused with an input
   error naming the marker (exit 2). It is not a record.
 - **Switches** are printed on the first line, read from `pins_stage2.json`.
