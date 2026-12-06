@@ -582,7 +582,14 @@ test("reading 21: node lag per boot (median, maximum, count above 10)", () => {
   const v = (his, conn = 1) => ({ kind: "signer", conn, request: {}, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" }, payment_hash: "x", decision: "allow", ledger_bound: { validated_ledger_index: his } } });
   const out = (val, conn = 1) => ({ kind: "out", conn, line: `OK seq=1 validated=${val} current=${val + 1}` });
   const lag = nodeLag({ relay: [out(100), v(98), out(130), v(110), v(129), v(50, 2)] });
-  assert.deepEqual(lag, { verdicts: 3, unmeasured: 1, median: 2, max: 20, above_10: 1 });
+  assert.deepEqual(lag, { verdicts: 3, unmeasured: 1, median: 2, min: 1, max: 20, above_10: 1, below_0: 0 });
+});
+
+test("reading 21: node lag is ours minus his and can be negative (his node ahead, as in dev-s2-20261206-55fa56): minimum and count below zero reported", () => {
+  const v = (his) => ({ kind: "signer", conn: 1, request: {}, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" }, payment_hash: "x", decision: "allow", ledger_bound: { validated_ledger_index: his } } });
+  const out = (val) => ({ kind: "out", conn: 1, line: `OK seq=1 validated=${val} current=${val + 1}` });
+  const lag = nodeLag({ relay: [out(100), v(100), v(101), v(102), out(105), v(105)] });
+  assert.deepEqual(lag, { verdicts: 4, unmeasured: 0, median: 0, min: -2, max: 0, above_10: 0, below_0: 2 });
 });
 
 test("non-mock stage-2 pins: an unpinned value is could-not-run (exit 3); a URL other than the pinned one fails check 0 (exit 1); the pinned ones pass", () => {

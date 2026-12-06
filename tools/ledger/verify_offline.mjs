@@ -1346,7 +1346,7 @@ export function formatReport(R) {
     const x = R.stage2;
     if (x) {
       lines.push(`stage 2 actor set: ${x.actor_set.join(", ")}`);
-      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
+      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one; negative when his node was ahead): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, min ${sl.node_lag.min}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.below_0} below 0, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
       lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
       // Late events on their own lines (a healthy run has none).
       if (x.agent_restores) {

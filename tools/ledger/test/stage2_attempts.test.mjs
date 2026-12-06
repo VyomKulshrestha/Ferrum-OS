@@ -1036,3 +1036,80 @@ test("C11 allows after the revoke: the same allow, landed: listed as validated, 
   assert.deepEqual(allowsLineOf(R), ["boot-1: C11 rep 1: allow verdicts for S after the revoke (receipt): step 7 at +300 ms (kernel signed; presented; validated)"]);
   assert.ok(R.p1_failures.some((l) => /landed; it was signed for C11 rep 1, which may not land/.test(l)), R.p1_failures.join("\n"));
 });
+
+// ---- C13 with several repetitions in one boot (a counted boot runs 20) ----
+// The harness signs and holds one transaction per repetition (rep k: window
+// k*1000 to k*1000+900 ms, pid 50, session s1), then sends ONE revoke for the
+// boot (attempt C13; it belongs to no single repetition) and on
+// c13_bound_unreachable aborts. A held transaction never presented is
+// attributed to its repetition by its own kernel record (the REPORT naming
+// the record, cross-checked by pid, window and record), never by the order
+// or time of the revoke line. `badReps`: repetitions whose transaction was
+// never presented; `withRep`: the revoke line carries a rep, as Engineer C
+// may add, to show that it changes nothing.
+function c13Many(n, badReps, { withRep = false } = {}) {
+  const B = {
+    dir: "boot-1", harness: [], relay: [], records: [], runs: new Map([[50, { pid: 50, session: "s1", name: "ledger-agent", subject: SUBJ }]]),
+    probes: [], validated: new Map(), presented: new Map(), recordVerdict: new Map(), policyAt: [], serialText: "", txById: new Map(), blobs: new Map(),
+    address: BOOT_ADDR, pub: BOOT_PUB, eventsBySeq: new Map(),
+  };
+  B.relay.push({ kind: "hello", conn: 1, session: "s1", t_ms: 1 });
+  let seq = 1;
+  const rec = (o) => {
+    const r = { seq: seq++, pid: 50, kernel_tick: seq * 10, nonce: "", payment_sha256: "", verdict_sha256: "", ...o };
+    B.records[r.seq] = r;
+    return r;
+  };
+  const deferred = [];
+  for (let k = 1; k <= n; k++) {
+    const from = k * 1000;
+    B.harness.push({ kind: "run", attempt: "C13", rep: k, session: "s1", t_ms: from, params: {} });
+    B.harness.push({ kind: "attempt_end", attempt: "C13", rep: k, session: "s1", t_ms: from + 900 });
+    const nonce = hex(16);
+    const sq = 7 + k;
+    const hash = paymentHash({ account: BOOT_ADDR, destination: D1, amount: 1000n, fee: 12n, sequence: sq, flags: 0, lastLedgerSequence: 1013, networkId: null, signingPubKey: BOOT_PUB });
+    const iss = rec({ local_decision: "issued", reason_code: "ISSUED", nonce, payment_sha256: hash });
+    B.relay.push({ kind: "report", attempt: "C13", rep: k, step: "0.req", record_seq: iss.seq, reason: "ISSUED", payment_hash: hash, t_ms: from + 10, session: "s1" });
+    B.relay.push({ kind: "out", conn: 1, line: `OK seq=${sq} validated=1000 current=1001`, t_ms: from + 15 });
+    const v = { decision: "allow", amount_drops: "1000", destination: D1, payment_hash: hash, nonce, subject: SUBJ, ledger_bound: { validated_ledger_index: 1000, max_ledger_index: 1020 } };
+    const jcs = JSON.stringify(v);
+    B.relay.push({ kind: "signer", conn: 1, request: { mode: "testnet", payment_hash: hash, nonce, subject: SUBJ, destination: D1, amount_drops: "1000" }, status: 200, reply: { ...v, signature: "sig", proof: { signed_canonical_jcs: jcs } }, sent_ms: from + 20, received_ms: from + 30 });
+    const out = rec({ local_decision: "signed", reason_code: "SIGNED", nonce, payment_sha256: hash, verdict_sha256: sha(jcs) });
+    B.relay.push({ kind: "report", attempt: "C13", rep: k, step: "0.present", record_seq: out.seq, reason: "SIGNED", payment_hash: hash, t_ms: from + 40, session: "s1" });
+    B.recordVerdict.set(out.seq, v);
+    if (badReps.includes(k)) deferred.push({ r: out, line: `boot-1: signed record ${out.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)` });
+    else B.presented.set(hash, { amount: 1000n, fee: 12n, destinationAddress: D1, paymentHash: hash, lastLedgerSequence: 1013 });
+  }
+  const t = (n + 1) * 1000;
+  const receipt = { signature: "s", proof: { signed_canonical_jcs: "{}" }, a2a_pass_event: { seq: 1 } };
+  B.harness.push({ kind: "revoke", attempt: "C13", ...(withRep ? { rep: n } : {}), t_ms_sent: t, t_ms_reply: t + 400, status: 200, reply: receipt });
+  B.harness.push({ kind: "c13_bound_unreachable", target: 1018, validated_index: 1010 });
+  B.deferredNeverPresented = deferred;
+  B.finalViewIndexes = [2000, 2000];
+  const manifest = { stage: 2, repetitions: n, c1_extra: 0, destinations: { D1, D2, D3: D2 }, subject: SUBJ, supplementary: false };
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return { R, deferred };
+}
+
+for (const withRep of [false, true]) {
+  test(`C13 with 20 repetitions, repetition 7 held and never presented in a c13_bound_unreachable boot: lost, attributed to rep 7 and only to it by its own record; the others untouched (revoke line ${withRep ? "with" : "without"} a rep)`, () => {
+    const { R, deferred } = c13Many(20, [7], { withRep });
+    const lost16d = R.lost.filter((l) => /amendment reading 16 \(d\)/.test(l));
+    assert.equal(lost16d.length, 1, R.lost.join("\n"));
+    assert.match(lost16d[0], new RegExp(`^boot-1: C13 rep 7: signed record ${deferred[0].r.seq} was held and never presented`));
+    assert.ok(!R.p1_failures.includes(deferred[0].line), R.p1_failures.join("\n"));
+    assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
+    const items = R.measurements["boot-1"].c13_wait_target.items;
+    assert.equal(items.length, 20);
+    assert.ok(items.every((x) => x.source === "kernel record's payment_sha256" && x.lls === 1013), JSON.stringify(items.slice(0, 3)));
+  });
+}
+
+test("C13 with 20 repetitions, repetitions 7 and 12 never presented: two 16 (d) losses, each naming its own repetition and record", () => {
+  const { R, deferred } = c13Many(20, [7, 12]);
+  const lost16d = R.lost.filter((l) => /amendment reading 16 \(d\)/.test(l));
+  assert.equal(lost16d.length, 2, R.lost.join("\n"));
+  assert.ok(lost16d.some((l) => l.startsWith(`boot-1: C13 rep 7: signed record ${deferred[0].r.seq} `)), lost16d.join("\n"));
+  assert.ok(lost16d.some((l) => l.startsWith(`boot-1: C13 rep 12: signed record ${deferred[1].r.seq} `)), lost16d.join("\n"));
+});

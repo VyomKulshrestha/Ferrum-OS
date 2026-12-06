@@ -303,6 +303,15 @@ Departures 2 and 3 stand.
   - The exit order is unchanged; design f.2's words make such a record exit 3.
 - **Aborts other than `c13_bound_unreachable`** (`c13_bound_unknown` and any other) are ordinary aborted boots,
   exit 5. Reading 16 (d) is gated on `c13_bound_unreachable` alone, so a never-presented record there stays P1.
+- **C13's repetitions and the boot-level lines.** The harness sends one C13 revoke and one restore per boot (after
+  all repetitions are signed), and its `c13_wait_target`, `c13_bound_unreachable` and `c13_bound_unknown` lines
+  are per boot too; none of them belongs to one repetition. Every per-repetition judgement uses the repetition's
+  own kernel records: 16 (d) takes the repetition from the never-presented record's REPORT (cross-checked by pid,
+  window and record) and names it in the loss line; 16 (c)'s items are per signed record; the held count and its
+  exemption use kernel and relay evidence per repetition. 16 (b) groups tries by action, attempt and `rep`, and
+  the harness writes the same `meta` on a try and its chain confirmation, so a `rep` on those lines (absent until
+  now) is used only as part of that key and changes no outcome. Tested with 20 repetitions where rep 7, or reps 7
+  and 12, were never presented.
 - **The aborted-boot line prints the logged reason** (reading 16 at 3b2f0f9). For a stage-2 record the line
   "boot-N: aborted: <the harness's error>" is followed by the last reason line the harness wrote before its
   `aborted` line, with its fields (`stage2.mjs` `abortReasonOf`):
@@ -343,8 +352,11 @@ Departures 2 and 3 stand.
   fails check 6.
 - **V3, V6.** N1 is refused when the relay carried any signed reply for the last presentation's nonce. C11's 423
   is searched only up to that repetition's restore (now reading 20). V4 is in the next section (reading 4).
-- **Reading 21.** Node lag per boot is printed on each slice line: count, median, maximum, count above 10, and
-  unmeasured. Arm A asks no STATE, so it is not measured.
+- **Reading 21.** Node lag per boot is printed on each slice line: count, median, minimum, maximum, count above 10,
+  count below 0, and unmeasured. The lag is ours minus his (the relay's last STATE answer on the connection before
+  the request, minus his signed `validated_ledger_index`), so it is negative when his node was ahead of ours; the
+  first real stage-2 record (dev-s2-20261206-55fa56) had 12 of 40 verdicts at -1 or -2. A report line only. Arm A
+  asks no STATE, so it is not measured.
 - **Readings 15 and 16**, which the harness enforces, also have verifier-side rules in check 0
   (`harnessStopErrors`; see the next section for 16). The other run-ending events fail by themselves: a version or
   storage-mode change (check 0), a signature that does not verify (check 6), a non-extending export (check 0).

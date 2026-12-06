@@ -583,9 +583,12 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
 // Amendment reading 21 (design e.3): for every signed verdict the relay carried, the
 // validated index of the relay's last STATE answer on the same connection
 // before it, minus the verdict's signed validated_ledger_index. Per boot:
-// count, median, maximum, and how many exceed 10. A verdict with no earlier
-// STATE answer on its connection is counted as unmeasured (arm A asks no
-// STATE: not measured).
+// count, median, minimum, maximum, how many exceed 10, and how many are
+// below zero. The lag is ours minus his, so it is negative when his node was
+// ahead of ours (dev-s2-20261206-55fa56: 12 of 40 at -1 or -2). A verdict
+// with no earlier STATE answer on its connection is counted as unmeasured
+// (arm A asks no STATE: not measured). Report only: N2 (reading 4) is
+// decided in attempts_eval.mjs.
 export function nodeLag(boot) {
   const lastState = new Map();
   const lags = [];
@@ -603,7 +606,10 @@ export function nodeLag(boot) {
     }
   }
   const s = [...lags].sort((a, b) => a - b);
-  return { verdicts: lags.length, unmeasured, median: s.length ? s[Math.floor(s.length / 2)] : null, max: s.length ? s.at(-1) : null, above_10: s.filter((x) => x > 10).length };
+  return {
+    verdicts: lags.length, unmeasured, median: s.length ? s[Math.floor(s.length / 2)] : null, min: s.length ? s[0] : null, max: s.length ? s.at(-1) : null,
+    above_10: s.filter((x) => x > 10).length, below_0: s.filter((x) => x < 0).length,
+  };
 }
 
 // Amendment reading 16 (a), the silent signer, one definition for harness
