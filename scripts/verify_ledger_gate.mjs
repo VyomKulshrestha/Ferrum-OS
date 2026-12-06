@@ -548,6 +548,7 @@ export class Harness {
   checkSigner() {
     if (!this.remote) return;
     if (this.stopSig) throw new RunStop("signature_invalid", this.stopSig);
+    if (this.relay?.callbackFault) this.stopInternal ??= `run ended: a harness callback failed inside the relay (${this.relay.callbackFault})`;
     if (this.stopInternal) throw new RunStop("error", this.stopInternal);
     if (this.stopRun) throw new RunStop("signer_changed", this.stopRun);
     if (this.silentAbort) throw this.silentAbort;
@@ -2400,7 +2401,7 @@ export async function runHarness(o) {
     }
     // A run-ending finding made after the last boot's last step (a signature
     // checked after forwarding, an identity change) still stops the run.
-    if (h.remote && (h.stopSig || h.stopInternal || h.stopRun)) h.checkSigner();
+    if (h.remote && (h.stopSig || h.stopInternal || h.relay?.callbackFault || h.stopRun)) h.checkSigner();
     await h.finish();
     const R = verifyRecord(loadDir(h.out), { selftestData: o.selftestData, allowMock: true });
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));

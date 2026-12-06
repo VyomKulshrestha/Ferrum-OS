@@ -111,3 +111,62 @@ test("S3-6: a stopped stage-2 relay answers an agent restore ERR NOT_SENT 0 with
   assert.equal(ns.reason, "stopped");
   assert.ok(!rows.some((e) => e.kind === "signer"));
 });
+
+// ---- delta check of 8e2c437 ----------------------------------------------------------
+test("delta 1: a corrupt compressed body (zlib Z_* codes) is a network failure", () => {
+  assert.equal(isNetworkError(Object.assign(new Error("incorrect header check"), { code: "Z_DATA_ERROR" })), true);
+  const t = new TypeError("terminated");
+  t.cause = Object.assign(new Error("unexpected end of file"), { code: "Z_BUF_ERROR" });
+  assert.equal(isNetworkError(t), true);
+  assert.equal(isNetworkError(Object.assign(new TypeError("x.y is not a function"), { code: "ERR_SOMETHING_ELSE" })), false);
+});
+
+test("delta 2: a fault after an agent restore's response arrived keeps the status and the reply on the one signer line (error RELAY_INTERNAL_ERROR); one answer", async () => {
+  const rows = [];
+  let thrown = false;
+  // The first `signer` line cannot be written: a fault of the relay's own side after the response.
+  const log = (e) => {
+    if (e.kind === "signer" && !thrown) {
+      thrown = true;
+      throw new Error("disk full (test)");
+    }
+    rows.push(e);
+  };
+  const r = new Relay({ signerUrl: url, xrpl: null, log, onNext: () => "WAIT 1", stage2: true });
+  const { c, sent } = conn();
+  await r.restore(c, "ferrum-s2-x-a1b2c3-agent");
+  const s = rows.filter((e) => e.kind === "signer");
+  assert.equal(s.length, 1);
+  assert.equal(s[0].status, 401);
+  assert.equal(s[0].error, "RELAY_INTERNAL_ERROR");
+  assert.equal(s[0].reply.signature, "c2ln");
+  const ie = rows.find((e) => e.kind === "relay_internal_error");
+  assert.equal(ie.reached, true);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^ERR UNREACHABLE/);
+});
+
+test("delta 3: a throwing callback yields exactly one signer line and one answer (restore and verdict); logged as relay_internal_error, run stops", async () => {
+  const rows = [];
+  const boom = () => {
+    throw new TypeError("callback bug (test)");
+  };
+  const r = new Relay({ signerUrl: url, xrpl: null, log: (e) => rows.push(e), onNext: () => "WAIT 1", stage2: true, onSignerReply: boom, onVerdictResult: boom });
+  const a = conn();
+  await r.restore(a.c, "ferrum-s2-x-a1b2c3-agent");
+  assert.equal(rows.filter((e) => e.kind === "signer").length, 1);
+  assert.equal(a.sent.length, 1);
+  assert.match(a.sent[0], /^OK 401/);
+  const b = conn();
+  await r.verdict(b.c, args);
+  assert.equal(rows.filter((e) => e.kind === "signer").length, 2, "one more for the verdict, not two");
+  assert.equal(b.sent.length, 1);
+  const cb = rows.filter((e) => e.kind === "relay_internal_error" && e.where === "callback");
+  assert.equal(cb.length, 2);
+  for (const x of cb) assert.equal(x.reached, true);
+  assert.match(r.callbackFault, /callback bug/);
+  // The harness stops a stage-2 run on it.
+  const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: url });
+  h.relay = r;
+  assert.throws(() => h.checkSigner(), (e) => e instanceof RunStop && e.reason === "error" && /callback/.test(e.message));
+});
