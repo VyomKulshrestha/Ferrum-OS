@@ -448,6 +448,29 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }
       }
     }
+    // The reverse (review "Delta post-boot round 2"): a relay `signer` line
+    // marked `dev_fault` with no matching manifest entry. A counted record
+    // must carry neither: check 0. A development record: a note naming the
+    // nonce.
+    if (stage === "2") {
+      const declared = Array.isArray(manifest.dev_faults) ? manifest.dev_faults : [];
+      for (let n = 1; n <= nBoots; n++) {
+        let rows = [];
+        try {
+          rows = splitLines(get(`boot-${n}/relay.jsonl`).toString("utf8")).filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+        } catch {}
+        for (const e of rows) {
+          if (e.kind !== "signer" || e.dev_fault === undefined) continue;
+          const nonce = e.request?.nonce ?? null;
+          if (manifest.kind === "counted") {
+            fail(0, `counted run: boot-${n}/relay.jsonl has a signer line marked dev_fault ${JSON.stringify(e.dev_fault)} (nonce ${nonce})`);
+            continue;
+          }
+          const match = declared.some((f) => f && f.boot === n && f.nonce === nonce && f.fault === e.dev_fault);
+          if (!match) R.notes.push(`boot-${n}: relay.jsonl has a signer line marked dev_fault ${JSON.stringify(e.dev_fault)} for nonce ${nonce}, but manifest.dev_faults declares no such fault: the record and its manifest disagree`);
+        }
+      }
+    }
     if (manifest.kind === "counted") {
       const C = P.counted;
       for (const [k, want] of [["boots", C.boots], ["repetitions", C.repetitions], ["c1_extra", C.c1_extra], ["time_scale", C.time_scale]]) {
@@ -806,6 +829,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // (verify_ledger_gate.mjs silenceNote: max(scale, 0.05)).
         silenceScale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
         ledgerMargin: LEDGER_MARGIN,
+        // Declared development faults (manifest.dev_faults, checked above):
+        // the reading-13 account names the late reply to a given-up request.
+        devFaults: Array.isArray(manifest.dev_faults) ? manifest.dev_faults : [],
       });
       for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
       for (const x of s2.notes) note(0, x);

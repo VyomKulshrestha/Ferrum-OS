@@ -220,3 +220,29 @@ test("dev_faults on a record that says counted: check 0 (exit 1); a malformed en
   expectExit(R, 1, "malformed dev_faults entry", base, dumpOpts);
   assert.ok(R.checks[0].errors.some((e) => /manifest\.dev_faults\[0\] is not \{ fault: give_up_before_reply \| signed_400_malformed_request/.test(e)), R.checks[0].errors.join("\n"));
 });
+
+// The reverse: a relay signer line marked dev_fault that the manifest does
+// not declare (review "Delta post-boot round 2").
+const markFirstSigner = (files, fault) => {
+  const t = files.get("boot-1/relay.jsonl").toString("utf8").split("\n");
+  const i = t.findIndex((l) => l.includes('"kind":"signer"') && !l.includes('"action"'));
+  const e = JSON.parse(t[i]);
+  t[i] = JSON.stringify({ ...e, dev_fault: fault });
+  files.set("boot-1/relay.jsonl", Buffer.from(t.join("\n")));
+  return e.request.nonce;
+};
+
+test("a relay signer line marked dev_fault with no manifest entry: a note naming the nonce (development or mock record, exit unchanged); a counted record: check 0", { skip }, () => {
+  const files = new Map(base);
+  const nonce = markFirstSigner(files, "give_up_before_reply");
+  let R = verifyRecord(regen(files), { allowMock: true });
+  expectExit(R, 0, "undeclared dev_fault mark", files, dumpOpts);
+  assert.ok(R.notes.some((x) => x === `boot-1: relay.jsonl has a signer line marked dev_fault "give_up_before_reply" for nonce ${nonce}, but manifest.dev_faults declares no such fault: the record and its manifest disagree`), R.notes.join("\n"));
+  const f2 = new Map(base);
+  markFirstSigner(f2, "give_up_before_reply");
+  const m = JSON.parse(f2.get("manifest.json").toString("utf8"));
+  m.kind = "counted";
+  f2.set("manifest.json", Buffer.from(JSON.stringify(m, null, 2)));
+  R = verifyRecord(regen(f2), { allowMock: true });
+  assert.ok(R.checks[0].errors.some((e) => /^counted run: boot-1\/relay\.jsonl has a signer line marked dev_fault "give_up_before_reply" \(nonce [0-9a-f]{32}\)$/.test(e)), R.checks[0].errors.join("\n"));
+});

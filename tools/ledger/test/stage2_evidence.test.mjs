@@ -230,6 +230,31 @@ test("a request the relay gave up on, chained by him afterwards: reported as ans
   assert.equal(r.report.slices[0].gave_up_answered, 1);
 });
 
+// Development fault give_up_before_reply: the relay's dev_fault_late_reply
+// line (not a signer line) shows his late reply in the reading-13 account.
+test("development fault give_up_before_reply: the reading-13 account names his late reply (ms after we gave up, HTTP status); without the line: 'not observed'; not a fault boot: nothing added", () => {
+  let entry = null;
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => {
+    if (n !== 1) return;
+    ({ entry } = x.unanswered(1, { chained: true }));
+    x.boot(1).relay.push({ kind: "dev_fault_late_reply", nonce: entry.request.nonce, status: 200, t_ms: entry.received_ms + 1234 });
+  } } });
+  const devFaults = [{ fault: "give_up_before_reply", boot: 1, attempt: "C2", rep: 1, nonce: entry.request.nonce }];
+  const r = checkStage2({ ...run.input(), devFaults });
+  clean(r);
+  assert.equal(r.report.gave_up_answered.length, 1);
+  assert.match(r.report.gave_up_answered[0], /answered without a signed reply to us \(boot-1\/relay\.jsonl entry \d+, TIMEOUT\); no kernel record can cite it; development fault give_up_before_reply: his reply to the given-up request arrived 1234 ms after we gave up, HTTP 200$/);
+  assert.doesNotMatch(checkStage2(run.input()).report.gave_up_answered[0], /development fault/);
+  const run2 = honestRun(signer, { hooks: { inBoot: (x, n) => { if (n === 1) ({ entry } = x.unanswered(1, { chained: true })); } } });
+  const r2 = checkStage2({ ...run2.input(), devFaults: [{ fault: "give_up_before_reply", boot: 1, attempt: "C2", rep: 1, nonce: entry.request.nonce }] });
+  assert.match(r2.report.gave_up_answered[0], /; development fault give_up_before_reply: his late reply was not observed \(no dev_fault_late_reply line\)$/);
+});
+
+test("a dev_fault_late_reply line is no signer line: not a silence entry, not a logged item", async () => {
+  const { silenceEntries } = await import("../silence.mjs");
+  assert.deepEqual(silenceEntries([{ kind: "dev_fault_late_reply", nonce: "ab".repeat(16), status: 200, t_ms: 5 }]), []);
+});
+
 test("two events naming one unanswered request's nonce (the relay never retries): the second fails check 6 (exit 1)", () => {
   const run = honestRun(signer, {
     hooks: {
