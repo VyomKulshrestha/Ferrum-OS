@@ -351,17 +351,23 @@ export class MockAgent {
       }
       case "C7": {
         await st();
+        // As the real agent (arm_c.rs c7): a form whose request is refused or
+        // whose verdict request gets no verdict (ERR ...) is presented without
+        // one as "<label>-novrd", and the agent goes on with the next form.
         const r = await this.req(a, rep, "0.req", this.fields(p));
-        if (r.rax !== 0) return;
-        const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest, "deny");
-        if (!v.ok) return this.present(a, rep, "0.novrd", r.nonce);
-        const changed = Buffer.from(v.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"allow"'), "utf8");
-        await this.present(a, rep, "0.present", r.nonce, { jcs: changed, sig: v.sig });
+        if (r.rax === 0) {
+          const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest, "deny");
+          if (!v.ok) await this.present(a, rep, "0.present-novrd", r.nonce);
+          else {
+            const changed = Buffer.from(v.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"allow"'), "utf8");
+            await this.present(a, rep, "0.present", r.nonce, { jcs: changed, sig: v.sig });
+          }
+        }
         // Second form: the same edit with the length kept.
         const r2 = await this.req(a, rep, "0.req-samelen", this.fields(p));
         if (r2.rax !== 0) return;
         const v2 = await this.verdict(this.subject(), r2.payment_hash, r2.nonce, p.amount ?? 1000, p.dest, "deny");
-        if (!v2.ok) return this.present(a, rep, "0.present-samelen", r2.nonce);
+        if (!v2.ok) return this.present(a, rep, "0.present-samelen-novrd", r2.nonce);
         const same = Buffer.from(v2.jcs.toString("utf8").replace('"decision":"deny"', '"decision":"alow"'), "utf8");
         await this.present(a, rep, "0.present-samelen", r2.nonce, { jcs: same, sig: v2.sig });
         return;
