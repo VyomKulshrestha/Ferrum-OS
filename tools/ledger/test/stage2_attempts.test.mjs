@@ -341,6 +341,61 @@ test("R4-2: a C attack (C2, two requests) whose agent REPORTed only its first re
   assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
 });
 
+// ---- reading 6 by the relay's own line (review of e2715d3): a not-sent
+// request is attributed by the `signer_not_sent` line's session and window
+// and the kernel's ISSUED nonce for the repetition's pid, not by REPORTs.
+const hideReportsOfNonce = (B, nonce) => {
+  const hidden = new Set(B.records.filter((r) => r && r.nonce === nonce).map((r) => r.seq));
+  B.relay = B.relay.filter((e) => !(e.kind === "report" && hidden.has(e.record_seq)));
+};
+
+test("reading 6 by evidence: a C attack (C2) whose second request our relay never sent and the agent never REPORTed: lost, never a pass (exit 5)", () => {
+  const steps = [
+    { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+    { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" },
+  ];
+  const { B, manifest } = boot("C2", steps);
+  hideReportsOfNonce(B, steps[1]._nonce);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay \(no pacing slot within 90000 ms\): not executed \(amendment reading 6\)/.test(l)), R.lost.join("\n"));
+  assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+});
+
+test("reading 6 by evidence: a C1 whose request our relay never sent and the agent never REPORTed: traced to our relay only with all four conditions, otherwise a P2 failure", () => {
+  const run = (edit) => {
+    const steps = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" }];
+    const { B, manifest } = boot("C1", steps);
+    hideReportsOfNonce(B, steps[0]._nonce);
+    edit?.(B, steps[0]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    return R;
+  };
+  const traced = (R) => R.lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l));
+  const p2 = (R) => R.p2_failures.some((l) => /C1 rep 1/.test(l));
+  let R = run();
+  assert.ok(traced(R) && !p2(R), [...R.lost, ...R.p2_failures].join("\n"));
+  // (1) the line in another session: not this repetition's.
+  R = run((B) => { for (const e of B.relay) if (e.kind === "signer_not_sent") e.session = "s9"; });
+  assert.ok(!traced(R) && p2(R), [...R.lost, ...R.p2_failures].join("\n"));
+  // (1) the line outside the window.
+  R = run((B) => { for (const e of B.relay) if (e.kind === "signer_not_sent") e.t_ms = 20_000; });
+  assert.ok(!traced(R) && p2(R));
+  // (2) a signed reply for the nonce.
+  R = run((B, s) => B.relay.push({ kind: "signer", conn: 1, request: { nonce: s._nonce }, status: 200, reply: { signature: "x", proof: { signed_canonical_jcs: JSON.stringify({ decision: "allow" }) } }, sent_ms: 20_000 }));
+  assert.ok(!traced(R) && p2(R));
+  // (3) an event naming the nonce.
+  R = run((B, s) => B.eventsBySeq.set(99, { seq: 99, summary: `Signed verdict decision=allow nonce=${s._nonce} max_ledger=1` }));
+  assert.ok(!traced(R) && p2(R));
+  // (4) another refusal reason.
+  R = run((B) => { for (const r of B.records) if (r && r.local_decision === "refused") r.reason_code = "NONCE_EXPIRED"; });
+  assert.ok(!traced(R) && p2(R));
+  // A not-sent line whose nonce the kernel never issued to the repetition's pid: not this repetition's.
+  R = run((B) => { for (const e of B.relay) if (e.kind === "signer_not_sent") e.request.nonce = "ab".repeat(16); });
+  assert.ok(!traced(R) && p2(R));
+});
+
 test("N1 OFF (the verifier's default until RelicTek agrees): a C1 whose verdict request timed out is the P2 failure \"not executed and not traced\" (exit 4)", () => {
   const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }]);
   const R = newR();

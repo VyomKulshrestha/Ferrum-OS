@@ -458,9 +458,22 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     const n = new Set(kernelRequests(g).map((e) => e.request.nonce));
     return B.records.some((r) => r && r.pid === g.pid && r.local_decision === "signed" && n.has(r.nonce)) || g.matched.some((x) => x.rec.local_decision === "signed");
   };
+  // Reading 6's not-sent requests of a repetition, by the relay's own line
+  // and the kernel (review of e2715d3, as R4-2 for the general rule): a
+  // `signer_not_sent` line of the repetition's session (the line's own
+  // `session`, else the newest HELLO on its connection at that point of the
+  // log) inside its window, whose nonce, when the line names one, the kernel
+  // ISSUED to the repetition's pid. The agent's REPORT lines are not needed;
+  // the nonces of the records its REPORTs name are added (they can only add
+  // a not-sent request, never remove one).
   const notSentFor = (g) => {
+    const iss = g.pid === undefined ? null : issuedByPid.get(g.pid);
     const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
-    return notSent.filter((x) => x.nonce && nonces.has(x.nonce));
+    return notSent.filter((x) => {
+      const session = x.e.session ?? rowSession.get(x.e) ?? null;
+      const byEvidence = session === g.session && x.t !== null && x.t >= g.from && x.t <= g.to && (x.nonce === null || !!iss?.has(x.nonce));
+      return byEvidence || (x.nonce && nonces.has(x.nonce));
+    });
   };
   // A C1 loss traced to our relay, when all hold (reading 6): a not-sent line
   // for that session and nonce inside the repetition's window; no signed
@@ -471,7 +484,12 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   const relayNotSentTrace = (g) => {
     if (!stage2) return null;
     for (const x of notSentFor(g)) {
-      if (x.session !== g.session || x.t === null || !(x.t >= g.from && x.t <= g.to)) continue;
+      // All four conditions, whichever way the line was found: the line in
+      // the repetition's session and window with a nonce; no signed reply
+      // for that nonce; no event naming it; the kernel's refusal of that
+      // nonce by the repetition's pid is VERDICT_MISSING.
+      const session = x.e.session ?? rowSession.get(x.e) ?? null;
+      if (!x.nonce || session !== g.session || x.t === null || !(x.t >= g.from && x.t <= g.to)) continue;
       if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === x.nonce && jcsSha(e.reply) && typeof e.reply?.signature === "string")) continue;
       if ([...(B.eventsBySeq?.values() ?? [])].some((ev) => eventNamesNonce(ev, x.nonce))) continue;
       const refusal = B.records.find((r) => r && r.pid === g.pid && r.nonce === x.nonce && r.local_decision === "refused");
