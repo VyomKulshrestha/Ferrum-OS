@@ -75,6 +75,14 @@ test("a record with an unknown stage (3): an explicit input error (exit 2)", () 
   assert.ok(R.input_errors.some((e) => /manifest\.stage is 3/.test(e)));
 });
 
+test("a folder holding the harness's key-scan marker is not a record: an input error naming the marker (exit 2)", () => {
+  const files = new Map(base);
+  files.set("DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt", Buffer.from("key found in boot-1/relay.jsonl\n"));
+  const R = verifyRecord(files, { allowMock: true });
+  assert.equal(R.exit, 2);
+  assert.ok(R.input_errors.some((e) => /DO_NOT_PUBLISH-SECRET_COPY_FOUND\.txt is present/.test(e)), R.input_errors.join("\n"));
+});
+
 test("the stage-2 path refuses a stage-2 pins file that is not the pinned one (exit 2, message names it); a stage-1 record never reads that file", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pins2-"));
   const alt = path.join(tmp, "pins_stage2.json");

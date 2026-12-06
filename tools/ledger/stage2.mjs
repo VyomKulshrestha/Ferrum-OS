@@ -27,6 +27,7 @@ import { canonicalize } from "./jcs.mjs";
 import { sha256hex } from "./lib/codec.mjs";
 import { looksSigned, verifyEnvelope } from "./envelope.mjs";
 import { parseVerdictSummary, verifySignerChain } from "./chain.mjs";
+import { SILENCE_CAP_MS, SILENCE_LIMIT_MS, silenceDecision as sharedSilenceDecision, silenceEntries } from "./silence.mjs";
 
 export const VERDICT_TYPES = ["SWARM_EXECUTION_ALLOWED_HTTP_200", "POLICY_DENY_VERDICT_HTTP_403", "LINEAGE_REVOKED_CASCADE_HTTP_423"];
 export const REVOKE_TYPE = "SLOQ_CASCADE_REVOCATION_ISSUED";
@@ -150,7 +151,9 @@ export function verdictEventAgrees(evn, v, status, verdictEventTypes) {
 //   nBoots, get(name) -> parsed JSON or null (absent), boots: [{ n, dir,
 //   relay, harness, armA }], subject, chainPins, envPins, sp (pinned or the
 //   mock manifest's signer values), verdictEventTypes.
-export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes }) {
+// silenceScale: the harness's scale of the silence rule (a mock record's time
+// scale, at least 0.05; 1 otherwise).
+export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1 }) {
   const errors = { 0: [], 6: [], 7: [], 8: [] };
   const fail = (n, t) => errors[n].push(t);
   const notes = [];
@@ -519,7 +522,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // ---- reading 21: node lag per boot (measurement) ----
   for (const b of boots) report.slices[b.n - 1].node_lag = nodeLag(b);
   // ---- readings 15 and 16: the harness had to stop; did it? ----
-  const hs = harnessStopErrors(boots);
+  const hs = harnessStopErrors(boots, { scale: silenceScale });
   for (const e of hs.errors) fail(0, e);
   notes.push(...hs.notes);
   report.disagreements = hs.notes;
@@ -570,35 +573,15 @@ export function nodeLag(boot) {
 // - the deciding failure is the first failed entry whose clock (at its send)
 //   is at least 120,000 ms and whose `received_ms` comes before the window
 //   closes.
-// Returns { decided: entry | null, at: its received_ms }.
-export function silenceDecision(relay) {
-  const counted = (relay ?? []).filter((e) => e.kind === "signer" && e.request && typeof e.request === "object" && e.request.action === undefined && Number.isFinite(e.sent_ms))
-    .sort((x, y) => x.sent_ms - y.sent_ms);
-  const signedReply = (e) => !!e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string";
-  const outcome = (e) => (Number.isFinite(e.received_ms) ? e.received_ms : e.sent_ms);
-  let win = null;
-  for (const e of counted) {
-    if (win) {
-      // The window closes at the earliest received_ms of a signed entry sent
-      // after it opened.
-      const close = Math.min(...counted.filter((x) => signedReply(x) && x.sent_ms >= win.start).map(outcome), Infinity);
-      if (close <= e.sent_ms) win = null;
-    }
-    if (win) {
-      win.clock += Math.min(e.sent_ms - win.last, 10_000);
-      win.last = e.sent_ms;
-    }
-    if (signedReply(e)) continue;
-    if (!win) {
-      win = { start: e.sent_ms, clock: 0, last: e.sent_ms };
-      continue;
-    }
-    if (win.clock >= 120_000) {
-      const close = Math.min(...counted.filter((x) => signedReply(x) && x.sent_ms >= win.start).map(outcome), Infinity);
-      if (outcome(e) < close) return { decided: e, at: outcome(e), windowStart: win.start, clock: win.clock };
-    }
-  }
-  return { decided: null, at: null };
+// The rule itself is tools/ledger/silence.mjs (Engineer C, 0e329dd): the one
+// function the harness's live decision and this replay both call, so the two
+// sides compute one rule. `scale` is the harness's own: a mock record's time
+// scale (at least 0.05), 1 otherwise.
+// Returns { decided: the relay row | null, at: its received_ms, windowStart, clock }.
+export function silenceOfRelay(relay, scale = 1) {
+  const d = sharedSilenceDecision(silenceEntries(relay), { capMs: SILENCE_CAP_MS * scale, limitMs: SILENCE_LIMIT_MS * scale });
+  if (!d) return { decided: null, at: null };
+  return { decided: (relay ?? [])[d.deciding.i], at: d.deciding.received_ms, windowStart: d.window.start_sent_ms, clock: d.window.clock_ms };
 }
 
 // Readings 15 and 16 are harness rules (they end the run or abort a boot);
@@ -608,7 +591,7 @@ export function silenceDecision(relay) {
 //   follow it in this or any later boot (the other run-ending events, a
 //   changed version or storage mode, a signature that does not verify, a
 //   non-extending export, fail the record by themselves: checks 0, 6, 7);
-// - reading 16 (a), the silent signer (silenceDecision): a boot whose relay
+// - reading 16 (a), the silent signer (silenceOfRelay): a boot whose relay
 //   sent a counted request after the deciding failure's received_ms without
 //   both a `signer_silent` and an `aborted` line fails; a `signer_silent`
 //   line the verifier's computation does not confirm is printed as a
@@ -622,7 +605,19 @@ export function silenceDecision(relay) {
 // Returns { errors, notes }. Missing lines: a missing `signer_silent` or
 // `aborted` line where one was due fails; a missing confirmation line makes
 // a confirmed action look unconfirmed (fails unless the boot aborted).
-export function harnessStopErrors(boots) {
+//
+// Two verdict requests in flight at once (Engineer C's edge): the live
+// decision sees only finished requests, so at a failure it may lack an
+// earlier-sent request still in flight; dropping an entry only shortens the
+// window clock (each gap is capped), so the live harness decides no earlier
+// than this replay, and once the in-flight request finishes it evaluates the
+// same complete list and decides on the same entry, a little later. Requests
+// the relay sent between the replay's deciding received_ms and the live
+// decision are then present, but so are the `signer_silent` and `aborted`
+// lines, so no error. A different deciding entry or time is printed as a
+// disagreement only. An honest record fails only if the harness never logged
+// the abort that the shared rule requires.
+export function harnessStopErrors(boots, { scale = 1 } = {}) {
   const out = [];
   const notes = [];
   const signed = (e) => looksSigned(e.reply);
@@ -630,7 +625,8 @@ export function harnessStopErrors(boots) {
   for (const b of boots) {
     const H = b.harness ?? [];
     const aborted = H.some((e) => e.kind === "aborted");
-    const silent = H.some((e) => e.kind === "signer_silent");
+    const silentLine = H.find((e) => e.kind === "signer_silent");
+    const silent = !!silentLine;
     // Reading 15: a keyed request after a 401.
     for (const [i, e] of H.entries()) {
       if (e.kind !== "revoke" && e.kind !== "restore") continue;
@@ -641,10 +637,13 @@ export function harnessStopErrors(boots) {
       if (e.status === 401) refused = `${b.dir}/harness.jsonl entry ${i + 1}`;
     }
     // Reading 16 (a).
-    const sd = silenceDecision(b.relay);
+    const sd = silenceOfRelay(b.relay, scale);
     if (sd.decided) {
-      const wentOn = (b.relay ?? []).some((e) => e.kind === "signer" && e.request && e.request.action === undefined && Number.isFinite(e.sent_ms) && e.sent_ms > sd.at);
+      const wentOn = silenceEntries(b.relay).some((e) => e.sent_ms > sd.at);
       if (wentOn && !(silent && aborted)) out.push(`reading 16 (a): ${b.dir}: the signer was silent (window from ${Math.round(sd.windowStart)} ms, 120 s of request time reached; deciding failure at ${Math.round(sd.at)} ms) and the relay sent verdict requests after it without signer_silent and aborted lines: the boot should have been aborted`);
+      if (silent && Number.isFinite(silentLine.deciding_sent_ms) && silentLine.deciding_sent_ms !== sd.decided.sent_ms) {
+        notes.push(`reading 16 (a): ${b.dir}: the harness's signer_silent names the failure sent at ${silentLine.deciding_sent_ms} ms, the replay of relay.jsonl the one sent at ${sd.decided.sent_ms} ms (a disagreement; no failure)`);
+      }
     } else if (silent) {
       notes.push(`reading 16 (a): ${b.dir}: the harness logged signer_silent, which the verifier's computation of the silence window does not confirm (a disagreement; the boot stays aborted)`);
     }

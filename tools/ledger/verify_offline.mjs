@@ -217,7 +217,13 @@ export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7
 // held by its own SHA-256 so that pins.json (published in the stage-1
 // amendment) stays byte-identical. Read only on the stage-2 path.
 export const DEFAULT_PINS_STAGE2 = path.join(HERE, "pins_stage2.json");
-export const PINNED_PINS_STAGE2_SHA256 = "cb6846094ce7651ea164c47aa2ae672ea30007a0686184b22b32547e3447565c";
+export const PINNED_PINS_STAGE2_SHA256 = "7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7";
+// The signer values the verifier takes from pins_stage2.json (flat keys, the
+// names the harness reads too).
+export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
+// A harness key-scan hit: the harness writes this marker and no manifest; the
+// folder is not a record.
+export const SECRET_MARKER = "DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt";
 export function loadPinsStage2(file = DEFAULT_PINS_STAGE2) {
   const bytes = fs.readFileSync(file);
   return { pins: JSON.parse(bytes.toString("utf8")), sha256: sha256hex(bytes), file };
@@ -261,6 +267,11 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   });
 
   try {
+    // A folder where the harness's key scan found a copy of the harness key
+    // (amendment reading 17): it wrote the marker and no manifest; not a
+    // record. (Stage 1 never writes the marker, so no stage-1 record is
+    // affected.)
+    if (files.has(SECRET_MARKER)) throw new InputError(`${SECRET_MARKER} is present: the harness's key scan found a copy of the harness key in this folder, so it is not a record (no manifest was written) and must not be published`);
     const { pins: P, sha256: pinsSha } = loadPins(pinsFile);
     R.pins_sha256 = pinsSha;
     if (pinsSha !== PINNED_PINS_SHA256) {
@@ -313,7 +324,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           R.unpinned = true;
         }
       }
-      SP = { ...SP, ...(P2.signer ?? {}) };
+      SP = { ...SP, ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in P2).map((k) => [k, P2[k]])) };
       const rd = P2.readings ?? {};
       if (typeof rd.n1_signer_trace !== "boolean" || typeof rd.n2_node_lag !== "boolean") throw new CannotRun("the stage-2 pins file does not set readings.n1_signer_trace and readings.n2_node_lag");
       READ2 = { N1: rd.n1_signer_trace, N2: rd.n2_node_lag };
@@ -722,6 +733,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         subject: manifest.subject,
         chainPins, envPins, sp,
         verdictEventTypes: P.verdict_event_types,
+        // The harness scales the silence rule only in a mock run
+        // (verify_ledger_gate.mjs silenceNote: max(scale, 0.05)).
+        silenceScale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
       });
       for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
       for (const x of s2.notes) note(0, x);

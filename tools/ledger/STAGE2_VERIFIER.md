@@ -95,16 +95,25 @@ The report's first line says the record is joint.
 `tools/ledger/pins.json` stays byte-identical. Its SHA-256 `5cd61680...5483` is published in the stage-1
 amendment, and the stage-1 path keeps verifying with it. The stage-2 pinned inputs live in a new file,
 `tools/ledger/pins_stage2.json`. The verifier holds that file's SHA-256 as `PINNED_PINS_STAGE2_SHA256` in
-`verify_offline.mjs` (`cb6846094ce7651ea164c47aa2ae672ea30007a0686184b22b32547e3447565c` at this commit) and
+`verify_offline.mjs` (`7c857137d87bb4449dae4d4d0c397b9fa88894ddf3fa7fb82050f19de4f651a7` at this commit) and
 refuses any other file (exit 2) unless `--unpinned` is given, which never passes.
 
-The file holds:
-- `signer`: name, DID, DID document SHA-256, Ed25519 key, both kids, verdict URL, chain URL, genesis hash,
-  chain format, `service_version`, `storage_mode`;
+The file holds flat keys, the same names the harness reads (Engineer C, 0e329dd):
+- `name`, `did`, `did_sha256`, `ed25519_hex`, `kid`, `pqc_kid`;
+- `verdict_url`, `chain_url`, `genesis_sha256`, `chain_format`;
+- `service_version` (`2.3.0-joint-eval-frozen`), `storage_mode` (`POSTGRES_SHARED_SERIALIZED`);
+- `allow_retry_429` (false, the harness's);
 - `readings`: `{ "n1_signer_trace": false, "n2_node_lag": true }`.
 
-On the stage-2 path the `signer` values replace pins.json's `signers.2` entry (whose `service_version` is null
-and which has no URLs). Only the stage-2 path reads the file. The readings reach `evaluateAttempts` from there;
+Sources, nothing invented:
+- `verify_ledger_gate.mjs`: `RELICTEK_VERDICT_URL`, and `STAGE2_PINNED_DID_SHA256`, which equals the SHA-256 of
+  `tools/ledger/relictek/did.json` and of the selftest copy;
+- RelicTek's signed spec of 6 December: version, storage mode, kids, `chain_download_url`;
+- `pins.json` `signers.2`: Ed25519 key, genesis, chain format;
+- `relay.mjs` `RETRY_429_CONFIRMED`.
+
+On the stage-2 path these values (`STAGE2_SIGNER_KEYS`) replace pins.json's `signers.2` entry (whose
+`service_version` is null and which has no URLs). Only the stage-2 path reads the file. The readings reach `evaluateAttempts` from there;
 there is no code constant any more (the former `STAGE2_READINGS`). Without readings, `evaluateAttempts` uses both
 off, the stricter outcome.
 
@@ -150,7 +159,12 @@ Departures 2 and 3 stand.
   action, under S, in its boot's slice (or late), and after the try's send. "After the send" means its seq is above
   every event named by a reply received before the send. A try accounts for at most one event; a chain
   confirmation binds its named event to the nearest earlier eligible try.
-- **Reading 16 (a), silent signer.** `silenceDecision` implements the design's exact definition: counted entries
+- **Reading 16 (a), silent signer.** The rule is `tools/ledger/silence.mjs` (Engineer C), the function the
+  harness's live decision uses. The verifier imports it (`silenceOfRelay` in `stage2.mjs`) with the harness's
+  scale: a mock record's `time_scale`, at least 0.05; 1 otherwise. With two requests in flight, the live
+  decision can come later than the replay's, never earlier. With `signer_silent` and `aborted` present this is
+  only a printed disagreement (a different `deciding_sent_ms`), so it cannot fail an honest record. The
+  definition it implements: the design's exact one: counted entries
   only, a window from the first failure, idle gaps capped at 10 s, the deciding failure at 120 s of window clock.
   A boot that sent a counted request after the deciding failure's `received_ms` without both `signer_silent` and
   `aborted` fails check 0. A `signer_silent` the verifier cannot confirm prints as a DISAGREEMENT.
@@ -173,7 +187,11 @@ Departures 2 and 3 stand.
   - A C1 is traced to our relay only when all four conditions hold.
   - C1 losses traced under readings 3, 4 and 6 are counted per run. Above 5 % the report prints "P2 NOT SHOWN".
 - **Reading 15, a stopped run.** If `manifest.stopped = { reason, at, boot }` is present, check 0 fails with the
-  reason and the first line says STOPPED RUN. All other checks still run.
+  reason and the first line says STOPPED RUN. All other checks still run. The harness's reasons are
+  `signer_changed`, `key_refused`, `export_not_extending`, `boot_start_state_unknown`,
+  `boot_start_restore_not_confirmed`, `kernel_build_mismatch` and `error`.
+- **Key-scan hit (reading 17).** A folder holding `DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt` is refused with an input
+  error naming the marker (exit 2). It is not a record.
 - **Switches** are printed on the first line, read from `pins_stage2.json`.
 
 ## After the review of 58bd8cd and design ddbb46c

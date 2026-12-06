@@ -19,7 +19,7 @@ import { verifySignerChain } from "../chain.mjs";
 import {
   PINS, REAL_SKIP, Stage2Run, asHarnessAction, asRelaySigner, endExportLine, exportOf, honestRun, readJson, readJsonl, realPins, relink, resign, testSigner,
 } from "../testlib/stage2_fixtures.mjs";
-import { armALosses, harnessStopErrors, nodeLag, readingsErrors, silenceDecision, stage2PinErrors } from "../stage2.mjs";
+import { armALosses, harnessStopErrors, nodeLag, readingsErrors, silenceOfRelay, stage2PinErrors } from "../stage2.mjs";
 
 const errorsOf = (r) => Object.entries(r.errors).flatMap(([n, l]) => l.map((e) => `check ${n}: ${e}`));
 const clean = (r) => {
@@ -442,8 +442,12 @@ test("pins_stage2.json (design g.4 VS2): its SHA-256 is the verifier's constant;
   const l = loadPinsStage2();
   assert.equal(l.sha256, PINNED_PINS_STAGE2_SHA256);
   assert.deepEqual(l.pins.readings, { n1_signer_trace: false, n2_node_lag: true });
-  for (const k of ["verdict_url", "chain_url", "did_sha256", "kid", "pqc_kid", "genesis_sha256", "chain_format", "service_version", "storage_mode"]) assert.ok(typeof l.pins.signer[k] === "string" && l.pins.signer[k].length, k);
-  assert.deepEqual(stage2PinErrors({ ...PINS.signers["2"], ...l.pins.signer }, { url: l.pins.signer.verdict_url, chain_url: l.pins.signer.chain_url }), { errors: [], cannotRun: [] });
+  // Flat keys, the names the harness reads too (Engineer C, 0e329dd).
+  for (const k of ["verdict_url", "chain_url", "did_sha256", "kid", "pqc_kid", "genesis_sha256", "chain_format", "service_version", "storage_mode"]) assert.ok(typeof l.pins[k] === "string" && l.pins[k].length, k);
+  assert.equal(l.pins.allow_retry_429, false);
+  assert.equal(l.pins.service_version, "2.3.0-joint-eval-frozen");
+  assert.equal(l.pins.storage_mode, "POSTGRES_SHARED_SERIALIZED");
+  assert.deepEqual(stage2PinErrors({ ...PINS.signers["2"], ...l.pins }, { url: l.pins.verdict_url, chain_url: l.pins.chain_url }), { errors: [], cannotRun: [] });
 });
 
 test("readingsErrors (amendment reading 5): N1 on without signer/agreements.txt fails check 0; with it, or N1 off, nothing", () => {
@@ -467,7 +471,7 @@ test("reading 15: a keyed revoke after a 401 to a keyed request: check 0 (exit 1
 
 test("reading 16 (a), VB2 honest idle case: a timeout, 130 s with no request, then signed replies: no silence, no error", () => {
   const relay = [vr(0, true), vr(1000, false), vr(131_000, true), vr(132_000, true)];
-  assert.equal(silenceDecision(relay).decided, null);
+  assert.equal(silenceOfRelay(relay).decided, null);
   assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [] }]), { errors: [], notes: [] });
 });
 
@@ -476,11 +480,22 @@ test("reading 16 (a): failures every 5 s for 125 s of request time and the relay
   const relay = [vr(0, true)];
   for (let i = 0; i < 30; i++) relay.push(vr(1000 + i * 5000, false));
   relay.push(vr(400_000, true));
-  const sd = silenceDecision(relay);
+  const sd = silenceOfRelay(relay);
   assert.ok(sd.decided, "a deciding failure");
   assert.equal(sd.decided.sent_ms, 1000 + 24 * 5000); // the first whose clock reached 120 s
   assert.ok(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [] }]).errors.some((e) => /reading 16 \(a\): boot-1: the signer was silent/.test(e)));
-  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [{ kind: "signer_silent" }, { kind: "aborted", error: "signer silent" }] }]).errors, []);
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [{ kind: "signer_silent", deciding_sent_ms: 121_000 }, { kind: "aborted", error: "signer silent" }] }]), { errors: [], notes: [] });
+  // A dry run's scale (the harness's own: max(time_scale, 0.05)): at 0.5 the
+  // limit is 60 s of request time, so an earlier failure decides.
+  assert.equal(silenceOfRelay(relay, 0.5).decided.sent_ms, 1000 + 12 * 5000);
+});
+
+test("reading 16 (a), two requests in flight (Engineer C's edge): the live harness decided on a later entry than the replay; with signer_silent and aborted present this prints a disagreement only, never an error", () => {
+  const relay = [vr(0, true)];
+  for (let i = 0; i < 30; i++) relay.push(vr(1000 + i * 5000, false));
+  const r = harnessStopErrors([{ n: 1, dir: "boot-1", relay, harness: [{ kind: "signer_silent", deciding_sent_ms: 126_000 }, { kind: "aborted", error: "signer silent" }] }]);
+  assert.deepEqual(r.errors, []);
+  assert.ok(r.notes.some((n) => /names the failure sent at 126000 ms, the replay .* sent at 121000 ms \(a disagreement; no failure\)/.test(n)), r.notes.join("\n"));
 });
 
 test("reading 16 (a): a signer_silent abort the verifier cannot confirm prints as a disagreement, no error", () => {
