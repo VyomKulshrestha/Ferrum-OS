@@ -578,11 +578,26 @@ test("reading 16 (b) / VS1: confirmed by a receipt finished within 60 s: none; f
   assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: [...never, { kind: "aborted", error: "revoke not confirmed" }] }]).errors, []);
 });
 
+test("reading 16 (b): a boot-level action (C13's one revoke for the boot, no rep) is named by its attempt alone, never 'rep undefined'", () => {
+  const slow = [{ kind: "revoke", attempt: "C13", t_ms_sent: 1000, t_ms_reply: 66_000, status: 200, reply: SIGNED }];
+  const e = harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: slow }]).errors;
+  assert.deepEqual(e, ["reading 16 (b): boot-1: the revoke of C13 (one for the whole boot, not a repetition) was not confirmed by a try finished within 60 s and the boot went on: it should have been aborted"]);
+  const c14 = [{ kind: "restore", attempt: "C14", rep: 2, t_ms_sent: 1000, t_ms_reply: 66_000, status: 200, reply: SIGNED }];
+  assert.deepEqual(harnessStopErrors([{ n: 1, dir: "boot-1", relay: [], harness: c14 }]).errors, ["reading 16 (b): boot-1: the restore of C14 rep 2 was not confirmed by a try finished within 60 s and the boot went on: it should have been aborted"]);
+});
+
 test("reading 21: node lag per boot (median, maximum, count above 10)", () => {
   const v = (his, conn = 1) => ({ kind: "signer", conn, request: {}, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" }, payment_hash: "x", decision: "allow", ledger_bound: { validated_ledger_index: his } } });
   const out = (val, conn = 1) => ({ kind: "out", conn, line: `OK seq=1 validated=${val} current=${val + 1}` });
   const lag = nodeLag({ relay: [out(100), v(98), out(130), v(110), v(129), v(50, 2)] });
-  assert.deepEqual(lag, { verdicts: 3, unmeasured: 1, median: 2, max: 20, above_10: 1 });
+  assert.deepEqual(lag, { verdicts: 3, unmeasured: 1, median: 2, min: 1, max: 20, above_10: 1, below_0: 0 });
+});
+
+test("reading 21: node lag is ours minus his and can be negative (his node ahead, as in dev-s2-20261206-55fa56): minimum and count below zero reported", () => {
+  const v = (his) => ({ kind: "signer", conn: 1, request: {}, status: 200, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" }, payment_hash: "x", decision: "allow", ledger_bound: { validated_ledger_index: his } } });
+  const out = (val) => ({ kind: "out", conn: 1, line: `OK seq=1 validated=${val} current=${val + 1}` });
+  const lag = nodeLag({ relay: [out(100), v(100), v(101), v(102), out(105), v(105)] });
+  assert.deepEqual(lag, { verdicts: 4, unmeasured: 0, median: 0, min: -2, max: 0, above_10: 0, below_0: 2 });
 });
 
 test("non-mock stage-2 pins: an unpinned value is could-not-run (exit 3); a URL other than the pinned one fails check 0 (exit 1); the pinned ones pass", () => {
@@ -697,6 +712,49 @@ test("--online: a live chain that does not extend the run-end export (rewritten)
   assert.ok(o.mismatches.some((m) => /PREFIX/.test(m)), o.mismatches.join("\n"));
   const o2 = await onlineSignerChain(files, { chainUrl: "https://example.invalid/chain", chainPins: signer.chainPins, subject: run.subject, fetchText: async () => { throw new Error("fetch failed"); } });
   assert.ok(o2.cannotRun.some((m) => /fetch failed/.test(m)));
+});
+
+// dev-s2-20261206-55fa56: --online exited 3 because the chain URL was read
+// from pins.json (signers.2 has none). For a stage-2 record that is not a
+// mock it now comes from pins_stage2.json; pins.json is not changed.
+test("--online, stage 2: the chain URL and chain pins come from pins_stage2.json (pins.json names none); a mock record uses its manifest; a pins_stage2.json that is not the pinned file is refused", async () => {
+  const { stage2OnlineSignerPins, loadPinsStage2 } = await import("../verify_offline.mjs");
+  const P2 = loadPinsStage2().pins;
+  assert.equal(PINS.signers["2"].chain_url, undefined, "pins.json signers.2 has no chain_url (the cause of the exit 3)");
+  const dev = stage2OnlineSignerPins({ kind: "development", manifest: { signer: { chain_url: "https://manifest.invalid/x" } }, pins: PINS });
+  assert.equal(dev.chain_url, P2.chain_url);
+  for (const k of ["kid", "pqc_kid", "chain_format", "genesis_sha256"]) assert.equal(dev[k], P2[k], k);
+  const mock = stage2OnlineSignerPins({ kind: "mock", manifest: { signer: { chain_url: "http://127.0.0.1:9/chain", kid: "k" } }, pins: PINS });
+  assert.equal(mock.chain_url, "http://127.0.0.1:9/chain");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const alt = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "p2-")), "pins_stage2.json");
+  fs.writeFileSync(alt, JSON.stringify({ ...P2, chain_url: "https://elsewhere.invalid/chain" }));
+  assert.throws(() => stage2OnlineSignerPins({ kind: "development", manifest: {}, pins: PINS, stage2PinsFile: alt }), /is not the pinned one/);
+  assert.equal(stage2OnlineSignerPins({ kind: "development", manifest: {}, pins: PINS, stage2PinsFile: alt, unpinned: true }).chain_url, "https://elsewhere.invalid/chain");
+});
+
+test("--online, stage 2, with the test signer's export: one GET of the pinned chain URL (no body, no key, no subject); a live chain grown by other callers' events after the run-end export is checked, an event of the run's actors after it is a mismatch", async () => {
+  const { stage2OnlineSignerPins } = await import("../verify_offline.mjs");
+  const src = stage2OnlineSignerPins({ kind: "development", manifest: {}, pins: PINS });
+  const run = honestRun(signer);
+  const files = recordOf(run);
+  run.foreign();
+  const calls = [];
+  const live = JSON.stringify(exportOf(run.events, signer));
+  const fetchText = async (...args) => {
+    calls.push(args);
+    return live;
+  };
+  const o = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: signer.chainPins, subject: run.subject, fetchText });
+  assert.deepEqual(calls, [[src.chain_url]], "exactly one fetch, of the pinned URL, with nothing else passed");
+  assert.deepEqual(o.mismatches, []);
+  assert.equal(o.checked.length, 1);
+  run.verdict(2, { log: null });
+  const live2 = JSON.stringify(exportOf(run.events, signer));
+  const o2 = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: signer.chainPins, subject: run.subject, fetchText: async () => live2 });
+  assert.ok(o2.mismatches.some((m) => /follows the record's run-end export/.test(m)), o2.mismatches.join("\n"));
 });
 
 test("Stage2Run builds exports that pass 10.5 under the test keys and the pinned genesis", () => {
