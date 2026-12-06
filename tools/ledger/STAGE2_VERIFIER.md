@@ -64,7 +64,11 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   session as above) with nonce N, and the relay's `signer` entry for N without a verdict. A repetition with a kernel
   `signed` record (its pid, a nonce of those requests, or a record its REPORTs name) is never left out. REPORT lines
   decide nothing here, so dropping REPORTs after a wrong refusal keeps the pass failure. The line says how many
-  were left out.
+  were left out. Since review D5-2 only the request the repetition is supposed to make counts (its payment_hash
+  is the ISSUED record's payment_sha256, amount `"1000"`, destination D1), and only when no verdict for that nonce
+  appears anywhere in the boot's relay log: a junk second request answered by a signed 400 cannot exempt a
+  wrongly refused hold. The general no-verdict rule and reading 6 keep any request of the repetition: there an
+  extra request can only turn a pass into a loss, never a failure into anything else.
 - **N1** (amendment reading 3). A C1 whose last presentation went without a verdict, and whose verdict request got
   no verdict (reading 2), is lost, traced to the signer or the network path. Only verdicts count as held or cited:
   a refusal record citing a signed non-verdict the relay carried does not block the trace. Reading 3's condition V3
