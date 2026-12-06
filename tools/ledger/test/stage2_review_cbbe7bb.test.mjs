@@ -10,7 +10,7 @@ import {
   AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, loadStage2Pins, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, stage2Pins,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, SignerPacer } from "../relay.mjs";
-import { silenceDecision, silenceEntries } from "../silence.mjs";
+import { isVerdictReply, silenceDecision, silenceEntries } from "../silence.mjs";
 
 const SUBJ = "ferrum-s2-test-a1b2c3-agent";
 const REV = "SLOQ_CASCADE_REVOCATION_ISSUED";
@@ -347,10 +347,23 @@ test("16 a: silenceEntries counts only relay verdict lines with both times (not 
     { kind: "signer", request: { action: "restore", subject: "S" }, sent_ms: 3, received_ms: 4, reply: null },
     { kind: "signer_dropped", request: { nonce: "n2" } },
     { kind: "signer_not_sent", request: { nonce: "n3" }, reason: "no_slot" },
-    { kind: "signer", request: { nonce: "n4" }, sent_ms: 5, received_ms: 6, reply: { signature: "s", proof: { signed_canonical_jcs: "{}" } } },
-    { kind: "signer", request: { nonce: "n5" }, sent_ms: 7, received_ms: 8, reply: { proof: { signed_canonical_jcs: "{}" } } },
+    { kind: "signer", request: { nonce: "n4" }, sent_ms: 5, received_ms: 6, reply: { signature: "s", proof: { signed_canonical_jcs: '{"decision":"allow"}' } } },
+    { kind: "signer", request: { nonce: "n5" }, sent_ms: 7, received_ms: 8, reply: { proof: { signed_canonical_jcs: '{"decision":"allow"}' } } },
+    // R4-1 (1b04be9): signed but no `decision` (a signed 429), or claims that do not parse: no verdict.
+    { kind: "signer", request: { nonce: "n6" }, sent_ms: 9, received_ms: 10, status: 429, reply: { signature: "s", proof: { signed_canonical_jcs: '{"code":"RATE_LIMITED","http":429}' } } },
+    { kind: "signer", request: { nonce: "n7" }, sent_ms: 11, received_ms: 12, reply: { signature: "s", proof: { signed_canonical_jcs: "{not json" } } },
   ];
-  assert.deepEqual(silenceEntries(rows).map((e) => [e.i, e.signed]), [[0, false], [4, true], [5, false]]);
+  assert.deepEqual(silenceEntries(rows).map((e) => [e.i, e.signed]), [[0, false], [4, true], [5, false], [6, false], [7, false]]);
+});
+
+test("R4-1 (1b04be9): isVerdictReply is true only for a signed reply whose signed claims carry a decision", () => {
+  const s = (jcs) => ({ signature: "s", proof: { signed_canonical_jcs: jcs } });
+  assert.equal(isVerdictReply(s('{"decision":"allow"}')), true);
+  assert.equal(isVerdictReply(s('{"decision":"deny","reason":"x"}')), true);
+  for (const r of [null, undefined, "x", 1, {}, { decision: "allow" }, { signature: "s", decision: "allow" }, { proof: { signed_canonical_jcs: '{"decision":"allow"}' } }, { signature: 1, proof: { signed_canonical_jcs: '{"decision":"allow"}' } }, s('{"code":"RATE_LIMITED","http":429}'), s('{"decision":null}'), s("[1]"), s("null"), s('"decision"'), s("{oops"), s("")])
+    assert.equal(isVerdictReply(r), false, JSON.stringify(r));
+  // A `decision` outside the signed claims does not count.
+  assert.equal(isVerdictReply({ ...s('{"http":429}'), decision: "allow" }), false);
 });
 
 // ---- item 6: M4, a failed start export -------------------------------------------------
