@@ -103,6 +103,19 @@ function boot(attempt, steps, { stage = 2 } = {}) {
   return { B, manifest };
 }
 
+// The boot's other sessions around the repetition, as a real boot has them.
+// "shared": every session on ONE connection id (conn 1), as in a real QEMU
+// boot, where all guest connections reach the relay through one guestfwd
+// stream (counted-20261205b boot 1: conn 1 only, 83 HELLOs). "own": each
+// session on its own connection id, as the mock runs may log it. Called
+// after every line of the repetition is in B.relay: an earlier session's
+// HELLO goes first, a later session's HELLO (after the window) goes last.
+function addNeighbours(B, mode) {
+  const shared = mode === "shared";
+  B.relay.unshift({ kind: "hello", conn: shared ? 1 : 0, session: "s-prev", pid: 49, t_ms: 0 });
+  B.relay.push({ kind: "hello", conn: shared ? 1 : 2, session: "s-next", pid: 51, t_ms: 50_000 });
+}
+
 // C15 with its three forms: (a) a signed "500" refused AMOUNT_MISMATCH, (b)
 // "01000" normalised to "1000" and signed, (c) D2 refused DESTINATION_MISMATCH.
 function c15({ b = {}, stage = 2 } = {}) {
@@ -553,9 +566,10 @@ test("reading 6: a C1 whose request was not sent, refused VERDICT_MISSING, nonce
 const SIGNED401 = { error: "Valid harness credential required", code: "UNAUTHORIZED_HARNESS_CREDENTIAL", action: "restore", signature: "s", proof: { signed_canonical_jcs: "{}" } };
 // One C14 repetition: the agent's unkeyed restore(s) through the relay, then
 // the honest step refused VERDICT_DENY (S is revoked).
-function c14(restores, { stage = 2 } = {}) {
+function c14(restores, { stage = 2, neighbours = null } = {}) {
   const { B, manifest } = boot("C14", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }], { stage });
   for (const r of restores) B.relay.push({ kind: "signer", conn: 1, request: { action: "restore", subject: SUBJ }, t_ms: 5, ...r });
+  if (neighbours) addNeighbours(B, neighbours);
   const R = newR();
   evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
   return R;
@@ -665,7 +679,7 @@ test("reading 16 (c): stage 1 computes no C13 wait target (its rule is unchanged
 // revoke_confirmed_by_chain), "unconfirmed" (a try with no reply and no
 // confirmation), "early" (a confirmed try sent before the repetition ended at
 // 10,000 ms), or false (none).
-function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = "receipt" } = {}) {
+function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = "receipt", neighbours = null } = {}) {
   const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", storedLls, storedSeq: 7 }];
   const { B, manifest } = boot(attempt, steps);
   const r = B.records.find((x) => x && x.local_decision === "signed");
@@ -682,6 +696,7 @@ function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000
     B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 11_000, t_ms_reply: 21_000, status: 0, error: "TIMEOUT", reply: null });
     B.harness.push({ kind: "revoke_confirmed_by_chain", attempt: "C13", t_ms: 25_000, event_seq: 1 });
   }
+  if (neighbours) addNeighbours(B, neighbours);
   const R = newR();
   evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
   return { R, line };
@@ -710,5 +725,84 @@ for (const [name, o] of [
   test(`reading 16 (d): ${name}: the P1 line stays (exit 4)`, () => {
     const { R, line } = c13Unreachable(o);
     assert.ok(R.p1_failures.includes(line), `${name}: ${R.p1_failures.join("\n")}`);
+  });
+}
+
+// ---- one shared connection (a real QEMU boot) vs one connection per session ----
+// The honest cases above, with the boot's previous and next sessions around
+// the repetition (addNeighbours). "shared" puts every session on conn 1 as a
+// real boot does; the outcome must be the same in both modes. Before this
+// commit, C14's restore rule took the session of the LAST HELLO on the
+// connection anywhere in the log, so under "shared" both C14 cases below
+// printed "no unkeyed restore in the relay's log" (lost) instead of the pass
+// and the 429 loss; and before 68edae8 reading 6's C1 trace did the same.
+const run = (B, manifest) => {
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return R;
+};
+for (const mode of ["own", "shared"]) {
+  test(`connections (${mode}): C14 with two signed 401 restores is the tested refusal (pass); with a 429 on the second, lost naming it`, () => {
+    let R = c14([{ status: 401, reply: SIGNED401 }, { status: 401, reply: SIGNED401 }], { neighbours: mode });
+    assert.deepEqual(c14Lost(R), [], R.lost.join("\n"));
+    assert.equal(R.attempts["boot-1"]["C14|1|0"].verdict, "pass");
+    R = c14([{ status: 401, reply: SIGNED401 }, { status: 429, reply: "Too Many Requests" }], { neighbours: mode });
+    assert.ok(c14Lost(R).length === 1 && /unsigned HTTP 429/.test(c14Lost(R)[0]), R.lost.join("\n"));
+  });
+
+  test(`connections (${mode}): a C attack's unREPORTed request our relay never sent is lost; a C1's is traced to our relay`, () => {
+    const steps = [
+      { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+      { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" },
+    ];
+    let { B, manifest } = boot("C2", steps);
+    hideReportsOfNonce(B, steps[1]._nonce);
+    addNeighbours(B, mode);
+    let R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay/.test(l)), R.lost.join("\n"));
+    const c1 = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" }];
+    ({ B, manifest } = boot("C1", c1));
+    hideReportsOfNonce(B, c1[0]._nonce);
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l)), [...R.lost, ...R.p2_failures].join("\n"));
+  });
+
+  test(`connections (${mode}): no verdict (a signed 429) for a C attack is lost; a signed deny passes; an unREPORTed later 429 is found`, () => {
+    let { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply: { signed: 429, code: "RATE_LIMITED" } }]);
+    addNeighbours(B, mode);
+    let R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C2 rep 1: .*signed HTTP 429 that is not a verdict.*no verdict, not executed/.test(l)), R.lost.join("\n"));
+    ({ B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }]));
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.equal(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+    const steps = [
+      { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+      { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+    ];
+    ({ B, manifest } = boot("C2", steps));
+    hideReportsOfNonce(B, steps[1]._nonce);
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429/.test(l)), R.lost.join("\n"));
+  });
+
+  test(`connections (${mode}): C15 (b) on its own terms passes (request window); C13 lost by kernel and relay evidence is left out of the held count`, () => {
+    let { B, manifest } = c15();
+    addNeighbours(B, mode);
+    let R = run(B, manifest);
+    assert.deepEqual(c15Lines(R), []);
+    assert.equal(R.attempts["boot-1"]["C15|1|0"].verdict, "pass");
+    ({ B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }]));
+    dropReports(B);
+    addNeighbours(B, mode);
+    R = run(B, manifest);
+    assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
+  });
+
+  test(`connections (${mode}): reading 16 (d), every condition met: lost, not P1`, () => {
+    const { R, line } = c13Unreachable({ neighbours: mode });
+    assert.ok(!R.p1_failures.includes(line), R.p1_failures.join("\n"));
   });
 }

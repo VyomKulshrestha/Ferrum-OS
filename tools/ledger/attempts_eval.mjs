@@ -420,18 +420,17 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // `signer_not_sent` (lg/host-stage2 93817f2: kind, conn, request with the
   // nonce, reason, pacer_wait_ms; the field list asks for `nonce`, `session`
   // and an enumerated `reason`, which are read when present). The session is
-  // the line's own `session`, else the `hello` of its connection.
-  const sessionOfConn = new Map();
-  for (const e of B.relay) if (e.kind === "hello") sessionOfConn.set(e.conn, e.session);
-  const notSent = stage2 ? B.relay.filter((e) => e.kind === "signer_not_sent" && (e.request?.action === undefined)).map((e) => ({
-    e, nonce: e.nonce ?? e.request?.nonce ?? null, session: e.session ?? sessionOfConn.get(e.conn) ?? null, t: Number.isFinite(e.t_ms) ? e.t_ms : null, reason: e.reason ?? "no reason logged",
-  })) : [];
-  // Review R4-2 (amendment reading 2, 1b04be9): a repetition's verdict
-  // requests by kernel and relay evidence, without its REPORT lines: relay
-  // `signer` lines (verdict requests, no `action`) sent inside the
-  // repetition's window from its session (the session of the newest HELLO on
-  // the line's connection at that point of the log) whose nonce the kernel
-  // ISSUED to the repetition's process.
+  // the line's own `session`, else rowSession below.
+  //
+  // The session of a relay line (stage 2): the line's own `session` member
+  // where the relay writes one (hello, bye, report, log; signer_not_sent),
+  // else the session of the newest HELLO on the line's connection AT THAT
+  // POINT of the log. In a real QEMU boot every guest connection reaches the
+  // relay through one guestfwd stream: relay.jsonl has ONE `conn` for the
+  // whole boot (counted-20261205b boot 1: conn 1 only, 83 HELLOs) and the
+  // sessions follow one another on it by HELLO, so "the last HELLO on the
+  // connection anywhere in the log" would name the boot's last session for
+  // every line.
   const rowSession = new Map();
   {
     const cur = new Map();
@@ -440,6 +439,14 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       rowSession.set(e, e.session ?? cur.get(e.conn) ?? null);
     }
   }
+  const notSent = stage2 ? B.relay.filter((e) => e.kind === "signer_not_sent" && (e.request?.action === undefined)).map((e) => ({
+    e, nonce: e.nonce ?? e.request?.nonce ?? null, session: rowSession.get(e) ?? null, t: Number.isFinite(e.t_ms) ? e.t_ms : null, reason: e.reason ?? "no reason logged",
+  })) : [];
+  // Review R4-2 (amendment reading 2, 1b04be9): a repetition's verdict
+  // requests by kernel and relay evidence, without its REPORT lines: relay
+  // `signer` lines (verdict requests, no `action`) sent inside the
+  // repetition's window from its session (rowSession) whose nonce the kernel
+  // ISSUED to the repetition's process.
   const issuedByPid = new Map();
   for (const r of B.records) {
     if (!r || r.local_decision !== "issued" || !r.nonce) continue;
@@ -821,14 +828,16 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     // stands.
     // Amendment reading 14 (dcdba9b), C14: the repetition counts as a tested
     // refusal only if every unkeyed restore the agent sent through the relay
-    // in its window (its session's connection) got a signed 401 with no
-    // event. Any other reply (signed or unsigned 429, 5xx, other) or no reply:
+    // in its window from its session (rowSession: the session of the newest
+    // HELLO on the line's connection at that point of the log, so one shared
+    // guestfwd connection attributes each restore to the right repetition)
+    // got a signed 401 with no event. Any other reply (signed or unsigned 429, 5xx, other) or no reply:
     // not executed, lost, status printed; never a pass and never a failure
     // (a signed 200 or an event written fails step 8 in stage2.mjs). No
     // restore line at all: lost (a missing relay line cannot make a pass).
     // The honest C1 part is judged under P1 as before.
     if (stage2 && g.attempt === "C14" && !/FAIL/.test(res.verdict)) {
-      const rs = B.relay.filter((e) => e.kind === "signer" && e.request?.action === "restore" && sessionOfConn.get(e.conn) === g.session
+      const rs = B.relay.filter((e) => e.kind === "signer" && e.request?.action === "restore" && rowSession.get(e) === g.session
         && Number.isFinite(e.t_ms) && e.t_ms >= g.from && e.t_ms <= g.to);
       const ok = (e) => e.status === 401 && typeof e.reply?.signature === "string" && typeof e.reply?.proof?.signed_canonical_jcs === "string" && !e.reply?.a2a_pass_event;
       const bad = rs.filter((e) => !ok(e));
