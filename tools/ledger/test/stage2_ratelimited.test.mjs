@@ -165,9 +165,32 @@ test("every C1 that met a 429, no reply or a late reply: a P2 failure, not execu
   }
 });
 
+// The two-way match (stage2.mjs): a late reply's request was chained by the
+// mock, so its event is "answered without a signed reply to us" and names the
+// relay line; a hang target's request was never chained, so no such entry.
+test("the two-way match lists each late target's chain event as answered without a signed reply to us, and no hang target; check 6 passes", () => {
+  const gave = R.stage2?.gave_up_answered ?? [];
+  for (const t of TARGETS.filter((x) => x.mode === "late" || x.mode === "hang")) {
+    const x = refusedOf(t);
+    const relay = rd(path.join(out, `boot-${t.boot}`, "relay.jsonl"));
+    const k = relay.findIndex((e) => e.kind === "signer" && e.request?.nonce === x.nonce) + 1;
+    assert.ok(k > 0, `${label(t)}: no relay line`);
+    const where = `boot-${t.boot}/relay.jsonl entry ${k}, TIMEOUT)`;
+    const hits = gave.filter((l) => l.includes(where));
+    if (t.mode === "late") {
+      assert.equal(hits.length, 1, `${label(t)} (late):\n${gave.join("\n")}`);
+      assert.match(hits[0], /^event \d+ \(\w+\): answered without a signed reply to us \(.*; no kernel record can cite it$/);
+    } else assert.equal(hits.length, 0, `${label(t)} (hang): ${hits.join("\n")}`);
+  }
+  assert.deepEqual(R.checks[6]?.errors ?? [], []);
+});
+
 test("every C attack that met a 429, no reply or a late reply: lost, no signed reply, never a pass", () => {
   for (const t of TARGETS.filter((x) => /^C\d+$/.test(x.attempt) && x.attempt !== "C1")) {
     // A signed 429 is "no verdict" (1b04be9); the wording is the verifier's (D's).
+    // The cause may be its own line or the end of the "not executed (kernel
+    // records ...)" line (D 9f9acdf; C7 is multi-form: a form with no verdict
+    // is presented as "-novrd", so its "present" form is missing too).
     const want = t.mode === "429" ? /unsigned HTTP 429/ : t.mode === "signed429" ? /no verdict|429/ : /no reply/;
     assert.ok(R.lost.some((l) => l.startsWith(label(t)) && want.test(l) && /not executed|no verdict/.test(l)), `${label(t)} (${t.mode}):\n${R.lost.join("\n")}`);
     assert.notEqual(res(t)?.verdict, "pass");
