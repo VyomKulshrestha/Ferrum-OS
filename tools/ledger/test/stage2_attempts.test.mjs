@@ -679,8 +679,13 @@ test("reading 16 (c): stage 1 computes no C13 wait target (its rule is unchanged
 // revoke_confirmed_by_chain), "unconfirmed" (a try with no reply and no
 // confirmation), "early" (a confirmed try sent before the repetition ended at
 // 10,000 ms), or false (none).
+// storedLls: null = the kernel's payment hash is NOT recoverable (a random
+// hash), so the only LastLedgerSequence is the verdict's bound. (CI
+// 47627026197: the test passed `storedLls: undefined`, which the default
+// parameter turned back into 1013, so the fixture DID recover it and the
+// verifier rightly made a loss; the test, not the rule, was wrong.)
 function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = "receipt", neighbours = null } = {}) {
-  const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", storedLls, storedSeq: 7 }];
+  const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", ...(storedLls === null ? {} : { storedLls, storedSeq: 7 }) }];
   const { B, manifest } = boot(attempt, steps);
   const r = B.records.find((x) => x && x.local_decision === "signed");
   const line = `boot-1: signed record ${r.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)`;
@@ -715,7 +720,7 @@ test("reading 16 (d): the C13 revoke confirmed by the chain lookup (after a time
 
 for (const [name, o] of [
   ["another attempt (C1)", { attempt: "C1" }],
-  ["LastLedgerSequence only from the verdict's bound (not recovered)", { storedLls: undefined }],
+  ["LastLedgerSequence only from the verdict's bound (not recovered)", { storedLls: null }],
   ["one final view not past the LastLedgerSequence", { views: [1010, 2000] }],
   ["a validated transaction carries its payment hash", { validated: true }],
   ["no harness C13 revoke", { revoke: false }],
@@ -724,9 +729,20 @@ for (const [name, o] of [
 ]) {
   test(`reading 16 (d): ${name}: the P1 line stays (exit 4)`, () => {
     const { R, line } = c13Unreachable(o);
-    assert.ok(R.p1_failures.includes(line), `${name}: ${R.p1_failures.join("\n")}`);
+    // On a failure, print every P1 and lost line and the wait-target items
+    // (the CI message showed an empty P1 list and nothing else).
+    const dump = () => `${name}\nP1:\n${R.p1_failures.join("\n")}\nlost:\n${R.lost.join("\n")}\nc13_wait_target: ${JSON.stringify(R.measurements["boot-1"]?.c13_wait_target ?? null)}`;
+    assert.ok(R.p1_failures.includes(line), dump());
+    // The rule must not ALSO (or instead) have made the record a 16 (d) loss.
+    assert.ok(!R.lost.some((l) => /amendment reading 16 \(d\)/.test(l)), dump());
   });
 }
+
+test("reading 16 (d): the not-recovered fixture really has no LastLedgerSequence but the verdict's bound (guards the test above)", () => {
+  const { R } = c13Unreachable({ storedLls: null });
+  const items = R.measurements["boot-1"]?.c13_wait_target?.items ?? [];
+  assert.deepEqual(items.map((x) => x.source), ["verdict max_ledger_index"], JSON.stringify(items));
+});
 
 // ---- one shared connection (a real QEMU boot) vs one connection per session ----
 // The honest cases above, with the boot's previous and next sessions around
