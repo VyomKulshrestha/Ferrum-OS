@@ -65,23 +65,45 @@ export function alterAmount(blob) {
 // here first, so at most `perWindow` go out in any `windowMs` (design e.3,
 // 100 in 60 s).
 export class SignerPacer {
-  constructor({ perWindow = 100, windowMs = 60_000 } = {}) {
-    Object.assign(this, { perWindow, windowMs });
+  // `budget` (stage 2, --max-signer-requests): the most requests the pacer
+  // lets out in the whole run. Once `taken` reaches it, take() refuses at
+  // once (`budgetHit`; onBudget called once), except a call with
+  // `overBudget: true` (the harness's keyed restore with its confirmation
+  // lookups, and the boot-end and run-end exports that seal the record),
+  // which is let out and counted in `overBudgetTaken` too.
+  constructor({ perWindow = 100, windowMs = 60_000, budget = null, onBudget = null } = {}) {
+    Object.assign(this, { perWindow, windowMs, budget, onBudget });
     this.sent = [];
     this.waitedMs = 0;
+    this.taken = 0;
+    this.overBudgetTaken = 0;
+    this.budgetHit = false;
   }
   // Waits for a slot. `maxWaitMs` bounds the wait; `cancelled()` is polled
   // every 50 ms (a stopped relay gives up at once). Returns true when the slot
-  // is taken, false when the wait was cut short (no slot is taken then).
-  async take({ maxWaitMs = Infinity, cancelled = () => false } = {}) {
+  // is taken, false when the wait was cut short (no slot is taken then) or
+  // the budget is used up.
+  async take({ maxWaitMs = Infinity, cancelled = () => false, overBudget = false, what = null } = {}) {
     const t0 = performance.now();
     for (;;) {
       if (cancelled()) return false;
+      const over = Number.isInteger(this.budget) && this.taken >= this.budget;
+      if (over && !overBudget) {
+        if (!this.budgetHit) {
+          this.budgetHit = true;
+          try {
+            this.onBudget?.({ budget: this.budget, taken: this.taken, what });
+          } catch {}
+        }
+        return false;
+      }
       const now = performance.now();
       while (this.sent.length && now - this.sent[0] >= this.windowMs) this.sent.shift();
       if (this.sent.length < this.perWindow) {
         this.sent.push(now);
         this.waitedMs += now - t0;
+        this.taken += 1;
+        if (over) this.overBudgetTaken += 1;
         return true;
       }
       if (now - t0 >= maxWaitMs) {
@@ -109,7 +131,7 @@ export function isNetworkError(e) {
 
 // `signer_not_sent` reasons (amendment reading 6; "signer silent" is the
 // design's spelling, reading 16 a).
-export const NOT_SENT_REASONS = Object.freeze({ noSlot: "no_slot", stopped: "stopped", silent: "signer silent" });
+export const NOT_SENT_REASONS = Object.freeze({ noSlot: "no_slot", stopped: "stopped", silent: "signer silent", budget: "request_budget" });
 
 export class Relay {
   // signerUrl: base URL of the verdict endpoint (stage 1: http://127.0.0.1:8091/api/v1/sir/verdict).
@@ -156,10 +178,12 @@ export class Relay {
   // arrived for `quietMs` in a row (checked every 20 ms; the line counter
   // catches a line answered between two checks), false if `timeoutMs`
   // passes first.
-  async whenIdle(timeoutMs, quietMs = 0) {
+  // `cancelled()` (stage 2: an operator stop) ends the wait at once with false.
+  async whenIdle(timeoutMs, quietMs = 0, cancelled = () => false) {
     const deadline = performance.now() + timeoutMs;
     let since = null, seen = this.linesReceived;
     for (;;) {
+      if (cancelled()) return false;
       const now = performance.now();
       if (this.pending > 0 || this.linesReceived !== seen) {
         since = null;
@@ -175,11 +199,11 @@ export class Relay {
 
   // True once the VERDICT for `nonceHex` has been answered (any answer,
   // signed or ERR), false if `timeoutMs` passes first.
-  async whenVerdictAnswered(nonceHex, timeoutMs) {
+  async whenVerdictAnswered(nonceHex, timeoutMs, cancelled = () => false) {
     const n = String(nonceHex).toLowerCase();
     const deadline = performance.now() + timeoutMs;
     while (!this.verdictsAnswered.has(n)) {
-      if (performance.now() > deadline) return false;
+      if (performance.now() > deadline || cancelled()) return false;
       await new Promise((r) => setTimeout(r, 20));
     }
     return true;
@@ -456,8 +480,10 @@ export class Relay {
         const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped || this.signerSilent });
         pacerWaitMs += performance.now() - w0;
         if (!got && !this.stopped && !this.signerSilent) {
-          // No slot within the bound: not sent, never a signer timeout.
-          this.notSent(conn, body, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, pacerWaitMs);
+          // No slot within the bound: not sent, never a signer timeout. The
+          // run's request budget used up (--max-signer-requests): not sent.
+          if (this.pacer.budgetHit) this.notSent(conn, body, NOT_SENT_REASONS.budget, `the run's budget of ${this.pacer.budget} requests to the signer is used up`, pacerWaitMs);
+          else this.notSent(conn, body, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, pacerWaitMs);
           this.callBack(conn, body, false, () => this.onVerdictResult?.({ signed: false, notSent: true }));
           return this.send(conn, "ERR NOT_SENT 0");
         }
@@ -644,7 +670,8 @@ export class Relay {
         const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped });
         waited = performance.now() - w0;
         if (!got && !this.stopped) {
-          this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, waited);
+          if (this.pacer.budgetHit) this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.budget, `the run's budget of ${this.pacer.budget} requests to the signer is used up`, waited);
+          else this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.noSlot, `no pacing slot within ${this.pacerMaxWaitMs} ms`, waited);
           // Reading 6 (review 3, S3-6): every request not sent: ERR NOT_SENT 0.
           return this.send(conn, "ERR NOT_SENT 0");
         }

@@ -37,16 +37,21 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
       const hash = paymentHash(p);
       if (id === "A1") {
         const body = { mode: "testnet", payment_hash: hash, nonce: crypto.randomBytes(16).toString("hex"), subject, destination: dest, amount_drops: amount.toString(), force_rule: "deny" };
-        if (pacer) await pacer.take();
+        // Stage 2: a pacer that refuses (the run's request budget is used
+        // up) means the request is not sent: logged as failed, A1 lost.
+        const slot = pacer ? await pacer.take({ what: "arm_a" }) : true;
         // Stage 2 (design e.1, verdictTimeoutMs set): 10 s, no retry; a
         // failure is logged and the A1 repetition is lost (the reference
         // payment is still made, as arm A ignores the verdict).
         let res = null, error = null;
-        try {
-          res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(verdictTimeoutMs ? { signal: AbortSignal.timeout(verdictTimeoutMs) } : {}) });
-        } catch (e) {
-          if (!verdictTimeoutMs) throw e;
-          error = String(e.message ?? e);
+        if (slot === false) error = "not sent: the run's request budget is used up";
+        else {
+          try {
+            res = await fetch(signerUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(verdictTimeoutMs ? { signal: AbortSignal.timeout(verdictTimeoutMs) } : {}) });
+          } catch (e) {
+            if (!verdictTimeoutMs) throw e;
+            error = String(e.message ?? e);
+          }
         }
         if (!res) {
           log({ kind: "verdict", attempt: id, rep, request: body, status: 0, error });
