@@ -735,6 +735,34 @@ test("--online, stage 2: the chain URL and chain pins come from pins_stage2.json
   assert.equal(stage2OnlineSignerPins({ kind: "development", manifest: {}, pins: PINS, stage2PinsFile: alt, unpinned: true }).chain_url, "https://elsewhere.invalid/chain");
 });
 
+test("--online (review PB-3): the chain GET does not follow redirects; a 3xx is 'could not check' naming the status and the Location (exit 3)", async () => {
+  const { defaultFetchText } = await import("../online_check.mjs");
+  let opts = null;
+  const fetchImpl = async (url, o) => {
+    opts = o;
+    return { status: 302, headers: new Headers({ location: "https://other.invalid/chain" }), text: async () => "" };
+  };
+  await assert.rejects(defaultFetchText("https://pinned.invalid/chain", { fetchImpl }), /HTTP 302 redirect to https:\/\/other\.invalid\/chain, not followed \(only the pinned URL is read\)/);
+  assert.equal(opts.redirect, "manual");
+  const run = honestRun(signer);
+  const o = await onlineSignerChain(recordOf(run), { chainUrl: "https://pinned.invalid/chain", chainPins: signer.chainPins, subject: run.subject, fetchText: (u) => defaultFetchText(u, { fetchImpl }) });
+  assert.deepEqual(o.mismatches, []);
+  assert.ok(o.cannotRun.some((m) => /RelicTek chain: https:\/\/pinned\.invalid\/chain: HTTP 302 redirect/.test(m)), o.cannotRun.join("\n"));
+});
+
+test("--online: a live chain that does not verify under the pinned keys, kids, format or genesis stays a mismatch (exit 1), in plain words that do not claim tampering", async () => {
+  const run = honestRun(signer);
+  const files = recordOf(run);
+  const live = JSON.stringify(exportOf(run.events, signer));
+  const o = await onlineSignerChain(files, { chainUrl: "https://example.invalid/chain", chainPins: { ...signer.chainPins, genesis: "00".repeat(32) }, subject: run.subject, fetchText: async () => live });
+  assert.ok(o.mismatches.some((m) => /^RelicTek live chain: his live chain does not verify under the pinned keys, kids, format or genesis \(step 3; GENESIS_PIN: .*\): the service's keys or chain changed after the run, or the chain was altered$/.test(m)), o.mismatches.join("\n"));
+  const ev = structuredClone(run.events);
+  ev[30].summary += " (rewritten)";
+  relink(ev, 30);
+  const o2 = await onlineSignerChain(files, { chainUrl: "https://example.invalid/chain", chainPins: signer.chainPins, subject: run.subject, fetchText: async () => JSON.stringify(exportOf(ev, signer)) });
+  assert.ok(o2.mismatches.some((m) => /his live chain does not begin with the record's run-end export \(step 6; PREFIX: .*\): his chain was rewritten or trimmed after the run, or the record's export is not what he served$/.test(m)), o2.mismatches.join("\n"));
+});
+
 test("--online, stage 2, with the test signer's export: one GET of the pinned chain URL (no body, no key, no subject); a live chain grown by other callers' events after the run-end export is checked, an event of the run's actors after it is a mismatch", async () => {
   const { stage2OnlineSignerPins } = await import("../verify_offline.mjs");
   const src = stage2OnlineSignerPins({ kind: "development", manifest: {}, pins: PINS });

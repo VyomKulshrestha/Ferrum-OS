@@ -1105,20 +1105,28 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // included) still serves the "could still land" check below.
       B.blobs = new Map();
       B.presented = new Map();
-      const takeBlob = (hex, presented) => {
+      // Which copy B.blobs holds for each payment hash (reported by the
+      // stage-2 C13 wait target, which names the copy it read).
+      B.blobOrigin = new Map();
+      const takeBlob = (hex, presented, origin) => {
         try {
           const c = checkSignedPayment(Buffer.from(hex, "hex"));
           if (!c.signingPubKey.equals(B.pub)) return;
           B.blobs.set(c.paymentHash, c);
+          B.blobOrigin.set(c.paymentHash, origin);
           if (presented) B.presented.set(c.paymentHash, c);
         } catch {}
       };
       for (const e of B.relay) {
-        if (e.kind === "log") takeBlob(e.hex, false);
-        if ((e.kind === "submit" || e.kind === "submit_error") && e.original_blob) takeBlob(e.original_blob, true);
-        if (e.kind === "in" && /^SUBMIT /.test(e.line)) takeBlob(e.line.split(" ")[3] ?? "", true);
+        if (e.kind === "log") takeBlob(e.hex, false, "the agent's LOG copy in relay.jsonl");
+        if ((e.kind === "submit" || e.kind === "submit_error") && e.original_blob) takeBlob(e.original_blob, true, "the agent's SUBMIT copy in relay.jsonl");
+        if (e.kind === "in" && /^SUBMIT /.test(e.line)) takeBlob(e.line.split(" ")[3] ?? "", true, "the agent's SUBMIT copy in relay.jsonl");
       }
-      for (const [h, list] of B.validated) if (!B.blobs.has(h)) B.blobs.set(h, list[0].decoded);
+      for (const [h, list] of B.validated) {
+        if (B.blobs.has(h)) continue;
+        B.blobs.set(h, list[0].decoded);
+        B.blobOrigin.set(h, "the validated transaction in the record's ledger view");
+      }
       for (const r of B.records) {
         if (!r || r.local_decision !== "signed") continue;
         const pol = B.policyAt[r.seq];

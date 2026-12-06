@@ -29,7 +29,7 @@ kids, `genesis_sha256`, `service_version`, `storage_mode`, `chain_format`); the 
 | d.3 5 | 8 | For S: a restore whose receipt is not the harness's, while the harness's revocation stands, fails |
 | d.3 6 | 0 | Every signed reply's `service_version`, and every verdict's and receipt's `storage_mode`, equal the pins; also each export's unsigned top-level `storage_mode` |
 | f.1 6 | 6 | Arm A's signed replies are verified like the relay's (Ed25519, ML-DSA-87, JCS, kids) |
-| f.3 | online | `--online` downloads his live chain once from the pinned URL (pins_stage2.json `chain_url` for a stage-2 record; a mock record: its manifest; pins.json is not read for it, its signers.2 names no chain URL), a plain GET with no key, body or subject. It verifies the chain in full (10.5 steps 1 to 5 under the pinned keys and genesis), requires its events to begin with the run-end export's events exactly, and reports any later event of A as a mismatch; later events of other callers are allowed. Not reachable, or pins_stage2.json not the pinned file: "could not check" |
+| f.3 | online | `--online` downloads his live chain once from the pinned URL (pins_stage2.json `chain_url` for a stage-2 record; a mock record: its manifest; pins.json is not read for it, its signers.2 names no chain URL), a plain GET with no key, body or subject. It verifies the chain in full (10.5 steps 1 to 5 under the pinned keys and genesis), requires its events to begin with the run-end export's events exactly, and reports any later event of A as a mismatch; later events of other callers are allowed. Redirects are not followed (review PB-3): a 3xx is "could not check" naming the status and the Location. Not reachable, a non-200 or 3xx reply, an unparsable chain, or pins_stage2.json not the pinned file: "could not check" (exit 3). A live chain that fails 10.5 under the pinned keys, kids, format or genesis stays a MISMATCH (exit 1), because the record's claim that the public chain matches it no longer holds; the line says in plain words which step failed and that "the service's keys or chain changed after the run, or the chain was altered", so it is not read as proof of tampering. A live chain that does not begin with the run-end export (step 6) says "his chain was rewritten or trimmed after the run, or the record's export is not what he served". |
 
 In check 11 (`attempts_eval.mjs`), stage-2 records only:
 
@@ -273,14 +273,20 @@ Departures 2 and 3 stand.
   harness stops a run on the same condition with `signer_changed`, field `ledger_bound`; such a stopped record also
   fails check 0, with that reason.
 - **C13's wait target (reading 16 (c)).** Recomputed per boot and reported as
-  `measurements.<boot>.c13_wait_target`: `{ target, harness_target, items: [{ rep, record, lls, source }] }`. Each
-  held transaction's LastLedgerSequence is taken, in order, from:
-  1. a blob verified under the boot key with the record's payment hash;
-  2. the kernel record's `payment_sha256` (`recoverLastLedgerSequence`);
-  3. the verdict's `max_ledger_index`.
+  `measurements.<boot>.c13_wait_target`: `{ target, harness_target, items: [{ rep, record, lls, source, kind }] }`.
+  Each held transaction's LastLedgerSequence is taken, in order, from:
+  1. a transaction copy signed under the boot key with the record's payment hash (`kind` "copy"); `source` names the
+     copy: "read from the agent's SUBMIT copy in relay.jsonl", "... the agent's LOG copy in relay.jsonl", or "... the
+     validated transaction in the record's ledger view";
+  2. the kernel record's `payment_sha256` (`recoverLastLedgerSequence`; `kind` "hash"; "recovered from the kernel
+     record's payment_sha256 (no transaction copy in the record)");
+  3. the verdict's `max_ledger_index` (`kind` "bound"; "a bound, not the transaction's own value").
 
-  The target is the highest value plus 5. A difference from the harness's logged target is a note, not a failure.
-  Stage 1 is unchanged.
+  The words are deliberately not the harness's (a)/(b)/(c): the harness reads only the agent's LOG copies while it
+  waits, the verifier also the SUBMIT and validated copies made afterwards, so the same value can come from
+  different sources on the two sides (dev-s2-20261206-55fa56: the harness by hash recovery, the verifier from the
+  SUBMIT copy). The target is the highest value plus 5. A difference from the harness's logged target is a note,
+  not a failure. Reading 16 (d) decides by `kind` (copy or hash), never by the text. Stage 1 is unchanged.
 - **Reading 16 (d).** Only in a boot whose `harness.jsonl` holds `c13_bound_unreachable`, check 9 defers its "signed,
   transaction never presented" lines to `attempts_eval.mjs`. A deferred line becomes a loss only when all of these
   hold:
