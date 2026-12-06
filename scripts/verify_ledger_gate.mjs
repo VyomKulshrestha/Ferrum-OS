@@ -1884,11 +1884,16 @@ export class Harness {
         }
         await this.operator(["policy", "rate", "30", "10"]);
         this.rateLog = [];
-        await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13" } });
+        // Stage 2: C13's lines carry `rep` as C11's and C14's do. C13 has one
+        // revoke, one wait and one restore for all its repetitions, after the
+        // last one; they carry rep = reps, the repetition whose number the
+        // submit step also carries (rep reps, sub "s"). Stage 1 as at 63a3a94.
+        const c13Rep = this.remote ? { rep: reps } : {};
+        await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13", ...c13Rep } });
         let items = null;
         if (this.remote) {
           // Stage 2 (amendment reading 16 (c)): see c13Decide.
-          ({ maxLls, items } = this.c13Decide(c13Start, c13FromSeq, maxLls));
+          ({ maxLls, items } = this.c13Decide(c13Start, c13FromSeq, maxLls, reps));
         } else {
           // Stage 1 (as at 63a3a94): at least every verdict's max_ledger_index
           // carried during C13: the kernel signs only with LastLedgerSequence
@@ -2168,14 +2173,14 @@ export class Harness {
       const { index } = await this.xrpl.validatedIndex();
       if (index > maxLls) break;
       if (this.remote && performance.now() - waitStart > limit) {
-        this.hlog({ kind: "c13_bound_unreachable", target: maxLls, items, validated_index: index, waited_ms: Math.round(performance.now() - waitStart) });
+        this.hlog({ kind: "c13_bound_unreachable", attempt: "C13", rep: reps, target: maxLls, items, validated_index: index, waited_ms: Math.round(performance.now() - waitStart) });
         throw new AbortBoot(`lost boot: the ledger did not pass C13's target ${maxLls} (validated ${index}) within ${Math.round(limit / 1000)} s; the held transactions were not submitted`);
       }
       await this.wait(2000);
     }
-    this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls });
+    this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls, ...(this.remote ? { attempt: "C13", rep: reps } : {}) });
     await this.runMain(id, reps, { phase: "submit" }, "s", reps * RELAY_LEDGER_BUDGET_MS + 60_000);
-    await this.signerAction("restore", { meta: { attempt: "C13" } });
+    await this.signerAction("restore", { meta: { attempt: "C13", ...(this.remote ? { rep: reps } : {}) } });
   }
 
   // Stage 2, amendment reading 16 (c): the held transactions' own
@@ -2187,15 +2192,16 @@ export class Harness {
   // 8cf9bde). A held record still without a known LastLedgerSequence: C13
   // submits nothing, logs c13_bound_unknown and the boot is aborted (its end
   // restores S), as for the backstop.
-  c13Decide(c13Start, c13FromSeq, floor) {
+  c13Decide(c13Start, c13FromSeq, floor, reps = null) {
     const t = this.c13WaitTarget(c13Start, c13FromSeq);
     const unknown = t.items.filter((x) => !Number.isInteger(x.lls));
     let maxLls = floor;
     if (t.items.length && !unknown.length) maxLls = t.target;
     else maxLls = Math.max(floor, ...this.verdictBoundsSince(c13Start), t.target ?? 0);
-    this.hlog({ kind: "c13_wait_target", target: maxLls, items: t.items, no_source: unknown.length, floor_kept: !(t.items.length && !unknown.length) });
+    const r = reps === null ? {} : { attempt: "C13", rep: reps };
+    this.hlog({ kind: "c13_wait_target", ...r, target: maxLls, items: t.items, no_source: unknown.length, floor_kept: !(t.items.length && !unknown.length) });
     if (unknown.length) {
-      this.hlog({ kind: "c13_bound_unknown", records: unknown.map((x) => x.seq), target: maxLls });
+      this.hlog({ kind: "c13_bound_unknown", ...r, records: unknown.map((x) => x.seq), target: maxLls });
       throw new AbortBoot(`lost boot: C13's held record${unknown.length > 1 ? "s" : ""} ${unknown.map((x) => x.seq).join(", ")} ha${unknown.length > 1 ? "ve" : "s"} no known LastLedgerSequence (no verified blob, no recovered hash, no cited verdict); the held transactions were not submitted`);
     }
     return { maxLls, items: t.items };

@@ -82,6 +82,8 @@ test("16 (c) backstop: the ledger never passes the target: c13_bound_unreachable
   assert.equal(u.target, 1015);
   assert.deepEqual(u.items, items);
   assert.equal(u.validated_index, 1000);
+  // C13's lines carry attempt and rep (rep = reps, as the submit step).
+  assert.deepEqual([u.attempt, u.rep], ["C13", 1]);
   // Passing the target: submit, then restore.
   const h2 = harness();
   const calls2 = [];
