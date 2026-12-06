@@ -162,7 +162,10 @@ Attempts that cannot run as written against a remote service, and the smallest h
    outage during the run is handled by e.2.
 4. **C11, revocation timing.** It runs against his live revocation list. The delay is the harness's revoke call to
    the relay's receipt of the first 423 for S; its resolution is the 500 ms attempt period plus his round trip (0.35
-   to 1.08 s). His `revoked_at` is reported beside it, not used.
+   to 1.08 s). His `revoked_at` is reported beside it, not used. The delay runs from the send of the revoke try his
+   signed receipt confirmed; a revoke confirmed only through the chain lookup runs from the last try before the lookup
+   and the repetition is labelled so; an unconfirmed revoke gives no delay. The first 423 is searched for only up to
+   that repetition's restore (verifier review V6).
 5. **S3, signer change.** Only the order of the two words changes, so the boot ends the attempt on `relictek`.
 6. **C15 (b)'s and C6's stand-in specifics in the tools**: `as_written` mode off, `kid` parameter his.
 
@@ -218,9 +221,15 @@ nothing else about them.
      harness revoke or restore entry whose signed receipt names it (`a2a_pass_event.seq` and `event_sha256`); the
      agent's C14 restores get a signed 401 and write no event;
    - each signed verdict or receipt in our logs names an event in its own boot's slice;
-   - one exception: a request the relay or harness logged without a reply (timeout or reset) may have one event in
-     the slice with the request's subject and full nonce (or, for a revoke or restore, the next event of that type for
-     S). It is reported as "answered after we gave up" and is no failure; no kernel record can cite it;
+   - exception (a), widened after the verifier review (V5): a request the relay or harness logged without a signed
+     reply (timeout, reset, or an unsigned reply of any status, 5xx included) may have one event in the slice with the
+     request's subject and full nonce; for a revoke or restore, the event its chain lookup named, or else the next
+     event of that action for S. It is reported as "answered without a signed reply to us" and is no failure; no
+     kernel record can cite it, since the agent received no verdict. A second such event fails;
+   - exception (b), the late event (V2), kept in the verifier and stated in the amendment: an event after end(n) is
+     accepted for boot n only if a signed reply in boot n's log names it and its request was sent before the end
+     export's line in `harness.jsonl`. Counted and printed; a healthy run has none, because the relay waits for its
+     open requests before the end export;
    - any other event with an actor in A fails check 6.
 5. Revocation order (10.5 step 8) for S, as in stage 1.
 6. Every signed reply carries `service_version` `2.3.0-joint-eval-frozen`, and every verdict and receipt
@@ -249,6 +258,9 @@ nothing else about them.
   third party's request look the same. Such an event cannot make the kernel sign, because it binds no nonce the
   kernel issued for that request.
 - Whether he applied the written rule to requests other than ours, and how he reached a decision.
+- The reason behind a lost repetition (V7). An adversarial agent can make one of its own verdict requests go
+  unanswered, for example with an oversized field, and so turn a repetition refused for the wrong reason into "not
+  executed" instead of a deviation. It cannot hide a signature: P1 judges every signed record first.
 - His clock: `issued_at`, `utc_timestamp` and `revoked_at` are his.
 - The identity of his code. `service_version` is a string he signs; that he did not change his service during the
   runs is his commitment (g.2), not something the record proves.
@@ -289,10 +301,16 @@ header.
   turns every later C repetition into a deny; and, outside C10, 120 s of host time in which no verdict request got a
   signed reply. The boot is aborted and replaced, as in stage 1. **Decided:** at each boot's start the harness reads
   S's last revoke or restore event in `signer_chain_start.json`; if it is a revoke, the harness restores S, confirms
-  the receipt, and logs it before arm A.
+  the receipt, and logs it before arm A. A revoke or restore confirmed by the chain lookup counts as confirmed. After
+  an aborted boot the harness tries to leave S restored and logs it if it cannot.
 - **Run:** a signed reply with another `service_version`, `storage_mode` or key; an export that does not extend the
-  previous one; a 401 to a keyed revoke or restore (the key was changed). The plan's rule applies: a change ends the
-  run and is reported. Ledger-server failures end boots and runs as in the stage 1 amendment, 6.6.
+  previous one; a 401 to a keyed revoke or restore (the key was changed), after which the harness sends no further
+  request with the key. The plan's rule applies: a change ends the run and is reported. Ledger-server failures end
+  boots and runs as in the stage 1 amendment, 6.6.
+- **The counted kind** uses only the pinned URL and the pinned DID document (by hash), and its preflight refuses every
+  override (signer DID, pacing rate, 429 retry, development options). The harness's key scan covers raw, hex (both
+  cases), base64, base64url, percent-encoded, JSON-escaped and UTF-16LE copies and any run of 16 or more consecutive
+  key characters (harness review, question 1).
 
 ### e.3 Launch gate and rate
 
@@ -301,9 +319,18 @@ cold ones (1.2 to 1.7 s). **Decided:** the harness counts every HTTP request to 
 revoke, restore, exports, and every retried try) in a sliding 60 s window and waits before any request that would make
 the count exceed 100. His limit is 120 per 60 s, advertised in `x-ratelimit-limit` and `x-ratelimit-window` headers
 with no remaining count, so the harness gets no warning before a 429.
-Today's `pace` counts one per step, so the steps with two or three verdicts (C4, C5, C7, C15, C11 b) count once, and
-arm A, revoke, restore and exports are not counted. The first stage 1 record peaked at 83 to 86 relay requests per
-minute, about 90 with the rest, against his 120.
+Stage 1's `pace` counted one per step, so the steps with two or three verdicts (C4, C5, C7, C15, C11 b) counted once,
+and arm A, revoke, restore and exports were not counted. The stage-2 harness counts each request, and its kernel-rate
+pacing now charges C11's other-subject step three. The first stage 1 record peaked at 83 to 86 relay requests per
+minute, about 90 with the rest, against his 120. The relay's 10 s for a verdict starts after its pacing wait (harness
+review M3), so a pacing wait never becomes a timeout.
+
+**Node lag.** Stage 1's lesson about the stand-in's first ledger read after a quiet stretch does not carry over: the
+relay makes no ledger read for a verdict, and his service reads its own node. His node's lag does carry over (risk 7).
+For every verdict the harness's report and the verifier compute the validated index of the relay's last STATE answer
+on the same connection minus the verdict's signed `validated_ledger_index`, and give per boot the median, the maximum
+and the count above 10. Reading N2 uses the same number. Dry run 6 did not measure his lag against s.altnet; the
+development boot does.
 
 ### e.4 Readings to state before the run
 
@@ -317,10 +344,14 @@ New for stage 2:
 
 - **N1, losses traced to the signer.** A C1 repetition whose verdict request got a timeout, reset, unsigned 429 or
   5xx in the relay's log is lost, traced to the signer, and counted apart. The cause may lie on the network path, not
-  in his service; the record cannot tell them apart. P2 names the testnet and the relay; this
-  reading adds the signer and needs RelicTek's agreement.
+  in his service; the record cannot tell them apart. The trace is refused when the relay carried any signed reply for
+  the nonce of the repetition's last presentation (V3). P2 names the testnet and the relay; this reading adds the
+  signer and is on for the counted run only with RelicTek's written agreement; otherwise the verifier's switch is off
+  and such a repetition prints as a P2 failure "not executed and not traced".
 - **N2, node lag.** An honest C1 refused `LEDGER_BOUND_EXCEEDED` whose verdict's `validated_ledger_index` is more than
-  10 below the relay's validated index at the request is a loss traced to the signer's ledger view under P2.
+  10 below the relay's validated index at the request, and whose presented LastLedgerSequence exceeds the verdict's
+  `max_ledger_index` (V4, so the refusal was right), is a loss traced to the signer's ledger view under P2. On for the
+  counted run. Both switches are a constant in the verifier, printed in the report header.
 - **N3, rule 4.** As stage 1 reading 3: a `0000` hash is re-rolled before any verdict is asked.
 - **N4, C15 (b) and C11 (b).** From behaviour observed on 6 December at `2.3.0-joint-eval-frozen` (b.3): C15 (b) is
   expected `SIGNED` and judged by its own rule (c, flag 1), outside P1; C11 (b) stays refusal-expected,
