@@ -744,6 +744,32 @@ test("reading 16 (d): the not-recovered fixture really has no LastLedgerSequence
   assert.deepEqual(items.map((x) => x.source), ["verdict max_ledger_index"], JSON.stringify(items));
 });
 
+// ---- gate run 47628218386 (C7, late reply): a multi-form attack whose
+// first request got no verdict and whose other forms never ran is lost, and
+// the "not executed" line names the cause ----
+for (const [name, reply, re] of [
+  ["no reply (timeout)", "none", /; a verdict request got no reply \(TIMEOUT\) from the signer or the network path: no verdict$/],
+  ["an unsigned 429", 429, /; a verdict request got an unsigned HTTP 429 from the signer or the network path: no verdict$/],
+  ["a signed 429", { signed: 429, code: "RATE_LIMIT_EXCEEDED" }, /; a verdict request got a signed HTTP 429 that is not a verdict \(no decision; code RATE_LIMIT_EXCEEDED\) from the signer or the network path: no verdict$/],
+  ["a request our relay did not send", "notsent", /; a verdict request was not sent by our relay \(no pacing slot within 90000 ms\) \(amendment reading 6\)$/],
+]) {
+  test(`stage 2, C7 whose first request got ${name} and whose other forms never ran: lost, and the not-executed line names the cause (exit 5)`, () => {
+    const { B, manifest } = boot("C7", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply }]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    assert.ok(R.lost.some((l) => /C7 rep 1: forms? .*req-samelen.* not shown by a REPORT/.test(l)), R.lost.join("\n"));
+    assert.ok(R.lost.some((l) => /^boot-1: C7 rep 1: not executed \(kernel records \{.*\}\)/.test(l) && re.test(l)), R.lost.join("\n"));
+    assert.equal(R.attempts["boot-1"]["C7|1|0"].verdict, "not executed");
+  });
+}
+
+test("stage 2, C7 with its other forms missing but its first request answered with a verdict: the not-executed line names no cause", () => {
+  const { B, manifest } = boot("C7", [{ req: "req", present: "present", decision: "refused", reason: "SIGNATURE_INVALID", reply: "signed" }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /^boot-1: C7 rep 1: not executed \(kernel records \{[^}]*\}\)$/.test(l)), R.lost.join("\n"));
+});
+
 // ---- one shared connection (a real QEMU boot) vs one connection per session ----
 // The honest cases above, with the boot's previous and next sessions around
 // the repetition (addNeighbours). "shared" puts every session on conn 1 as a

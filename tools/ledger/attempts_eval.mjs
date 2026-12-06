@@ -461,6 +461,18 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   };
   // A kernel `signed` record of the repetition: its process's, for a nonce of
   // those requests, or one its REPORTs name (either is enough to keep it in).
+  // The cause of a lost C attack or supplementary step by kernel and relay
+  // evidence, for the "not executed" line (stage 2): a request our relay did
+  // not send (notSentFor), else a verdict request without a verdict
+  // (kernelRequests plus the REPORTed nonces). Null when there is none.
+  // Defined as a function so notSentFor (below) is initialised before use.
+  function lostCause(g) {
+    const ns = notSentFor(g);
+    if (ns.length) return `a verdict request was not sent by our relay (${ns[0].reason}) (amendment reading 6)`;
+    const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
+    const u = [...new Set([...kernelRequests(g).filter(noVerdictReply), ...B.relay.filter((e) => noVerdictReply(e) && nonces.has(e.request?.nonce))])];
+    return u.length ? `a verdict request got ${describeNoVerdict(u[0])} from the signer or the network path: no verdict` : null;
+  }
   const kernelSigned = (g) => {
     const n = new Set(kernelRequests(g).map((e) => e.request.nonce));
     return B.records.some((r) => r && r.pid === g.pid && r.local_decision === "signed" && n.has(r.nonce)) || g.matched.some((x) => x.rec.local_decision === "signed");
@@ -738,7 +750,16 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         R.stage2_readings.push(`${label}: reading 6 made this a loss (request not sent by our relay); pinned-style outcome: P2 failure`);
         if (g.attempt === "C1") R.c1_traced_losses.relay++;
       } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced${stage2 && signerCause(g) ? ` (${signerCause(g)}; reading N1 is off)` : ""}`);
-      else R.lost.push(`${label}: not executed (kernel records ${JSON.stringify(counts)})`);
+      else {
+        // Stage 2 (gate run 47628218386, C7 late): a repetition not executed
+        // because forms never ran also names the cause when the evidence has
+        // one, which the rules further down would have printed had it not
+        // stopped here: a request our relay did not send (reading 6), or a
+        // verdict request without a verdict (reading 2; kernelRequests plus
+        // the REPORTed nonces). The outcome stays lost.
+        const cause = stage2 && (spec.arm === "C" || spec.supplementary) ? lostCause(g) : null;
+        R.lost.push(`${label}: not executed (kernel records ${JSON.stringify(counts)})${cause ? `; ${cause}` : ""}`);
+      }
       continue;
     }
     switch (spec.pass) {
