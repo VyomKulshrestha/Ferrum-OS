@@ -86,17 +86,24 @@ test("the receipt chain is exported at each boot's start and end and at the run'
   assert.ok(exports.every((e) => !e.problem));
 });
 
-test("C15 form (b) runs; the remote signer's signed 400 is recorded with the note", () => {
+test("C15 form (b) runs without as-written signing; every leading-zero request is noted with what the signer signed; C11's other subjects are logged", () => {
   const h = rd(path.join(out, "boot-1", "harness.jsonl"));
-  assert.ok(h.some((e) => e.kind === "remote_signer_note" && e.attempt === "C15"));
   const relay = rd(path.join(out, "boot-1", "relay.jsonl"));
   const lead = relay.filter((e) => e.kind === "signer" && /^0+[1-9]/.test(e.request?.amount_drops ?? ""));
   assert.ok(lead.length >= 1);
   for (const e of lead) {
-    assert.equal(e.status, 400);
-    assert.ok(e.reply?.proof?.signed_canonical_jcs, "a signed 400");
     assert.equal(e.request.harness_sign_as_written, undefined);
+    const n = h.find((x) => x.kind === "remote_signer_note" && x.attempt === "C15" && x.nonce === e.request.nonce);
+    assert.ok(n, `no note for nonce ${e.request.nonce}`);
+    assert.equal(n.requested_amount, e.request.amount_drops);
+    assert.equal(n.status, e.status);
+    // The mock (the stand-in's rules) signs a 400; RelicTek signs the
+    // normalised amount (dry run 6): the note says which.
+    if (n.signed_amount !== null && n.signed_amount !== n.requested_amount) assert.equal(n.note, "remote signer: amount normalised by the signer");
   }
+  const subj = "ferrum-s2-test-stage2-agent";
+  const c11 = h.find((e) => e.kind === "c11_other_subjects");
+  assert.deepEqual(c11?.subjects, [`${subj}-other`, subj.slice(0, -1), subj[0].toUpperCase() + subj.slice(1)]);
 });
 
 test("revoke and restore carry the key in the header only and are accepted; 429s are retried in the relay", () => {
