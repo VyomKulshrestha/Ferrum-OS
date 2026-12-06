@@ -253,6 +253,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // slice (or, if the boot's end export was taken while it was in flight, in
   // the gap right after that slice: "late", accepted because the reply in our
   // log names it).
+  const lateByBoot = new Map();
   const placeOk = (region, boot) => (region.kind === "slice" && region.boot === boot) || (region.kind === "gap" && region.after === boot);
   for (const [seq, c] of bySeq) {
     // An item that fails any check below does not account for its event:
@@ -280,12 +281,20 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     const region = regionOf(p);
     if (!placeOk(region, it.boot)) {
       fail(6, `${it.where}: names event ${seq}, which lies ${region.kind === "slice" ? `in boot ${region.boot}'s slice` : region.kind === "before" ? "before boot 1's start export" : region.kind === "gap" ? `after boot ${region.after}'s end export` : "outside every slice"}, not in boot ${it.boot}'s`);
-    } else if (region.kind === "gap") report.late.push(`event ${seq} (${it.where}): written after boot ${it.boot}'s end export by a request already in flight`);
+    }
     c.matched = errors[6].length === before;
+    // Late events (departure 1 in STAGE2_VERIFIER.md): counted per boot and
+    // each printed, so a run where one happens shows it at a glance. The
+    // harness sends nothing after a boot's stop and waits for running
+    // handlers before the end export, so a healthy run has none.
+    if (c.matched && region.kind === "gap") {
+      report.late.push(`event ${seq} (${it.where}): written after boot ${it.boot}'s end export by a request already in flight`);
+      lateByBoot.set(it.boot, (lateByBoot.get(it.boot) ?? 0) + 1);
+    }
   }
 
   // Every A event matched, or the one exception, or a failure.
-  for (let n = 1; n <= nBoots; n++) report.slices.push({ boot: n, ours: 0, foreign: 0, gave_up_answered: 0 });
+  for (let n = 1; n <= nBoots; n++) report.slices.push({ boot: n, ours: 0, foreign: 0, gave_up_answered: 0, late: lateByBoot.get(n) ?? 0 });
   for (let p = 1; p < finalEvents.length; p++) {
     const evn = finalEvents[p];
     const region = regionOf(p);

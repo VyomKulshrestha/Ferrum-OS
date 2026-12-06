@@ -51,6 +51,13 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   `validated_ledger_index` is more than 10 below the relay's last STATE answer on the same connection before the
   request is lost, traced to his ledger view.
 - **Reading 3** (7.4) applies to stage-2 records that have the launch-gate entries at S1 and S5.
+- **C11 revocation delay** (measurement, after the independent review of the harness at `cbbe7bb`). The harness
+  logs one `revoke` line per try, so `measurements.<boot>.c11_revocation_delay` replaces stage 1's
+  `c11_revocation_delay_ms`. It holds one entry per repetition. The delay runs from the send of the try that was
+  confirmed to the relay's receipt of the first 423 for S after the confirmation. A repetition confirmed by the
+  chain after a timeout (`revoke_confirmed_by_chain`) is labelled as such: its figure includes the timeout and the
+  lookup and is not his service's delay. A `revoke_not_confirmed` line is never taken as a revoke time; such a
+  repetition is "not confirmed", with no delay.
 
 `expected.json` of a stage-2 record is `expectedJson({ reps, c1Extra, stage: 2 })`. It is the stage-1 table with
 a `stage2` section (`STAGE2_EXPECTED` in `schedule.mjs`).
@@ -105,7 +112,10 @@ verdict types in `verdict_event_types`.
 1. A late event, written after end(n) and named by a signed reply in boot n's log, is accepted and reported. The
    design fails check 0 for any A event between boots. The departure covers an end export taken while a request
    was still in flight, a harness accident that would otherwise fail the record, and the reply in our log
-   accounts for that event.
+   accounts for that event. The harness now sends nothing after a boot's stop and waits for running handlers
+   before the end export, so a healthy run has none. To make one visible, the report prints a late count on each
+   slice line, a "stage 2 late events: N" line, and each late event on its own `LATE` line. The rule itself is
+   for the reviewer to judge.
 2. The export's unsigned top-level `storage_mode` is also held to the pin (check 0). The design does not mention it.
 3. A missing start export or run-end export gives exit 3. The design names only the missing end export, which is
    substituted; f.2 says a missing export cannot run.

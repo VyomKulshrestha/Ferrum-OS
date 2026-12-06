@@ -69,6 +69,7 @@ test("real dry run 6 with its additions logged in the same boot: the 12 events a
   const r = checkStage2({ nBoots: 1, get: (n) => files.get(n) ?? null, boots: [B], subject: SUBJ6, ...realPins(), verdictEventTypes: PINS.verdict_event_types });
   clean(r);
   assert.ok(r.report.late.length >= 10, r.report.late.join("\n"));
+  assert.equal(r.report.slices[0].late, r.report.late.length);
   for (const v of [`${SUBJ6}-other`, SUBJ6.slice(0, -1), `F${SUBJ6.slice(1)}`]) assert.ok(actorSet(SUBJ6).has(v));
 });
 
@@ -257,6 +258,8 @@ test("an event written after boot 1's end export by a request logged in boot 1 (
   const r = checkStage2(run.input());
   clean(r);
   assert.equal(r.report.late.length, 1);
+  // Counted per boot, so the report shows it at a glance.
+  assert.deepEqual(r.report.slices.map((s) => s.late), [1, 0]);
 });
 
 test("the run-end export missing: could not run (exit 3)", () => {

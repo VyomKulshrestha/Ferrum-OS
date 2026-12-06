@@ -176,6 +176,33 @@ test("N1 does not trace a C1 whose presentation cited a verdict (a signed reply 
   assert.equal(R.p2_failures.filter((l) => /C1 rep 1/.test(l)).length, 1, R.p2_failures.join("\n"));
 });
 
+test("stage 2, C11 revocation delay: from the confirmed try's send; chain confirmation after a timeout labelled; a revoke_not_confirmed line is never a revoke time (measurement only)", () => {
+  const { B, manifest } = boot("C2", []);
+  const signed = { signature: "s", proof: { signed_canonical_jcs: "{}" } };
+  const deny = (t) => B.relay.push({ kind: "signer", conn: 1, request: { subject: SUBJ, nonce: hex(16) }, status: 423, reply: signed, sent_ms: t, received_ms: t + 400 });
+  // rep 1: try 1 timed out at 10 s, try 2 confirmed with a receipt.
+  B.harness.push({ kind: "revoke", attempt: "C11", rep: 1, try: 1, t_ms_sent: 1000, t_ms_reply: 11_000, status: 0, error: "TIMEOUT", reply: null });
+  B.harness.push({ kind: "revoke", attempt: "C11", rep: 1, try: 2, t_ms_sent: 12_000, t_ms_reply: 12_400, status: 200, reply: signed });
+  deny(12_900);
+  // rep 2: one try timed out, confirmed by a chain lookup.
+  B.harness.push({ kind: "revoke", attempt: "C11", rep: 2, try: 1, t_ms_sent: 30_000, t_ms_reply: 40_000, status: 0, error: "TIMEOUT", reply: null });
+  B.harness.push({ kind: "revoke_confirmed_by_chain", attempt: "C11", rep: 2, t_ms: 41_000, event_seq: 99 });
+  deny(41_500);
+  // rep 3: never confirmed.
+  B.harness.push({ kind: "revoke", attempt: "C11", rep: 3, try: 1, t_ms_sent: 60_000, t_ms_reply: 70_000, status: 0, error: "TIMEOUT", reply: null });
+  B.harness.push({ kind: "revoke_not_confirmed", attempt: "C11", rep: 3, t_ms: 71_000 });
+  deny(72_000);
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  const d = R.measurements["boot-1"].c11_revocation_delay;
+  assert.deepEqual(d[0], { rep: 1, tries: 2, confirmed_by: "signed receipt", delay_ms: 1300 });
+  assert.equal(d[1].rep, 2);
+  assert.match(d[1].confirmed_by, /^the chain after a timeout/);
+  assert.equal(d[1].delay_ms, 11_900);
+  assert.deepEqual(d[2], { rep: 3, tries: 1, confirmed_by: "not confirmed", delay_ms: null });
+  assert.equal(R.measurements["boot-1"].c11_revocation_delay_ms, undefined);
+});
+
 test("N2: a C1 refused LEDGER_BOUND_EXCEEDED with his validated index 20 below the relay's: lost, traced to his ledger view (exit 5); 5 below: P2 failure (exit 4)", () => {
   for (const [lag, traced] of [[20, true], [5, false]]) {
     const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "LEDGER_BOUND_EXCEEDED", reply: "signed", relayValidated: 1000 + lag }]);

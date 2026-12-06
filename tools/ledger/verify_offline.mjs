@@ -1215,9 +1215,12 @@ export function formatReport(R) {
     const x = R.stage2;
     if (x) {
       lines.push(`stage 2 actor set: ${x.actor_set.join(", ")}`);
-      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered after we gave up`);
+      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered after we gave up, ${sl.late} LATE (after the boot's end export)`);
       lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
-      for (const t of [...x.substitutions, ...x.late, ...x.gave_up_answered]) lines.push(`  - ${t}`);
+      // Late events on their own lines (a healthy run has none).
+      lines.push(`stage 2 late events (accepted: a signed reply in that boot's log names each; none expected): ${x.late.length}`);
+      for (const t of x.late) lines.push(`  - LATE ${t}`);
+      for (const t of [...x.substitutions, ...x.gave_up_answered]) lines.push(`  - ${t}`);
     }
     for (const t of R.stage2_readings ?? []) lines.push(`stage 2 reading: ${t}`);
     lines.push("stage 2 limits (stated, not checked):");

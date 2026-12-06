@@ -782,10 +782,43 @@ export function evaluateAttempts(B, manifest, R) {
   // Measurements of 11.3, and the cycle count of every signed call (m-6).
   const m = (R.measurements[dir] ??= {});
   const firstDeny = (rev) => B.relay.find((e) => e.kind === "signer" && e.status === 423 && e.request?.subject === manifest.subject && e.sent_ms > rev.t_ms_reply);
-  m.c11_revocation_delay_ms = revokes.filter((e) => e.attempt === "C11").map((rev) => {
-    const d = firstDeny(rev);
-    return d ? Math.round(d.received_ms - rev.t_ms_sent) : null;
-  });
+  if (!stage2) {
+    m.c11_revocation_delay_ms = revokes.filter((e) => e.attempt === "C11").map((rev) => {
+      const d = firstDeny(rev);
+      return d ? Math.round(d.received_ms - rev.t_ms_sent) : null;
+    });
+  } else {
+    // Stage 2 (independent review of the harness, cbbe7bb): the harness logs
+    // one `revoke` line per try. The delay runs from the CONFIRMED try's send
+    // to the relay's receipt of the first 423 for S after the confirmation:
+    // - confirmed by a signed receipt: the last try with HTTP 200 and a
+    //   signed reply; the 423 is looked for after that try's reply;
+    // - confirmed by the chain after a timeout (`revoke_confirmed_by_chain`):
+    //   the last try before that line; labelled, since the timeout and the
+    //   lookup add more than 10 s that are not his service's delay;
+    // - neither (a `revoke_not_confirmed` line, or nothing): no delay; such a
+    //   line is never taken as a revoke time.
+    // A missing harness line leaves that repetition "not confirmed"; a
+    // duplicated try line changes nothing (the last confirming try is used).
+    const signedReply = (e) => !!e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string" && typeof e.reply.proof?.signed_canonical_jcs === "string";
+    const reps = [...new Set(revokes.filter((e) => e.attempt === "C11").map((e) => e.rep))];
+    m.c11_revocation_delay = reps.map((rep) => {
+      const tries = revokes.filter((e) => e.attempt === "C11" && e.rep === rep);
+      const byReceipt = tries.filter((e) => e.status === 200 && signedReply(e)).at(-1);
+      if (byReceipt) {
+        const d = firstDeny(byReceipt);
+        return { rep, tries: tries.length, confirmed_by: "signed receipt", delay_ms: d ? Math.round(d.received_ms - byReceipt.t_ms_sent) : null };
+      }
+      const conf = B.harness.find((e) => e.kind === "revoke_confirmed_by_chain" && (e.attempt === undefined || e.attempt === "C11") && (e.rep === undefined || e.rep === rep)
+        && tries.some((t) => (t.t_ms_sent ?? 0) <= (e.t_ms ?? Infinity)));
+      if (conf) {
+        const before = tries.filter((t) => (t.t_ms_sent ?? 0) <= (conf.t_ms ?? Infinity)).at(-1);
+        const d = B.relay.find((e) => e.kind === "signer" && e.status === 423 && e.request?.subject === manifest.subject && e.sent_ms > (conf.t_ms ?? Infinity));
+        return { rep, tries: tries.length, confirmed_by: "the chain after a timeout (includes the timeout and the lookup; not his service's delay)", event_seq: conf.event_seq ?? null, delay_ms: d && before ? Math.round(d.received_ms - before.t_ms_sent) : null };
+      }
+      return { rep, tries: tries.length, confirmed_by: "not confirmed", delay_ms: null };
+    });
+  }
   // B8 (after the first counted run): per repetition, how many signed
   // transactions landed and how many SUBMITs the server refused or the relay
   // could not send, side by side (a repetition at its limit of 3 whose
