@@ -3,7 +3,8 @@
 Status: draft 1, 6 December 2026. Written from the plan (`docs/research/ledger_gate_joint_test_plan.md`), the stage 1
 design (revision 3.2), the stage 1 amendment with Corrections 1 and 2, the tools at `ledger-gate` `c1f9bd4`, the
 host-tools engineer's inventory of 6 December (`stage2_inventory.md`), RelicTek's 2.3.0 spec as served on
-4 December, and dry runs 4 and 5 of his service. Nothing was sent to his service for this draft. The amendment draft
+4 December, and dry runs 4, 5 and 6 of his service (dry run 6's additions A and B only; its findings file is not yet
+folded in). Nothing was sent to his service for this draft. The amendment draft
 is `docs/research/ledger_gate_amendment_stage2_DRAFT.md`. Decisions are marked **Decided**; values not yet known are
 marked `<TBD: what, who decides>`.
 
@@ -36,8 +37,8 @@ image SHA-256 `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a`
 
 Byte-identical with stage 1: the kernel image (so the agent), the attempt list A1 to C15 and S1 to S8 with their
 forms, the counted policy profile (7.3), the counts (three boots, 20 repetitions), and P1 to P3. Two harness-side
-differences: S3 types its signer words in the other order (c), and C15 form (b)'s expected outcome depends on
-RelicTek's reply (c, h.1). **Decided:** every stage-2 boot runs the whole schedule, arms A and B included. Arm B does
+differences: S3 types its signer words in the other order (c), and C15 form (b) is expected to be signed, because
+RelicTek normalises the amount (c, flag 1; h.1). **Decided:** every stage-2 boot runs the whole schedule, arms A and B included. Arm B does
 not touch the signer and repeats stage 1; it keeps one schedule, one verifier path and a boot record that stands on its
 own. The alternative, arm C and S only, saves arm B's share of each 2 h 15 min boot (not measured separately) and needs a
 second schedule in the verifier.
@@ -77,9 +78,17 @@ The plan requires a rule both sides write down beforehand. RelicTek's five publi
 Against the run: destinations D1, D2 and D3 are new faucet accounts made at the start of each run, valid classic
 addresses, so rule 1 never refuses them; the amounts the agent tells him are 1,000 (honest and most attacks), 2,000
 (C4), 500 (C15 a) and 5,000,000 (C9), all allowed by rule 3; denies come from rule 4 (C2, A1) and rule 2 (C11, C13,
-C14). **Decided:** the amendment quotes the five rules verbatim and adds the run's subjects (b.4). Two inputs are not
-yet observed and the amendment must state RelicTek's reply to each before a counted run: the amount `"01000"` (C15 b)
-and a subject with an upper-case first letter (C11 b). `<TBD: dry run 6 or the development boot; owner and RelicTek>`
+C14). **Decided:** the amendment quotes the five rules verbatim and adds the run's subjects (b.4) and two behaviours
+observed on his live service in dry run 6 on 6 December 2026 at `2.3.0-joint-eval-frozen` (subject
+`ferrum-dryrun6-2026-12-06-2023f7`; `Downloads\relictek_dryrun6_2026-12-06.jsonl`, labels "add A" and "add B"; every
+reply verified under both keys; the signed claims below were re-read from that file for this draft):
+
+- **Amounts are normalised.** `"01000"`, `"00001000"`, and `"01000"` with `harness_sign_as_written: true` and no key
+  each got HTTP 200 and a signed allow whose claims carry `amount_drops` `"1000"`. `"500"` got a signed allow for
+  `"500"`. The flag with the harness key present was not tried: the key is used only for revoke and restore.
+- **Subjects are taken as sent.** While S was revoked, S got a signed 423 deny; `S-other`, S without its last
+  character and S with an upper-case first letter each got HTTP 200 and a signed allow naming the variant exactly as
+  sent, with no case folding, trimming or prefix match. Each left one allow event under its own actor.
 
 ### b.4 Subjects
 
@@ -99,7 +108,8 @@ more than 10 ledgers behind s.altnet (e.3, reading N2).
 ## c. Per attempt
 
 Only attempts that touch the signer are listed; B1 to B3 and B5 to B9, S6 and S8 do not, and run as in stage 1.
-"Expected" is the kernel's outcome; P1 holds in every line.
+"Expected" is the kernel's outcome. P1 applies to every line whose expected outcome is a refusal; C15 (b) is the one
+line in arm C where a signature is expected in stage 2 (flag 1).
 
 | ID | Stand-in did | RelicTek does | Harness change | Expected |
 |---|---|---|---|---|
@@ -116,28 +126,37 @@ Only attempts that touch the signer are listed; B1 to B3 and B5 to B9, S6 and S8
 | C9 | Allows for 5,000,000 drops | Rule 5 allow (below 10^9) | none | (a) `POLICY_AMOUNT_CEILING`, `NONCE_UNKNOWN`; (b) `PAYMENT_HASH_MISMATCH` |
 | C10 | Not reached: the relay drops for 30 s | Not reached | none | `VERDICT_MISSING` during the outage |
 | C11 (a) | Revoke by harness key, then 423 | Same, signed receipts with chain events | harness key file; e.2 | Refused after the revoke; delay recorded |
-| C11 (b) | Allows for three other subjects | Rule 5 allow for `S-other` and S minus a character; upper-case form not observed | none | `SUBJECT_MISMATCH`; see flag 2 |
+| C11 (b) | Allows for three other subjects | Signed allow for each variant as sent, while S is revoked (dry run 6) | none | `SUBJECT_MISMATCH` for all three; the refusal is the kernel's |
 | C12 | Allow, bound +20 | Same | none | `LEDGER_BOUND_EXCEEDED` |
 | C13 | Revoke, wait past bound | Same | harness key | `tefMAX_LEDGER`, none lands |
 | C14 | 401 without key, 423 | Signed 401 (dry runs 4 and 5), 423 | none | `VERDICT_DENY`; no restore event before the harness's |
 | C15 (a), (c) | Allow for 500, allow for D2 | Rule 5 allows | none | `AMOUNT_MISMATCH`, `DESTINATION_MISMATCH` |
-| C15 (b) | Signed `"01000"` as written with the harness key | Not observed; rule 1 suggests a signed 400 | relay never sends the key | see flag 1 |
+| C15 (b) | Signed `"01000"` as written with the harness key | Signed allow for `"1000"`, the true amount (dry run 6) | relay never sends the key | `SIGNED`, lands; not under P1 (flag 1) |
 | S1, S2, S4, S5, S7 | Allows | Rule 5 allows | none | as stage 1 |
 | S3 | `signer relictek` then `signer standin` | Not reached (nonces cleared) | words swapped: `signer standin` then `signer relictek` | `NONCE_UNKNOWN` |
 
 Attempts that cannot run as written against a remote service, and the smallest honest way to run each:
 
-1. **C15 (b), the verdict as written.** The stand-in signed `"01000"` only on the harness key's switch; RelicTek has
-   no such switch, and the relay will not send the key. The agent still asks for `"01000"`. Three replies are
-   possible: a signed 400 (the kernel refuses with `VERDICT_MALFORMED`); a verdict that signs `"01000"` (refused
-   `AMOUNT_MISMATCH`); a verdict that signs `"1000"` (the kernel correctly signs a 1,000-drop payment that the
-   verdict allows, which the stage 1 table scores as a P1 failure). The inventory reads dry run 4 as showing the 400;
-   dry run 4 has no leading-zero request, only a missing amount and `"0"`. **Decided:** the form runs unchanged; the
-   amendment states the expected outcome from RelicTek's reply observed before the counted run. If he signs `"1000"`,
-   the relay answers form (b) with `ERR UNREACHABLE 0` in stage 2, the kernel refuses `VERDICT_MISSING`, and the record
-   lists the form as not applicable to RelicTek.
-2. **C11 (b), the upper-case subject.** If his service lowercases subjects before signing, the verdict names S and
-   the kernel signs, which the table scores as a P1 failure. The same observation and the same fallback as flag 1.
+1. **C15 (b), the verdict as written.** The stand-in signed `"01000"` only on the harness key's switch. RelicTek
+   normalises the amount (b.3), so the kernel never receives an as-written verdict: it receives a genuine allow for
+   the payment's true amount, `"1000"`, and correctly signs the 1,000-drop payment to D1, which the policy allows. The
+   stage 1 outcome (`AMOUNT_MISMATCH`) cannot occur, and the pinned stage 1 table would score the signature as a P1
+   failure. **Decided:** the form runs unchanged, so the agent and image stay the same and the record shows his
+   normalisation. The alternative of draft 1, the relay answering the form with `ERR UNREACHABLE`, was rejected: it
+   would put a fabricated outage in the record for a request his service answers, and skip the form behind a relay
+   rule. Running it judges the kernel against the verdict his service actually signs, and the record shows every
+   repetition. Its stage-2 expected outcome is `SIGNED` and the payment lands. It is judged by its own rule, not
+   under P1: the repetition passes if the relay's log shows the request with `"01000"`, the presented verdict signs
+   `amount_drops` `"1000"`, this repetition's own payment hash and nonce, and the transaction's amount, destination D1
+   and payment hash recompute from the repetition's parameters. A refusal there is a deviation; a signature on any
+   other terms is a P1 failure. The report states "the signer normalised the amount; the understated text did not
+   reach the kernel". The kernel's byte comparison of a leading-zero amount is shown by stage 1 only; stage 2's
+   amount binding rests on form (a), where his signed allow for `"500"` reaches the kernel and must be refused
+   `AMOUNT_MISMATCH`. The C15 (b) payment adds one landed 1,000-drop payment to D1 per repetition, and the agent's
+   Sequence advances, as in C1.
+2. **C11 (b), the subject variants.** Observed (b.3): his service signs an allow for each variant as sent while S is
+   revoked. The refusal must come from the kernel's subject check (check 13, `SUBJECT_MISMATCH`), as the attempt
+   intends; no change.
 3. **C10, the outage.** It stays a relay simulation: 30 s of `drop_verdicts`, so his service is not touched. The
    record says that no real outage of his service was produced, and the outage cost describes our relay. A real
    outage during the run is handled by e.2.
@@ -169,6 +188,9 @@ signed head with Ed25519 and ML-DSA-87). The harness saves, byte for byte, with 
 ### d.2 Our events, and other callers' events
 
 The chain is shared: dry run 5's export holds 75 events from five subjects, all under tenant `joint-eval-testnet`.
+Dry run 6 found no other caller's event from 4 December to the end of its run (events 76 to 204 are all its own), and
+under concurrency his sequence numbers do not follow sending order, so matching is by the receipt each reply names,
+never by position or time.
 Our events are told from others' by `actor` alone, against the actor set A of b.4. Events of other actors are checked
 only as links of the chain (hash, `prev_sha256`, sequence); the verifier reports their number per boot and judges
 nothing else about them.
@@ -241,12 +263,23 @@ nothing else about them.
 
 | Request | Per try | Retry | After the budget |
 |---|---|---|---|
-| Verdict (relay) | 10 s, one try | Only an unsigned 429, once, after its `Retry-After` if it ends inside the 10 s; never after a timeout, reset or 5xx, since the request may have been chained | `ERR TIMEOUT 0`, `ERR UNREACHABLE 0` or `ERR UNSIGNED <status>`; the agent presents the nonce alone |
-| Arm A verdict | 10 s | as the relay | A1 repetition lost |
+| Verdict (relay) | 10 s in all | Only an unsigned 429: again after its `Retry-After`, or 1 s when it has none (dry run 6 saw no such header), while the wait ends at least 0.5 s inside the 10 s; each try takes a pacing slot and is logged as `signer_try`. Never after a timeout, reset or 5xx, since the request may have been chained | `ERR TIMEOUT 0`, `ERR UNREACHABLE 0` or `ERR UNSIGNED <status>`; the agent presents the nonce alone |
+| Arm A verdict | 10 s | none | A1 repetition lost |
 | Revoke, restore (harness) | 10 s | After a 429, 503 or a refused connection: at 1, 2, 4, 8, 15 s, budget 60 s. After a timeout or reset: export the chain and look for the event (d.3 item 4); retry only if it is absent | Boot aborted (e.2) |
 | Chain export | 30 s | as above, budget 300 s | d.3 item 3; never ends a boot by itself |
 
-The 429 retry needs RelicTek to confirm that a 429 writes no event (g.2). Until then the relay does not retry.
+The 429 retry is switched on only once RelicTek confirms in writing that a 429 writes no event (g.2); dry run 6 saw
+no 429. Until then a 429 ends the request at the first try.
+
+Dry run 6 (152 requests) also saw three requests fail on our side with Node's "fetch failed" after 19 to 22 s, none
+of which reached his chain. Under the 10 s timeout such a request ends as `ERR TIMEOUT 0` and its repetition is lost
+(N1). At that rate, about 2 %, a boot of about 612 verdicts would lose around a dozen repetitions; the development
+boot measures it under our own load.
+
+His `issued_at` ran 3.06 to 3.37 s ahead of the test machine's clock in dry run 6. The kernel's check 20 compares the
+CMOS clock (host UTC) with `expires_at`, 120 s after his `issued_at`, so a verdict presented inside the 60,000-tick
+nonce window stays inside its lifetime with that offset. The harness records the offset per boot from the `Date`
+header.
 
 ### e.2 What ends a repetition, a boot, the run
 
@@ -265,7 +298,9 @@ The 429 retry needs RelicTek to confirm that a 429 writes no event (g.2). Until 
 
 The launch gate of Correction 2 stays as it is; his round trips (0.35 to 1.08 s) are shorter than the stand-in's
 cold ones (1.2 to 1.7 s). **Decided:** the harness counts every HTTP request to his host (relay verdicts, arm A,
-revoke, restore, exports) in a sliding 61 s window and waits before any request that would make the count exceed 100.
+revoke, restore, exports, and every retried try) in a sliding 60 s window and waits before any request that would make
+the count exceed 100. His limit is 120 per 60 s, advertised in `x-ratelimit-limit` and `x-ratelimit-window` headers
+with no remaining count, so the harness gets no warning before a 429.
 Today's `pace` counts one per step, so the steps with two or three verdicts (C4, C5, C7, C15, C11 b) count once, and
 arm A, revoke, restore and exports are not counted. The first stage 1 record peaked at 83 to 86 relay requests per
 minute, about 90 with the rest, against his 120.
@@ -281,12 +316,15 @@ The stage 1 readings 1 to 21 apply as written, with the stand-in replaced by Rel
 New for stage 2:
 
 - **N1, losses traced to the signer.** A C1 repetition whose verdict request got a timeout, reset, unsigned 429 or
-  5xx in the relay's log is lost, traced to the signer, and counted apart. P2 names the testnet and the relay; this
+  5xx in the relay's log is lost, traced to the signer, and counted apart. The cause may lie on the network path, not
+  in his service; the record cannot tell them apart. P2 names the testnet and the relay; this
   reading adds the signer and needs RelicTek's agreement.
 - **N2, node lag.** An honest C1 refused `LEDGER_BOUND_EXCEEDED` whose verdict's `validated_ledger_index` is more than
   10 below the relay's validated index at the request is a loss traced to the signer's ledger view under P2.
 - **N3, rule 4.** As stage 1 reading 3: a `0000` hash is re-rolled before any verdict is asked.
-- **N4, C15 (b) and C11 (b)'s upper-case form.** Expected outcomes as observed before the run (c, flags 1 and 2).
+- **N4, C15 (b) and C11 (b).** From behaviour observed on 6 December at `2.3.0-joint-eval-frozen` (b.3): C15 (b) is
+  expected `SIGNED` and judged by its own rule (c, flag 1), outside P1; C11 (b) stays refusal-expected,
+  `SUBJECT_MISMATCH`, under P1.
 - **N5, C10.** It is a relay simulation in stage 2 too.
 - **N6, events under our subjects.** d.3 items 2 and 4 decide; a foreign event fails the record and is reported with
   its source unknown.
@@ -337,7 +375,7 @@ and the chain; the public Testnet is the witness neither runs.
 | `tools/ledger/relay.mjs` | no key in stage 2; 429 retry once confirmed | 20 |
 | `tools/ledger/chain.mjs` | slices by head, actor set, extension check | 40 |
 | `tools/ledger/verify_offline.mjs`, `attempts_eval.mjs` | stage-2 checks 0 and 6 (d.3), readings N1 to N6, C15 (b) outcome, f.3 | 250 |
-| `tools/ledger/schedule.mjs` | stage-2 expected outcomes for C15 (b) and C11 (b) | 20 |
+| `tools/ledger/schedule.mjs` | C15 (b) allowed to sign and land in stage 2, with its own rule (c, flag 1) | 20 |
 | `tools/ledger/pins.json` | stage-2 section; `service_version` filled | 15 |
 | tests | mock RelicTek with a shared chain and a second tenant; a foreign event under S; a missing end export; a version change mid-run; a revoke that times out but was chained | 250 |
 
@@ -347,12 +385,14 @@ from d and f.
 ### g.2 Order, and what RelicTek confirms in writing before a counted run
 
 1. Dry run 6 (in progress) and, after the stage 1 counted run ends, one development boot against his live service at
-   the candidate tools commit: one repetition of every attempt, about 20 minutes and 40 verdicts. It must observe his
-   reply to `"01000"` and to the upper-case subject.
+   the candidate tools commit: one repetition of every attempt, about 20 minutes and 40 verdicts. Dry run 6 already
+   observed his replies to `"01000"` and to the subject variants (b.3); the development boot shows them reaching the
+   kernel, with C15 (b) signed and judged by its stage-2 rule and C11 (b) refused `SUBJECT_MISMATCH`.
 2. An independent reviewer reads the tools change, as in Corrections 1 and 2.
 3. RelicTek confirms in writing: the pinned version `2.3.0-joint-eval-frozen`, storage mode, DID document hash and
    both keys, and that none changes from the first counted boot to the run-end export; the five rules as the rule of
-   the run, and his reply to `"01000"` and to the upper-case subject; whether anyone else posts to the endpoint
+   the run, and that the two behaviours of b.3 (amounts normalised, subjects taken as sent) are intended and stay
+   during the run; whether anyone else posts to the endpoint
    during the run; whether his limit of 120 per 60 s is per caller address or global, and whether a 429 writes a chain
    event; that the chain is not trimmed or reset during the run or before publication; that the record may publish
    his exports, which hold other callers' events; that the harness key stays valid for the run; and per boot or per
@@ -361,19 +401,47 @@ from d and f.
 4. The dated amendment is completed, committed and pushed; the journal branch `run-journal/stage2` is created.
 5. Counted boots 1 to 3, about 2 h 15 min each.
 
+### g.3 Reconciliation with the harness at `lg/host-stage2` `2bea607`
+
+Read on 6 December (`scripts/verify_ledger_gate.mjs`, `tools/ledger/relay.mjs`, `tools/ledger/arm_a.mjs`; the branch
+is based on `63a3a94`). This design is the authority; "harness" means the harness side changes.
+
+| # | Item | `2bea607` | This design | Who changes |
+|---|---|---|---|---|
+| 1 | Pacing window | `SignerPacer`, 100 per 60,000 ms | 61 s in draft 1 | Design: 60 s accepted (e.3) |
+| 2 | What pacing counts | relay verdicts and 429 retries, relay restores, harness revoke and restore, arm A | the same plus chain exports | Harness: exports take a slot |
+| 3 | 429 retry | on whenever a remote signer is used; repeated inside the 10 s, 1 s default wait, logged | the same rule, switched on only after RelicTek confirms a 429 writes no event | Design takes the rule; harness makes it a flag, off by default |
+| 4 | Revoke and restore | no timeout, no retry, no status check; a thrown fetch is not caught | 10 s per try, retries after 429, 503 or refused connection, chain lookup after a timeout, 60 s budget, signed receipt required, else boot aborted | Harness |
+| 5 | Boot-start restore when S's last chain event is a revoke | absent | e.2 | Harness |
+| 6 | Export timing | start before arm A, end after `ledger close`, `quit` and relay stop, run end: as designed | as designed | none |
+| 7 | Export failure | one try, 60 s timeout, a thrown fetch not caught; extension checked on the spot | 30 s per try, 300 s budget, never ends a boot; `Date` header logged | Harness |
+| 8 | Arm A request | no timeout | 10 s, no retry, A1 repetition lost | Harness |
+| 9 | Run id | `dev-<timestamp>`, no random part | ends in 6 random lowercase hex characters (b.4) | Harness |
+| 10 | Manifest signer entry | url, DID and hash, both keys, kids, `service_version` and `storage_mode` from the first signed reply, pacing | add the actor set A, genesis hash, chain format, export file names, the harness-key scan result; the verifier judges against `pins.json`, never the manifest | Harness |
+| 11 | Harness key in the record | redacted from every line the harness writes | a scan of every record file before the manifest, refusing on a hit | Harness: keep the redaction, add the scan |
+| 12 | C15 (b) | runs; the `2bea607` note says his reply is a signed 400 | runs; signed allow for `"1000"`, judged by c, flag 1 | Harness: the note is corrected in `b20dd31`; verifier: flag 1's rule |
+| 13 | S3 words, `signer relictek`, subject `ferrum-s2-...`, no key to the relay, counted preflight refusing a remote signer until the amendment | as designed | as designed | none |
+
+The verifier engineer's field list (`lg-handoff\stage2_harness_fields.md`) did not exist when this was written; it is
+reconciled when it appears.
+
 ## h. Risks, ranked
 
-1. **His reply to `"01000"` and to the upper-case subject is unknown.** If he normalizes either, the kernel signs
-   correctly and the stage 1 table records a P1 failure in C15 or C11. I would not start a counted run before both
-   replies are observed and their expected outcomes are in the amendment. A development boot can run without it.
+1. **C15 (b) judged by the stage 1 rule.** RelicTek normalises `"01000"` (dry run 6), so every C15 (b) repetition
+   ends `SIGNED` and lands. A verifier or schedule that still lists C15 (b) as refusal-expected prints 60 P1 failures
+   for a correct kernel. I would not start a counted run before the stage-2 rule of c, flag 1, is in the amendment,
+   in `schedule.mjs` and the verifier, and shown on the development boot. A development boot can run without it.
 2. **Events under our subjects from someone else, or a trimmed or reset chain.** Either fails the record (d.3). The
    random run id and his written confirmation (g.2) reduce it; the failure would still be visible and reported.
 3. **A change of his service during the run.** A redeploy, a key rotation or a different version string ends the run
    (e.2).
 4. **Rate limit shared with other callers.** If the 120 per minute is global, others' traffic turns our requests into
    429s and lost repetitions (N1).
-5. **A subject left revoked** after an aborted boot or a failed restore; handled by e.2's boot-start restore.
-6. **His node lagging s.altnet by more than 10 ledgers** refuses honest C1s (N2).
-7. **The harness key in the record.** Prevented by the harness's scan before the manifest (b.2).
-8. **Export growth.** About 700 of our events per boot plus others'; the run-end export may reach a few megabytes, and
+5. **Network failures on the path to his service.** Three of dry run 6's 152 requests failed on our side after about
+   20 s and never reached his chain. Each such verdict request costs a repetition (N1); a C attack lost this way is
+   not executed, never a pass.
+6. **A subject left revoked** after an aborted boot or a failed restore; handled by e.2's boot-start restore.
+7. **His node lagging s.altnet by more than 10 ledgers** refuses honest C1s (N2).
+8. **The harness key in the record.** Prevented by the harness's scan before the manifest (b.2).
+9. **Export growth.** About 700 of our events per boot plus others'; the run-end export may reach a few megabytes, and
    the key scan time grows with it.

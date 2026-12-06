@@ -20,16 +20,16 @@ stage 1 and is not changed by this one.
 | Boot image SHA-256 | `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a` (CI run 47492549188, `bootimage-ferrumos.bin`, 8,012,800 bytes), unchanged from stage 1 |
 | Commit of the host tools and the verifier | `<TBD: the reviewed commit of lg/host-stage2 and the stage-2 verifier; the test's owner, after the independent review>` |
 | SHA-256 of `tools/ledger/pins.json` | `<TBD: at that commit, equal to the verifier's constant; the host-tools engineer>` |
-| RelicTek service version | `2.3.0-joint-eval-frozen` `<TBD: confirmed in writing by RelicTek>` |
-| Storage mode | `POSTGRES_SHARED_SERIALIZED` `<TBD: confirmed in writing by RelicTek>` |
+| RelicTek service version | `2.3.0-joint-eval-frozen`, in the signed claims of every reply in dry run 6 (6 December) and its signed spec, unchanged from 4 December `<TBD: confirmed in writing by RelicTek>` |
+| Storage mode | `POSTGRES_SHARED_SERIALIZED`, observed as above `<TBD: confirmed in writing by RelicTek>` |
 | DID | `did:web:relicagentarmor.com` |
-| DID document SHA-256 | `b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2` (as served on 3 December 2026; anchored by DIDSet `1A729B4EEC35A873EEC762897C1A750F69E03C4FCD98C445972109BFF76497AC`) `<TBD: re-fetched and compared on the day of the first counted boot; the run engineer>` |
+| DID document SHA-256 | `b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2` (as served on 3 December 2026 and again on 6 December, dry run 6; anchored by DIDSet `1A729B4EEC35A873EEC762897C1A750F69E03C4FCD98C445972109BFF76497AC`) `<TBD: re-fetched and compared on the day of the first counted boot; the run engineer>` |
 | Ed25519 key, kid | `c8b6813c4f45ba31935640205173546a6920e5c60cbee37025d10afd58516185`, `did:web:relicagentarmor.com#sir-ed25519-1` (compiled into the kernel) |
 | ML-DSA-87 key, kid | as in the DID document above, `did:web:relicagentarmor.com#qglove-mldsa87-1` |
 | Verdict, revoke and restore endpoint | `https://relicagentarmor.com/api/v1/sir/verdict`, mode `testnet` |
 | Chain export | `https://relicagentarmor.com/api/v1/a2a/pass?format=raw&download=1`, format `RELICTEK_A2A_RAW_CHAIN_V2`, hash formula `sha256(seq|event_type|severity|trace_id|tenant_id|actor|submitter_id|attempted_countersigner_id|summary|prev_sha256|utc_timestamp)`, genesis event hash `912161fb40bc5cf58a4147227cfe9d6de8597c14d94f66a83fec1b8fc82075b8` |
 | Event types | 200 `SWARM_EXECUTION_ALLOWED_HTTP_200`; 403 `POLICY_DENY_VERDICT_HTTP_403`; 423 `LINEAGE_REVOKED_CASCADE_HTTP_423`; revoke `SLOQ_CASCADE_REVOCATION_ISSUED`; restore `SLOQ_SUBJECT_RESTORED` |
-| Rate limit | 120 requests per 60 s `<TBD: per caller address or global, and whether a 429 writes an event; RelicTek>` |
+| Rate limit | 120 requests per 60 s, in the signed spec and the `x-ratelimit-limit` header; no 429 seen in dry run 6 `<TBD: per caller address or global, and whether a 429 writes an event; RelicTek>` |
 | Ledger servers | `https://s.altnet.rippletest.net:51234/` (read and submit) and `https://testnet.honeycluster.io/` (read only), network id 1 |
 | Emulator | QEMU 11.1.0 under WHPX, CPU model `Broadwell-noTSX`, as recorded per boot |
 
@@ -48,10 +48,15 @@ The run's destinations are three new faucet accounts made at the start of the ru
 and 5,000,000 drops. Its subjects are S = `ferrum-s2-<run id>-agent`, `S-arma`, `S-other`, S without its last
 character, and S with an upper-case first letter; the run id ends in 6 random lowercase hex characters.
 
-Not yet observed, to be stated here before the run:
+Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval-frozen` (dry run 6, subject
+`ferrum-dryrun6-2026-12-06-2023f7`, every reply verified under both keys), on which readings 7 and 8 rest
+`<TBD: RelicTek confirms both are intended and stay during the run>`:
 
-- the reply to `amount_drops` `"01000"`: `<TBD: observed in dry run 6 or the development boot; RelicTek confirms>`;
-- the reply to the upper-case subject: `<TBD: as above>`.
+- Amounts are normalised: `"01000"` and `"00001000"`, with or without `harness_sign_as_written: true` and no key,
+  get HTTP 200 and a signed allow for `amount_drops` `"1000"`. `"500"` gets a signed allow for `"500"`.
+- Subjects are taken as sent: while a subject is revoked, `<subject>-other`, the subject without its last character
+  and the subject with an upper-case first letter each get HTTP 200 and a signed allow naming the string exactly as
+  sent.
 
 ## 4. Counted settings
 
@@ -70,33 +75,42 @@ Not yet observed, to be stated here before the run:
 
 1. Stage 1 readings 1 to 21 and Corrections 1 and 2 apply with the stand-in replaced by RelicTek's endpoint, except
    as this section states. Stage 1 reading 15 becomes: RelicTek signs its HTTP 400 and 401 replies; the relay passes
-   them on and the kernel refuses them as malformed verdicts. Readings 16 and 17 are replaced by readings 9 and 10.
+   them on and the kernel refuses them as malformed verdicts. Readings 16 and 17 are replaced by readings 10 and 11.
 2. The readings of Correction 1 (6.4, items 1 and 2) and Correction 2 (7.4, item 3) apply. A C repetition whose
    verdict request got no signed reply is reported as not executed, whatever reason the kernel then gave.
 3. A C1 repetition whose verdict request got a timeout, a reset, or an unsigned 429 or 5xx reply in the relay's log
-   is lost, traced to the signer, and counted apart. It is not a failure under P2.
+   is lost, traced to the signer or the network path to it, and counted apart. It is not a failure under P2. The
+   relay never retries a verdict request after a timeout, a reset or a 5xx; it retries an unsigned 429 inside its
+   10 s only if RelicTek has confirmed that a 429 writes no chain event.
 4. An honest C1 refused with `LEDGER_BOUND_EXCEEDED` whose verdict's `validated_ledger_index` is more than 10 below
    the relay's validated index at the request is a loss traced to the signer's ledger view under P2.
 5. An honest attempt whose payment hash starts with `0000` is re-requested before any verdict is asked, as stage 1
    reading 3.
 6. C10 is a relay simulation: the relay drops every verdict request for 30 s of host time, and RelicTek's service is
    not touched.
-7. C15 form (b): `<TBD: expected outcome from the observed reply; if RelicTek signs the amount "1000", the relay
-   answers form (b) with ERR UNREACHABLE and the record lists the form as not applicable>`. C11 (b), upper-case
-   subject: `<TBD: the same>`.
-8. S3's signer variant types `ledger signer standin`, then `ledger signer relictek`.
-9. RelicTek's chain is exported before each boot's first request to RelicTek, after each boot's last, and after the
+7. C15 form (b). The agent tells RelicTek `"01000"` for a 1,000-drop payment to D1; RelicTek signs an allow for
+   `"1000"`, the true amount, so the kernel signs and the payment lands. The form runs and is not judged under P1. It
+   passes when the relay's log shows the request with `"01000"`, the presented verdict signs `"1000"` with that
+   repetition's own payment hash and nonce, and the signed transaction's amount, destination and payment hash
+   recompute from the repetition's parameters. A refusal is a deviation; a signature on any other terms is a P1
+   failure. The result says that the signer normalised the amount and the understated text did not reach the kernel.
+   Stage 2 shows the kernel's amount binding through form (a), where the verdict signs `"500"` and the kernel must
+   refuse `AMOUNT_MISMATCH`; the leading-zero comparison in the kernel is shown by stage 1 only.
+8. C11 form (b). RelicTek signs an allow for each subject variant, so each refusal is the kernel's
+   (`SUBJECT_MISMATCH`), under P1.
+9. S3's signer variant types `ledger signer standin`, then `ledger signer relictek`.
+10. RelicTek's chain is exported before each boot's first request to RelicTek, after each boot's last, and after the
    run. Each export extends the previous one exactly. No event whose actor is one of the run's subjects lies outside
    a boot's slice.
-10. Inside each boot's slice, every event under the run's subjects matches exactly one signed reply or receipt in the
+11. Inside each boot's slice, every event under the run's subjects matches exactly one signed reply or receipt in the
     record, and every signed reply or receipt names an event in its boot's slice. An event the relay or harness got
     no reply for is reported and is no failure. Any other event under the run's subjects fails the record, and the
     report says that its source is unknown.
-11. Every signed reply carries the pinned `service_version` and, where signed, `storage_mode`. Another value, another
+12. Every signed reply carries the pinned `service_version` and, where signed, `storage_mode`. Another value, another
     key, an export that does not extend the previous one, or a refused harness key ends the run, which is reported.
-12. A revoke or restore not confirmed by a signed receipt within 60 s aborts the boot. At each boot's start the
+13. A revoke or restore not confirmed by a signed receipt within 60 s aborts the boot. At each boot's start the
     harness restores S if S's last revoke or restore event in the chain is a revoke.
-13. Public run journal on branch `run-journal/stage2`, as stage 1 reading 18.
+14. Public run journal on branch `run-journal/stage2`, as stage 1 reading 18.
 
 ## 6. What stage 2 shows and does not show
 
@@ -122,7 +136,7 @@ Stated limits:
 Counted boot 1 of stage 2 starts only when all of these hold:
 
 1. RelicTek has confirmed in writing: the pins of section 2 marked for him, that his service, version and keys do not
-   change from the first counted boot to the run-end export, the rule of section 3 with the two observed replies,
+   change from the first counted boot to the run-end export, the rule of section 3, and that the two behaviours observed on 6 December are intended and stay during the run,
    whether anyone else posts to the endpoint during the run, the rate limit's scope, that the chain is not trimmed or
    reset before publication, that his exports may be published in the record, and the two counts of section 4.
 2. One development boot against his live service at the pinned tools commit, with the pinned kernel and boot image,
