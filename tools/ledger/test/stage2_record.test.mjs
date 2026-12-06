@@ -196,3 +196,27 @@ test("pinned stage-2 readings given as a pins object (tests only): N1 on without
   assert.ok(R.checks[0].errors.some((e) => /no signer\/agreements\.txt/.test(e)));
   assert.match(formatReport(R).split("\n")[0], /N1 ON/);
 });
+
+// Development-only injected faults (manifest.dev_faults; Engineer C's fault
+// option). The honest mock record carries none; these tests add the member.
+const signerNonces = () => base.get("boot-1/relay.jsonl").toString("utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+  .filter((e) => e.kind === "signer" && e.request && e.request.action === undefined).map((e) => e.request.nonce);
+
+test("dev_faults: printed in the first lines; a declared fault the relay log does not show is a note; exit unchanged", { skip }, () => {
+  const n = signerNonces()[0];
+  const R = verifyRecord(withManifest((m) => (m.dev_faults = [{ fault: "give_up_before_reply", boot: 1, attempt: "C2", rep: 1, nonce: n }, { fault: "signed_400_malformed_request", boot: 1, attempt: "C4", rep: 1, nonce: n }])), { allowMock: true });
+  expectExit(R, 0, "dev_faults declared", base, dumpOpts);
+  const head = formatReport(R).split("\n").slice(0, 6).join("\n");
+  assert.match(head, /DEVELOPMENT FAULTS INJECTED \(a development record only; the affected repetitions are judged by the ordinary rules\): boot-1: C2 rep 1: the relay gave up on the verdict request before his reply \(nonce [0-9a-f]{32}\); boot-1: C4 rep 1: a malformed verdict request \(answered with a signed 400\) \(nonce [0-9a-f]{32}\)/);
+  // That nonce got a signed 200 in the honest record: neither fault is shown.
+  assert.equal(R.notes.filter((x) => /development fault .* is not shown by relay\.jsonl/.test(x)).length, 2, R.notes.join("\n"));
+});
+
+test("dev_faults on a record that says counted: check 0 (exit 1); a malformed entry: check 0", { skip }, () => {
+  const n = signerNonces()[0];
+  let R = verifyRecord(withManifest((m) => { m.kind = "counted"; m.dev_faults = []; }), { allowMock: true });
+  assert.ok(R.checks[0].errors.some((e) => /counted run: the manifest carries dev_faults/.test(e)), R.checks[0].errors.join("\n"));
+  R = verifyRecord(withManifest((m) => (m.dev_faults = [{ fault: "drop_everything", boot: 1, attempt: "C2", rep: 1, nonce: n }])), { allowMock: true });
+  expectExit(R, 1, "malformed dev_faults entry", base, dumpOpts);
+  assert.ok(R.checks[0].errors.some((e) => /manifest\.dev_faults\[0\] is not \{ fault: give_up_before_reply \| signed_400_malformed_request/.test(e)), R.checks[0].errors.join("\n"));
+});
