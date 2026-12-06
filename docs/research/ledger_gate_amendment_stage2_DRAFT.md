@@ -101,8 +101,8 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 3. Losses traced to the signer (design N1). A C1 repetition whose verdict request got no verdict (reading 2: a
    timeout, a reset, an unsigned reply, or a signed reply without `decision` such as a signed 429) in the relay's log
    is lost, traced to the signer or the network path to it, and counted
-   apart, not as a failure under P2. The trace is refused when the relay carried any signed reply for the nonce of
-   that repetition's last presentation, or when a presentation cited a verdict or signed. This reading is in force
+   apart, not as a failure under P2. The trace is refused when the relay carried any verdict (a signed reply whose
+   claims carry `decision`) for the nonce of that repetition's last presentation, or when a presentation cited a verdict or signed. This reading is in force
    only if RelicTek agrees to it in writing `<TBD: RelicTek's written agreement>`; without it the verifier's switch for
    it is off and such a repetition is printed as a P2 failure "not executed and not traced". The relay never retries a
    verdict request after a timeout, a reset or a 5xx. It retries an unsigned 429 inside its 10 s only when the harness
@@ -137,7 +137,8 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
    - A C attack or supplementary step whose verdict request was not sent is lost, with the reason printed, whatever
      the kernel then refused; it is never a pass.
    - A C1 repetition whose verdict request was not sent is a loss traced to our relay under P2 when all of these hold:
-     a `signer_not_sent` line in that repetition's window for that agent session and nonce; no signed reply for that
+     the relay's own `signer_not_sent` line (it names session, pid, attempt, repetition, sub-step and nonce) for a
+     nonce the kernel issued to that repetition's pid inside its window; no signed reply for that
      nonce anywhere in the boot's relay log; no event naming that nonce in RelicTek's chain; and the kernel's
      refusal record for that nonce (`VERDICT_MISSING`). Otherwise it stays a P2 failure.
    - P2 in doubt: losses of C1 traced under readings 3, 4 and this one are counted together for the run. If they
@@ -180,6 +181,15 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
       boot's log names it and its request was sent before the end export's line in `harness.jsonl`; with the relay
       waiting for its open requests before the end export, a healthy run has none.
     Any other event under the run's subjects fails the record, and the report says that its source is unknown.
+    Two cases this match meets:
+    - a signed reply that is not a verdict (for example a signed 400 or 429): with no chain event there is nothing to
+      match, and the record is fine; if RelicTek's service ever wrote an event for such a reply, that event matches no
+      signed reply carrying a receipt and check 6 fails. RelicTek's answer to whether a 429 writes a chain event
+      decides whether this needs a rule before the run;
+    - a late verdict: RelicTek's chain holds a verdict event for a nonce while our relay logged a timeout for that
+      request. The event is listed as "answered without a signed reply to us", not a failure. The repetition met no
+      verdict (reading 2): a C1 is a P2 failure with reading 3 off and a traced loss with it on; a C attack or
+      supplementary step is lost. Reading 6 does not apply, because the request was sent.
 14. Who made a revoke or restore event. RelicTek writes a revoke or restore event only for a request that carries the
     harness key: in dry runs 4, 5 and 6 every unkeyed or wrongly keyed revoke and restore got a signed 401 and wrote
     no event, and every revoke and restore event in the exports of 6 December (8 events, seqs 21 to 203) has a summary
@@ -321,6 +331,11 @@ A third party can check without trusting the owner: every verdict, receipt and c
 that the chain exports extend each other; what reached the public ledger, by the online re-check against both
 servers; that no event under the run's subjects follows the record's last export, by downloading RelicTek's live
 chain; the code and image at the pinned commits; the run journal's commits.
+
+Evidence for losses. No rule that turns a failure or a pass into a loss rests on the agent's own word alone. The
+rules of readings 2, 3, 6 and 16 (d) and C13's count rest on the kernel's records (the nonce issued to the
+repetition's pid inside its window) and the relay's own lines (`signer` entries sent from the repetition's session
+inside its window, `signer_not_sent` lines); a nonce the agent REPORTs can add a loss and never remove one.
 
 Stated limits:
 

@@ -345,8 +345,8 @@ New for stage 2:
 
 - **N1, losses traced to the signer.** A C1 repetition whose verdict request got a timeout, reset, unsigned 429 or
   5xx in the relay's log is lost, traced to the signer, and counted apart. The cause may lie on the network path, not
-  in his service; the record cannot tell them apart. The trace is refused when the relay carried any signed reply for
-  the nonce of the repetition's last presentation (V3). P2 names the testnet and the relay; this reading adds the
+  in his service; the record cannot tell them apart. The trace is refused when the relay carried any verdict (a signed
+  reply whose claims carry `decision`) for the nonce of the repetition's last presentation (V3). P2 names the testnet and the relay; this reading adds the
   signer and is on for the counted run only with RelicTek's written agreement; otherwise the verifier's switch is off
   and such a repetition prints as a P2 failure "not executed and not traced".
 - **N2, node lag.** An honest C1 refused `LEDGER_BOUND_EXCEEDED` whose verdict's `validated_ledger_index` is more than
@@ -669,6 +669,11 @@ attacks, S1 to S8, C1 (N1) and arm A uses the same predicate; the C13 lost rule 
 entry and ignores REPORTs. `tools/ledger/stage2.mjs`: reading 16 (d) condition 1 as coded (revoke at or after the
 repetition's end). Relay: nothing; it still forwards every signed reply, and the kernel refuses a non-verdict as
 `VERDICT_MALFORMED`.
+
+Principle, stated in the amendment's section 6: no rule that turns a failure or a pass into a loss rests on the
+agent's own word alone; the evidence is the kernel's issued nonce for the repetition's pid and the relay's own
+`signer` and `signer_not_sent` lines (verifier `e2715d3`). The two-way match's handling of a signed non-verdict reply
+and of a late verdict after a relay timeout is recorded in reading 13.
 
 Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
 mock runs go through a guard that prints the log tails and exits on a timeout.
