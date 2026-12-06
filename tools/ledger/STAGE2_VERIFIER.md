@@ -95,8 +95,8 @@ The report's first line says the record is joint.
 `tools/ledger/pins.json` stays byte-identical. Its SHA-256 `5cd61680...5483` is published in the stage-1
 amendment, and the stage-1 path keeps verifying with it. The stage-2 pinned inputs live in a new file,
 `tools/ledger/pins_stage2.json`. The verifier holds that file's SHA-256 as `PINNED_PINS_STAGE2_SHA256` in
-`verify_offline.mjs` (`3b8703800aad05fcf93dafd10e1ed2660939e80499e03f7c60613397e2c19e6c` at this commit; only the
-file's `note` text changed from `7c857137...`) and
+`verify_offline.mjs` (`649056ce0b48aaa1347737fe17b4b7e8882adb1fab688080dd705ea14c7226da` at this commit, with
+`ledger_margin`; earlier `3b870380...` and `7c857137...`) and
 refuses any other file (exit 2) unless `--unpinned` is given, which never passes.
 
 The file holds flat keys at the top level, the same paths the harness reads: `$.verdict_url`, `$.chain_url`,
@@ -107,6 +107,7 @@ The file holds flat keys at the top level, the same paths the harness reads: `$.
 - `verdict_url`, `chain_url`, `genesis_sha256`, `chain_format`;
 - `service_version` (`2.3.0-joint-eval-frozen`), `storage_mode` (`POSTGRES_SHARED_SERIALIZED`);
 - `allow_retry_429` (false, the harness's);
+- `ledger_margin` (20, the signed `ledger_bound.margin`, read by both sides);
 - `readings`: `{ "n1_signer_trace": false, "n2_node_lag": true }`.
 
 Where the values were taken from on 6 December 2026 (nothing invented):
@@ -209,6 +210,39 @@ Departures 2 and 3 stand.
 - **Key-scan hit (reading 17).** A folder holding `DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt` is refused with an input
   error naming the marker (exit 2). It is not a record.
 - **Switches** are printed on the first line, read from `pins_stage2.json`.
+
+## Design 3487ae1 (C13 and the signer's ledger bound)
+
+- **The signed ledger bound (section 3, reading 15).** `pins_stage2.json` pins `$.ledger_margin` = 20. For every
+  signed verdict in the record, the signed `ledger_bound.margin` must equal it, and the signed `max_ledger_index`
+  must equal that reply's signed `validated_ledger_index` plus the margin. A mismatch fails check 0 and names the
+  reply. Only his signed values are compared, with no tolerance (`stage2.mjs`, in the signed-reply loop). The
+  harness stops a run on the same condition with `signer_changed`, field `ledger_bound`; such a stopped record also
+  fails check 0, with that reason.
+- **C13's wait target (reading 16 (c)).** Recomputed per boot and reported as
+  `measurements.<boot>.c13_wait_target`: `{ target, harness_target, items: [{ rep, record, lls, source }] }`. Each
+  held transaction's LastLedgerSequence is taken, in order, from:
+  1. a blob verified under the boot key with the record's payment hash;
+  2. the kernel record's `payment_sha256` (`recoverLastLedgerSequence`);
+  3. the verdict's `max_ledger_index`.
+
+  The target is the highest value plus 5. A difference from the harness's logged target is a note, not a failure.
+  Stage 1 is unchanged.
+- **Reading 16 (d).** Only in a boot whose `harness.jsonl` holds `c13_bound_unreachable`, check 9 defers its "signed,
+  transaction never presented" lines to `attempts_eval.mjs`. A deferred line becomes a loss only when all of these
+  hold:
+  - the record belongs to a C13 holding repetition, and the harness's C13 revoke was sent after it began;
+  - its LastLedgerSequence comes from source 1 or 2 above (not from the verdict's bound);
+  - both final views were fetched to a ledger above it;
+  - no validated transaction of the boot account carries its payment hash.
+
+  Otherwise the line is pushed as P1, word for word as check 9 wrote it. The aborted boot's line names
+  `c13_bound_unreachable`, its target and the validated index.
+- **A missing start export or run-end export** gives one could-not-run line per file (exit 3, design f.2). The
+  verifier stops before placing events in slices; it no longer prints one check-0 line per event.
+- **Reading of "in C13's window after the revoke".** The harness revokes S after all C13 repetitions have signed,
+  so the records themselves precede the revoke. The verifier takes the condition as: the record's repetition began
+  before the harness's C13 revoke was sent.
 
 ## After the review of 58bd8cd and design ddbb46c
 

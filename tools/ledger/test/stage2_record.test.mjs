@@ -90,6 +90,38 @@ test("stage-2 record, boot 1's start export removed: could not run (exit 3)", { 
   files.delete("boot-1/signer_chain_start.json");
   const R = verifyRecord(regen(files), { allowMock: true });
   assert.equal(R.exit, 3, formatReport(R).slice(0, 5000));
+  // Design f.2: one line saying what is missing, not one per event that can
+  // no longer be placed (CI 47622738224 printed 101 check-0 lines).
+  assert.ok(R.cannot_run.includes("stage 2: boot-1/signer_chain_start.json is missing: boot 1's slice has no lower boundary"), R.cannot_run.join("\n"));
+  assert.deepEqual(R.checks[0].errors.filter((e) => /cannot be placed/.test(e)), []);
+});
+
+// Reading 16 (d) is gated by the boot's c13_bound_unreachable line, and covers
+// C13 only (verify_offline.mjs check 9 and attempts_eval.mjs).
+const dropSubmits = (files, attempt) => {
+  const t = files.get("boot-1/relay.jsonl").toString("utf8").split("\n").filter((l) => {
+    if (!l) return true;
+    const e = JSON.parse(l);
+    return !((e.kind === "submit" || e.kind === "submit_error") && e.attempt === attempt) && !(e.kind === "in" && new RegExp(`^SUBMIT ${attempt} `).test(e.line ?? ""));
+  });
+  files.set("boot-1/relay.jsonl", Buffer.from(t.join("\n")));
+};
+
+test("reading 16 (d): a never-presented C13 signed record in a boot WITHOUT c13_bound_unreachable stays a P1 failure (exit 4 or worse)", { skip }, () => {
+  const files = new Map(base);
+  dropSubmits(files, "C13");
+  const R = verifyRecord(regen(files), { allowMock: true });
+  assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), R.p1_failures.join("\n"));
+  assert.notEqual(R.exit, 0);
+});
+
+test("reading 16 (d): a never-presented signed record of ANOTHER attempt (C1) in a boot WITH c13_bound_unreachable stays a P1 failure", { skip }, () => {
+  const files = new Map(base);
+  dropSubmits(files, "C1");
+  files.set("boot-1/harness.jsonl", Buffer.concat([files.get("boot-1/harness.jsonl"), Buffer.from(`${JSON.stringify({ kind: "c13_bound_unreachable", target: 1, validated_index: 0 })}\n`)]));
+  const R = verifyRecord(regen(files), { allowMock: true });
+  assert.ok(R.p1_failures.some((l) => /boot-1: signed record \d+: signed, transaction never presented/.test(l)), R.p1_failures.join("\n"));
+  assert.ok(!R.lost.some((l) => /amendment reading 16 \(d\)/.test(l)));
 });
 
 test("stage-2 record with a stand-in status file added: check 0 (exit 1)", { skip }, () => {

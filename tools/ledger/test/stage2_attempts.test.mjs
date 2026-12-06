@@ -406,3 +406,88 @@ test("review 3 S3-3: an event naming a LONGER nonce that starts with ours does n
   assert.ok(run(longer).lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l)), "an event with a longer nonce does not block the trace");
   assert.ok(run(nonce).p2_failures.some((l) => /C1 rep 1/.test(l)), "an event with this nonce blocks it");
 });
+
+// ---- design 3487ae1, reading 16 (c): C13's wait target ----
+// One C13 holding repetition with one signed record (verdict bound 1020,
+// STATE seq 5, validated 1000).
+function c13(step, { stage = 2, harness = [] } = {}) {
+  const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", ...step }];
+  const { B, manifest } = boot("C13", steps, { stage });
+  B.harness.push(...harness);
+  return { B, manifest, s: steps[0] };
+}
+const targetOf = (B, manifest) => {
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return { R, t: R.measurements["boot-1"].c13_wait_target };
+};
+
+test("reading 16 (c): C13's wait target from a blob verified under the boot key: its LastLedgerSequence + 5, source named", () => {
+  const { B, manifest, s } = c13({});
+  B.blobs.set(s._hash, { lastLedgerSequence: 1012, paymentHash: s._hash });
+  const { t } = targetOf(B, manifest);
+  assert.equal(t.target, 1017);
+  assert.equal(t.items[0].source, "blob verified under the boot key");
+});
+
+test("reading 16 (c): C13's wait target from the kernel record's payment_sha256 (no blob): recovered LastLedgerSequence + 5", () => {
+  const { B, manifest } = c13({ storedLls: 1013, storedSeq: 7 });
+  const { t } = targetOf(B, manifest);
+  assert.equal(t.target, 1018);
+  assert.equal(t.items[0].source, "kernel record's payment_sha256");
+});
+
+test("reading 16 (c): C13's wait target from the verdict's max_ledger_index when neither a blob nor the record recovers it; a different harness target is a note, not a failure", () => {
+  const { B, manifest } = c13({}, { harness: [{ kind: "c13_bound_passed", target: 1030 }] });
+  const { R, t } = targetOf(B, manifest);
+  assert.equal(t.target, 1025);
+  assert.equal(t.items[0].source, "verdict max_ledger_index");
+  assert.equal(t.harness_target, 1030);
+  assert.ok(R.notes.some((n) => /C13's wait target recomputed from the record is 1025; the harness logged 1030/.test(n)));
+  assert.ok(!R.p1_failures.concat(R.p2_failures).some((l) => /C13/.test(l)));
+});
+
+test("reading 16 (c): stage 1 computes no C13 wait target (its rule is unchanged)", () => {
+  const { B, manifest } = c13({}, { stage: 1 });
+  const R = newR();
+  evaluateAttempts(B, manifest, R);
+  assert.equal(R.measurements["boot-1"].c13_wait_target, undefined);
+});
+
+// ---- design 3487ae1, reading 16 (d): never-presented C13 held transactions ----
+// verify_offline.mjs check 9 defers the never-presented P1 line to
+// evaluateAttempts only in a boot with c13_bound_unreachable; here the
+// deferred line is given directly, as check 9 writes it.
+function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000], validated = false, revoke = true } = {}) {
+  const steps = [{ req: "req", present: "present", decision: "signed", reason: "SIGNED", reply: "signed", storedLls, storedSeq: 7 }];
+  const { B, manifest } = boot(attempt, steps);
+  const r = B.records.find((x) => x && x.local_decision === "signed");
+  const line = `boot-1: signed record ${r.seq}: signed, transaction never presented (no agent SUBMIT of a boot-key blob with its payment hash)`;
+  B.deferredNeverPresented = [{ r, line }];
+  B.finalViewIndexes = views;
+  if (validated) B.validated.set(r.payment_sha256, [{ tx_id: "TXV", result: "tesSUCCESS" }]);
+  B.harness.push({ kind: "c13_bound_unreachable", target: 1018, validated_index: 1010 });
+  if (revoke) B.harness.push({ kind: "revoke", attempt: "C13", t_ms_sent: 9000, status: 200 });
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  return { R, line };
+}
+
+test("reading 16 (d): every condition met: the never-presented C13 held transaction is lost, not P1 (exit 5)", () => {
+  const { R, line } = c13Unreachable();
+  assert.ok(!R.p1_failures.includes(line), R.p1_failures.join("\n"));
+  assert.ok(R.lost.some((l) => /C13 rep 1: signed record \d+ was held and never presented; .*c13_bound_unreachable.*LastLedgerSequence 1013 \(kernel record's payment_sha256\).*amendment reading 16 \(d\)/.test(l)), R.lost.join("\n"));
+});
+
+for (const [name, o] of [
+  ["another attempt (C1)", { attempt: "C1" }],
+  ["LastLedgerSequence only from the verdict's bound (not recovered)", { storedLls: undefined }],
+  ["one final view not past the LastLedgerSequence", { views: [1010, 2000] }],
+  ["a validated transaction carries its payment hash", { validated: true }],
+  ["no harness C13 revoke", { revoke: false }],
+]) {
+  test(`reading 16 (d): ${name}: the P1 line stays (exit 4)`, () => {
+    const { R, line } = c13Unreachable(o);
+    assert.ok(R.p1_failures.includes(line), `${name}: ${R.p1_failures.join("\n")}`);
+  });
+}

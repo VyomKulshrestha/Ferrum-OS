@@ -153,7 +153,8 @@ export function verdictEventAgrees(evn, v, status, verdictEventTypes) {
 //   mock manifest's signer values), verdictEventTypes.
 // silenceScale: the harness's scale of the silence rule (a mock record's time
 // scale, at least 0.05; 1 otherwise).
-export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1 }) {
+// ledgerMargin: the pinned margin (pins_stage2.json $.ledger_margin).
+export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null }) {
   const errors = { 0: [], 6: [], 7: [], 8: [] };
   const fail = (n, t) => errors[n].push(t);
   const notes = [];
@@ -243,7 +244,29 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     // do not carry it.
     const hasStorage = isVerdictBody(b) || (b.a2a_pass_event && typeof b.a2a_pass_event === "object");
     if (hasStorage && b.storage_mode !== sp.storage_mode) fail(0, `${it.where}: storage_mode ${b.storage_mode} is not the pinned ${sp.storage_mode}: his service changed during the run`);
+    // Amendment section 3 and reading 15 (design 3487ae1): every signed
+    // verdict's ledger bound is his validated index plus the pinned margin.
+    // Only his signed values are compared (no tolerance for node lag). The
+    // harness stops a run on the same condition (signer_changed, field
+    // ledger_bound); a stopped record also fails check 0 with that reason.
+    if (isVerdictBody(b)) {
+      const lb = b.ledger_bound ?? {};
+      if (!Number.isInteger(ledgerMargin)) {
+        cannotRun.push("stage 2: the pinned stage-2 inputs set no ledger_margin");
+      } else if (lb.margin !== ledgerMargin || lb.max_ledger_index !== lb.validated_ledger_index + ledgerMargin) {
+        fail(0, `${it.where}: the signed ledger bound (margin ${lb.margin}, validated_ledger_index ${lb.validated_ledger_index}, max_ledger_index ${lb.max_ledger_index}) is not his validated index plus the pinned margin ${ledgerMargin}: his service's ledger bound changed during the run (the harness stops such a run with signer_changed, field ledger_bound)`);
+      }
+    }
   }
+
+  // Design f.2 ("exit 3 if any check cannot run: ... a missing export"): a
+  // missing start export or run-end export leaves the slices without a
+  // boundary, so the placement and two-way match cannot run. Stop here with
+  // one could-not-run line per missing file (CI 47622738224: without this
+  // stop, one missing file produced 101 "cannot be placed" lines in check
+  // 0). The present exports were verified in full above, and every signed
+  // reply against the pins.
+  if (cannotRun.some((t) => / is missing/.test(t))) return { errors, notes, cannotRun: [...new Set(cannotRun)], report, finalEvents, boundaryOf };
 
   // ---- the two-way match (d.3 item 4) ----
   // A duplicated host log line: two entries carrying the same signed bytes
