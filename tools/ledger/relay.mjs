@@ -54,10 +54,16 @@ export function alterAmount(blob) {
   return b;
 }
 
+// Stage 2 (design e.1, g.3 item 3): the relay retries an unsigned 429 once,
+// only after RelicTek confirms that a 429 writes no chain event. Off until
+// then (no 429 was seen in dry run 6).
+export const RETRY_429_CONFIRMED = false;
+
 // Stage 2 (a remote signer with a published limit, RelicTek: 120 requests per
-// 60 s): every request to the signer, the relay's and the harness's, takes a
-// slot here first, so at most `perWindow` go out in any `windowMs`. Shared by
-// the relay, the harness's revoke and restore, and arm A.
+// 60 s): every request to the signer's host, the relay's and the harness's
+// (verdicts, restores, arm A, revoke, restore, chain exports), takes a slot
+// here first, so at most `perWindow` go out in any `windowMs` (design e.3,
+// 100 in 60 s).
 export class SignerPacer {
   constructor({ perWindow = 100, windowMs = 60_000 } = {}) {
     Object.assign(this, { perWindow, windowMs });
@@ -144,6 +150,9 @@ export class Relay {
 
   setMode(mode) {
     if (!MODES.includes(mode)) throw new Error(`unknown relay mode ${mode}`);
+    // Stage 2 (design b.1): a relay without the harness key (a remote signer)
+    // refuses the as-written mode.
+    if (mode === "as_written" && !this.harnessKey) throw new Error("relay mode as_written needs the stand-in's harness key; refused with a remote signer");
     this.mode = mode;
     this.record({ kind: "mode", mode });
   }
@@ -379,8 +388,10 @@ export class Relay {
       } catch (e) {
         error = e.name === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE";
       }
-      // Stage 2: an unsigned 429 is retried while the 10 s last.
-      if (this.retry429 && !error && status === 429 && !looksSigned(json) && performance.now() + retryAfterMs < deadline - 500) {
+      // Stage 2: an unsigned 429 is retried once, if its Retry-After ends
+      // inside the 10 s (only with RETRY_429_CONFIRMED; never after a timeout,
+      // a reset or a 5xx).
+      if (this.retry429 && k === 1 && !error && status === 429 && !looksSigned(json) && performance.now() + retryAfterMs < deadline - 500) {
         this.record({ kind: "signer_try", conn: conn.id, try: k, status, date, retry_after_ms: retryAfterMs, reply: json ?? (text ? text.slice(0, 500) : null), t_ms: this.clock() });
         await new Promise((r) => setTimeout(r, retryAfterMs));
         continue;

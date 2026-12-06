@@ -15,6 +15,7 @@
 // run) is accepted.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +27,8 @@ import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-test-"));
+const RUN_ID = "test-s2-a1b2c3";
+const SUBJ = `ferrum-s2-${RUN_ID}-agent`;
 const out = path.join(REPO, "target", "ledger-runs", "test-stage2");
 let mock, url, keyFile, key, didFile;
 const rd = (f) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -41,12 +44,15 @@ before(async () => {
   key = keys.harnessKey;
   keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${key}\n`);
-  // A low rate limit (in the dry run's scaled time) so 429s occur.
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000_000 }) }, rateLimit: 30, rateWindowMs: 3000 });
+  // A low rate limit (in the dry run's scaled time) so 429s occur; amounts
+  // normalised as RelicTek does (dry run 6).
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000_000 }) }, rateLimit: 30, rateWindowMs: 3000, normaliseAmounts: true });
   url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   await runHarness({
-    mock: true, runId: "test-stage2", out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
+    mock: true, runId: RUN_ID, out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
     signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+    // The 429 retry is off by default (RETRY_429_CONFIRMED); switched on here to test it.
+    retry429: true,
   });
 }, { timeout: 1_800_000 });
 after(() => mock?.close());
@@ -60,12 +66,19 @@ test("the harness key reaches no file of the run (record and working files)", ()
 test("remote mode: subject ferrum-s2, ledger signer relictek, S3 swapped, manifest names the remote signer", () => {
   const m = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));
   assert.equal(m.stage, 2);
-  assert.equal(m.subject, "ferrum-s2-test-stage2-agent");
+  assert.equal(m.subject, SUBJ);
   assert.equal(m.signer.name, "relictek");
   assert.equal(m.signer.remote, true);
   assert.equal(m.signer.url, url);
+  assert.equal(m.signer.chain_url, `${new URL(url).origin}/api/v1/a2a/pass?format=raw&download=1`);
   assert.ok(m.signer.service_version && m.signer.storage_mode, JSON.stringify(m.signer));
   assert.match(m.signer.did_sha256, /^[0-9a-f]{64}$/);
+  assert.match(m.signer.genesis_sha256, /^[0-9a-f]{64}$/);
+  assert.ok(m.signer.chain_format);
+  assert.deepEqual(m.signer.actor_set, [SUBJ, `${SUBJ}-arma`, `${SUBJ}-other`, SUBJ.slice(0, -1), SUBJ[0].toUpperCase() + SUBJ.slice(1)]);
+  assert.deepEqual(m.signer.export_files, ["boot-1/signer_chain_start.json", "boot-1/signer_chain.json", "boot-2/signer_chain_start.json", "boot-2/signer_chain.json", "signer/run_end_chain.json"]);
+  assert.equal(m.signer.key_scan.hits, 0);
+  assert.ok(m.signer.key_scan.scanned_files > 10);
   const h = rd(path.join(out, "boot-1", "harness.jsonl"));
   const typed = h.filter((e) => e.kind === "confirm").map((e) => e.command);
   assert.ok(typed.includes("ledger signer relictek"));
@@ -80,10 +93,19 @@ test("the receipt chain is exported at each boot's start and end and at the run'
     assert.ok(fs.existsSync(path.join(out, b, "signer_chain.json")));
   }
   assert.ok(fs.existsSync(path.join(out, "signer", "run_end_chain.json")));
-  const exports = ["boot-1", "boot-2"].flatMap((b) => rd(path.join(out, b, "harness.jsonl")).filter((e) => e.kind === "chain_export"));
-  assert.equal(exports.length, 4);
+  // start(1), end(1), start(2), end(2), run end (in the last boot's log).
+  const exports = ["boot-1", "boot-2"].flatMap((b) => rd(path.join(out, b, "harness.jsonl")).filter((e) => e.kind === "chain_export" && e.which !== "lookup"));
+  assert.deepEqual(exports.map((e) => `${e.which}:${e.boot}`), ["start:1", "end:1", "start:2", "end:2", "run_end:null"]);
   for (const e of exports.slice(1)) assert.equal(e.extends_previous, true, JSON.stringify(e));
-  assert.ok(exports.every((e) => !e.problem));
+  for (const e of exports) {
+    assert.ok(!e.problem && e.status === 200 && e.date && e.bytes > 0, JSON.stringify(e));
+    // Saved byte for byte: the file's SHA-256 is the logged one.
+    assert.equal(crypto.createHash("sha256").update(fs.readFileSync(path.join(out, e.file))).digest("hex"), e.sha256);
+  }
+  // No signer request between end(1) and start(2), nor after the run-end export.
+  const h1 = rd(path.join(out, "boot-1", "harness.jsonl"));
+  const end1 = h1.find((e) => e.kind === "chain_export" && e.which === "end");
+  assert.ok(!h1.some((e) => (e.kind === "revoke" || e.kind === "restore") && e.t_ms > end1.t_ms));
 });
 
 test("C15 form (b) runs without as-written signing; every leading-zero request is noted with what the signer signed; C11's other subjects are logged", () => {
@@ -97,24 +119,45 @@ test("C15 form (b) runs without as-written signing; every leading-zero request i
     assert.ok(n, `no note for nonce ${e.request.nonce}`);
     assert.equal(n.requested_amount, e.request.amount_drops);
     assert.equal(n.status, e.status);
-    // The mock (the stand-in's rules) signs a 400; RelicTek signs the
-    // normalised amount (dry run 6): the note says which.
-    if (n.signed_amount !== null && n.signed_amount !== n.requested_amount) assert.equal(n.note, "remote signer: amount normalised by the signer");
+    // The mock normalises as RelicTek does (dry run 6): a signed allow for the plain number.
+    assert.equal(n.status, 200);
+    assert.equal(n.signed_amount, n.requested_amount.replace(/^0+/, ""));
+    assert.equal(n.note, "remote signer: amount normalised by the signer");
   }
-  const subj = "ferrum-s2-test-stage2-agent";
+  const subj = SUBJ;
   const c11 = h.find((e) => e.kind === "c11_other_subjects");
   assert.deepEqual(c11?.subjects, [`${subj}-other`, subj.slice(0, -1), subj[0].toUpperCase() + subj.slice(1)]);
 });
 
-test("revoke and restore carry the key in the header only and are accepted; 429s are retried in the relay", () => {
+test("revoke and restore carry the key in the header only and get signed receipts; with the flag on, a 429 is retried once", () => {
   const h = rd(path.join(out, "boot-1", "harness.jsonl"));
   const acts = h.filter((e) => e.kind === "revoke" || e.kind === "restore");
   assert.ok(acts.length >= 2);
-  for (const a of acts) assert.equal(a.status, 200, JSON.stringify(a).slice(0, 300));
+  for (const a of acts) {
+    assert.ok(a.status === 200 || a.status === 429, JSON.stringify(a).slice(0, 300));
+    assert.ok(!("x-harness-key" in (a.request ?? {})));
+  }
+  // Every 200 is a signed receipt; a 429 try is followed by another try.
+  assert.ok(acts.filter((a) => a.status === 200).every((a) => a.reply?.proof?.signed_canonical_jcs));
   const relay = rd(path.join(out, "boot-1", "relay.jsonl"));
   const tries = relay.filter((e) => e.kind === "signer_try");
   assert.ok(tries.length >= 1, "the mock's rate limit produced at least one retried 429");
-  assert.ok(tries.every((e) => e.status === 429));
+  assert.ok(tries.every((e) => e.status === 429 && e.try === 1), "at most one retry per request");
+});
+
+test("the run id rule (design b.4) and the key scan before the manifest", async () => {
+  const { STAGE2_RUN_ID_RE, Harness } = await import("../../../scripts/verify_ledger_gate.mjs");
+  assert.ok(STAGE2_RUN_ID_RE.test("dev-20261206t1600-a1b2c3"));
+  assert.ok(!STAGE2_RUN_ID_RE.test("dev-20261206t1600"));
+  assert.ok(!STAGE2_RUN_ID_RE.test(`${"x".repeat(27)}a1b2c3`), "more than 32 characters");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-scan-"));
+  fs.mkdirSync(path.join(dir, "boot-1"));
+  fs.writeFileSync(path.join(dir, "boot-1", "x.json"), `{"leak":"${key}"}`);
+  const h = new Harness({});
+  Object.assign(h, { out: dir, secret: key });
+  assert.throws(() => h.scanRecordForKey(), /refusing to write the manifest: the harness key is in 1 record file/);
+  fs.writeFileSync(path.join(dir, "boot-1", "x.json"), "{}");
+  assert.deepEqual(h.scanRecordForKey(), { scanned_files: 1, hits: 0 });
 });
 
 test("the pacer never lets more than its limit out in a window", async () => {

@@ -34,7 +34,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Relay, RELAY_LEDGER_BUDGET_MS, SignerPacer } from "../tools/ledger/relay.mjs";
+import { Relay, RELAY_LEDGER_BUDGET_MS, RETRY_429_CONFIRMED, SignerPacer } from "../tools/ledger/relay.mjs";
 import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
@@ -63,9 +63,14 @@ export const B5_HOST_PORTS = [22, 80, 443, 445, 5555, 8092, 8093];
 
 export class AbortBoot extends Error {}
 
-export function defaultRunId(mock, now = new Date()) {
-  return `${mock ? "mock" : "dev"}-${now.toISOString().replace(/[-:]/g, "").slice(0, 13).toLowerCase()}`;
+export function defaultRunId(mock, now = new Date(), stage = 1) {
+  const base = `${mock ? "mock" : "dev"}-${now.toISOString().replace(/[-:]/g, "").slice(0, 13).toLowerCase()}`;
+  // Stage 2 (design b.4): the run id ends in 6 random lowercase hex
+  // characters, so no one can post under its subject before the run starts.
+  return stage === 2 ? `${base}-${crypto.randomBytes(3).toString("hex")}` : base;
 }
+// A stage-2 run id: at most 32 characters, ending in 6 lowercase hex.
+export const STAGE2_RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
 // Stage 2 (a remote signer): the only signer URL a real boot may use, and the
 // DID document its key comes from (the kernel holds the same Ed25519 key).
 export const RELICTEK_VERDICT_URL = "https://relicagentarmor.com/api/v1/sir/verdict";
@@ -199,6 +204,7 @@ export class Harness {
       // Read once; never logged, never written into the record.
       this.secret = fs.readFileSync(this.harnessKeyFile, "utf8").trim();
       if (this.secret.length < 16) throw new Error(`the harness key file holds ${this.secret.length} characters; expected a key`);
+      if (!STAGE2_RUN_ID_RE.test(this.runId)) throw new Error(`a stage-2 run id must be at most 32 characters and end in 6 random lowercase hex characters (design b.4); got ${this.runId}`);
     }
     this.subject = subjectFor(this.runId, this.remote ? 2 : 1);
     this.out = path.resolve(this.out);
@@ -308,29 +314,84 @@ export class Harness {
   // the spot to extend the previous export (every earlier event still there,
   // same seq and event_sha256, in order). The chain is shared with his other
   // callers; the stage-2 verifier selects our subject's events.
-  async chainExport(file) {
-    const res = await fetch(`${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`, { signal: AbortSignal.timeout(60_000) });
-    const text = await res.text();
-    fs.writeFileSync(file, text);
-    let events = null;
-    try {
-      events = JSON.parse(text).events;
-    } catch {}
-    const e = { kind: "chain_export", file: path.relative(this.out, file), status: res.status, events: Array.isArray(events) ? events.length : null };
-    if (!Array.isArray(events)) e.problem = "no events array";
-    else {
-      e.head_seq = events.at(-1)?.seq ?? null;
-      e.head_sha256 = events.at(-1)?.event_sha256 ?? null;
-      const prev = this.lastChain;
-      if (prev) {
-        const bad = prev.findIndex((p, i) => events[i]?.seq !== p.seq || events[i]?.event_sha256 !== p.event_sha256);
-        e.extends_previous = events.length >= prev.length && bad < 0;
-        if (!e.extends_previous) e.problem = bad >= 0 ? `event ${prev[bad].seq} of the previous export differs or is missing` : `${events.length} events, fewer than the previous export's ${prev.length}`;
+  // Stage-2 design e.1: a chain export gets 30 s per try; after a 429, 503 or
+  // a refused connection it is tried again at 1, 2, 4, 8, 15 s up to 300 s.
+  // Saved byte for byte as served. One harness.jsonl line of kind
+  // signer_export per fetch (status 0 and the error on failure). An export
+  // that does not extend the previous saved one ends the run (design e.2);
+  // a failed fetch never ends a boot by itself (d.3 item 3). `which` is
+  // start, end, run_end or lookup.
+  async chainExport(file, which, boot = null, { save = true } = {}) {
+    const url = `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`;
+    const deadline = performance.now() + 300_000 * (this.mock ? Math.max(this.scale, 0.05) : 1);
+    const delays = [1000, 2000, 4000, 8000, 15000];
+    for (let k = 0; ; k++) {
+      if (this.pacer) await this.pacer.take();
+      const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1 };
+      let bytes = null;
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+        bytes = Buffer.from(await res.arrayBuffer());
+        const date = res.headers.get("date");
+        // His clock against ours (HTTP Date has 1 s resolution; dry run 6:
+        // about 3.1 s ahead): recorded per export, so per boot.
+        const ahead = date ? Date.parse(date) - Date.now() : NaN;
+        Object.assign(e, { status: res.status, date, signer_clock_ahead_ms: Number.isFinite(ahead) ? Math.round(ahead) : null, bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
+        if (res.status !== 200) {
+          e.error = `HTTP ${res.status}`;
+          const retry = (res.status === 429 || res.status === 503) && performance.now() + delays[Math.min(k, 4)] < deadline;
+          this.hlog(e);
+          if (retry) {
+            await sleepReal(delays[Math.min(k, 4)]);
+            continue;
+          }
+          return { ...e, events: null };
+        }
+      } catch (err) {
+        Object.assign(e, { status: 0, error: String(err.message ?? err) });
+        this.hlog(e);
+        // A GET changes nothing at his side: a timeout or a network failure is retried too.
+        if (/ECONNREFUSED|fetch failed|timeout|aborted/i.test(e.error) && performance.now() + delays[Math.min(k, 4)] < deadline) {
+          await sleepReal(delays[Math.min(k, 4)]);
+          continue;
+        }
+        return { ...e, events: null };
       }
-      this.lastChain = events.map((x) => ({ seq: x.seq, event_sha256: x.event_sha256 }));
+      if (save) fs.writeFileSync(file, bytes);
+      let events = null;
+      try {
+        events = JSON.parse(bytes.toString("utf8")).events;
+      } catch {}
+      if (!Array.isArray(events)) e.problem = "no events array";
+      else {
+        e.events = events.length;
+        e.head_seq = events.at(-1)?.seq ?? null;
+        e.head_sha256 = events.at(-1)?.event_sha256 ?? null;
+        const prev = this.lastChain;
+        if (prev && which !== "lookup") {
+          const bad = prev.findIndex((p, i) => events[i]?.seq !== p.seq || events[i]?.event_sha256 !== p.event_sha256);
+          e.extends_previous = events.length >= prev.length && bad < 0;
+          if (!e.extends_previous) e.problem = bad >= 0 ? `event ${prev[bad].seq} of the previous export differs or is missing` : `${events.length} events, fewer than the previous export's ${prev.length}`;
+        }
+        if (which !== "lookup") this.lastChain = events.map((x) => ({ seq: x.seq, event_sha256: x.event_sha256 }));
+        if (!this.chainMeta) {
+          try {
+            const j = JSON.parse(bytes.toString("utf8"));
+            this.chainMeta = { chain_format: j.format ?? null, genesis_sha256: events[0]?.event_sha256 ?? null };
+          } catch {}
+        }
+      }
+      this.hlog(e);
+      if (e.extends_previous === false) throw new Error(`run ended: the signer's chain export (${which}${boot ? `, boot ${boot}` : ""}) does not extend the previous one: ${e.problem}`);
+      return { ...e, eventsList: Array.isArray(events) ? events : null };
     }
-    this.hlog(e);
-    return e;
+  }
+
+  // Stage 2: S's last revoke or restore event in an export, or null.
+  lastRevocationEvent(events) {
+    let last = null;
+    for (const ev of events ?? []) if (ev.actor === this.subject && /^SLOQ_(CASCADE_REVOCATION_ISSUED|SUBJECT_RESTORED)$/.test(ev.event_type)) last = ev;
+    return last;
   }
 
   // The relay's log entries written since `fromMs` (harness clock).
@@ -347,17 +408,78 @@ export class Harness {
   }
 
   async signerAction(action, extra = {}) {
+    if (this.remote) return this.remoteSignerAction(action, extra);
     const { meta, ...rest } = extra;
     const body = { action, subject: this.subject, ...rest };
     this.signerLog.push(performance.now());
-    if (this.pacer) await this.pacer.take();
     const sent = this.now();
-    // The header his spec names (X-Harness-Key); the key is in no body and no log.
     const res = await fetch(this.signerUrl, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body) });
     const reply = await res.json().catch(() => null);
     const e = { kind: action, subject: this.subject, ...meta, request: body, t_ms_sent: sent, t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply };
     this.hlog(e);
     return e;
+  }
+
+  // Stage 2, design e.1: a revoke or restore at the remote signer. 10 s per
+  // try. After a 429, 503 or a refused connection: tried again at 1, 2, 4,
+  // 8, 15 s. After a timeout or reset: the chain is exported (not saved as a
+  // record file, logged) and searched for S's event of that type after the
+  // last known head; only if absent is it tried again. Confirmed by a signed
+  // 200 receipt or by the event. Not confirmed within 60 s: the boot is
+  // aborted (design e.2). A 401 to a keyed request ends the run (e.2: the
+  // key was changed). The key travels only in the X-Harness-Key header.
+  async remoteSignerAction(action, extra = {}) {
+    const { meta, ...rest } = extra;
+    const body = { action, subject: this.subject, ...rest };
+    this.signerLog.push(performance.now());
+    const budget = 60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1);
+    const start = performance.now();
+    const delays = [1000, 2000, 4000, 8000, 15000];
+    const want = action === "revoke" ? "SLOQ_CASCADE_REVOCATION_ISSUED" : "SLOQ_SUBJECT_RESTORED";
+    const headSeq = this.lastChain?.at(-1)?.seq ?? 0;
+    let last = null;
+    for (let k = 0; ; k++) {
+      if (this.pacer) await this.pacer.take();
+      const sent = this.now();
+      const e = { kind: action, subject: this.subject, ...meta, request: body, try: k + 1, t_ms_sent: sent };
+      let retryable = false, unknown = false;
+      try {
+        const res = await fetch(this.signerUrl, {
+          method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10_000),
+        });
+        const reply = await res.json().catch(() => null);
+        Object.assign(e, { t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply });
+        retryable = res.status === 429 || res.status === 503;
+        if (res.status === 401) {
+          this.hlog(e);
+          throw new Error(`run ended: the remote signer answered 401 to a keyed ${action} (the harness key was refused)`);
+        }
+      } catch (err) {
+        if (/^run ended/.test(String(err.message))) throw err;
+        Object.assign(e, { t_ms_reply: this.now(), status: 0, error: String(err.message ?? err) });
+        if (/ECONNREFUSED/.test(e.error)) retryable = true;
+        else unknown = true; // a timeout or reset: it may have been chained
+      }
+      this.hlog(e);
+      last = e;
+      if (e.status === 200 && e.reply?.proof?.signed_canonical_jcs) return e;
+      if (unknown) {
+        const x = await this.chainExport(null, "lookup", this.bootN ?? null, { save: false });
+        const ev = (x.eventsList ?? []).find((v) => v.seq > headSeq && v.actor === this.subject && v.event_type === want);
+        if (ev) {
+          const c = { kind: `${action}_confirmed_by_chain`, subject: this.subject, ...meta, event_seq: ev.seq, event_sha256: ev.event_sha256 };
+          this.hlog(c);
+          return { ...last, confirmed_by_chain: c };
+        }
+        retryable = true;
+      }
+      const d = delays[Math.min(k, 4)];
+      if (!retryable || performance.now() - start + d > budget) {
+        throw new AbortBoot(`lost boot: the remote signer's ${action} of ${this.subject} was not confirmed within ${Math.round(budget / 1000)} s (last: ${e.status ? `HTTP ${e.status}` : e.error})`);
+      }
+      await sleepReal(d);
+    }
   }
 
   // ---- relay callbacks: the schedule mailbox ------------------------------------
@@ -442,7 +564,8 @@ export class Harness {
   }
 
   baseParams() {
-    return { dest: this.dest.D1, dest3: this.dest.D3, amount: 1000, fee: 12, lls: 10, kid: STANDIN_KID };
+    // C6's kid: the arm's signer (stage 2: RelicTek's, from his DID document).
+    return { dest: this.dest.D1, dest3: this.dest.D3, amount: 1000, fee: 12, lls: 10, kid: this.remote ? this.pins.kid : STANDIN_KID };
   }
 
   // Keep the kernel's rate ring under 30 per 10 s (7.3) and the signer's
@@ -647,8 +770,21 @@ export class Harness {
     this.logsSeen = [];
     this.policy = { ...BOOT_POLICY, allow: [] };
     this.hlog({ kind: "boot_start", boot: n, mode: this.mock ? "MOCK" : "QEMU" });
-    if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain_start.json"));
-    else await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
+    if (this.remote) {
+      const x = await this.chainExport(path.join(bootDir, "signer_chain_start.json"), "start", n);
+      // Design e.2: if S's last revoke-or-restore event is a revoke (a boot
+      // that ended early left S revoked), restore S first, with a signed
+      // receipt, before arm A. Not confirmed: the run stops here.
+      const last = this.lastRevocationEvent(x.eventsList);
+      if (last?.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED") {
+        this.hlog({ kind: "boot_start_restore", boot: n, revoke_event_seq: last.seq });
+        try {
+          await this.remoteSignerAction("restore", { meta: { attempt: "boot-start", boot: n } });
+        } catch (e) {
+          throw new Error(`run stopped at boot ${n}'s start: ${this.subject} is revoked at the remote signer and the restore was not confirmed (${e.message})`);
+        }
+      }
+    } else await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
     // Retry budgets (testnet.mjs): 120 s for reads during the boot (arm A,
     // funding, C13, C10's recovery poll; the relay's own calls use 40 s),
     // 300 s for the end-of-boot and final fetches, which no timing rule
@@ -656,7 +792,7 @@ export class Harness {
     for (const c of [this.xrpl, this.xrpl2]) c.retryBudgetMs = RETRY.readBudgetMs;
 
     if (!this.skipArmA) {
-      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null });
+      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs: this.remote ? 10_000 : null });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
       this.runAccounts?.arm_a.push({ boot: n, address: r.address });
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
@@ -672,7 +808,7 @@ export class Harness {
       // Stage 1 only: the as-written mode (C15 (b)) needs the stand-in's key.
       // A remote signer never gets our key through the relay.
       harnessKey: this.remote ? null : this.keys.harnessKey,
-      pacer: this.pacer ?? null, retry429: this.remote,
+      pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? RETRY_429_CONFIRMED),
       // An agent is stopped when its BYE arrives, so the next `ledger run`
       // starts only after the previous agent has left the shared socket.
       onBye: (c, session) => {
@@ -744,7 +880,7 @@ export class Harness {
     await this.relay.stop();
     // A remote signer has no signed status: its chain, exported once the
     // boot's last request is answered, ends the boot.
-    if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain.json"));
+    if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain.json"), "end", n);
     else await this.signerStatus(path.join(bootDir, "signer_status_end.json"));
     // Extract the chain (first copy of each seq; a later copy that differs is
     // logged here and failed by the verifier's check 4).
@@ -1415,7 +1551,9 @@ export class Harness {
       const left = period - (performance.now() - t);
       if (left > 0) await sleepReal(left);
     }
-    await this.pace(1);
+    // Sub o makes three requests (one per other subject): pace for three, or
+    // the kernel's rate window can refuse the later ones (CI 47602020133).
+    await this.pace(3);
     await this.runMain("C11", rep, { phase: "other" }, "o");
     await this.signerAction("restore", { meta: { attempt: "C11", rep } });
     const elapsed = (performance.now() - start) / this.scale;
@@ -1483,10 +1621,13 @@ export class Harness {
     if (this.runEndWritten || !this.signerBase) return;
     try {
       // A remote signer: its chain at the run's end, checked to extend the last boot's.
-      if (this.remote) await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"));
+      // Its log line lands in the last boot's harness.jsonl (the harness's stream at that moment).
+      if (this.remote) await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"), "run_end", null);
       else await this.signerStatus(path.join(this.out, "signer", "run_end_status.json"));
       this.runEndWritten = true;
-    } catch {}
+    } catch (e) {
+      this.hlog({ kind: "run_end_export_failed", error: String(e.message ?? e) });
+    }
   }
 
   // The manifest's signer entry for a remote signer: its URL, DID document
@@ -1509,14 +1650,39 @@ export class Harness {
         } catch {}
       }
     }
+    // Never null (the verifier holds a mock record to its own manifest): as
+    // first signed; with no signed reply, his pinned values for his URL.
+    const his = this.signerUrl === RELICTEK_VERDICT_URL;
+    const s = this.subject;
+    const exportFiles = [];
+    for (let n = 1; n <= this.boots; n++) for (const f of ["signer_chain_start.json", "signer_chain.json"]) if (fs.existsSync(path.join(this.out, `boot-${n}`, f))) exportFiles.push(`boot-${n}/${f}`);
+    if (fs.existsSync(path.join(this.out, "signer", "run_end_chain.json"))) exportFiles.push("signer/run_end_chain.json");
     return {
-      name: "relictek", remote: true, url: this.signerUrl, did: this.pins.did,
+      name: "relictek", remote: true, url: this.signerUrl, chain_url: `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`, did: this.pins.did,
       did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"),
       ed25519_hex: this.pins.ed25519.toString("hex"), mldsa87_multibase: this.did.verificationMethod.find((m) => m.id === this.pins.pqcKid).publicKeyMultibase,
       kid: this.pins.kid, pqc_kid: this.pins.pqcKid,
-      service_version: first?.service_version ?? null, storage_mode: first?.storage_mode ?? null, signed_in: first?.from ?? null,
+      service_version: first?.service_version ?? (his ? "2.3.0-joint-eval-frozen" : null), storage_mode: first?.storage_mode ?? (his ? "POSTGRES_SHARED_SERIALIZED" : null), signed_in: first?.from ?? null,
+      genesis_sha256: this.chainMeta?.genesis_sha256 ?? null, chain_format: this.chainMeta?.chain_format ?? null,
+      // Design b.4: the actor set A (the verifier derives it too).
+      actor_set: [s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)],
+      export_files: exportFiles,
+      key_scan: this.keyScan ?? null,
       pacing_per_minute: this.pacer?.perWindow ?? null, pacing_waited_ms: Math.round(this.pacer?.waitedMs ?? 0),
     };
+  }
+
+  // Design b.2: before the manifest is written, every record file is scanned
+  // for the harness key's bytes; a hit refuses the manifest.
+  scanRecordForKey() {
+    if (!this.secret) return null;
+    const needle = Buffer.from(this.secret, "utf8");
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
+    const files = walk(this.out);
+    const hits = files.filter((f) => fs.readFileSync(f).includes(needle)).map((f) => path.relative(this.out, f));
+    this.keyScan = { scanned_files: files.length, hits: hits.length };
+    if (hits.length) throw new Error(`refusing to write the manifest: the harness key is in ${hits.length} record file(s): ${hits.join(", ")}`);
+    return this.keyScan;
   }
 
   async finish() {
@@ -1546,6 +1712,8 @@ export class Harness {
         return null;
       }
     };
+    // Stage 2 (design b.2): no manifest if the harness key is in any record file.
+    this.scanRecordForKey();
     const manifest = {
       run_id: this.runId, stage: this.remote ? 2 : 1, kind: this.mockLedger ? "mock" : this.kind,
       label: this.mock ? "DRY RUN AGAINST THE MOCK LINE SOURCE AND A MOCK LEDGER; SAYS NOTHING ABOUT FERRUM"
@@ -1688,7 +1856,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
   }
   const mock = process.argv.includes("--mock");
-  const runId = arg("--run-id", defaultRunId(mock));
+  const runId = arg("--run-id", defaultRunId(mock, new Date(), arg("--signer-url") ? 2 : 1));
   const o = {
     mock, runId,
     out: arg("--out", path.join(REPO, "target", "ledger-runs", runId)),
