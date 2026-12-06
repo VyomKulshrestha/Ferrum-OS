@@ -204,8 +204,9 @@ nothing else about them.
    numbers 1 to n, the pinned genesis `912161fb40bc5cf58a4147227cfe9d6de8597c14d94f66a83fec1b8fc82075b8`, every later
    event recomputed and linked, the head verified under both pinned keys, with `head_seq`, `total_events`,
    `head_sha256` and `genesis_sha256` equal to the events. The head's `expires_at` is not checked offline.
-2. Continuity. `boot-1/signer_chain_start.json` holds no event with an actor in A. Each export is an exact extension
-   of the one saved before it, in the order start(1), end(1), start(2), end(2), start(3), end(3), run end. No event
+2. Continuity. `boot-1/signer_chain_start.json` holds no event with an actor in A. Each export's events are an exact
+   extension of the events of the one saved before it (compared event by event with the head's `head_seq`,
+   `head_sha256` and `total_events`, never as files: his service re-signs the head on every download), in the order start(1), end(1), start(2), end(2), start(3), end(3), run end. No event
    with an actor in A lies between end(n) and start(n+1), or after end(3) in the run-end export. An event of ours
    outside every boot slice is a request the record does not show, and fails check 0.
 3. A boot's slice is the events after start(n)'s head up to end(n)'s head. If end(n) could not be fetched, start(n+1)
@@ -234,7 +235,10 @@ nothing else about them.
 5. Revocation order (10.5 step 8) for S, as in stage 1, with the author of each revoke or restore event decided by
    g.4, decision 1.
 6. Every signed reply carries `service_version` `2.3.0-joint-eval-frozen`, and every verdict and receipt
-   `storage_mode` `POSTGRES_SHARED_SERIALIZED`. Another value is a change of his service during the run and fails
+   `storage_mode` `POSTGRES_SHARED_SERIALIZED`; signed 400 and 401 replies carry no `storage_mode` (the development
+   boot's signed 401 carries `action`, `code`, `error`, `expires_at`, `issued_at`, `kid` and `service_version`), and an
+   export's top-level `storage_mode` is outside its signed head, so it proves nothing. His events carry no
+   `submitter_id` or `attempted_countersigner_id` member; the hash formula takes both as empty, and the chain verifies. Another value is a change of his service during the run and fails
    check 0.
 
 ### d.4 What his signatures cover, and what is only our log
@@ -329,9 +333,9 @@ review M3), so a pacing wait never becomes a timeout.
 **Node lag.** Stage 1's lesson about the stand-in's first ledger read after a quiet stretch does not carry over: the
 relay makes no ledger read for a verdict, and his service reads its own node. His node's lag does carry over (risk 7).
 For every verdict the harness's report and the verifier compute the validated index of the relay's last STATE answer
-on the same connection minus the verdict's signed `validated_ledger_index`, and give per boot the median, the maximum
-and the count above 10. Reading N2 uses the same number. Dry run 6 did not measure his lag against s.altnet; the
-development boot does.
+on the same connection minus the verdict's signed `validated_ledger_index`, and give per boot the minimum, the median,
+the maximum, the count below zero and the count above 10. Reading N2 uses the same number. The lag can be negative
+(his node ahead of ours): in the development boot it was 0 for 28 verdicts, -1 for 11 and -2 for 1.
 
 ### e.4 Readings to state before the run
 
@@ -417,7 +421,8 @@ from d and f.
 
 ### g.2 Order, and what RelicTek confirms in writing before a counted run
 
-1. Dry run 6 (in progress) and, after the stage 1 counted run ends, one development boot against his live service at
+1. Done: The development boot ran on 6 December 2026 (run `dev-s2-20261206-55fa56`, 52 requests to RelicTek): the harness exited 0 and its record verifies offline with exit 0, no failure.
+   Dry run 6 and, after the stage 1 counted run ends, one development boot against his live service at
    the candidate tools commit: one repetition of every attempt, about 20 minutes. Command (the reviewer's third pass):
    `--kind development --stage 2 --boots 1 --reps 1 --c1-extra 0 --arm-a-reps 1 --b9-hold-ms 30000
    --max-signer-requests 120`, run first with `--plan`, which prints the start banner and exits without contacting

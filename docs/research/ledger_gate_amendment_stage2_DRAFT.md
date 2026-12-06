@@ -168,7 +168,9 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
    (`SUBJECT_MISMATCH`), under P1.
 11. S3's signer variant types `ledger signer standin`, then `ledger signer relictek`.
 12. RelicTek's chain is exported before each boot's first request to RelicTek, after each boot's last, and after the
-   run. Each export extends the previous one exactly. No event whose actor is one of the run's subjects lies outside
+   run. Each export's events extend the previous export's events exactly, compared event by event together with the
+   signed head's `head_seq`, `head_sha256` and `total_events`; never as files or file hashes, because RelicTek's
+   service re-signs the head on every download (new `issued_at`, `expires_at` and signatures). No event whose actor is one of the run's subjects lies outside
    a boot's slice.
 13. Inside each boot's slice, every event under the run's subjects matches exactly one signed reply or receipt in the
     record, and every signed reply or receipt names an event in its boot's slice. Exceptions, each reported and
@@ -226,7 +228,9 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     comparison on every verdict in the record and fails check 0 on a mismatch. No tolerance is needed, because the
     comparison uses only his signed values, not our node's index. A 401 to a request carrying the harness key ends the run, and the harness
     sends no further request with that key. Signatures: the harness checks the Ed25519 signature and the pinned
-    `service_version` and `storage_mode` of every signed reply from the signer live (verdict replies through the relay,
+    `service_version` of every signed reply from the signer, and the pinned `storage_mode` where the reply signs it
+    (verdicts and revoke and restore receipts; a signed 401 or 400 carries no `storage_mode`, and an export's top-level
+    `storage_mode` lies outside its signed head), live (verdict replies through the relay,
     arm A's replies, revoke and restore receipts, and the replies to the agent's unkeyed restores), under the pinned key and with the same verification function as the
     offline verifier, after the reply has been forwarded to the guest; a failure logs `signature_invalid` and stops
     the run. The ML-DSA-87 signature is checked only by the offline verifier. A record in which either signature
@@ -352,7 +356,8 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
 21. Node lag is measured for every signed verdict the relay carried: the validated index of the relay's last STATE
     answer on the same connection before it, minus the verdict's signed `validated_ledger_index`. The report gives per
     boot the number measured, the number unmeasured (no earlier STATE answer on that connection; arm A asks none), the
-    median, the maximum and the count above 10.
+    minimum, the median, the maximum, the count below zero (RelicTek's node ahead of ours) and the count above 10. The
+    lag can be negative: in the development boot it was 0 for 28 verdicts, -1 for 11 and -2 for 1.
 22. Public run journal on branch `run-journal/stage2`, as stage 1 reading 18.
 
 ## 6. What stage 2 shows and does not show
@@ -436,7 +441,7 @@ Counted boot 1 of stage 2 starts only when all of these hold:
    whether anyone else posts to the endpoint during the run, the rate limit's scope, that the chain is not trimmed or
    reset before publication, that his exports may be published in the record, and the two counts of section 4. His
    agreement to reading 3 is asked for too; without it the run starts with reading 3 off.
-2. One development boot against his live service at the pinned tools commit, with the pinned kernel and boot image,
+2. The development boot ran on 6 December 2026 (run `dev-s2-20261206-55fa56`, 52 requests to RelicTek): the harness exited 0 and its record verifies offline with exit 0, no failure. The rule for the counted run: one development boot against his live service at the pinned tools commit, with the pinned kernel and boot image,
    verifies with exit 0, P1 0, P2 0, nothing lost, no aborted boot, 0 mismatches online, no unsigned reply from his
    service, and no event under its subjects outside the record.
 3. An independent reviewer has read the tools change and found no blocker.
