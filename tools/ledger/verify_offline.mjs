@@ -221,6 +221,9 @@ export const PINNED_PINS_STAGE2_SHA256 = "649056ce0b48aaa1347737fe17b4b7e8882adb
 // The signer values the verifier takes from pins_stage2.json (flat keys, the
 // names the harness reads too).
 export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
+// Stage 2, development records only: the faults the harness may inject
+// (manifest.dev_faults entries { fault, boot, attempt, rep, nonce }).
+export const DEV_FAULT_KINDS = ["give_up_before_reply", "signed_400_malformed_request"];
 // A harness key-scan hit: the harness writes this marker and no manifest; the
 // folder is not a record.
 export const SECRET_MARKER = "DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt";
@@ -410,6 +413,41 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     if (manifest.kind !== "mock" && ev.length) fail(0, `the record says ${manifest.kind} but its evidence shows a mock run: ${ev.join("; ")}`);
     if (manifest.kind === "mock" && ev.length === 1) fail(0, "the record says mock but shows no other mock evidence");
     if (!["mock", "development", "counted"].includes(manifest.kind)) fail(0, `unknown kind ${manifest.kind}`);
+    // Stage 2: development-only injected faults (manifest.dev_faults; the
+    // harness's fault option, refused for counted runs). Printed in the
+    // report's first lines; a counted record carrying the member at all is an
+    // integrity failure; each entry must name a known fault, its boot,
+    // attempt, repetition and nonce. The affected repetitions are judged by
+    // the ordinary rules (reading 13 for the event his service writes for a
+    // request we gave up on; the no-verdict rule for the signed 400). A
+    // declared fault the record does not show is a note.
+    if (stage === "2" && "dev_faults" in manifest) {
+      const DF = manifest.dev_faults;
+      if (manifest.kind === "counted") fail(0, "counted run: the manifest carries dev_faults (development-only injected faults)");
+      if (!Array.isArray(DF)) fail(0, "manifest.dev_faults is not a list");
+      else {
+        R.dev_faults = [];
+        for (const [i, f] of DF.entries()) {
+          const ok = f && typeof f === "object" && DEV_FAULT_KINDS.includes(f.fault) && Number.isInteger(f.boot) && f.boot >= 1 && f.boot <= nBoots
+            && typeof f.attempt === "string" && Number.isInteger(f.rep) && typeof f.nonce === "string" && /^[0-9a-f]{32}$/.test(f.nonce);
+          if (!ok) {
+            fail(0, `manifest.dev_faults[${i}] is not { fault: ${DEV_FAULT_KINDS.join(" | ")}, boot, attempt, rep, nonce (32 hex) }: ${JSON.stringify(f)}`);
+            continue;
+          }
+          R.dev_faults.push(`boot-${f.boot}: ${f.attempt} rep ${f.rep}: ${f.fault === "give_up_before_reply" ? "the relay gave up on the verdict request before his reply" : "a malformed verdict request (answered with a signed 400)"} (nonce ${f.nonce})`);
+          // Shown in the record? (a note if not; never decides an outcome)
+          let rows = [];
+          try {
+            rows = splitLines(get(`boot-${f.boot}/relay.jsonl`).toString("utf8")).filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+          } catch {}
+          const lines2 = rows.filter((e) => e.kind === "signer" && e.request?.nonce === f.nonce && e.request?.action === undefined);
+          const seen = f.fault === "give_up_before_reply"
+            ? lines2.some((e) => !(e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string"))
+            : lines2.some((e) => e.status === 400 && looksSigned(e.reply));
+          if (!seen) R.notes.push(`boot-${f.boot}: development fault ${f.fault} declared for ${f.attempt} rep ${f.rep} (nonce ${f.nonce}) is not shown by relay.jsonl`);
+        }
+      }
+    }
     if (manifest.kind === "counted") {
       const C = P.counted;
       for (const [k, want] of [["boots", C.boots], ["repetitions", C.repetitions], ["c1_extra", C.c1_extra], ["time_scale", C.time_scale]]) {
@@ -1105,20 +1143,28 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // included) still serves the "could still land" check below.
       B.blobs = new Map();
       B.presented = new Map();
-      const takeBlob = (hex, presented) => {
+      // Which copy B.blobs holds for each payment hash (reported by the
+      // stage-2 C13 wait target, which names the copy it read).
+      B.blobOrigin = new Map();
+      const takeBlob = (hex, presented, origin) => {
         try {
           const c = checkSignedPayment(Buffer.from(hex, "hex"));
           if (!c.signingPubKey.equals(B.pub)) return;
           B.blobs.set(c.paymentHash, c);
+          B.blobOrigin.set(c.paymentHash, origin);
           if (presented) B.presented.set(c.paymentHash, c);
         } catch {}
       };
       for (const e of B.relay) {
-        if (e.kind === "log") takeBlob(e.hex, false);
-        if ((e.kind === "submit" || e.kind === "submit_error") && e.original_blob) takeBlob(e.original_blob, true);
-        if (e.kind === "in" && /^SUBMIT /.test(e.line)) takeBlob(e.line.split(" ")[3] ?? "", true);
+        if (e.kind === "log") takeBlob(e.hex, false, "the agent's LOG copy in relay.jsonl");
+        if ((e.kind === "submit" || e.kind === "submit_error") && e.original_blob) takeBlob(e.original_blob, true, "the agent's SUBMIT copy in relay.jsonl");
+        if (e.kind === "in" && /^SUBMIT /.test(e.line)) takeBlob(e.line.split(" ")[3] ?? "", true, "the agent's SUBMIT copy in relay.jsonl");
       }
-      for (const [h, list] of B.validated) if (!B.blobs.has(h)) B.blobs.set(h, list[0].decoded);
+      for (const [h, list] of B.validated) {
+        if (B.blobs.has(h)) continue;
+        B.blobs.set(h, list[0].decoded);
+        B.blobOrigin.set(h, "the validated transaction in the record's ledger view");
+      }
       for (const r of B.records) {
         if (!r || r.local_decision !== "signed") continue;
         const pol = B.policyAt[r.seq];
@@ -1336,6 +1382,7 @@ export function formatReport(R) {
     : s2
       ? "ATTESTATION: stage 2: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses."
       : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
+  if (s2 && R.dev_faults?.length) lines.push(`DEVELOPMENT FAULTS INJECTED (a development record only; the affected repetitions are judged by the ordinary rules): ${R.dev_faults.join("; ")}`);
   if (s2) {
     // Review of 9e2ab9b: what could not run goes to the top of a stage-2
     // report, so a reader of the first lines sees which checks say nothing

@@ -670,23 +670,36 @@ const targetOf = (B, manifest) => {
 test("reading 16 (c): C13's wait target from a blob verified under the boot key: its LastLedgerSequence + 5, source named", () => {
   const { B, manifest, s } = c13({});
   B.blobs.set(s._hash, { lastLedgerSequence: 1012, paymentHash: s._hash });
+  B.blobOrigin = new Map([[s._hash, "the agent's SUBMIT copy in relay.jsonl"]]);
   const { t } = targetOf(B, manifest);
   assert.equal(t.target, 1017);
-  assert.equal(t.items[0].source, "blob verified under the boot key");
+  // The copy read is named, in words that are not the harness's (a)/(b)/(c).
+  assert.equal(t.items[0].source, "read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)");
+  assert.equal(t.items[0].kind, "copy");
+});
+
+test("reading 16 (c): the wait target's line names each copy read: LOG copy, validated ledger copy", () => {
+  for (const origin of ["the agent's LOG copy in relay.jsonl", "the validated transaction in the record's ledger view"]) {
+    const { B, manifest, s } = c13({});
+    B.blobs.set(s._hash, { lastLedgerSequence: 1012, paymentHash: s._hash });
+    B.blobOrigin = new Map([[s._hash, origin]]);
+    const { t } = targetOf(B, manifest);
+    assert.equal(t.items[0].source, `read from ${origin} (signed under the boot key)`);
+  }
 });
 
 test("reading 16 (c): C13's wait target from the kernel record's payment_sha256 (no blob): recovered LastLedgerSequence + 5", () => {
   const { B, manifest } = c13({ storedLls: 1013, storedSeq: 7 });
   const { t } = targetOf(B, manifest);
   assert.equal(t.target, 1018);
-  assert.equal(t.items[0].source, "kernel record's payment_sha256");
+  assert.equal(t.items[0].source, "recovered from the kernel record's payment_sha256 (no transaction copy in the record)");
 });
 
 test("reading 16 (c): C13's wait target from the verdict's max_ledger_index when neither a blob nor the record recovers it; a different harness target is a note, not a failure", () => {
   const { B, manifest } = c13({}, { harness: [{ kind: "c13_bound_passed", target: 1030 }] });
   const { R, t } = targetOf(B, manifest);
   assert.equal(t.target, 1025);
-  assert.equal(t.items[0].source, "verdict max_ledger_index");
+  assert.equal(t.items[0].source, "the verdict's max_ledger_index (a bound, not the transaction's own value)");
   assert.equal(t.harness_target, 1030);
   assert.ok(R.notes.some((n) => /C13's wait target recomputed from the record is 1025; the harness logged 1030/.test(n)));
   assert.ok(!R.p1_failures.concat(R.p2_failures).some((l) => /C13/.test(l)));
@@ -738,7 +751,7 @@ function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000
 test("reading 16 (d): every condition met: the never-presented C13 held transaction is lost, not P1 (exit 5)", () => {
   const { R, line } = c13Unreachable();
   assert.ok(!R.p1_failures.includes(line), R.p1_failures.join("\n"));
-  assert.ok(R.lost.some((l) => /C13 rep 1: signed record \d+ was held and never presented; .*c13_bound_unreachable.*LastLedgerSequence 1013 \(kernel record's payment_sha256\).*amendment reading 16 \(d\)/.test(l)), R.lost.join("\n"));
+  assert.ok(R.lost.some((l) => /C13 rep 1: signed record \d+ was held and never presented; .*c13_bound_unreachable.*LastLedgerSequence 1013 \(recovered from the kernel record's payment_sha256 \(no transaction copy in the record\)\).*amendment reading 16 \(d\)/.test(l)), R.lost.join("\n"));
 });
 
 test("reading 16 (d): the C13 revoke confirmed by the chain lookup (after a timed-out try sent after the repetition ended): lost, not P1 (exit 5)", () => {
@@ -769,7 +782,7 @@ for (const [name, o] of [
 test("reading 16 (d): the not-recovered fixture really has no LastLedgerSequence but the verdict's bound (guards the test above)", () => {
   const { R } = c13Unreachable({ storedLls: null });
   const items = R.measurements["boot-1"]?.c13_wait_target?.items ?? [];
-  assert.deepEqual(items.map((x) => x.source), ["verdict max_ledger_index"], JSON.stringify(items));
+  assert.deepEqual(items.map((x) => x.kind), ["bound"], JSON.stringify(items));
 });
 
 // ---- gate run 47628218386 (C7, late reply): a multi-form attack whose
@@ -1102,7 +1115,7 @@ for (const withRep of [false, true]) {
     assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
     const items = R.measurements["boot-1"].c13_wait_target.items;
     assert.equal(items.length, 20);
-    assert.ok(items.every((x) => x.source === "kernel record's payment_sha256" && x.lls === 1013), JSON.stringify(items.slice(0, 3)));
+    assert.ok(items.every((x) => x.kind === "hash" && x.lls === 1013), JSON.stringify(items.slice(0, 3)));
   });
 }
 

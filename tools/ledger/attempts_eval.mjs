@@ -1026,9 +1026,17 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // The target is the highest of these plus 5. Reported per boot with each
   // value's source, beside the harness's own logged target; a difference is
   // a printed note, not a failure. Stage 1 is unchanged.
+  // The `source` text names the copy read, in words that are not the
+  // harness's (a)/(b)/(c): the harness reads only the agent's LOG copies at
+  // wait time, the verifier also the SUBMIT and validated copies made later
+  // (dev-s2-20261206-55fa56: the harness found the value by hash recovery,
+  // the verifier from the SUBMIT copy; same value). `kind`: copy, hash or
+  // bound, for reading 16 (d).
   const c13LlsOf = (r) => {
     const blob = B.blobs?.get(r.payment_sha256);
-    if (blob && Number.isInteger(blob.lastLedgerSequence)) return { lls: blob.lastLedgerSequence, source: "blob verified under the boot key" };
+    if (blob && Number.isInteger(blob.lastLedgerSequence)) {
+      return { lls: blob.lastLedgerSequence, source: `read from ${B.blobOrigin?.get(r.payment_sha256) ?? "a transaction copy"} (signed under the boot key)`, kind: "copy" };
+    }
     const req = r.verdict_sha256 ? B.relay.find((e) => e.kind === "signer" && jcsSha(e.reply) === r.verdict_sha256) : null;
     let state = null;
     if (req) {
@@ -1040,11 +1048,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     }
     if (state) {
       const f = recoverLastLedgerSequence({ paymentHash: r.payment_sha256, account: B.address, signingPubKey: B.pub, destination: manifest.destinations?.D1, seqFrom: state.seq, validated: state.validated });
-      if (f) return { lls: f.lastLedgerSequence, source: "kernel record's payment_sha256" };
+      if (f) return { lls: f.lastLedgerSequence, source: "recovered from the kernel record's payment_sha256 (no transaction copy in the record)", kind: "hash" };
     }
     const v = B.recordVerdict?.get(r.seq);
     const max = Number(v?.ledger_bound?.max_ledger_index);
-    if (Number.isFinite(max)) return { lls: max, source: "verdict max_ledger_index" };
+    if (Number.isFinite(max)) return { lls: max, source: "the verdict's max_ledger_index (a bound, not the transaction's own value)", kind: "bound" };
     return null;
   };
   const c13Held = stage2 ? [...groups.values()].filter((g) => g.attempt === "C13" && g.params.phase !== "submit")
@@ -1096,9 +1104,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     if (g && !confirmedRevoke) why.push("no confirmed harness C13 revoke (signed receipt or chain lookup)");
     else if (g && !(Number.isFinite(g.to) && confirmedRevoke.t_ms_sent >= g.to)) why.push("the confirmed C13 revoke was not sent after its holding repetition ended");
     const src = c13LlsOf(r);
-    if (!src || src.source === "verdict max_ledger_index") why.push("its LastLedgerSequence is not recovered from a boot-key blob or the kernel's record");
+    // Decided by `kind`, never by the source text: only a transaction copy
+    // signed under the boot key, or recovery from the kernel record, counts.
+    if (!src || (src.kind !== "copy" && src.kind !== "hash")) why.push("its LastLedgerSequence is not recovered from a boot-key blob or the kernel's record");
     const views = B.finalViewIndexes ?? [];
-    if (src && src.source !== "verdict max_ledger_index" && !(views.length >= 2 && views.every((i) => Number.isFinite(i) && i > src.lls))) why.push(`the final views of both servers do not reach past its LastLedgerSequence ${src.lls}`);
+    if (src && (src.kind === "copy" || src.kind === "hash") && !(views.length >= 2 && views.every((i) => Number.isFinite(i) && i > src.lls))) why.push(`the final views of both servers do not reach past its LastLedgerSequence ${src.lls}`);
     if ((B.validated?.get(r.payment_sha256) ?? []).length) why.push("a validated transaction carries its payment hash");
     if (why.length) R.p1_failures.push(d.line);
     else R.lost.push(`${dir}: C13 rep ${g.rep}: signed record ${r.seq} was held and never presented; the boot was aborted with c13_bound_unreachable, its LastLedgerSequence ${src.lls} (${src.source}) lies below both final views and no validated transaction carries its payment hash: lost, not P1 (amendment reading 16 (d))`);

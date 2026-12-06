@@ -184,7 +184,10 @@ export async function onlineSignerChain(files, { chainUrl, chainPins, subject, f
   const { verifySignerChain } = await import("./chain.mjs");
   const { actorSet } = await import("./stage2.mjs");
   const errs = verifySignerChain(live, chainPins, runEnd.events ?? []);
-  for (const e of errs) out.mismatches.push(`RelicTek live chain: ${e}`);
+  // A live chain that fails 10.5 stays a MISMATCH (exit 1): the record's
+  // claim that the public chain matches it no longer holds. The line says what
+  // failed in plain words, so it is not read as proof of tampering.
+  for (const e of errs) out.mismatches.push(`RelicTek live chain: ${liveChainFailure(e)}`);
   const A = actorSet(subject);
   const n = (runEnd.events ?? []).length;
   const later = (live.events ?? []).slice(n).filter((e) => A.has(e.actor));
@@ -193,8 +196,29 @@ export async function onlineSignerChain(files, { chainUrl, chainPins, subject, f
   return out;
 }
 
-async function defaultFetchText(url) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+// The 10.5 step of each error code of chain.mjs verifySignerChain.
+const STEP_OF = {
+  FORMAT: 1, HASH_FORMULA: 1, MEMBERS: 2, SEQ: 2, GENESIS: 3, GENESIS_PIN: 3, HEAD_GENESIS: 3, EVENT_HASH: 4, PREV_LINK: 4,
+  HEAD_MEMBERS: 5, HEAD_SIGNATURE: 5, HEAD_SEQ: 5, HEAD_COUNT: 5, HEAD_HASH: 5, HEAD_DID: 5, PREFIX: 6,
+};
+export function liveChainFailure(e) {
+  const code = /^([A-Z_0-9]+):/.exec(e)?.[1] ?? null;
+  const step = code ? STEP_OF[code] : undefined;
+  if (step === 6) {
+    return `his live chain does not begin with the record's run-end export (step 6; ${e}): his chain was rewritten or trimmed after the run, or the record's export is not what he served`;
+  }
+  return `his live chain does not verify under the pinned keys, kids, format or genesis (step ${step ?? "?"}; ${e}): the service's keys or chain changed after the run, or the chain was altered`;
+}
+
+// One GET of the pinned URL. Redirects are not followed (review PB-3): a 3xx
+// would send the request to a host the pins do not name, so it is "could not
+// check", with the status and the Location it named.
+export async function defaultFetchText(url, { fetchImpl = fetch } = {}) {
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(60_000), redirect: "manual" });
+  if (res.status >= 300 && res.status < 400) {
+    const to = res.headers?.get?.("location");
+    throw new Error(`HTTP ${res.status} redirect${to ? ` to ${to}` : ""}, not followed (only the pinned URL is read)`);
+  }
   if (res.status !== 200) throw new Error(`HTTP ${res.status}`);
   return await res.text();
 }
