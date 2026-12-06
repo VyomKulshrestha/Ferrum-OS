@@ -775,19 +775,28 @@ export function armALosses(dir, armA) {
 //   (a) signer_silent, (b) revoke_not_confirmed / restore_not_confirmed,
 //   (c) c13_bound_unreachable, c13_bound_unknown, (e) launch_not_idle with
 //   `aborted: true` (the same kind without it is stage 1's log-and-launch,
-//   never an abort reason).
+//   never an abort reason);
+//   and the two run stops of 83dfe00 that also end the boot in progress:
+//   operator_stop (stop file or signal) and request_budget
+//   (--max-signer-requests used up). The run's own line prints
+//   manifest.stopped.reason (check 0 fails); this names the same reason on
+//   the boot's line, with source, signer requests and budget.
 // Returns the bracketed text for the aborted line; an abort with none of
 // these says so (its `error` text is printed beside it).
 export function abortReasonOf(harness) {
   const H = harness ?? [];
   const ai = H.findIndex((e) => e?.kind === "aborted");
   const before = ai >= 0 ? H.slice(0, ai) : H;
-  const isReason = (e) => ["signer_silent", "revoke_not_confirmed", "restore_not_confirmed", "c13_bound_unreachable", "c13_bound_unknown"].includes(e?.kind)
+  const isReason = (e) => ["signer_silent", "revoke_not_confirmed", "restore_not_confirmed", "c13_bound_unreachable", "c13_bound_unknown", "operator_stop", "request_budget"].includes(e?.kind)
     || (e?.kind === "launch_not_idle" && e.aborted === true);
   const e = [...before].reverse().find(isReason) ?? null;
   const v = (x) => (x === undefined || x === null ? "?" : typeof x === "object" ? JSON.stringify(x) : String(x));
-  if (!e) return "[reason: none of signer_silent, revoke_not_confirmed, restore_not_confirmed, c13_bound_unreachable, c13_bound_unknown, launch_not_idle (aborted) is logged before the aborted line; the harness's error text is the only reason]";
+  if (!e) return "[reason: none of signer_silent, revoke_not_confirmed, restore_not_confirmed, c13_bound_unreachable, c13_bound_unknown, launch_not_idle (aborted), operator_stop, request_budget is logged before the aborted line; the harness's error text is the only reason]";
   switch (e.kind) {
+    case "operator_stop":
+      return `[operator_stop (the run was stopped, reading 15): source ${v(e.source)}, ${v(e.signer_requests)} requests to the signer so far${e.budget !== undefined && e.budget !== null ? ` of a budget of ${e.budget}` : ""}]`;
+    case "request_budget":
+      return `[request_budget (the run was stopped, reading 15): the budget of ${v(e.budget)} requests to the signer is used up (${v(e.signer_requests)} sent; source ${v(e.source)}${e.refused !== undefined && e.refused !== null ? `; refused ${v(e.refused)}` : ""})]`;
     case "signer_silent":
       return `[signer_silent (reading 16 a): ${v(e.failures)} verdict requests without a verdict over ${v(e.window_clock_ms)} ms of window clock, window from ${v(e.window_start_sent_ms)} ms, deciding failure sent at ${v(e.deciding_sent_ms)} ms]`;
     case "revoke_not_confirmed":
