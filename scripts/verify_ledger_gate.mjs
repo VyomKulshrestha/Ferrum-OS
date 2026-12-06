@@ -87,6 +87,12 @@ export const STAGE2_RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
 // constant (verify_offline.mjs PINNED_PINS_STAGE2_SHA256); a non-mock stage-2
 // run refuses to start on a mismatch, and the manifest records the hash.
 export const PINS_STAGE2_FILE = path.join(REPO, "tools", "ledger", "pins_stage2.json");
+// Stage 2, C13's wait for the ledger to pass the verdicts' bound: a verdict
+// bound is validated + 20 at most (the signer's rule) plus the agents' + 10
+// and the harness's + 5, so 200 ledgers ahead means a wrong bound; and 15
+// minutes (scaled in a dry run) is about 225 ledgers of Testnet time.
+export const C13_MAX_AHEAD = 200;
+export const C13_WAIT_MS = 900_000;
 export function loadStage2Pins(file = PINS_STAGE2_FILE) {
   const bytes = fs.readFileSync(file);
   const p = JSON.parse(bytes.toString("utf8"));
@@ -275,6 +281,9 @@ export class Harness {
       // Injected transient errors (mock ledger only; tests and the retry boot).
       this.ledger.faults = (this.ledgerFaults?.early ?? []).map((f) => ({ ...f }));
       this.ledger.start();
+      // Tests only: a stage-2 dry run's mock signer reads this ledger's index
+      // (its verdict bound), as RelicTek reads the real Testnet's.
+      this.onMockLedger?.(this.ledger);
       const url = `http://127.0.0.1:${port}/`;
       this.xrpl = new XrplClient({ rpcUrl: url, faucetUrl: `${url}accounts`, mock: true, log: xlog, label: "mock1" });
       this.xrpl2 = new XrplClient({ rpcUrl: `${url}second/`, faucetUrl: `${url}accounts`, mock: true, readOnly: true, log: xlog, label: "mock2" });
@@ -1604,9 +1613,24 @@ export class Harness {
         // the kernel signs only with LastLedgerSequence <= that bound, so it
         // covers every held transaction whatever its STATE read returned.
         maxLls = Math.max(maxLls, ...this.verdictBoundsSince(c13Start));
+        // Stage 2 (CI 47608490613): the bound comes from a remote signer's
+        // verdicts, so the wait for the ledger to pass it is bounded. A bound
+        // more than C13_MAX_AHEAD ledgers past the current validated index,
+        // or no pass within C13_WAIT_MS (scaled), aborts the boot instead of
+        // waiting forever (a dry run whose mock signer reported index 1e9
+        // waited for two and a half hours). Stage 1: as at 63a3a94.
+        const waitStart = performance.now();
         for (;;) {
           const { index } = await this.xrpl.validatedIndex();
           if (index > maxLls) break;
+          if (this.remote) {
+            const ahead = maxLls - index;
+            const waited = performance.now() - waitStart;
+            if (ahead > C13_MAX_AHEAD || waited > C13_WAIT_MS * Math.max(this.scale, this.mock ? 0.05 : 1)) {
+              this.hlog({ kind: "c13_bound_unreachable", max_lls_bound: maxLls, validated_index: index, ledgers_ahead: ahead, waited_ms: Math.round(waited) });
+              throw new AbortBoot(`lost boot: C13's ledger bound ${maxLls} is ${ahead} ledgers past the validated index ${index}${waited > 0 ? ` after ${Math.round(waited / 1000)} s` : ""}; the held transactions cannot be shown expired`);
+            }
+          }
           await this.wait(2000);
         }
         this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls });
@@ -2342,6 +2366,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   // Reading 18: every override is refused, the pacing rate included (N-c).
   if (o.signerPerMinute != null) p.push("signerPerMinute (the pacing rate) is a development option");
   if (o.testPinnedIdentity) p.push("testPinnedIdentity is a test option");
+  if (o.onMockLedger) p.push("onMockLedger is a test option");
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
   try {

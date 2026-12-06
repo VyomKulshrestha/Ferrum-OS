@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { RunStop, runHarness } from "../../../scripts/verify_ledger_gate.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { loadDir, sumsFor } from "../verify_offline.mjs";
+import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -31,19 +32,24 @@ before(async () => {
   key = keys.harnessKey;
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${key}\n`);
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000_000 }) }, normaliseAmounts: true });
+  // The mock signer reads the dry run's own mock ledger (no fixed 1e9 index).
+  let ledger = null;
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, normaliseAmounts: true });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   try {
-    await runHarness({
+    // The run stops at boot 1's first signed relay verdict: 600 s is ample;
+    // a hang past it prints the log tails (testlib/dryrun_guard.mjs).
+    await runGuarded(() => runHarness({
       mock: true, runId: RUN_ID, out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
       signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile,
       // The mock signs "standin-1.0.0"; this pin makes its first signed reply a change.
       testPinnedIdentity: { signer: "test", service_version: "2.3.0-joint-eval-frozen", storage_mode: null },
-    });
+      onMockLedger: (l) => (ledger = l),
+    }), { out, limitMs: 600_000, label: "stage2_stopped_run dry run", redact: (t) => String(t).split(key).join("[REDACTED]"), cleanup: () => mock?.close(), expected: (e) => e instanceof RunStop });
   } catch (e) {
     err = e;
   }
-}, { timeout: 1_800_000 });
+}, { timeout: 660_000 });
 after(() => mock?.close());
 
 test("the run stops with signer_changed (exit path: a thrown RunStop)", () => {
