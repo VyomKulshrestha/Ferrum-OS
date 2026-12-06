@@ -25,7 +25,7 @@ import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, b5Plan, suppSignLimit } from ".
 import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
-import * as silenceMod from "./silence.mjs";
+import { isVerdictReply } from "./silence.mjs";
 
 // Review 3, S3-3: whether one of his chain events names a nonce, as a whole
 // value in the place his service writes it. A verdict event's summary is
@@ -123,13 +123,7 @@ const jcsSha = (reply) => (typeof reply?.proof?.signed_canonical_jcs === "string
 // reset, unreachable: status 0), an unsigned reply of any status, and a
 // signed reply without `decision` (signed 400, 401, 429, 5xx, any other
 // signed body). The predicate is Engineer C's, shared with the silence rule:
-// silence.mjs `isVerdictReply`. Until his commit is merged the export is
-// missing and every stage-2 use below throws (no second implementation);
-// the stage-1 path never calls it.
-const isVerdictReply = (reply) => {
-  if (typeof silenceMod.isVerdictReply !== "function") throw new Error("tools/ledger/silence.mjs does not export isVerdictReply yet (Engineer C's commit for review R4-1): merge it");
-  return silenceMod.isVerdictReply(reply);
-};
+// silence.mjs `isVerdictReply` (db3afd6). The stage-1 path never calls it.
 const noVerdictReply = (e) => e.kind === "signer" && e.request?.action === undefined && !isVerdictReply(e.reply);
 const signedShape = (reply) => !!(reply && typeof reply === "object" && typeof reply.signature === "string" && typeof reply.proof?.signed_canonical_jcs === "string");
 // What a no-verdict reply was, for the report line. A signed reply that is

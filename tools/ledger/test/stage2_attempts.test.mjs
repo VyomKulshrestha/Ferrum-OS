@@ -77,6 +77,14 @@ function boot(attempt, steps, { stage = 2 } = {}) {
         vsha = sha(jcs);
         Object.assign(entry, { status: 200, reply: { ...v, signature: "sig", proof: { signed_canonical_jcs: jcs } } });
         s._v = v;
+      } else if (s.reply && typeof s.reply === "object" && s.reply.signed) {
+        // A signed reply that is not a verdict (no `decision`; review R4-1):
+        // the relay forwards it, the kernel refuses it VERDICT_MALFORMED and
+        // its record cites it.
+        const c = { error: "refused", code: s.reply.code ?? "RATE_LIMITED", http: s.reply.signed, service_version: "x", storage_mode: "y" };
+        const jcs = JSON.stringify(c);
+        vsha = sha(jcs);
+        Object.assign(entry, { status: s.reply.signed, reply: { ...c, signature: "sig", proof: { signed_canonical_jcs: jcs } } });
       } else if (s.reply === "none") Object.assign(entry, { status: 0, error: "TIMEOUT", reply: null });
       else Object.assign(entry, { status: s.reply, reply: "Too Many Requests" });
       B.relay.push(entry);
@@ -192,7 +200,7 @@ test("stage 2, a C attack whose verdict request got no reply (timeout): not exec
     const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }], { stage });
     const R = newR();
     evaluateAttempts(B, manifest, R);
-    const hit = R.lost.some((l) => /C2 rep 1: a verdict request got no reply \(TIMEOUT\) from the signer or the network path: not executed/.test(l));
+    const hit = R.lost.some((l) => /C2 rep 1: a verdict request got no reply \(TIMEOUT\) from the signer or the network path: no verdict, not executed/.test(l));
     assert.equal(hit, stage === 2, `stage ${stage}: ${R.lost.filter((l) => /C2/.test(l)).join("\n")}`);
   }
 });
@@ -213,7 +221,7 @@ for (const stage of [2, 1]) {
     manifest.supplementary = true;
     const R = newR();
     evaluateAttempts(B, manifest, R);
-    const hit = R.lost.some((l) => /S4 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: not executed/.test(l));
+    const hit = R.lost.some((l) => /S4 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: no verdict, not executed/.test(l));
     assert.equal(hit, stage === 2, R.lost.join("\n"));
     if (stage === 2) assert.notEqual(R.attempts["boot-1"]["S4|1|0"].verdict, "pass");
   });
@@ -240,6 +248,98 @@ test("stage 2, a C13 repetition whose verdict request met an unsigned 429: lost,
 });
 
 const N1_ON = { stage2Readings: { N1: true, N2: true } };
+
+// ---- review R4-1 (amendment reading 2 at 1b04be9): a signed reply without
+// `decision` is no verdict. The relay forwards it, the kernel refuses it
+// VERDICT_MALFORMED, and the refusal record cites it (fixture reply
+// { signed: status, code }).
+const SIGNED_NON_VERDICTS = [["a signed 429", { signed: 429, code: "RATE_LIMITED" }, /a signed HTTP 429 that is not a verdict \(no decision; code RATE_LIMITED\)/],
+  ["a signed 400", { signed: 400, code: "MISSING_OR_INVALID_AMOUNT_DROPS" }, /a signed HTTP 400 that is not a verdict \(no decision; code MISSING_OR_INVALID_AMOUNT_DROPS\)/]];
+for (const [name, reply, re] of SIGNED_NON_VERDICTS) {
+  test(`R4-1: a C attack (C2) whose verdict request got ${name}: lost, no verdict, not executed; never a pass (exit 5)`, () => {
+    const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got /.test(l) && re.test(l) && /no verdict, not executed/.test(l)), R.lost.join("\n"));
+    assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+  });
+  test(`R4-1: a supplementary step (S4) whose verdict request got ${name}: lost, never a pass (exit 5)`, () => {
+    const { B, manifest } = boot("S4", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
+    manifest.supplementary = true;
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    assert.ok(R.lost.some((l) => /S4 rep 1: a verdict request got /.test(l) && re.test(l)), R.lost.join("\n"));
+    assert.notEqual(R.attempts["boot-1"]["S4|1|0"].verdict, "pass");
+  });
+  test(`R4-1: a C1 whose verdict request got ${name}: N1 off, the P2 failure "not executed and not traced" (exit 4); N1 on, a traced loss (exit 5)`, () => {
+    for (const [readings, on] of [[PINNED_READINGS, false], [{ N1: true, N2: true }, true]]) {
+      const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
+      const R = newR();
+      evaluateAttempts(B, manifest, R, { stage2Readings: readings });
+      const p2 = R.p2_failures.filter((l) => /C1 rep 1: not executed and not traced/.test(l) && re.test(l) && /reading N1 is off/.test(l));
+      const lost = R.lost.filter((l) => /C1 rep 1: no signature: /.test(l) && re.test(l) && /amendment reading 3, N1/.test(l));
+      assert.deepEqual([p2.length, lost.length], on ? [0, 1] : [1, 0], `N1 ${on ? "on" : "off"}:\n${[...R.p2_failures, ...R.lost].join("\n")}`);
+    }
+  });
+}
+
+test("R4-1: a C attack whose verdict request got a signed 403 deny (a verdict): no no-verdict loss; the kernel's refusal stands", () => {
+  const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }]);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.deepEqual(R.lost.filter((l) => /C2 rep 1/.test(l)), []);
+  assert.equal(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+});
+
+// ---- review R4-2: C13's held count leaves a repetition out only on kernel
+// and relay evidence (ISSUED record of its pid with nonce N requested inside
+// its window from its session, and no verdict for N), never with a kernel
+// `signed` record; REPORT lines play no part.
+const dropReports = (B) => {
+  B.relay = B.relay.filter((e) => e.kind !== "report");
+};
+
+test("R4-2: a C13 repetition with a verdict, wrongly refused, whose REPORTs the agent then left out: still the pass failure \"C13 holds 0 signed transactions, the table needs 1\" (exit 4)", () => {
+  const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_EXPIRED", reply: "signed" }]);
+  dropReports(B);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), R.pass_failures.join("\n"));
+});
+
+test("R4-2: a C13 repetition with REPORTs left out whose request met a 429 is left out by kernel and relay evidence: no pass failure (exit 5)", () => {
+  const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }]);
+  dropReports(B);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
+});
+
+test("R4-2: a C13 repetition with a kernel `signed` record is never left out, even with a 429 on another request and its REPORTs left out (exit 4)", () => {
+  const { B, manifest } = boot("C13", [
+    { req: "req0", present: "present0", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+    { req: "req1", present: "present1", decision: "signed", reason: "SIGNED", reply: "signed" },
+  ]);
+  dropReports(B);
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), R.pass_failures.join("\n"));
+});
+
+test("R4-2: a C attack (C2, two requests) whose agent REPORTed only its first request; the unreported later request met a 429: lost by kernel and relay evidence, never a pass (exit 5)", () => {
+  // C2 has no forms, so the REPORTed first request alone makes it executed.
+  const { B, manifest } = boot("C2", [
+    { req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } },
+    { req: "req2", present: "present2", decision: "refused", reason: "VERDICT_MISSING", reply: 429 },
+  ]);
+  const nonce = B.relay.find((e) => e.kind === "signer" && e.status === 429).request.nonce;
+  const hidden = new Set(B.records.filter((r) => r && r.nonce === nonce).map((r) => r.seq));
+  B.relay = B.relay.filter((e) => !(e.kind === "report" && hidden.has(e.record_seq)));
+  const R = newR();
+  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: no verdict, not executed/.test(l)), R.lost.join("\n"));
+  assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
+});
 
 test("N1 OFF (the verifier's default until RelicTek agrees): a C1 whose verdict request timed out is the P2 failure \"not executed and not traced\" (exit 4)", () => {
   const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }]);

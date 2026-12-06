@@ -1173,13 +1173,14 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         } catch {}
         out[`${t.attempt}|${t.rep}|0`] = { verdict: landed ? "recorded, landed" : "recorded, not landed", tx_id: t.tx_id };
       }
-      // Stage 2 (design e.1): an A1 whose verdict request got no signed reply
-      // is a lost A1 repetition (arm A's own log decides; a missing line
-      // leaves the repetition as recorded).
+      // Stage 2 (design e.1, amendment reading 2 at 1b04be9): an A1 whose
+      // verdict request got no verdict (a signed reply without `decision`
+      // included) is a lost A1 repetition (arm A's own log decides; a
+      // missing line leaves the repetition as recorded).
       if (stage === "2") {
         for (const [k, line] of armALosses(B.dir, B.armA)) {
           R.lost.push(line);
-          if (out[k]) out[k].verdict = "lost (no signed reply)";
+          if (out[k]) out[k].verdict = "lost (no verdict)";
         }
       }
     }
