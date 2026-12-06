@@ -20,7 +20,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { RELICTEK_VERDICT_URL, countedPreflight, remoteSignerUrlOk, runHarness } from "../../../scripts/verify_ledger_gate.mjs";
+import { countedPreflight, remoteSignerUrlOk, runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
+const RELICTEK_VERDICT_URL = stage2Pins().verdict_url;
 import { SignerPacer } from "../relay.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 
