@@ -41,7 +41,9 @@ before(async () => {
 });
 after(() => server.closeAllConnections?.() ?? server.close());
 
-const ev = (seq, type) => ({ seq, actor: SUBJ, event_type: type, event_sha256: `${seq}`.padStart(64, "0") });
+// A keyed harness action's event (his and the stand-in's summaries start
+// "Authenticated harness"; review of cbbe7bb, item 1 (a)).
+const ev = (seq, type) => ({ seq, actor: SUBJ, event_type: type, event_sha256: `${seq}`.padStart(64, "0"), summary: `Authenticated harness ${type === "SLOQ_SUBJECT_RESTORED" ? "restore" : "revocation"} t-${seq} for ${SUBJ}` });
 const REV = "SLOQ_CASCADE_REVOCATION_ISSUED";
 const RST = "SLOQ_SUBJECT_RESTORED";
 function harness(state) {
