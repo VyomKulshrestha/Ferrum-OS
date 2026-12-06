@@ -94,9 +94,12 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
    A repetition of a C attack, or a supplementary step S1 to S8, whose verdict request got no verdict is reported as
    not executed and lost, whatever reason the kernel then gave; it is never a pass. The evidence is the kernel's
    ISSUED record of that repetition (by pid and window) with nonce N, and the relay's `signer` entry whose request
-   carries nonce N without a verdict; the agent's REPORT lines are not used. C13's check that it holds as many signed
-   transactions as the table requires counts only the C13 repetitions not lost by that evidence, and its line says
-   how many were left out; a C13 repetition with a kernel `signed` record is never left out. Section 6 gives the
+   carries nonce N without a verdict; the agent's REPORT lines are not used. C13's check that it holds as many signed transactions as the table requires leaves a C13 repetition out of
+   the count only when all of these hold: the kernel has no `signed` record for it; one of the repetition's own
+   verdict requests got no verdict, where own means its payment hash equals the `payment_sha256` of the kernel's
+   ISSUED record for that nonce and pid, its amount is "1000" and its destination is D1; and no verdict for that
+   nonce appears anywhere in the boot's relay log. A junk second request, or a second request for a nonce that already
+   had its verdict, leaves nothing out. The line says how many repetitions were left out. Section 6 gives the
    outcome of every kind of repetition that met no verdict.
 3. Losses traced to the signer (design N1). A C1 repetition whose verdict request got no verdict (reading 2: a
    timeout, a reset, an unsigned reply, or a signed reply without `decision` such as a signed 429) in the relay's log
@@ -235,7 +238,10 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     A key-scan hit is different: the harness writes no manifest, leaves the marker file
     `DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt`, and the folder is not a record and is never published; the run journal
     notes it, and a new run starts with a new run id.
-16. Boot aborts.
+16. Boot aborts. A boot is aborted, reported and replaced for one of five reasons: (a) a silent signer
+    (`signer_silent`), (b) an unconfirmed revoke or restore, (c) C13's backstop (`c13_bound_unreachable`), and (e) a
+    relay that is not idle before a process start (`launch_not_idle`); (d) states how (c)'s unpresented transactions
+    are judged.
     (a) The signer silent. Only verdict requests the relay sent to RelicTek count: not arm A, not revoke, restore or
     export, not a request the relay did not send (`signer_not_sent`), not C10's dropped requests, not a request that
     ended in `relay_internal_error` (reading 15). A request fails when
@@ -303,6 +309,17 @@ Two behaviours of the endpoint, observed on 6 December 2026 at `2.3.0-joint-eval
     decision rests on the saved views only. Run with `--online`, the verifier also re-fetches both servers; a
     validated transaction there that the saved views lack is a mismatch and raises the exit to 1, so a landing hidden
     from the saved views cannot pass.
+    (e) A relay that is not idle before a process start. A real boot has one relay connection for all agent
+    sessions, and the relay's answers reach the newest guest connection. A new agent process started while a request
+    of an earlier one is still open at the relay would read the late answer as the answer to its HELLO; that step and
+    those after it would be lost without a clear cause (the answer could never be presented as the new process's own
+    verdict). Before every process start (the boot's first agent, every restart, and the second processes of S1 and
+    S5) the harness waits until the relay has no line waiting for an answer and has been quiet for 1 s. In stage 2 the
+    wait is bounded by 120 s: the longest honest request is a pacing wait of up to 90 s plus the relay's 10 s, with
+    20 s to spare. If the bound expires, the harness logs `launch_not_idle` with `aborted: true`, starts no process
+    and aborts the boot; S is restored and the end export written by the usual abort path. Stage 1 keeps its 90 s
+    bound and logs and launches. The verifier reports such a boot as an aborted boot (exit 5) with the attempts it did
+    not run, never as a pass and never as a failed check; it prints the logged reason.
 17. The harness key. It is read from a file once, sent only in the `X-Harness-Key` header of revoke and restore, and
     never sent through the relay. Before writing the manifest the harness scans every record file for the key in raw,
     hex (both cases), base64, base64url, percent-encoded, JSON-escaped and UTF-16LE form, and for any run of 16 or more

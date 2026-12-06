@@ -660,8 +660,11 @@ verdict), so no signed non-verdict reply to a verdict request is a tested outcom
 answered only by a signed reply whose claims carry `decision`; anything else is "no verdict" for readings 2 and 3, the
 section 6 table and the silence window. A C1 that met a signed 429 is covered by reading 3 exactly like an unsigned
 one. The C14 restore keeps its own rule (signed 401 is the tested refusal). A C13 repetition is left out of the held
-count only on the kernel's ISSUED record and the relay's `signer` entry for that nonce without a verdict, never on
-the agent's REPORT lines; one with a `signed` record is never left out.
+count only when the kernel has no `signed` record for it, one of its own verdict requests got no verdict (own: the
+payment hash equals the `payment_sha256` of the kernel's ISSUED record for that nonce and pid, amount "1000",
+destination D1), and no verdict for that nonce appears anywhere in the boot's relay log (verifier `c02aeef`,
+`c13Exempt`, after the reviewer's D5-2). A junk second request, or a second request for a nonce that already had its
+verdict, exempts nothing; the agent's REPORT lines are never used.
 
 Changes: `tools/ledger/silence.mjs` (used by harness and verifier): success is a signed reply whose signed claims carry
 `decision`; harness live check through the same function. `tools/ledger/attempts_eval.mjs`: the no-verdict rule for C
@@ -676,7 +679,18 @@ agent's own word alone; the evidence is the kernel's issued nonce for the repeti
 and of a late verdict after a relay timeout is recorded in reading 13.
 
 Testing: the CI step for the host-tools tests has a 45-minute step limit and a 20-minute limit per test, and full
-mock runs go through a guard that prints the log tails and exits on a timeout.
+mock runs go through a guard that prints the log tails and exits on a timeout. The mock used in CI can put all
+sessions of a boot on one relay connection, as a real boot has, and the stage-2 record tests run in both layouts.
+
+**A relay not idle before a process start (amendment reading 16 e; harness `3d7a23f`, `launch()` and
+`launchIdleBoundMs()`).** Before every process start the harness waits until the relay has no line waiting for an
+answer and has been quiet for 1 s, so a late answer to an earlier process cannot reach the new process's HELLO. In
+stage 2 the wait is bounded by 120 s (pacing wait up to 90 s, the relay's 10 s, 20 s spare); on expiry it logs
+`launch_not_idle` with `aborted: true`, starts nothing and aborts the boot through the usual path (S restored, end
+export written). Stage 1 keeps 90 s and log-and-launch. The verifier treats it as an ordinary aborted boot (exit 5).
+The verifier's notes at `c02aeef` say every abort other than `c13_bound_unreachable` is an ordinary aborted boot, but
+not that the logged reason is printed; reading 16 asks that it be printed. The boot abort reasons are now
+`signer_silent`, an unconfirmed revoke or restore, `c13_bound_unreachable` and `launch_not_idle`.
 
 **Requests our relay did not send (second harness review, H2-2; amendment reading 6).** A C attack whose request was
 not sent is lost with its reason, never a pass. A C1 whose request was not sent is a loss traced to our relay when a
