@@ -695,6 +695,32 @@ test("Stage2Run builds exports that pass 10.5 under the test keys and the pinned
   assert.deepEqual(verifySignerChain(exportOf(run.events, signer), signer.chainPins), []);
 });
 
+// ---- design 3487ae1: the signed ledger bound (amendment section 3, reading 15) ----
+test("a verdict whose signed ledger_bound.margin is 19 (pinned 20): check 0 names the reply (exit 1)", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => n === 1 && x.verdict(1, { edit: (c) => { c.ledger_bound.margin = 19; } }) } });
+  failsAt(checkStage2(run.input()), 0, /relay\.jsonl entry \d+: the signed ledger bound \(margin 19, .*\) is not his validated index plus the pinned margin 20/);
+});
+
+test("a verdict whose signed max_ledger_index is his validated_ledger_index + 21 (one off): check 0 (exit 1); no tolerance", () => {
+  const run = honestRun(signer, { hooks: { inBoot: (x, n) => n === 1 && x.verdict(1, { edit: (c) => { c.ledger_bound.validated_ledger_index -= 1; } }) } });
+  failsAt(checkStage2(run.input()), 0, /the signed ledger bound \(margin 20, validated_ledger_index \d+, max_ledger_index \d+\) is not his validated index plus the pinned margin 20/);
+});
+
+test("no pinned ledger_margin: could not run (exit 3)", () => {
+  const run = honestRun(signer);
+  const r = checkStage2({ ...run.input(), ledgerMargin: null });
+  assert.ok(r.cannotRun.some((t) => /set no ledger_margin/.test(t)));
+});
+
+test("a missing start export is ONE could-not-run line, with no slice-placement lines in check 0 (CI 47622738224)", () => {
+  const run = honestRun(signer);
+  run.files.delete("boot-1/signer_chain_start.json");
+  const r = checkStage2(run.input());
+  assert.deepEqual(r.cannotRun.filter((t) => /is missing/.test(t)), ["stage 2: boot-1/signer_chain_start.json is missing: boot 1's slice has no lower boundary"]);
+  assert.deepEqual(r.errors[0].filter((e) => /cannot be placed/.test(e)), []);
+  assert.deepEqual(r.errors[6], []);
+});
+
 // ---- review 3, S3-4: the UNPINNED line names the file that failed ----
 test("review 3 S3-4: the first report line names the pins file that failed its hash (pins_stage2.json alone, or both); a stage-1 report's text is unchanged", async () => {
   const { formatReport, PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256 } = await import("../verify_offline.mjs");
