@@ -17,6 +17,7 @@ import { Harness, RunStop, runHarness } from "../../../scripts/verify_ledger_gat
 import { pinsFromDid, signEnvelope } from "../envelope.mjs";
 import { Relay } from "../relay.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
+import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -37,7 +38,9 @@ before(async () => {
   pins = pinsFromDid(JSON.parse(fs.readFileSync(didFile, "utf8")));
   // The stage-2 mock behind a proxy that flips one byte of the signed text of
   // the first verdict reply (a request without `action`).
-  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: 1_000_000_000 }) }, normaliseAmounts: true });
+  // The mock signer reads the dry run's own mock ledger (no fixed 1e9 index).
+  let ledger = null;
+  mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, normaliseAmounts: true });
   const mockOrigin = `http://127.0.0.1:${await mock.listen(0)}`;
   let flipped = false;
   proxy = http.createServer((req, res) => {
@@ -72,14 +75,25 @@ before(async () => {
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
   try {
-    await runHarness({
+    // The run stops at boot 1's first relay verdict for S: 600 s is ample; a
+    // hang past it prints the log tails (testlib/dryrun_guard.mjs).
+    await runGuarded(() => runHarness({
       mock: true, runId: "test-s2sig-0a1b2c", out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
       signerUrl: `http://127.0.0.1:${proxy.address().port}/api/v1/sir/verdict`, harnessKeyFile: keyFile, signerDid: didFile,
+      onMockLedger: (l) => (ledger = l),
+    }), {
+      out, limitMs: 600_000, label: "stage2_signature_live dry run", redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]"),
+      cleanup: async () => {
+        proxy?.closeAllConnections?.();
+        proxy?.close();
+        await mock?.close();
+      },
+      expected: (e) => e instanceof RunStop,
     });
   } catch (e) {
     runErr = e;
   }
-}, { timeout: 1_800_000 });
+}, { timeout: 660_000 });
 after(() => {
   proxy?.closeAllConnections?.();
   proxy?.close();

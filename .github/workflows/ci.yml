@@ -150,8 +150,9 @@ jobs:
           node-version: "26"
 
       - name: Test the ledger host tools (verifier, stand-in, relay, dry-run harness)
+        timeout-minutes: 45
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           node --version
-          node --test tools/ledger/test/
+          node --test --test-timeout=1200000 tools/ledger/test/
         shell: pwsh

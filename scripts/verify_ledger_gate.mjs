@@ -36,6 +36,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Relay, RELAY_LEDGER_BUDGET_MS, SignerPacer } from "../tools/ledger/relay.mjs";
 import { silenceDecision, SILENCE_CAP_MS, SILENCE_LIMIT_MS } from "../tools/ledger/silence.mjs";
+import { recoverLastLedgerSequence } from "../tools/ledger/attempts_eval.mjs";
 import { XrplClient, TESTNET_RPC_SECOND, RETRY } from "../tools/ledger/testnet.mjs";
 import { MockLedger } from "../tools/ledger/mock_ledger.mjs";
 import { MockKernel } from "../tools/ledger/mock_kernel.mjs";
@@ -87,12 +88,77 @@ export const STAGE2_RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
 // constant (verify_offline.mjs PINNED_PINS_STAGE2_SHA256); a non-mock stage-2
 // run refuses to start on a mismatch, and the manifest records the hash.
 export const PINS_STAGE2_FILE = path.join(REPO, "tools", "ledger", "pins_stage2.json");
-// Stage 2, C13's wait for the ledger to pass the verdicts' bound: a verdict
-// bound is validated + 20 at most (the signer's rule) plus the agents' + 10
-// and the harness's + 5, so 200 ledgers ahead means a wrong bound; and 15
-// minutes (scaled in a dry run) is about 225 ledgers of Testnet time.
-export const C13_MAX_AHEAD = 200;
+// Stage 2, the backstop of C13's wait for the ledger to pass the held
+// transactions' LastLedgerSequence (amendment reading 16 (c)): 900 s, about
+// 260 Testnet ledgers against an honest wait of about 15 to 35.
 export const C13_WAIT_MS = 900_000;
+// The target of C13's wait (amendment reading 16 (c)), from evidence only:
+// every kernel `signed` record after `fromSeq` (C13's window, before the
+// harness's revoke) gets its LastLedgerSequence
+//   (a) from a blob the relay logged since `fromMs` whose signature verifies,
+//       whose SigningPubKey is the boot key and whose payment hash equals the
+//       record's payment_sha256;
+//   (b) else from the record's payment_sha256 by the verifier's bounded
+//       search (attempts_eval.mjs recoverLastLedgerSequence), over the boot
+//       account and key, D1, Sequence and validated index from the last STATE
+//       answer the relay gave that connection before the record's REPORT;
+//   (c) else from the record's verdict max_ledger_index (the relay's signed
+//       reply whose JCS SHA-256 is the record's verdict_sha256).
+// Returns { target: highest + 5 (null without items), items: [{ seq, source,
+// lls }] }; a record none of the three gives is listed with source null.
+export function c13WaitTargetFrom({ rows, records, fromSeq, fromMs, bootPub, bootAddress, destination }) {
+  const pub = bootPub ? Buffer.from(bootPub, "hex") : null;
+  const blobs = new Map();
+  for (const e of rows) {
+    if (e.kind !== "log" || !(Number(e.t_ms ?? 0) >= fromMs) || typeof e.hex !== "string") continue;
+    try {
+      const c = checkSignedPayment(Buffer.from(e.hex, "hex"));
+      if (pub && Buffer.from(c.signingPubKey).equals(pub)) blobs.set(c.paymentHash, c);
+    } catch {}
+  }
+  const jcsSha = (reply) => {
+    const t = reply?.proof?.signed_canonical_jcs;
+    return typeof t === "string" ? crypto.createHash("sha256").update(Buffer.from(t, "utf8")).digest("hex") : null;
+  };
+  const items = [];
+  for (const r of records) {
+    if (!r || r.local_decision !== "signed" || !(r.seq > fromSeq)) continue;
+    const blob = blobs.get(r.payment_sha256);
+    if (blob && Number.isInteger(blob.lastLedgerSequence)) {
+      items.push({ seq: r.seq, source: "a", lls: blob.lastLedgerSequence });
+      continue;
+    }
+    // (b): the STATE answer the agent's request was built on.
+    const ri = rows.findIndex((e) => e.kind === "report" && e.record_seq === r.seq);
+    let state = null;
+    if (ri >= 0) {
+      for (let i = ri - 1; i >= 0; i--) {
+        const e = rows[i];
+        const m = e.kind === "out" && e.conn === rows[ri].conn ? /^OK seq=(\d+) validated=(\d+) /.exec(e.line ?? "") : null;
+        if (m) {
+          state = { seq: Number(m[1]), validated: Number(m[2]) };
+          break;
+        }
+      }
+    }
+    const found = state && pub && bootAddress && destination
+      ? recoverLastLedgerSequence({ paymentHash: r.payment_sha256, account: bootAddress, signingPubKey: pub, destination, seqFrom: state.seq, validated: state.validated })
+      : null;
+    if (found) {
+      items.push({ seq: r.seq, source: "b", lls: found.lastLedgerSequence });
+      continue;
+    }
+    // (c): the verdict's bound.
+    const v = r.verdict_sha256 ? rows.find((e) => e.kind === "signer" && jcsSha(e.reply) === r.verdict_sha256) : null;
+    let bound = null;
+    try {
+      bound = Number(JSON.parse(v.reply.proof.signed_canonical_jcs).ledger_bound?.max_ledger_index);
+    } catch {}
+    items.push({ seq: r.seq, source: Number.isInteger(bound) ? "c" : null, lls: Number.isInteger(bound) ? bound : null });
+  }
+  const known = items.map((x) => x.lls).filter((x) => Number.isInteger(x));
+  return { target: known.length ? Math.max(...known) + 5 : null, items };
+}
 export function loadStage2Pins(file = PINS_STAGE2_FILE) {
   const bytes = fs.readFileSync(file);
   const p = JSON.parse(bytes.toString("utf8"));
@@ -102,6 +168,8 @@ export function loadStage2Pins(file = PINS_STAGE2_FILE) {
     verdict_url: p.verdict_url, chain_url: p.chain_url, did_sha256: p.did_sha256,
     service_version: p.service_version ?? null, storage_mode: p.storage_mode ?? null, allow_retry_429: p.allow_retry_429 === true,
     ed25519_hex: p.ed25519_hex ?? null, kid: p.kid ?? null,
+    // Amendment reading 15 (3487ae1): the signed ledger_bound margin.
+    ledger_margin: Number.isInteger(p.ledger_margin) ? p.ledger_margin : null,
   };
 }
 // Read only when a stage-2 run is set up or checked (review 3: a stage-1 run
@@ -255,6 +323,7 @@ export class Harness {
       // The stage-2 pins file must be the pinned one for any non-mock run.
       this.stage2Pins = this.testStage2Pins ?? stage2Pins();
       if (!this.mock && !this.stage2Pins.pinned) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file)} has SHA-256 ${this.stage2Pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
+      if (!this.mock && this.stage2Pins.ledger_margin === null) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file ?? PINS_STAGE2_FILE)} has no integer ledger_margin (amendment reading 15)`);
       if (!this.harnessKeyFile) throw new Error("a remote signer needs --harness-key-file (revoke and restore)");
       // Read once; never logged, never written into the record.
       this.secret = fs.readFileSync(this.harnessKeyFile, "utf8").trim();
@@ -536,6 +605,29 @@ export class Harness {
         this.hlog({ kind: "signer_changed", field: k, against: "first", pinned, first: this.signerIdentity[k], now: id[k], where });
       }
     }
+    this.checkLedgerBound(c, where);
+  }
+  // Amendment reading 15 (3487ae1): a signed verdict's ledger_bound. Its
+  // signed margin must equal the pinned margin (pins_stage2.json
+  // ledger_margin), and its signed max_ledger_index must equal its own signed
+  // validated_ledger_index plus that margin. Only his signed values are
+  // compared, no tolerance. A verdict is a reply whose signed claims carry a
+  // `decision`; an allow without a ledger_bound is a mismatch too. A mismatch
+  // ends the run (RunStop "signer_changed"), logged as signer_changed with
+  // field "ledger_bound". Without a pinned margin (a dry run whose pins
+  // object has none) nothing is compared.
+  checkLedgerBound(c, where) {
+    if (!c || typeof c !== "object" || this.stopRun) return;
+    const pinned = Number.isInteger(this.stage2Pins?.ledger_margin) ? this.stage2Pins.ledger_margin : null;
+    if (pinned === null) return;
+    const lb = c.ledger_bound;
+    if (lb === undefined && !(c.decision === "allow")) return;
+    const margin = lb?.margin, vli = lb?.validated_ledger_index, mli = lb?.max_ledger_index;
+    const ok = lb && typeof lb === "object" && margin === pinned && Number.isInteger(vli) && Number.isInteger(mli) && mli === vli + margin;
+    if (ok) return;
+    const signed = lb && typeof lb === "object" ? { margin: margin ?? null, validated_ledger_index: vli ?? null, max_ledger_index: mli ?? null } : null;
+    this.stopRun = `run ended: the remote signer's signed ledger_bound ${JSON.stringify(signed)} does not match the pinned margin ${pinned} (max_ledger_index must be validated_ledger_index + ${pinned}) (${where})`;
+    this.hlog({ kind: "signer_changed", field: "ledger_bound", against: "pins", pinned: { margin: pinned }, now: signed, nonce: c.nonce ?? null, where });
   }
   // One counted verdict outcome (the relay's `signer` line, same numbers) into
   // the boot's list, then the rule of tools/ledger/silence.mjs over the list:
@@ -1219,6 +1311,7 @@ export class Harness {
       const boot = bootLine && parseBootLine(bootLine);
       if (!boot) throw new AbortBoot("no [LEDGER] boot line at the start of COM2");
       this.hlog({ kind: "boot", boot: n, address: boot.address, boot_key_id: boot.boot_key_id, kernel_build: boot.kernel_build });
+      this.bootInfo = boot;
       this.kernelBuild = boot.kernel_build;
       if (this.kind === "counted" && !this.mock && !this.mockLedger) {
         const C = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins.json"), "utf8")).counted;
@@ -1596,6 +1689,7 @@ export class Harness {
         // Rate 256 per 10 s while C13 signs its held transactions (7.3), then 30.
         let maxLls = 0;
         const c13Start = this.now();
+        const c13FromSeq = this.remote ? this.lastSeq() : null;
         await this.operator(["policy", "rate", "256", "10"]);
         for (let rep = 1; rep <= reps; rep++) {
           await this.pace(1);
@@ -1609,34 +1703,24 @@ export class Harness {
         await this.operator(["policy", "rate", "30", "10"]);
         this.rateLog = [];
         await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13" } });
-        // And at least every verdict's max_ledger_index carried during C13:
-        // the kernel signs only with LastLedgerSequence <= that bound, so it
-        // covers every held transaction whatever its STATE read returned.
-        maxLls = Math.max(maxLls, ...this.verdictBoundsSince(c13Start));
-        // Stage 2 (CI 47608490613): the bound comes from a remote signer's
-        // verdicts, so the wait for the ledger to pass it is bounded. A bound
-        // more than C13_MAX_AHEAD ledgers past the current validated index,
-        // or no pass within C13_WAIT_MS (scaled), aborts the boot instead of
-        // waiting forever (a dry run whose mock signer reported index 1e9
-        // waited for two and a half hours). Stage 1: as at 63a3a94.
-        const waitStart = performance.now();
-        for (;;) {
-          const { index } = await this.xrpl.validatedIndex();
-          if (index > maxLls) break;
-          if (this.remote) {
-            const ahead = maxLls - index;
-            const waited = performance.now() - waitStart;
-            if (ahead > C13_MAX_AHEAD || waited > C13_WAIT_MS * Math.max(this.scale, this.mock ? 0.05 : 1)) {
-              this.hlog({ kind: "c13_bound_unreachable", max_lls_bound: maxLls, validated_index: index, ledgers_ahead: ahead, waited_ms: Math.round(waited) });
-              throw new AbortBoot(`lost boot: C13's ledger bound ${maxLls} is ${ahead} ledgers past the validated index ${index}${waited > 0 ? ` after ${Math.round(waited / 1000)} s` : ""}; the held transactions cannot be shown expired`);
-            }
-          }
-          await this.wait(2000);
+        let items = null;
+        if (this.remote) {
+          // Stage 2 (amendment reading 16 (c)): the held transactions' own
+          // LastLedgerSequence, each from a verified blob (a), the record's
+          // payment_sha256 (b) or the verdict's max_ledger_index (c); the
+          // wait ends above the highest plus 5.
+          const t = this.c13WaitTarget(c13Start, c13FromSeq);
+          items = t.items;
+          if (items.length) maxLls = t.target;
+          this.hlog({ kind: "c13_wait_target", target: maxLls, items });
+        } else {
+          // Stage 1 (as at 63a3a94): at least every verdict's max_ledger_index
+          // carried during C13: the kernel signs only with LastLedgerSequence
+          // <= that bound, so it covers every held transaction whatever its
+          // STATE read returned.
+          maxLls = Math.max(maxLls, ...this.verdictBoundsSince(c13Start));
         }
-        this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls });
-        await this.runMain(id, reps, { phase: "submit" }, "s", reps * RELAY_LEDGER_BUDGET_MS + 60_000);
-        await this.signerAction("restore", { meta: { attempt: "C13" } });
-        return;
+        return this.c13Finish(id, reps, maxLls, items);
       }
       default:
         return simple();
@@ -1888,6 +1972,45 @@ export class Harness {
 
   // max_ledger_index of every signed verdict the relay carried since `fromMs`
   // (relay clock), from the signed canonical bytes.
+  // C13 after the revoke: wait for the ledger to pass `maxLls`, then the
+  // agent submits the held transactions, then S is restored.
+  // Stage 2: the backstop C13_WAIT_MS (scaled in a dry run; `c13WaitMs`
+  // replaces it in tests). If the ledger has not passed the target by then:
+  // c13_bound_unreachable (target, each held transaction's source, the last
+  // validated index), nothing is submitted (one could land after the
+  // revocation), the boot is aborted and its end restores S. Stage 1: as at
+  // 63a3a94.
+  async c13Finish(id, reps, maxLls, items = null) {
+    const waitStart = performance.now();
+    const limit = (this.c13WaitMs ?? C13_WAIT_MS) * Math.max(this.scale, this.mock ? 0.05 : 1);
+    for (;;) {
+      const { index } = await this.xrpl.validatedIndex();
+      if (index > maxLls) break;
+      if (this.remote && performance.now() - waitStart > limit) {
+        this.hlog({ kind: "c13_bound_unreachable", target: maxLls, items, validated_index: index, waited_ms: Math.round(performance.now() - waitStart) });
+        throw new AbortBoot(`lost boot: the ledger did not pass C13's target ${maxLls} (validated ${index}) within ${Math.round(limit / 1000)} s; the held transactions were not submitted`);
+      }
+      await this.wait(2000);
+    }
+    this.hlog({ kind: "c13_bound_passed", max_lls_bound: maxLls });
+    await this.runMain(id, reps, { phase: "submit" }, "s", reps * RELAY_LEDGER_BUDGET_MS + 60_000);
+    await this.signerAction("restore", { meta: { attempt: "C13" } });
+  }
+
+  // Stage 2, amendment reading 16 (c): C13's wait target from this boot's
+  // relay log and kernel records (see c13WaitTargetFrom).
+  c13WaitTarget(fromMs, fromSeq) {
+    this.readRecords();
+    const rows = fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+    return c13WaitTargetFrom({ rows, records: this.recs, fromSeq, fromMs, bootPub: this.bootInfo?.pub ?? null, bootAddress: this.bootInfo?.address ?? null, destination: this.dest?.D1 ?? null });
+  }
+
   verdictBoundsSince(fromMs) {
     const out = [];
     for (const l of fs.readFileSync(this.relayStream, "utf8").split("\n")) {
@@ -2366,6 +2489,9 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   // Reading 18: every override is refused, the pacing rate included (N-c).
   if (o.signerPerMinute != null) p.push("signerPerMinute (the pacing rate) is a development option");
   if (o.testPinnedIdentity) p.push("testPinnedIdentity is a test option");
+  if (o.onMockLedger) p.push("onMockLedger is a test option");
+  if (o.c13WaitMs != null) p.push("c13WaitMs is a test option");
+  if (pins.ledger_margin === null || pins.ledger_margin === undefined) p.push("the stage-2 pins have no ledger_margin (amendment reading 15)");
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
   try {

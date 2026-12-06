@@ -35,7 +35,12 @@ export function reportDryRun(out, { label = "dry run", redact = (t) => t } = {})
     for (const f of ["harness.jsonl", "relay.jsonl"]) {
       const lines = tail(path.join(out, b, f));
       say(`---- ${b}/${f}: last ${lines?.length ?? 0} lines ----`);
-      for (const l of lines ?? []) say(l.length > 600 ? `${l.slice(0, 600)} ...` : l);
+      // Redact the whole line first, then shorten (a key cut at the 600th
+      // character would otherwise escape the redaction).
+      for (const l of lines ?? []) {
+        const r = redact(String(l));
+        console.log(r.length > 600 ? `${r.slice(0, 600)} ...` : r);
+      }
     }
   }
   const setup = tail(path.join(`${out}.work`, "setup.jsonl"));
