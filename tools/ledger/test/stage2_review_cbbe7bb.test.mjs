@@ -7,7 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
-  AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, loadStage2Pins, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, STAGE2_PINS,
+  AbortBoot, Harness, KEY_FOUND_MARKER, RunStop, loadStage2Pins, scanDirForKey, stage2CountedProblems, STAGE2_COUNTED_ENABLED, stage2Pins,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, SignerPacer } from "../relay.mjs";
 import { silenceDecision, silenceEntries } from "../silence.mjs";
@@ -211,14 +211,14 @@ test("H2-4: a signed reply whose version or storage mode differs from the PINNED
   h2.checkSigner();
   // The pinned values come from tools/ledger/pins_stage2.json, checked
   // against the verifier's constant.
-  assert.equal(STAGE2_PINS.pinned, true);
-  assert.equal(STAGE2_PINS.service_version, "2.3.0-joint-eval-frozen");
-  assert.equal(STAGE2_PINS.storage_mode, "POSTGRES_SHARED_SERIALIZED");
-  assert.equal(STAGE2_PINS.did_sha256, "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2");
-  assert.equal(STAGE2_PINS.allow_retry_429, false);
+  assert.equal(stage2Pins().pinned, true);
+  assert.equal(stage2Pins().service_version, "2.3.0-joint-eval-frozen");
+  assert.equal(stage2Pins().storage_mode, "POSTGRES_SHARED_SERIALIZED");
+  assert.equal(stage2Pins().did_sha256, "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2");
+  assert.equal(stage2Pins().allow_retry_429, false);
   // Any other file is not the pinned one.
   const other = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-pins-")), "pins_stage2.json");
-  fs.writeFileSync(other, fs.readFileSync(STAGE2_PINS.file, "utf8").replace("2.3.0-joint-eval-frozen", "2.3.1"));
+  fs.writeFileSync(other, fs.readFileSync(stage2Pins().file, "utf8").replace("2.3.0-joint-eval-frozen", "2.3.1"));
   const P2 = loadStage2Pins(other);
   assert.equal(P2.pinned, false);
   assert.ok(stage2CountedProblems({ signerUrl: P2.verdict_url, harnessKeyFile: "x" }, { enabled: true, pins: P2 }).some((p) => /not the pinned/.test(p)));
@@ -226,9 +226,9 @@ test("H2-4: a signed reply whose version or storage mode differs from the PINNED
 
 test("pins_stage2.json: a non-mock stage-2 run with another pins file refuses to start (before any request or file)", async () => {
   const other = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-pins-")), "pins_stage2.json");
-  fs.writeFileSync(other, fs.readFileSync(STAGE2_PINS.file, "utf8").replace("POSTGRES_SHARED_SERIALIZED", "MEMORY"));
+  fs.writeFileSync(other, fs.readFileSync(stage2Pins().file, "utf8").replace("POSTGRES_SHARED_SERIALIZED", "MEMORY"));
   const never = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-never-")), "run");
-  const h = new Harness({ mock: false, runId: "dev-x-a1b2c3", out: never, signerUrl: STAGE2_PINS.verdict_url, testStage2Pins: loadStage2Pins(other) });
+  const h = new Harness({ mock: false, runId: "dev-x-a1b2c3", out: never, signerUrl: stage2Pins().verdict_url, testStage2Pins: loadStage2Pins(other) });
   await assert.rejects(h.setup(), /not the pinned/);
   assert.ok(!fs.existsSync(never), "nothing was written");
 });
@@ -392,10 +392,10 @@ test("7: a hanging lookup export is cut at the budget: the action ends within it
   assert.equal(fake.posts, 1);
 });
 
-test("VS1 (reading 16 b): every try is sent and timed out within 60 s (scaled) of the first try's send", { timeout: 60_000 }, async () => {
+test("VS1 (reading 16 b; review 3, S3-1): every try is scheduled to end by 59,500 ms (scaled) after the first try's send", { timeout: 60_000 }, async () => {
   reset({ events: [ev(6, RST)], post: "hang" });
   const h = harness({ seq: 6, revoked: false });
-  const budget = 60_000 * Math.max(h.scale, 0.05);
+  const budget = 59_500 * Math.max(h.scale, 0.05);
   await assert.rejects(h.remoteSignerAction("revoke", { reason: "x", meta: { attempt: "C11" } }), AbortBoot);
   const tries = log(h).filter((e) => e.kind === "revoke" && e.try);
   assert.ok(tries.length >= 2, `${tries.length} tries`);
@@ -495,7 +495,7 @@ test("8: the other encoded forms, partial and at any alignment, are found; a cle
 // ---- item 9: the stage-2 counted preflight --------------------------------------------
 test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false; the pins and overrides are checked", () => {
   assert.equal(STAGE2_COUNTED_ENABLED, false);
-  const ok = { signerUrl: STAGE2_PINS.verdict_url, harnessKeyFile: "x" };
+  const ok = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x" };
   assert.ok(stage2CountedProblems(ok).some((p) => /not enabled/.test(p)));
   assert.deepEqual(stage2CountedProblems(ok, { enabled: true }), []);
   const one = (o, re) => assert.ok(stage2CountedProblems({ ...ok, ...o }, { enabled: true }).some((p) => re.test(p)), String(re));

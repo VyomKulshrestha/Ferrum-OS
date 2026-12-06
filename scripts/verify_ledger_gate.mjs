@@ -98,14 +98,19 @@ export function loadStage2Pins(file = PINS_STAGE2_FILE) {
     ed25519_hex: p.ed25519_hex ?? null, kid: p.kid ?? null,
   };
 }
-export const STAGE2_PINS = loadStage2Pins();
-// The only signer URL a real boot may use (from the pins file), and the DID
-// document its key comes from (the kernel holds the same Ed25519 key).
-export const RELICTEK_VERDICT_URL = STAGE2_PINS.verdict_url;
+// Read only when a stage-2 run is set up or checked (review 3: a stage-1 run
+// never needs the file), then kept.
+let stage2PinsCache = null;
+export function stage2Pins() {
+  return (stage2PinsCache ??= loadStage2Pins());
+}
+// The DID document the remote signer's key comes from (the kernel holds the
+// same Ed25519 key). The only signer URL a real boot may use is the pins
+// file's verdict_url.
 export const RELICTEK_DID_FILE = path.join(REPO, "tools", "ledger", "relictek", "did.json");
 // A remote signer's URL: RelicTek's, or a loopback mock in a dry run (--mock).
 export function remoteSignerUrlOk(url, mock) {
-  if (url === RELICTEK_VERDICT_URL) return true;
+  if (url === stage2Pins().verdict_url) return true;
   return !!mock && /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/sir\/verdict$/.test(url);
 }
 
@@ -240,9 +245,9 @@ export class Harness {
   // ---- setup ------------------------------------------------------------------
   async setup() {
     if (this.remote) {
-      if (!remoteSignerUrlOk(this.signerUrl, this.mock)) throw new Error(`refusing signer URL ${this.signerUrl}: a real boot may use only ${RELICTEK_VERDICT_URL}; a loopback mock only with --mock`);
+      if (!remoteSignerUrlOk(this.signerUrl, this.mock)) throw new Error(`refusing signer URL ${this.signerUrl}: a real boot may use only ${stage2Pins().verdict_url}; a loopback mock only with --mock`);
       // The stage-2 pins file must be the pinned one for any non-mock run.
-      this.stage2Pins = this.testStage2Pins ?? STAGE2_PINS;
+      this.stage2Pins = this.testStage2Pins ?? stage2Pins();
       if (!this.mock && !this.stage2Pins.pinned) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file)} has SHA-256 ${this.stage2Pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
       if (!this.harnessKeyFile) throw new Error("a remote signer needs --harness-key-file (revoke and restore)");
       // Read once; never logged, never written into the record.
@@ -319,6 +324,19 @@ export class Harness {
       // The live Ed25519 check's key: pins_stage2.json ed25519_hex for his
       // signer, the DID document's key for a mock.
       this.livePins = this.hisSigner && P.ed25519_hex ? { ...this.pins, ed25519: Buffer.from(P.ed25519_hex, "hex"), kid: P.kid ?? this.pins.kid } : this.pins;
+      // Printed before the first request to the signer (the boot-start
+      // export), so the operator can stop a wrong start (review 3).
+      if (!this.quiet) {
+        const s = this.subject;
+        console.log(this.redact([
+          `stage-2 run ${this.runId}: kind ${this.mockLedger ? "mock" : this.kind ?? "development"}, stage 2, ${this.mock ? "MOCK (dry run)" : "QEMU"}, boots ${this.boots}`,
+          `  signer ${this.signerUrl}${this.hisSigner ? " (the pinned RelicTek URL)" : " (NOT the pinned URL: a loopback mock)"}`,
+          `  chain  ${this.chainUrl}`,
+          `  pins_stage2.json ${P.sha256} ${P.pinned ? "(pinned)" : "(NOT the pinned file)"}`,
+          `  subjects ${[s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)].join(", ")}`,
+          `  DID document SHA-256 ${didSha}${didSha === P.did_sha256 ? " (pinned)" : " (not the pinned one)"}`,
+        ].join("\n")));
+      }
       wlog({ kind: "remote_signer", url: this.signerUrl, chain_url: this.chainUrl, did: this.did.id, did_sha256: didSha, pacing_per_minute: this.pacer.perWindow, pinned_identity: this.pinnedIdentity, pins_stage2_sha256: P.sha256, pins_stage2_pinned: P.pinned });
     } else {
       this.keys = loadKeys(this.keysFile);
@@ -530,6 +548,7 @@ export class Harness {
   checkSigner() {
     if (!this.remote) return;
     if (this.stopSig) throw new RunStop("signature_invalid", this.stopSig);
+    if (this.stopInternal) throw new RunStop("error", this.stopInternal);
     if (this.stopRun) throw new RunStop("signer_changed", this.stopRun);
     if (this.silentAbort) throw this.silentAbort;
   }
@@ -547,6 +566,32 @@ export class Harness {
   // A reply that fails: one `signature_invalid` line { where, request,
   // sent_ms, received_ms, reply_sha256, errors } and the run ends
   // (RunStop "signature_invalid", sealed by runHarness).
+  // The relay's verdict callback (stage 2).
+  relayVerdictResult(r) {
+    // Review 3, S3-5: an error of the relay's own code ends the run (RunStop
+    // "error"); it is not a signer outcome and never enters the silence rule.
+    if (r.internalError) {
+      this.stopInternal ??= `run ended: the relay's own code failed (${r.internalError.name}: ${r.internalError.message})`;
+      return;
+    }
+    this.noteSignerReply(r, "relay");
+    // The relay forwards the reply right after this callback returns; the
+    // signature check runs after that (setImmediate), never before.
+    if (r.signed) this.deferSignatureCheck(r, "relay");
+  }
+  // The live check, run after the reply has been forwarded or logged. An
+  // error of the check's own code ends the run too (RunStop "error").
+  deferSignatureCheck(r, where) {
+    if (!r?.signed) return;
+    setImmediate(() => {
+      try {
+        this.checkReplySignature(r, where);
+      } catch (e) {
+        this.hlog({ kind: "signature_check_error", where, error: String(e.message ?? e) });
+        this.stopInternal ??= `run ended: the live signature check failed (${e.name}: ${e.message})`;
+      }
+    });
+  }
   checkReplySignature({ json, replyText = null, sentMs = null, receivedMs = null, request = null } = {}, where = "relay") {
     const pins = this.livePins ?? this.pins;
     if (!this.remote || !looksSigned(json) || !pins?.ed25519) return true;
@@ -624,10 +669,14 @@ export class Harness {
     // VS1 (reading 16 b): the 60 s run from the FIRST try's send; each try's
     // timeout is the smaller of 10 s and the time left to 60 s, and no try
     // starts that could not end by then. Before the first try (the pacer
-    // wait, a baseline lookup) the 60 s have not started.
+    // wait, a baseline lookup) the 60 s have not started. Review 3, S3-1: the
+    // harness schedules every try to end by 59,500 ms after the first try's
+    // send (a try's own overhead, before fetch and after the timeout, must
+    // not carry it past the verifier's 60 s).
     const start = performance.now();
     let firstSend = null;
-    const left = () => budget - (performance.now() - (firstSend ?? start));
+    const tryBudget = 59_500 * s;
+    const left = () => tryBudget - (performance.now() - (firstSend ?? start));
     const minTry = 1000 * s;
     const delays = [1000, 2000, 4000, 8000, 15000].map((d) => d * s);
     const want = action === "revoke" ? "SLOQ_CASCADE_REVOCATION_ISSUED" : "SLOQ_SUBJECT_RESTORED";
@@ -1103,7 +1152,13 @@ export class Harness {
     for (const c of [this.xrpl, this.xrpl2]) c.retryBudgetMs = RETRY.readBudgetMs;
 
     if (!this.skipArmA) {
-      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs: this.remote ? 10_000 : null });
+      // Review 3, S3-2 (stage 2): arm A's signed replies get the identity and
+      // live Ed25519 checks too (after arm A has logged them).
+      const onReply = this.remote ? (r) => {
+        this.noteSignerReply(r, "arm_a");
+        this.deferSignatureCheck(r, "arm_a");
+      } : null;
+      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs: this.remote ? 10_000 : null, onReply });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
       this.runAccounts?.arm_a.push({ boot: n, address: r.address });
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
@@ -1123,17 +1178,12 @@ export class Harness {
       // with a remote signer; stage 1 as at 63a3a94.
       stage2: this.remote,
       pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? this.stage2Pins.allow_retry_429),
-      onVerdictResult: this.remote ? (r) => {
-        this.noteSignerReply(r, "relay");
-        // The relay forwards the reply right after this callback returns; the
-        // signature check runs after that (setImmediate), never before.
-        if (r.signed) setImmediate(() => {
-          try {
-            this.checkReplySignature(r, "relay");
-          } catch (e) {
-            this.hlog({ kind: "signature_check_error", error: String(e.message ?? e) });
-          }
-        });
+      onVerdictResult: this.remote ? (r) => this.relayVerdictResult(r) : null,
+      // Review 3, S3-2: a signed reply to an agent's restore through the
+      // relay: identity and live Ed25519 checks (not the silence rule).
+      onSignerReply: this.remote ? (r, where) => {
+        this.noteSignerReply(r, where);
+        this.deferSignatureCheck(r, where);
       } : null,
       // For signer_not_sent: the step the session is running (point 6).
       stepOf: (c) => {
@@ -2001,7 +2051,7 @@ export class Harness {
     }
     // Never null (the verifier holds a mock record to its own manifest): as
     // first signed; with no signed reply, his pinned values for his URL.
-    const his = this.signerUrl === RELICTEK_VERDICT_URL;
+    const his = this.signerUrl === this.stage2Pins?.verdict_url;
     const s = this.subject;
     const exportFiles = [];
     for (let n = 1; n <= this.boots; n++) for (const f of ["signer_chain_start.json", "signer_chain.json"]) if (fs.existsSync(path.join(this.out, `boot-${n}`, f))) exportFiles.push(`boot-${n}/${f}`);
@@ -2279,7 +2329,7 @@ export const STAGE2_COUNTED_ENABLED = false;
 // The problems that refuse a stage-2 counted run (on top of countedPreflight's
 // own checks). Every pinned value comes from pins_stage2.json (`pins`).
 // `enabled`, `allowRetry429` and `pins` are for tests only.
-export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, allowRetry429 = null, didFile = RELICTEK_DID_FILE, pins = STAGE2_PINS } = {}) {
+export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, allowRetry429 = null, didFile = RELICTEK_DID_FILE, pins = stage2Pins() } = {}) {
   const p = [];
   if (!enabled) p.push("stage-2 counted runs are not enabled (STAGE2_COUNTED_ENABLED is false until the amendment defines them)");
   if (!pins.pinned) p.push(`${path.relative(REPO, pins.file)} has SHA-256 ${pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
@@ -2350,7 +2400,7 @@ export async function runHarness(o) {
     }
     // A run-ending finding made after the last boot's last step (a signature
     // checked after forwarding, an identity change) still stops the run.
-    if (h.remote && (h.stopSig || h.stopRun)) h.checkSigner();
+    if (h.remote && (h.stopSig || h.stopInternal || h.stopRun)) h.checkSigner();
     await h.finish();
     const R = verifyRecord(loadDir(h.out), { selftestData: o.selftestData, allowMock: true });
     fs.writeFileSync(path.join(h.work, "verify_report.txt"), formatReport(R));
@@ -2440,7 +2490,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     stage2: arg("--stage", "1") === "2",
     selftestData: arg("--selftest-data"),
   };
-  if (o.stage2 && !o.signerUrl) o.signerUrl = STAGE2_PINS.verdict_url;
+  if (o.stage2 && !o.signerUrl) o.signerUrl = stage2Pins().verdict_url;
   if (!mock && !o.image) {
     console.error("give --mock for the dry run, or --image <bootimage> for a QEMU run");
     process.exit(2);
