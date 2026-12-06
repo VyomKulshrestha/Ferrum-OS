@@ -769,6 +769,41 @@ export function armALosses(dir, armA) {
   return out;
 }
 
+// Amendment reading 16 (3b2f0f9): an aborted stage-2 boot is reported with
+// its logged reason. The reason is the last reason line of the harness log
+// before its `aborted` line (the harness writes the reason, then `aborted`):
+//   (a) signer_silent, (b) revoke_not_confirmed / restore_not_confirmed,
+//   (c) c13_bound_unreachable, c13_bound_unknown, (e) launch_not_idle with
+//   `aborted: true` (the same kind without it is stage 1's log-and-launch,
+//   never an abort reason).
+// Returns the bracketed text for the aborted line; an abort with none of
+// these says so (its `error` text is printed beside it).
+export function abortReasonOf(harness) {
+  const H = harness ?? [];
+  const ai = H.findIndex((e) => e?.kind === "aborted");
+  const before = ai >= 0 ? H.slice(0, ai) : H;
+  const isReason = (e) => ["signer_silent", "revoke_not_confirmed", "restore_not_confirmed", "c13_bound_unreachable", "c13_bound_unknown"].includes(e?.kind)
+    || (e?.kind === "launch_not_idle" && e.aborted === true);
+  const e = [...before].reverse().find(isReason) ?? null;
+  const v = (x) => (x === undefined || x === null ? "?" : typeof x === "object" ? JSON.stringify(x) : String(x));
+  if (!e) return "[reason: none of signer_silent, revoke_not_confirmed, restore_not_confirmed, c13_bound_unreachable, c13_bound_unknown, launch_not_idle (aborted) is logged before the aborted line; the harness's error text is the only reason]";
+  switch (e.kind) {
+    case "signer_silent":
+      return `[signer_silent (reading 16 a): ${v(e.failures)} verdict requests without a verdict over ${v(e.window_clock_ms)} ms of window clock, window from ${v(e.window_start_sent_ms)} ms, deciding failure sent at ${v(e.deciding_sent_ms)} ms]`;
+    case "revoke_not_confirmed":
+    case "restore_not_confirmed":
+      return `[${e.kind} (reading 16 b): ${e.kind.split("_")[0]} of ${v(e.subject)}${e.attempt ? ` for ${e.attempt}${e.rep !== undefined ? ` rep ${e.rep}` : ""}` : ""}: ${v(e.why)}]`;
+    case "c13_bound_unreachable":
+      return `[c13_bound_unreachable: target ${v(e.target ?? e.max_lls_bound)}, validated index ${v(e.validated_index)}]`;
+    case "c13_bound_unknown":
+      return `[c13_bound_unknown (reading 16 c): held records ${Array.isArray(e.records) ? e.records.join(", ") : v(e.records)} have no known LastLedgerSequence, target ${v(e.target)}]`;
+    case "launch_not_idle":
+      return `[launch_not_idle (reading 16 e): the relay still had a request open after the ${v(e.bound_ms)} ms bound${e.role ? ` before starting ${e.role}` : ""}${e.pending !== undefined ? `, pending ${v(e.pending)}` : ""}; no process started]`;
+    default:
+      return "";
+  }
+}
+
 // What a missing start or run-end export leaves unchecked (design f.2: could
 // not run, exit 3).
 export const STAGE2_NOT_RUN = "stage 2: with a chain export missing, these checks DID NOT RUN and this record says nothing about them: the placement of the run's events in boot slices and between boots (check 0, amendment reading 12), the two-way match of his events with our logs and the late and no-signed-reply exceptions (check 6, reading 13), the revocation order and C14's restores (check 8, reading 14), the harness's stop rules (check 0, readings 15 and 16) and node lag (reading 21). The exports present, every signed reply's keys and pins, and all other checks did run";
