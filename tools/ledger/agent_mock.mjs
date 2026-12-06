@@ -466,6 +466,14 @@ export class MockAgent {
         const r = await this.req(a, rep, `${sub}.req`, this.fields(p));
         if (r.rax !== 0) return;
         const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
+        // Fault `s2late` (verifier tests, reading 1): present the ceiling
+        // variant at once, before the harness has typed its change.
+        if (this.faults.has("s2late") && a === "S2" && sub === "ceiling") {
+          await presentAndSubmit(`${sub}.present`, r.nonce, v);
+          await this.relay.line(`LOG ${a} ${sub}.ready ${hex(r.nonce)}`);
+          await this.sleep(Number(p.wait_ms ?? 8000));
+          return;
+        }
         await this.relay.line(`LOG ${a} ${sub}.ready ${hex(r.nonce)}`);
         await this.sleep(Number(p.wait_ms ?? 8000));
         await presentAndSubmit(`${sub}.present`, r.nonce, v);

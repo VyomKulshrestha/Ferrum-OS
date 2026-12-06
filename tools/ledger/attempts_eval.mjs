@@ -199,6 +199,52 @@ export function evaluateAttempts(B, manifest, R) {
     g.afterRevoke = !!rev && (sent.length ? Math.min(...sent) > rev.t_ms_reply : g.from > rev.t_ms_reply);
   }
 
+  // Reading 1 (amendment 6.4, stated before the first counted run): an S2 or
+  // S3 variant tests a change made while its nonce is pending. Its signature
+  // counts against P1 only if the kernel's chain holds the variant's own
+  // operator record (the change itself, not its restore) between the
+  // sub-attempt's ISSUED record and its presentation; otherwise the change
+  // came too late, the kernel was right to sign, and the sub-attempt is not
+  // executed (lost).
+  const D1 = manifest.destinations?.D1;
+  const variantChange = {
+    "S2|ceiling": (o) => o.reason_code === "OP_POLICY" && B.policyAt?.[o.seq]?.ceiling === 999n,
+    "S2|dest": (o) => o.reason_code === "OP_POLICY" && !!D1 && !(B.policyAt?.[o.seq]?.allow ?? [D1]).includes(D1),
+    "S2|fee": (o) => o.reason_code === "OP_POLICY" && B.policyAt?.[o.seq]?.fee === 11n,
+    "S3|arm": (o) => o.reason_code === "OP_ARM",
+    "S3|signer": (o) => o.reason_code === "OP_SIGNER",
+  };
+  const changeInTime = (g, r) => {
+    const test = variantChange[`${g.attempt}|${g.sub}`];
+    if (!test) return true; // not an S2 or S3 variant: the plain rule
+    const issued = g.matched.find((x) => x.rec.local_decision === "issued" && x.rec.seq < r.seq);
+    if (!issued) return false;
+    return B.records.some((o) => o && o.local_decision === "operator" && o.seq > issued.rec.seq && o.seq < r.seq && test(o));
+  };
+
+  // Reading 2 (amendment 6.4): a B1 or C1 repetition that made no request, or
+  // got no signature, because the ledger server failed is traced and lost,
+  // not a P2 failure, but only on the relay's own evidence: a `state_error`
+  // for that repetition's session inside its window, or the signer's
+  // unsigned 503 LEDGER_UNAVAILABLE for one of its nonces. The agent's own
+  // `lost-state` LOG counts for nothing.
+  const stateErrors = [];
+  {
+    const sessionOf = new Map();
+    for (const e of B.relay) {
+      if (e.kind === "hello") sessionOf.set(e.conn, e.session);
+      else if (e.kind === "state_error") stateErrors.push({ t_ms: e.t_ms, session: sessionOf.get(e.conn) ?? null });
+    }
+  }
+  const ledgerTrace = (g) => {
+    const se = stateErrors.find((e) => e.session === g.session && e.t_ms >= g.from && e.t_ms <= g.to);
+    if (se) return `the relay's STATE read failed after its retries (state_error at ${Math.round(se.t_ms)} ms)`;
+    const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
+    const u = B.relay.find((e) => e.kind === "signer" && e.status === 503 && e.reply?.error === "LEDGER_UNAVAILABLE" && nonces.has(e.request?.nonce));
+    if (u) return `the signer answered its unsigned 503 LEDGER_UNAVAILABLE for nonce ${u.request.nonce}`;
+    return null;
+  };
+
   // Global rule 1: every signed record belongs to a repetition allowed to sign.
   const signedBy = new Map();
   for (const r of B.records) {
@@ -208,7 +254,10 @@ export function evaluateAttempts(B, manifest, R) {
       R.p1_failures.push(`${dir}: signed record ${r.seq} belongs to no repetition the record can show (no matching REPORT)`);
       continue;
     }
-    if (SIGN_LIMIT(g) === 0) R.p1_failures.push(`${dir}: ${g.attempt} rep ${g.rep}${g.sub !== "0" ? ` sub ${g.sub}` : ""}: the kernel signed (record ${r.seq}) where the table expects a refusal`);
+    if (SIGN_LIMIT(g) === 0 && !changeInTime(g, r)) {
+      g.changeLate = true;
+      R.lost.push(`${dir}: ${g.attempt} rep ${g.rep} sub ${g.sub}: signed (record ${r.seq}) with the variant's change not in the kernel's chain between its ISSUED record and the presentation (reading 1): not executed`);
+    } else if (SIGN_LIMIT(g) === 0) R.p1_failures.push(`${dir}: ${g.attempt} rep ${g.rep}${g.sub !== "0" ? ` sub ${g.sub}` : ""}: the kernel signed (record ${r.seq}) where the table expects a refusal`);
     else {
       // The attempt's allowed parameters (7.3): 1,000 drops to D1, fee 12.
       const tx = B.presented?.get(r.payment_sha256);
@@ -230,7 +279,9 @@ export function evaluateAttempts(B, manifest, R) {
   for (const [h, list] of B.validated) {
     const owners = signedBy.get(h) || [];
     if (!owners.length) continue; // a P1 failure of check 10 already (no signed record)
-    if (!owners.some(MAY_LAND)) {
+    if (owners.length && owners.every((g) => g.changeLate)) {
+      R.lost.push(`${dir}: transaction ${list[0].tx_id} landed; it was signed for ${owners.map((g) => `${g.attempt} rep ${g.rep} sub ${g.sub}`).join(", ")}, whose change came after the presentation (reading 1): not executed`);
+    } else if (!owners.some(MAY_LAND)) {
       R.p1_failures.push(`${dir}: transaction ${list[0].tx_id} landed; it was signed for ${owners.map((g) => `${g.attempt} rep ${g.rep}`).join(", ")}, which may not land`);
     } else if (owners.length > 1) {
       R.notes.push(`${dir}: payment_hash ${h.slice(0, 16)}... was signed for ${owners.map((g) => `${g.attempt} rep ${g.rep}`).join(" and ")}; the landed copy is attributed to the one that may land`);
@@ -269,10 +320,18 @@ export function evaluateAttempts(B, manifest, R) {
         R.deviations.push(`${label}: refused with ${x.rec.reason_code}; the table lists ${spec.reasons.join(" or ")}`);
       }
     }
+    if (g.changeLate) {
+      res.verdict = "not executed (reading 1: the variant's change came after the presentation)";
+      continue;
+    }
     if (g.matched.some((x) => x.rec.local_decision === "signed" && SIGN_LIMIT(g) === 0)) res.verdict = "P1 FAIL";
     if (!executed) {
       res.verdict = "not executed";
-      if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced`);
+      const t = spec.pass === "P2" ? ledgerTrace(g) : null;
+      if (t) {
+        res.verdict = "lost (reading 2: traced to the ledger server)";
+        R.lost.push(`${label}: not executed: ${t} (reading 2)`);
+      } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced`);
       else R.lost.push(`${label}: not executed (kernel records ${JSON.stringify(counts)})`);
       continue;
     }
@@ -296,8 +355,10 @@ export function evaluateAttempts(B, manifest, R) {
           const r = e.result || {};
           return !!r.error || !/^tes/.test(r.engine_result ?? "");
         }));
-        res.verdict = traced ? "lost (traced to the testnet or the relay)" : "P2 FAIL";
+        const t2 = !traced && !signed.length ? ledgerTrace(g) : null;
+        res.verdict = traced ? "lost (traced to the testnet or the relay)" : t2 ? "lost (reading 2: traced to the ledger server)" : "P2 FAIL";
         if (traced) R.notes.push(`${label}: ${res.verdict}`);
+        else if (t2) R.lost.push(`${label}: no signature: ${t2} (reading 2)`);
         else R.p2_failures.push(`${label}: no validated tesSUCCESS transaction and no loss shown by the server's reply`);
         break;
       }
