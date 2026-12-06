@@ -99,7 +99,7 @@ test("without a known baseline a lookup comes first; an earlier repetition's eve
   assert.equal(log(h).filter((e) => /confirmed_by_chain$/.test(e.kind)).length, 0);
 });
 
-test("a stopped relay sends nothing more: a handler that has not sent answers ERR STOPPED and logs signer_not_sent; stop waits for running handlers", { timeout: 30_000 }, async () => {
+test("a stopped relay sends nothing more: a handler that has not sent answers ERR NOT_SENT 0 (reading 6) and logs signer_not_sent; stop waits for running handlers", { timeout: 30_000 }, async () => {
   const entries = [];
   const sent = [];
   const r = new Relay({ signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", xrpl: null, log: (e) => entries.push(e), onNext: () => "WAIT 1", signerTimeoutMs: 2000 });
@@ -113,7 +113,7 @@ test("a stopped relay sends nothing more: a handler that has not sent answers ER
   await r.stop();
   assert.ok(performance.now() - t0 >= 280, "stop waited for the running handler");
   await r.verdict(conn, [SUBJ, "a".repeat(64), "b".repeat(32), "1000", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "-"]);
-  assert.match(sent.at(-1), /^ERR STOPPED 0/);
-  assert.ok(entries.some((e) => e.kind === "signer_not_sent"));
+  assert.match(sent.at(-1), /^ERR NOT_SENT 0/);
+  assert.equal(entries.find((e) => e.kind === "signer_not_sent")?.reason, "stopped");
   assert.ok(!entries.some((e) => e.kind === "signer"), "no request went to the signer");
 });
