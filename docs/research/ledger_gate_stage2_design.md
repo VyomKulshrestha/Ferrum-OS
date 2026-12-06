@@ -423,7 +423,9 @@ from d and f.
    --max-signer-requests 120`, run first with `--plan`, which prints the start banner and exits without contacting
    anything. The operator stops cleanly with the stop file `<out>.work/STOP` or an interrupt (stop reason
    `operator_stop`); after a hard kill, `--restore-subject <run id>` makes one keyed restore of that run's subject if
-   his chain shows it revoked, with its own log and no record (harness `83dfe00`; runbook in the hand-off folder).
+   his chain shows it revoked, with its own log and no record (harness `83dfe00`, refined in `80edf9f`; runbook in the
+   hand-off folder). From the tools' request table: typical 51 requests, worst honest 106, so the budget of 120 fits,
+   with keyed retries adding about 30 at most.
    Expected traffic
    to his host: about 50 to 55 requests, peaking near 2 per second in C11: 3 chain exports, 1 arm A verdict, about 30
    arm C verdicts, 8 to 10 supplementary verdicts, 2 unkeyed restores and 6 keyed revokes and restores. Dry run 6 already
@@ -682,6 +684,24 @@ Principle, stated in the amendment's section 6: no rule that turns a failure or 
 agent's own word alone; the evidence is the kernel's issued nonce for the repetition's pid and the relay's own
 `signer` and `signer_not_sent` lines (verifier `e2715d3`). The two-way match's handling of a signed non-verdict reply
 and of a late verdict after a relay timeout is recorded in reading 13.
+
+**Operator controls refined (harness `80edf9f`, `aa3c150`; fifth review).** A stop is checked at each boot's start
+and before arm A; once requested, the pacer refuses everything except the closing requests (keyed restore of S with
+its lookups, boot-end and run-end exports). A counted run ignores SIGINT, SIGBREAK and SIGTERM (`signal_ignored`, the
+stop file's path printed), so only its stop file stops it; a development run treats them as `operator_stop`; a closed
+console window is a hard kill followed by `--restore-subject`. After any keyed action sent and not confirmed, S's
+state is unknown (`subject_state_unknown`) and the closing restore runs, over budget if need be.
+`--restore-subject` detects a live harness through a marker refreshed every second at a fixed path keyed by run id,
+and scans its own log folder for the key. C11 logs `c11_step_limit` (`rep`, `steps`, `limit`, `ms_since_revoke`,
+`last_statuses`) at 40 steps, finishes the repetition's other phases and the keyed restore, and the boot goes on;
+the verifier prints the C11 report line of allows after the revoke (`db18f28`). Request counts come from one table,
+`SIGNER_REQUESTS` in `tools/ledger/schedule.mjs`, checked in CI against a mock run's own count: counted boot typical
+758, worst honest 1,858; worst honest run 5,575.
+
+The budget of 5,000 is confirmed with those figures. It is 2.2 times the typical run (about 2,274) and below the worst
+honest run (5,575), which needs C10 or C11 at their limits in nearly every repetition of every boot. Such a run means
+RelicTek's revocation or the network path is failing throughout; it is not one to count, and it ends with
+`request_budget`, sealed and never a pass.
 
 **Operator controls and the request budget (harness `83dfe00`; amendment section 4 and reading 15).** `--plan`,
 the stop file and interrupts (`operator_stop`), `--restore-subject`, and `--max-signer-requests <n>`: request n+1 is
