@@ -86,8 +86,11 @@ export class SignerPacer {
   // Waits for a slot. `maxWaitMs` bounds the wait; `cancelled()` is polled
   // every 50 ms (a stopped relay gives up at once). Returns true when the slot
   // is taken, false when the wait was cut short (no slot is taken then) or
-  // the budget is used up.
-  async take({ maxWaitMs = Infinity, cancelled = () => false, overBudget = false, what = null } = {}) {
+  // the budget is used up. `info` (an object, optional): on a granted slot
+  // it gets `window` (requests already in the 60 s window at the take) and
+  // `wait_ms` (the wait for the slot), for the request's log line. `what`
+  // also counts the request by kind (`byWhat`, the first word of `what`).
+  async take({ maxWaitMs = Infinity, cancelled = () => false, overBudget = false, what = null, info = null } = {}) {
     const t0 = performance.now();
     for (;;) {
       if (cancelled()) return false;
@@ -105,10 +108,13 @@ export class SignerPacer {
       const now = performance.now();
       while (this.sent.length && now - this.sent[0] >= this.windowMs) this.sent.shift();
       if (this.sent.length < this.perWindow) {
+        if (info) Object.assign(info, { window: this.sent.length, wait_ms: Math.round(now - t0) });
         this.sent.push(now);
         this.waitedMs += now - t0;
         this.taken += 1;
         if (over) this.overBudgetTaken += 1;
+        const k = String(what ?? "other").split(" ")[0];
+        (this.byWhat ??= {})[k] = (this.byWhat[k] ?? 0) + 1;
         return true;
       }
       if (now - t0 >= maxWaitMs) {
@@ -474,7 +480,7 @@ export class Relay {
       body.harness_sign_as_written = true;
       headers["x-harness-key"] = this.harnessKey;
     }
-    let sent = null, deadline = null, pacerWaitMs = 0, inFlightKey = null, internalError = null, reached = false;
+    let sent = null, deadline = null, pacerWaitMs = 0, pacerWindow = null, inFlightKey = null, internalError = null, reached = false;
     let status = 0, date = null, text = "", json = null, error = null;
     for (let k = 1; ; k++) {
       // Stopped (the boot is ending): nothing more is sent to the signer, so
@@ -482,8 +488,10 @@ export class Relay {
       // pacer and while waiting on it (the wait is abortable and bounded).
       if (!this.stopped && !this.signerSilent && this.pacer) {
         const w0 = performance.now();
-        const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped || this.signerSilent });
+        const info = {};
+        const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped || this.signerSilent, what: "verdict", info });
         pacerWaitMs += performance.now() - w0;
+        if (got && pacerWindow === null) pacerWindow = info.window ?? null;
         if (!got && !this.stopped && !this.signerSilent) {
           // No slot within the bound: not sent, never a signer timeout. The
           // run's request budget used up (--max-signer-requests): not sent.
@@ -587,7 +595,7 @@ export class Relay {
         this.record({
           kind: "signer", conn: conn.id, request: body, status, date, error: "RELAY_INTERNAL_ERROR",
           reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
-          ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs) } : {}),
+          ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: pacerWindow } : {}),
         });
         return this.send(conn, "ERR UNREACHABLE 0");
       }
@@ -597,7 +605,9 @@ export class Relay {
     this.record({
       kind: "signer", conn: conn.id, request: body, status, date, error,
       reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: sent, received_ms: received,
-      ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs) } : {}),
+      // Stage 2: pacer_window, the requests already in the pacer's 60 s
+      // window when this one took its slot (a counted boot's occupancy).
+      ...(this.pacer ? { pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: pacerWindow } : {}),
     });
     // Stage 2: the harness watches every signer reply (identity, silence).
     // sentMs and receivedMs are the numbers of the `signer` line above, so a
@@ -670,9 +680,10 @@ export class Relay {
     const request = { action: "restore", subject };
     try {
       let waited = 0;
+      const info = {};
       if (!this.stopped && this.pacer) {
         const w0 = performance.now();
-        const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped });
+        const got = await this.pacer.take({ maxWaitMs: this.pacerMaxWaitMs, cancelled: () => this.stopped, what: "agent_restore", info });
         waited = performance.now() - w0;
         if (!got && !this.stopped) {
           if (this.pacer.budgetHit) this.notSent(conn, { action: "restore", subject }, NOT_SENT_REASONS.budget, `the run's budget of ${this.pacer.budget} requests to the signer is used up`, waited);
@@ -697,7 +708,7 @@ export class Relay {
       try {
         json = JSON.parse(text);
       } catch {}
-      this.record({ kind: "signer", conn: conn.id, request, status, date, reply: json ?? text.slice(0, 4000) });
+      this.record({ kind: "signer", conn: conn.id, request, status, date, reply: json ?? text.slice(0, 4000), ...(this.pacer ? { pacer_wait_ms: Math.round(waited), pacer_window: info.window ?? null } : {}) });
       logged = true;
       const out = this.send(conn, `OK ${status}`);
       answered = true;

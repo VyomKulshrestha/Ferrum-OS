@@ -39,7 +39,10 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
         const body = { mode: "testnet", payment_hash: hash, nonce: crypto.randomBytes(16).toString("hex"), subject, destination: dest, amount_drops: amount.toString(), force_rule: "deny" };
         // Stage 2: a pacer that refuses (the run's request budget is used
         // up) means the request is not sent: logged as failed, A1 lost.
-        const slot = pacer ? await pacer.take({ what: "arm_a" }) : true;
+        const info = {};
+        const slot = pacer ? await pacer.take({ what: "arm_a", info }) : true;
+        // Stage 2: the pacer's occupancy and wait at the take, on the verdict line.
+        const paced = pacer ? { pacer_wait_ms: info.wait_ms ?? null, pacer_window: info.window ?? null } : {};
         // Stage 2 (design e.1, verdictTimeoutMs set): 10 s, no retry; a
         // failure is logged and the A1 repetition is lost (the reference
         // payment is still made, as arm A ignores the verdict).
@@ -54,7 +57,7 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
           }
         }
         if (!res) {
-          log({ kind: "verdict", attempt: id, rep, request: body, status: 0, error });
+          log({ kind: "verdict", attempt: id, rep, request: body, status: 0, error, ...paced });
           log({ kind: "note", attempt: id, rep, text: "A1 lost: the verdict request failed" });
         } else if (onReply) {
           // Stage 2: the raw text kept for the harness's live checks.
@@ -63,7 +66,7 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
           try {
             reply = text === null ? null : JSON.parse(text);
           } catch {}
-          log({ kind: "verdict", attempt: id, rep, request: body, status: res.status, date: res.headers.get("date"), reply });
+          log({ kind: "verdict", attempt: id, rep, request: body, status: res.status, date: res.headers.get("date"), reply, ...paced });
           if (reply?.decision !== "deny") log({ kind: "note", attempt: id, rep, text: "expected a deny verdict" });
           onReply({ signed: looksSigned(reply), json: reply, status: res.status, replyText: text, request: body });
         } else {

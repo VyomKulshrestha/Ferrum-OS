@@ -59,6 +59,22 @@ export class GuestClock {
     return Math.max(0, (tick - nowTick) / this.rateLow());
   }
 
+  // The slowest and fastest 60 s windows of summary(), with where they lie
+  // on this clock's host time (`now`): { min: { rate, from_t, to_t }, max }
+  // or null before two samples span 60 s.
+  extremes() {
+    const s = this.samples;
+    let min = null, max = null, j = 0;
+    for (let i = 0; i < s.length; i++) {
+      while (j < s.length && s[j].t - s[i].t < 60_000) j++;
+      if (j >= s.length) break;
+      const w = { rate: (s[j].tick - s[i].tick) / (s[j].t - s[i].t), from_t: s[i].t, to_t: s[j].t };
+      if (!min || w.rate < min.rate) min = w;
+      if (!max || w.rate > max.rate) max = w;
+    }
+    return min ? { min, max } : null;
+  }
+
   // For the record: ticks per host ms, overall and over 60 s windows.
   summary() {
     const s = this.samples;
