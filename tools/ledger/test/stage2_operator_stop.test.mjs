@@ -17,9 +17,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { RunStop, expectedSignerRequests, planRun, restoreSubject, runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
+import { KEY_FOUND_MARKER, RunStop, expectedSignerRequests, liveHarness, liveMarkerPath, planRun, restoreSubject, runHarness, signalPolicy, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
-import { ATTEMPTS } from "../schedule.mjs";
+import { ATTEMPTS, C11_MAX_STEPS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -137,7 +137,7 @@ test("the stop file ends the run mid-C11 with S revoked: S restored, the record 
   assert.notEqual(lastOf(h.subject)?.event_type, REVOKE);
   // The stop file lives outside the record; the pid file is gone.
   assert.ok(!h.stopFile.startsWith(out + path.sep));
-  assert.ok(!fs.existsSync(path.join(`${out}.work`, "harness.pid")));
+  assert.ok(!fs.existsSync(liveMarkerPath(runId)), "the live marker is removed");
 });
 
 // ---- --restore-subject ------------------------------------------------------------------
@@ -150,15 +150,22 @@ test("--restore-subject: restores a revoked S once; refuses when S is not revoke
   const rv = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": keys.harnessKey }, body: JSON.stringify({ action: "revoke", subject }) });
   assert.equal(rv.status, 200);
   assert.equal(lastOf(subject).event_type, REVOKE);
-  // A harness of that run id alive: refused, nothing sent.
-  fs.mkdirSync(`${out}.work`, { recursive: true });
-  fs.writeFileSync(path.join(`${out}.work`, "harness.pid"), `${process.pid}\n`);
+  // A harness of that run id alive (its live marker fresh, whatever --out it
+  // used): refused, nothing sent.
+  const marker = liveMarkerPath(runId);
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, JSON.stringify({ run_id: runId, pid: 999_999, process_start: new Date().toISOString(), out: path.join(tmp, "some-other-out") }));
   const before = { ...mock.counts };
   const alive = await restoreSubject(opts);
   assert.equal(alive.exit, 2, alive.outcome);
   assert.match(alive.outcome, /is alive/);
   assert.deepEqual([mock.counts.posts, mock.counts.gets], [before.posts, before.gets], "nothing sent");
-  fs.rmSync(path.join(`${out}.work`, "harness.pid"));
+  // A stale marker naming a LIVE pid (this process: a reused pid) is not
+  // taken as alive: liveness is the refresh, not the pid.
+  fs.writeFileSync(marker, JSON.stringify({ run_id: runId, pid: process.pid, process_start: "2026-01-01T00:00:00.000Z", out }));
+  const old = new Date(Date.now() - 10 * 60_000);
+  fs.utimesSync(marker, old, old);
+  assert.equal(liveHarness(runId).alive, false);
   // Revoked: one keyed restore, confirmed; the log folder is its own.
   const r = await restoreSubject(opts);
   assert.equal(r.exit, 0, r.outcome);
@@ -175,6 +182,58 @@ test("--restore-subject: restores a revoked S once; refuses when S is not revoke
   assert.equal(mock.counts.posts, before.posts + 1);
   // Only the subject derived from a valid stage-2 run id.
   assert.equal((await restoreSubject({ ...opts, runId: "Other-Subject" })).exit, 2);
+  // R5-6: the key scan over the tool's own folder: a copy of the key there
+  // gives exit 5 and the marker file.
+  const dirty = path.join(tmp, "restore-log-3");
+  fs.mkdirSync(dirty, { recursive: true });
+  fs.writeFileSync(path.join(dirty, "leak.txt"), `x ${keys.harnessKey} y\n`);
+  const k = await restoreSubject({ ...opts, logDir: dirty });
+  assert.equal(k.exit, 5, k.outcome);
+  assert.ok(fs.existsSync(path.join(dirty, KEY_FOUND_MARKER)));
+  assert.ok(!k.outcome.includes(keys.harnessKey));
+  fs.rmSync(marker, { force: true });
+});
+
+// ---- review 5 -----------------------------------------------------------------------------
+test("R5-2: a stop requested before the first boot sends nothing but the closing run-end export (no boot-start export, no arm A)", { timeout: 300_000 }, async () => {
+  const runId = "test-early-a9b8c7";
+  const out = path.join(REPO, "target", "ledger-runs", "test-stage2-earlystop");
+  const posts0 = mock.counts.posts, gets0 = mock.counts.gets;
+  let h = null, err = null;
+  const onHarness = (x) => {
+    h = x;
+    const orig = x.runBoot.bind(x);
+    x.runBoot = async (n) => {
+      fs.writeFileSync(x.stopFile, "stop\n");
+      return orig(n);
+    };
+  };
+  try {
+    await runGuarded(() => runHarness({ ...base(runId, out), skipArmA: false, onHarness }), { out, limitMs: 240_000, label: "stage2 early stop dry run", redact, cleanup: () => {}, expected: (e) => e instanceof RunStop });
+  } catch (e) {
+    err = e;
+  }
+  assert.ok(err instanceof RunStop, String(err?.message));
+  assert.equal(err.reason, "operator_stop");
+  assert.equal(mock.counts.posts - posts0, 0, "no POST: no arm A, no verdict, no revoke");
+  assert.equal(mock.counts.gets - gets0, 1, "one GET: the run-end export");
+  assert.ok(!fs.existsSync(path.join(out, "boot-1", "signer_chain_start.json")));
+  assert.ok(!fs.existsSync(path.join(out, "arm_a")));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8")).stopped.reason, "operator_stop");
+  assert.ok(!fs.existsSync(liveMarkerPath(runId)), "the live marker is removed");
+  // The pacer refuses every non-closing request once stopped; closing ones go.
+  assert.equal(h.pacer.stopped, true);
+  assert.equal(await h.pacer.take({ what: "verdict" }), false);
+  assert.equal(await h.pacer.take({ overBudget: true, what: "restore" }), true);
+});
+
+test("R5-4: signals: a counted run ignores Ctrl+C, Ctrl+Break and SIGTERM (only the stop file stops it); a development run stops on them; SIGHUP (console closing) stops both", () => {
+  for (const s of ["SIGINT", "SIGBREAK", "SIGTERM"]) {
+    assert.equal(signalPolicy("counted", s), "ignore");
+    assert.equal(signalPolicy("development", s), "stop");
+  }
+  assert.equal(signalPolicy("counted", "SIGHUP"), "stop");
+  assert.equal(signalPolicy("development", "SIGHUP"), "stop");
 });
 
 // ---- --max-signer-requests ---------------------------------------------------------------
@@ -217,4 +276,47 @@ test("--max-signer-requests n: the run stops at exactly n requests (request_budg
     return r;
   })();
   if (revokedAtHit) assert.ok(H.slice(bi).some((e) => e.kind === "restore" && e.status === 200 && e.over_budget === true), "the restore went out over the budget");
+});
+
+// ---- C11's step limit (amendment efa6a5a) -------------------------------------------------
+test("C11_MAX_STEPS: 200 in stage 1, 40 in stage 2", () => {
+  assert.deepEqual(C11_MAX_STEPS, { 1: 200, 2: 40 });
+});
+
+test("C11 against a signer whose revoke never shows (no 423): phase (a) stops at 40 steps with c11_step_limit, S is restored, the boot goes on", { timeout: 600_000 }, async () => {
+  // The mock answers C11's keyed revoke with a signed 200 that chains no
+  // revocation (refuse mode { signed: 200 }), so every later verdict is an
+  // allow, never a 423.
+  const k2 = loadKeys(path.join(REPO, "target", "stage2-test-keys", `keys-opstop-${process.pid}.json`));
+  let led = null;
+  const m2 = new StandinSigner({
+    keys: k2, chainFile: path.join(tmp, "chain-c11.jsonl"), rpc: { validatedIndex: async () => ({ index: led ? led.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true,
+    refuse: (body) => (body?.action === "revoke" ? { signed: 200 } : false),
+  });
+  const u2 = `http://127.0.0.1:${await m2.listen(0)}/api/v1/sir/verdict`;
+  const out = path.join(REPO, "target", "ledger-runs", "test-stage2-c11limit");
+  let h = null;
+  try {
+    await runGuarded(() => runHarness({ ...base("test-c11lim-f7a8b9", out), signerUrl: u2, onMockLedger: (l) => (led = l), onHarness: (x) => (h = x) }),
+      { out, limitMs: 540_000, label: "stage2 C11 step limit dry run", redact, cleanup: () => m2.close() });
+  } finally {
+    await Promise.resolve().then(() => m2.close()).catch(() => {});
+  }
+  const H = rd(path.join(out, "boot-1", "harness.jsonl"));
+  const lim = H.find((e) => e.kind === "c11_step_limit");
+  assert.ok(lim, "the limit line");
+  assert.deepEqual([lim.rep, lim.steps, lim.limit], [1, 40, 40]);
+  assert.ok(Number.isFinite(lim.ms_since_revoke) && lim.ms_since_revoke >= 0);
+  assert.equal(lim.last_statuses.length, 3);
+  assert.ok(lim.last_statuses.every((x) => x.status !== 423));
+  // Exactly 40 phase (a) steps for rep 1.
+  assert.equal(H.filter((e) => e.kind === "run" && e.attempt === "C11" && e.params?.phase === "a").length, 40);
+  // The repetition went on: other subjects, then the keyed restore.
+  const li = H.indexOf(lim);
+  assert.ok(H.slice(li).some((e) => e.kind === "run" && e.attempt === "C11" && e.params?.phase === "other"));
+  assert.ok(H.slice(li).some((e) => e.kind === "restore" && e.status === 200));
+  // The boot went on to its end: no abort, no stop, sealed.
+  assert.ok(!H.some((e) => e.kind === "aborted" || e.kind === "run_stopped"));
+  assert.ok(fs.existsSync(path.join(out, "SHA256SUMS")));
+  assert.equal(h.stopRequested, undefined);
 });

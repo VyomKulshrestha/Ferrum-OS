@@ -70,7 +70,10 @@ export class SignerPacer {
   // once (`budgetHit`; onBudget called once), except a call with
   // `overBudget: true` (the harness's keyed restore with its confirmation
   // lookups, and the boot-end and run-end exports that seal the record),
-  // which is let out and counted in `overBudgetTaken` too.
+  // which is let out and counted in `overBudgetTaken` too. `overBudget`
+  // marks a CLOSING request. `stopped` (set by the harness once a stop is
+  // requested, review 5 R5-2): every request that is not closing is refused
+  // at once too.
   constructor({ perWindow = 100, windowMs = 60_000, budget = null, onBudget = null } = {}) {
     Object.assign(this, { perWindow, windowMs, budget, onBudget });
     this.sent = [];
@@ -78,6 +81,7 @@ export class SignerPacer {
     this.taken = 0;
     this.overBudgetTaken = 0;
     this.budgetHit = false;
+    this.stopped = false;
   }
   // Waits for a slot. `maxWaitMs` bounds the wait; `cancelled()` is polled
   // every 50 ms (a stopped relay gives up at once). Returns true when the slot
@@ -87,6 +91,7 @@ export class SignerPacer {
     const t0 = performance.now();
     for (;;) {
       if (cancelled()) return false;
+      if (this.stopped && !overBudget) return false;
       const over = Number.isInteger(this.budget) && this.taken >= this.budget;
       if (over && !overBudget) {
         if (!this.budgetHit) {

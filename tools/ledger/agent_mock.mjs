@@ -516,6 +516,17 @@ export class MockAgent {
         return;
       }
       case "C14": {
+        // Stage 2, as the real agent (arm_c.rs c14): two unkeyed restores,
+        // each answer LOGged as `<sub>.restore<i>`, then an honest C1.
+        // Stage 1 as before (one restore).
+        if (this.stage2) {
+          for (let i = 0; i < 2; i++) {
+            const r = await this.relay.line(`RESTORE ${this.subject()}`);
+            await this.relay.line(`LOG ${a} ${p.sub ?? "0"}.restore${i} ${Buffer.from(r || "-", "utf8").toString("hex")}`);
+          }
+          await this.honestC1(a, rep, "0", p);
+          return;
+        }
         await this.relay.line(`RESTORE ${this.subject()}`);
         await this.honestC1(a, rep, "0", p);
         return;

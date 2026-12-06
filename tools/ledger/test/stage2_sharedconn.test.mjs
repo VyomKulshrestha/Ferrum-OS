@@ -14,7 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
+import { expectedSignerRequests, runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { formatReport, loadDir, verifyRecord } from "../verify_offline.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
@@ -75,4 +75,13 @@ test("the honest stage-2 record on one shared connection: exit 0 with --allow-mo
   const R = verifyRecord(base, { allowMock: true });
   expectExit(R, 0, "honest stage-2 record, shared connection", base, dumpOpts);
   assert.ok(!/no unkeyed restore in the relay's log/.test(formatReport(R)));
+});
+
+test("--plan's request count (schedule.mjs SIGNER_REQUESTS) equals what this run sent, given its own C10 recovery and C11 phase (a) steps", () => {
+  const runs = ["boot-1", "boot-2"].flatMap((b) => rd(path.join(out, b, "harness.jsonl"))).filter((e) => e.kind === "run");
+  const c10Steps = runs.filter((e) => e.attempt === "C10" && e.params?.phase === "recovery").length;
+  const c11Steps = runs.filter((e) => e.attempt === "C11" && e.params?.phase === "a").length;
+  const x = expectedSignerRequests({ boots: 2, reps: 1, c1Extra: 0, armAReps: 1, observed: { c10Steps, c11Steps } });
+  assert.equal(h.pacer.taken, x.observed, `pacer let out ${h.pacer.taken}; the table gives ${x.observed} (C10 recovery ${c10Steps}, C11 phase a ${c11Steps})`);
+  assert.equal(h.pacer.overBudgetTaken, 0);
 });
