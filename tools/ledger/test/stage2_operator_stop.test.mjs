@@ -35,7 +35,7 @@ const REPO = path.resolve(HERE, "..", "..", "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-opstop-"));
 const rd = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 const REVOKE = "SLOQ_CASCADE_REVOCATION_ISSUED";
-let keys, keyFile, didFile, mock, url, ledger = null;
+let keys, keyFile, didFile, agreeFile, mock, url, ledger = null;
 
 before(async () => {
   const keysPath = path.join(REPO, "target", "stage2-test-keys", `keys-opstop-${process.pid}.json`);
@@ -45,10 +45,15 @@ before(async () => {
   keys = loadKeys(keysPath);
   keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  agreeFile = path.join(tmp, "agreements.txt");
+  fs.writeFileSync(agreeFile, "RelicTek written agreement for Reading 3 (test fixture)\n");
   mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
   url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
 });
-after(() => mock?.close());
+after(async () => {
+  await mock?.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 
 const redact = (t) => String(t).split(keys.harnessKey).join("[REDACTED]");
 const lastOf = (subject) => {
@@ -59,7 +64,7 @@ const lastOf = (subject) => {
 const onlyC11 = ATTEMPTS.map((a) => a.id).filter((id) => id !== "C11");
 const base = (runId, out) => ({
   mock: true, runId, out, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false, skipAttempts: onlyC11,
-  signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100, mockSharedConn: true,
+  signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerAgreements: agreeFile, signerPerMinute: 100, mockSharedConn: true,
   onMockLedger: (l) => (ledger = l), testStage2Pins: { ...stage2Pins(), ledger_margin: 20 },
 });
 
@@ -354,7 +359,7 @@ test("--dev-fault: syntax, the counted refusals, the banner", async () => {
   for (const bad of ["give_up@C2:1", "give_up_before_reply@C99:1", "give_up_before_reply@C2:0", "give_up_before_reply C2 1", "signed_400_malformed_request@C2:1 x"]) assert.throws(() => parseDevFaults([bad]), /--dev-fault/, bad);
   assert.throws(() => parseDevFaults(["give_up_before_reply@C2:1", "signed_400_malformed_request@C2:1"]), /a second fault/);
   // Refused for a counted run: the stage-2 counted preflight, and setup itself.
-  const okC = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x", maxSignerRequests: 5000 };
+  const okC = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x", maxSignerRequests: 5000, signerAgreements: agreeFile };
   assert.ok(stage2CountedProblems({ ...okC, devFaults: ["give_up_before_reply@C2:1"] }, { enabled: true }).some((p) => /--dev-fault is a development option/.test(p)));
   assert.deepEqual(stage2CountedProblems(okC, { enabled: true }), []);
   const hc = new Harness({ mock: true, timeScale: 0.02, kind: "counted", runId: "dev-cnt-a1b2c3", out: path.join(tmp, "never-counted"), signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, devFaults: ["give_up_before_reply@C2:1"], quiet: true });

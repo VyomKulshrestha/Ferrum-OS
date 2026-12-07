@@ -46,6 +46,8 @@ before(async () => {
   key = keys.harnessKey;
   keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${key}\n`);
+  const agreeFile = path.join(tmp, "agreements.txt");
+  fs.writeFileSync(agreeFile, "RelicTek written agreement for Reading 3 (test fixture)\n");
   // The mock signer's rate limit in the real pair's proportions (his 120 and
   // our pacer's 100 per 60 s), scaled as the pacer's window is: 120 per
   // 3,000 ms against the pacer's 100 per 3,000 ms (60 s x 0.05), both
@@ -65,7 +67,7 @@ before(async () => {
   // leaves margin; a run past it is a hang, reported with its log tails.
   await runGuarded(() => runHarness({
     mock: true, runId: RUN_ID, out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
-    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerAgreements: agreeFile, signerPerMinute: 100,
     // The 429 retry is off by default (pins_stage2.json allow_retry_429); switched on here to test it.
     retry429: true,
     onMockLedger: (l) => (ledger = l),
@@ -74,7 +76,10 @@ before(async () => {
     testStage2Pins: { ...stage2Pins(), ledger_margin: 20 },
   }), { out, limitMs: 900_000, label: "stage2.test dry run", redact: (t) => (key ? String(t).split(key).join("[REDACTED]") : String(t)), cleanup: () => mock?.close() });
 }, { timeout: 960_000 });
-after(() => mock?.close());
+after(async () => {
+  await mock?.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
 
 test("the harness key reaches no file of the run (record and working files)", () => {
   for (const dir of [out, `${out}.work`]) {

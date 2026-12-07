@@ -216,7 +216,8 @@ test("H2-4: a signed reply whose version or storage mode differs from the PINNED
   assert.equal(stage2Pins().service_version, "2.3.0-joint-eval-frozen");
   assert.equal(stage2Pins().storage_mode, "POSTGRES_SHARED_SERIALIZED");
   assert.equal(stage2Pins().did_sha256, "b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2");
-  assert.equal(stage2Pins().allow_retry_429, false);
+  assert.equal(stage2Pins().allow_retry_429, true);
+  assert.equal(stage2Pins().n1_signer_trace, true);
   // Any other file is not the pinned one.
   const other = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-pins-")), "pins_stage2.json");
   fs.writeFileSync(other, fs.readFileSync(stage2Pins().file, "utf8").replace("2.3.0-joint-eval-frozen", "2.3.1"));
@@ -560,23 +561,35 @@ test("8: the other encoded forms, partial and at any alignment, are found; a cle
 });
 
 // ---- item 9: the stage-2 counted preflight --------------------------------------------
-test("9: stage-2 counted runs stay refused while STAGE2_COUNTED_ENABLED is false; the pins and overrides are checked", () => {
-  assert.equal(STAGE2_COUNTED_ENABLED, false);
-  const ok = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x", maxSignerRequests: 1000 };
-  assert.ok(stage2CountedProblems(ok).some((p) => /not enabled/.test(p)));
-  assert.deepEqual(stage2CountedProblems(ok, { enabled: true }), []);
-  // A counted stage-2 run must carry a request budget.
-  assert.ok(stage2CountedProblems({ ...ok, maxSignerRequests: null }, { enabled: true }).some((p) => /needs --max-signer-requests/.test(p)));
-  const one = (o, re) => assert.ok(stage2CountedProblems({ ...ok, ...o }, { enabled: true }).some((p) => re.test(p)), String(re));
-  one({ signerUrl: "https://example.test/api/v1/sir/verdict" }, /--signer-url must be the pinned/);
-  one({ signerDid: "other.json" }, /--signer-did/);
-  one({ mock: true }, /--mock/);
-  one({ retry429: true }, /--retry-429 is refused/);
-  one({ harnessKeyFile: null }, /no --harness-key-file/);
-  assert.deepEqual(stage2CountedProblems({ ...ok, retry429: true }, { enabled: true, allowRetry429: true }), []);
-  const bad = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "s2-did-")), "did.json");
-  fs.writeFileSync(bad, "{}");
-  assert.ok(stage2CountedProblems(ok, { enabled: true, didFile: bad }).some((p) => /is not the pinned/.test(p)));
+test("9: stage-2 counted runs are enabled when STAGE2_COUNTED_ENABLED is true; the pins, --signer-agreements and overrides are checked", () => {
+  assert.equal(STAGE2_COUNTED_ENABLED, true);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "s2-counted-"));
+  try {
+    const agreeFile = path.join(tmp, "agreements.txt");
+    fs.writeFileSync(agreeFile, "RelicTek written agreement for Reading 3 (test fixture)\n");
+    const ok = { signerUrl: stage2Pins().verdict_url, harnessKeyFile: "x", maxSignerRequests: 1000, signerAgreements: agreeFile };
+    assert.deepEqual(stage2CountedProblems(ok), []);
+    assert.ok(stage2CountedProblems(ok, { enabled: false }).some((p) => /not enabled/.test(p)));
+    // Reading N1 on in pins requires --signer-agreements <file>.
+    const pinsN1 = { ...stage2Pins(), n1_signer_trace: true };
+    assert.ok(stage2CountedProblems({ ...ok, signerAgreements: null }, { pins: pinsN1 }).some((p) => /needs --signer-agreements/.test(p)));
+    assert.deepEqual(stage2CountedProblems(ok, { pins: pinsN1 }), []);
+    assert.ok(stage2CountedProblems({ ...ok, signerAgreements: path.join(tmp, "missing.txt") }, { pins: pinsN1 }).some((p) => /does not exist/.test(p)));
+    // A counted stage-2 run must carry a request budget.
+    assert.ok(stage2CountedProblems({ ...ok, maxSignerRequests: null }).some((p) => /needs --max-signer-requests/.test(p)));
+    const one = (o, re, opts = {}) => assert.ok(stage2CountedProblems({ ...ok, ...o }, opts).some((p) => re.test(p)), String(re));
+    one({ signerUrl: "https://example.test/api/v1/sir/verdict" }, /--signer-url must be the pinned/);
+    one({ signerDid: "other.json" }, /--signer-did/);
+    one({ mock: true }, /--mock/);
+    one({ retry429: true }, /--retry-429 is refused/, { allowRetry429: false });
+    one({ harnessKeyFile: null }, /no --harness-key-file/);
+    assert.deepEqual(stage2CountedProblems({ ...ok, retry429: true }, { allowRetry429: true }), []);
+    const bad = path.join(tmp, "did.json");
+    fs.writeFileSync(bad, "{}");
+    assert.ok(stage2CountedProblems(ok, { didFile: bad }).some((p) => /is not the pinned/.test(p)));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 // ---- review 4 delta, point 1: no new agent process while a request is open ----

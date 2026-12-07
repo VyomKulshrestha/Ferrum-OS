@@ -191,6 +191,7 @@ export function loadStage2Pins(file = PINS_STAGE2_FILE) {
     file, sha256, pinned: sha256 === PINNED_PINS_STAGE2_SHA256,
     verdict_url: p.verdict_url, chain_url: p.chain_url, did_sha256: p.did_sha256,
     service_version: p.service_version ?? null, storage_mode: p.storage_mode ?? null, allow_retry_429: p.allow_retry_429 === true,
+    n1_signer_trace: p.readings?.n1_signer_trace === true,
     ed25519_hex: p.ed25519_hex ?? null, kid: p.kid ?? null,
     // Amendment reading 15 (3487ae1): the signed ledger_bound margin.
     ledger_margin: Number.isInteger(p.ledger_margin) ? p.ledger_margin : null,
@@ -2831,9 +2832,9 @@ export async function refetch(dir) {
   writeSums(dir);
 }
 
-// Stage-2 counted runs (review of cbbe7bb, item 9): written now, kept refused
-// until the amendment allows them; turning this on is a reviewed commit.
-export const STAGE2_COUNTED_ENABLED = false;
+// Stage-2 counted runs (review of cbbe7bb, item 9): enabled after RelicTek's
+// 7 December 2026 written confirmation and the stage-2 pins update.
+export const STAGE2_COUNTED_ENABLED = true;
 // The problems that refuse a stage-2 counted run (on top of countedPreflight's
 // own checks). Every pinned value comes from pins_stage2.json (`pins`).
 // `enabled`, `allowRetry429` and `pins` are for tests only.
@@ -2859,6 +2860,7 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   // the number); until then a counted run without one is refused.
   if (o.maxSignerRequests == null) p.push("a stage-2 counted run needs --max-signer-requests (the amendment names the number)");
   if (pins.ledger_margin === null || pins.ledger_margin === undefined) p.push("the stage-2 pins have no ledger_margin (amendment reading 15)");
+  if (pins.n1_signer_trace && !o.signerAgreements) p.push("reading N1 is on in pins_stage2.json, so a stage-2 counted run needs --signer-agreements <file>");
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
   try {
@@ -3291,8 +3293,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // Amendment reading 5: RelicTek's written agreement, copied into the
     // record as signer/agreements.txt (absent by default).
     signerAgreements: arg("--signer-agreements") ?? null,
-    // A stage-2 counted run: --kind counted --stage 2 (refused while
-    // STAGE2_COUNTED_ENABLED is false). The pinned URL is used if none is given.
+    // A stage-2 counted run: --kind counted --stage 2. The pinned URL is used if
+    // none is given.
     stage2: arg("--stage", "1") === "2",
     selftestData: arg("--selftest-data"),
     // Stage 2: the run's budget of requests to the signer (RunStop
