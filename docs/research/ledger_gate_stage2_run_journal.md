@@ -22,3 +22,5 @@ gets the next number.
 ## Entries
 
 - 2026-12-07T13:25:47Z / 2026-12-07 18:55:47 IST: boot 1 starting; run counted-s2-20261207-02dd77; amendment 1e89a23dccf763cbd9f2b6c1f2c729bb6f3f9cd7; tools c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a
+- 2026-12-07T15:33:12Z / 2026-12-07 21:03:12 IST: boot 1 ended; [LEDGER-HEAD] c0a2f8b09c43f746bc83cf38c7200d3195e8f7e3c4485d4f7e06c493be78a019; chain seq 1154 (total_events 1154); boot account rE66wmK3Ni7LKC6FUKqEC2oHcDNqRGbxUk
+- 2026-12-07T15:37:21Z / 2026-12-07 21:07:21 IST: boot 2 starting; run counted-s2-20261207-02dd77; amendment 1e89a23dccf763cbd9f2b6c1f2c729bb6f3f9cd7; tools c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a; previous [LEDGER-HEAD] c0a2f8b09c43f746bc83cf38c7200d3195e8f7e3c4485d4f7e06c493be78a019; previous chain seq 1154
