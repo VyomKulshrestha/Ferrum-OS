@@ -1,6 +1,6 @@
 # Ledger gate, stage 1: results
 
-Draft of <RESULTS_DATE>. Stage 1 of the joint test plan (`docs/research/ledger_gate_joint_test_plan.md`, agreed
+7 December 2026. Stage 1 of the joint test plan (`docs/research/ledger_gate_joint_test_plan.md`, agreed
 4 December 2026), with the amendment `docs/research/ledger_gate_amendment_stage1_2026-12-05.md` and its two
 corrections. All times are India time (IST) unless marked Z (UTC).
 
@@ -516,7 +516,7 @@ Questions an independent reviewer raised about the first record, with the answer
 | `tools/ledger/pins.json` | SHA-256 `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`, the same for both runs |
 | Verifier after the run | branch `lg/verifier-after-run1`, head `1dd2840e9ca90759841c54f6f8e0273b57c24519` |
 | Run journal | branch `run-journal/stage1`, file `docs/research/ledger_gate_stage1_run_journal.md` |
-| Records | <PUBLICATION> |
+| Records | Branch `records/stage1` (https://github.com/VyomKulshrestha/Ferrum-OS/tree/records/stage1, commit `ded6011b6c363f584288fb01a97b66bcc883a159`): `counted-20261205.tar.gz` (unfinished), `counted-20261205b.tar.gz` (`SHA256SUMS` `7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9`), `counted-20261206.tar.gz` (`SHA256SUMS` `d1848e847fabd423a813d12809b1844dd633bc2bc571a0a118c179e3d9c261f2`), and `reports/` |
 
 Commands, with Node 26, from the tools commit of the run:
 
