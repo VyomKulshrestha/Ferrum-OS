@@ -88,7 +88,7 @@ test("the stage-2 path refuses a stage-2 pins file that is not the pinned one (e
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pins2-"));
   const alt = path.join(tmp, "pins_stage2.json");
   const p = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins_stage2.json"), "utf8"));
-  p.readings.n1_signer_trace = true;
+  p.readings.n1_signer_trace = !p.readings.n1_signer_trace;
   fs.writeFileSync(alt, JSON.stringify(p, null, 2));
   const R = verifyRecord(withManifest((m) => (m.stage = 2)), { allowMock: true, stage2PinsFile: alt });
   expectExit(R, 2, "input error case");
@@ -103,6 +103,24 @@ test("the stage-2 path refuses a stage-2 pins file that is not the pinned one (e
   const withPinned = verifyRecord(base, { allowMock: true });
   assert.equal(withAlt.exit, withPinned.exit);
   assert.equal(formatReport(withAlt), formatReport(withPinned));
+});
+
+test("stage-2 path readings: pinned N1 on without signer/agreements.txt fails check 0; with it, or with explicit N1 off ({ N1: false, N2: true }), that check-0 error disappears", () => {
+  const p = JSON.parse(fs.readFileSync(path.join(REPO, "tools", "ledger", "pins_stage2.json"), "utf8"));
+  const s2NoAgree = withManifest((m) => (m.stage = 2));
+  const rNoAgree = verifyRecord(s2NoAgree, { allowMock: true });
+  assert.ok(rNoAgree.checks[0].errors.some((e) => /no signer\/agreements\.txt/.test(e)), rNoAgree.checks[0].errors.join("\n"));
+  assert.match(formatReport(rNoAgree).split("\n")[0], /N1 ON/);
+
+  const s2WithAgree = new Map(s2NoAgree);
+  s2WithAgree.set("signer/agreements.txt", Buffer.from("RelicTek agrees in writing on 7 December 2026 to reading 3.\n"));
+  const rWithAgree = verifyRecord(regen(s2WithAgree), { allowMock: true });
+  assert.deepEqual(rWithAgree.checks[0].errors.filter((e) => /signer\/agreements\.txt/.test(e)), []);
+  assert.match(formatReport(rWithAgree).split("\n")[0], /N1 ON/);
+
+  const n1Off = verifyRecord(s2NoAgree, { allowMock: true, stage2Pins: { ...p, readings: { n1_signer_trace: false, n2_node_lag: true } } });
+  assert.deepEqual(n1Off.checks[0].errors.filter((e) => /signer\/agreements\.txt/.test(e)), []);
+  assert.match(formatReport(n1Off).split("\n")[0], /N1 OFF/);
 });
 
 test("the full stage-1 report (text, JSON, exit) is identical under the verifier before this branch (BASE) and after it", async () => {

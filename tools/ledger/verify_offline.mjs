@@ -217,7 +217,7 @@ export const PINNED_PINS_SHA256 = "5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7
 // held by its own SHA-256 so that pins.json (published in the stage-1
 // amendment) stays byte-identical. Read only on the stage-2 path.
 export const DEFAULT_PINS_STAGE2 = path.join(HERE, "pins_stage2.json");
-export const PINNED_PINS_STAGE2_SHA256 = "649056ce0b48aaa1347737fe17b4b7e8882adb1fab688080dd705ea14c7226da";
+export const PINNED_PINS_STAGE2_SHA256 = "c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf";
 // The signer values the verifier takes from pins_stage2.json (flat keys, the
 // names the harness reads too).
 export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
@@ -1004,6 +1004,24 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         const list = B.validated.get(c.paymentHash);
         if (!list.some((x) => x.tx_id === c.txId)) list.push(item);
       };
+      const checkNotLandedResult = (res, txId, serverLabel) => {
+        if (!notLanded(res)) return;
+        const wantId = String(txId).toUpperCase();
+        for (const field of ["tx", "tx_blob"]) {
+          if (typeof res[field] !== "string") continue;
+          const raw = res[field];
+          try {
+            if (!raw.length || raw.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(raw) || txIdOfBlob(Buffer.from(raw, "hex")) !== wantId) {
+              fail(10, `${dir}: ledger_tx ${txId}: ${serverLabel} cached ${field} does not match tx_id`);
+            }
+          } catch (err) {
+            fail(10, `${dir}: ledger_tx ${txId}: ${serverLabel} cached ${field} is malformed (${err.message})`);
+          }
+        }
+        if (typeof res.hash === "string" && res.hash.toUpperCase() !== wantId) {
+          fail(10, `${dir}: ledger_tx ${txId}: ${serverLabel} cached hash differs from tx_id`);
+        }
+      };
       const ledgerTxIds = new Set();
       for (const e of B.ledgerTx) {
         ledgerTxIds.add(String(e.tx_id).toUpperCase());
@@ -1019,6 +1037,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }
         const blob = typeof e.result?.tx === "string" ? e.result.tx : e.result?.tx_blob;
         if (e.result?.validated === true) addTx(blob, e.result.meta, e.result.ledger_index, `ledger_tx ${e.tx_id}`, e.tx_id);
+        else checkNotLandedResult(e.result, e.tx_id, "first server");
         // The second server's answer (review 2, N-B1): it must agree.
         if (!("result2" in e)) cannotRun.push(`${dir}: ledger_tx ${e.tx_id} has no second-server answer`);
         else if (e.result?.validated === true) {
@@ -1029,6 +1048,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           }
         } else if (notLanded(e.result) && e.result2?.validated === true) {
           fail(10, `${dir}: ledger_tx ${e.tx_id}: "not found" on one server, validated on the other`);
+        } else if (notLanded(e.result2)) {
+          checkNotLandedResult(e.result2, e.tx_id, "second server");
         }
       }
       // Every SUBMIT the server answered with a transaction id has a final answer.
