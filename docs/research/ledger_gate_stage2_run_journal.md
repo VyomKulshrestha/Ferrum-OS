@@ -20,3 +20,5 @@ gets the next number.
 - Boot 5 (`dev-s2-20261207-3c60f7`, 7 December 2026, pinned commit `c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b`, 55 requests including the run-end export, `signer/agreements.txt`, `N1 ON, N2 ON`): exit 0 offline and exit 0 `--online` (9 items matched, 0 mismatches, 0 could not be checked), lost 0, aborted boots 0, P1 0, P2 0, deviations 0, unsigned replies 0, and 0 events under its subjects outside the record, meeting amendment section 7 item 2.
 
 ## Entries
+
+- 2026-12-07T13:25:47Z / 2026-12-07 18:55:47 IST: boot 1 starting; run counted-s2-20261207-02dd77; amendment 1e89a23dccf763cbd9f2b6c1f2c729bb6f3f9cd7; tools c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b; image d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a
