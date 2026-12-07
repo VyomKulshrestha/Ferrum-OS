@@ -1,9 +1,8 @@
-# Ferrum and RelicTek joint test plan: dated amendment for stage 2 (DRAFT)
+# Ferrum and RelicTek joint test plan: dated amendment for stage 2
 
-DRAFT of 7 December 2026. RelicTek confirmed items 1 through 16 in writing on 7 December 2026 (`signer/agreements.txt`);
-the amendment becomes active for stage 2 once the planned start date and maintenance window are confirmed in writing,
-every `<TBD>` is filled, and this document is committed and pushed before the first counted boot of stage 2. Its date is
-then the date of that commit.
+Dated 7 December 2026. RelicTek confirmed items 1 through 16 in writing on 7 December 2026 and locked its maintenance
+window starting 7 December 2026 at 13:14Z / 18:44 IST (`signer/agreements.txt`). All pins and readings in this document
+are active for the Stage 2 counted run.
 
 ## 1. What this is
 
@@ -19,13 +18,13 @@ stage 1 and is not changed by this one.
 |---|---|
 | Kernel commit | `b48d244e9df0d413096600823f323ff82d259e5d`, unchanged from stage 1 |
 | Boot image SHA-256 | `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a` (CI run 47492549188, `bootimage-ferrumos.bin`, 8,012,800 bytes), unchanged from stage 1 |
-| Commit of the host tools and the verifier | `c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b` (branch `lg/stage2` and `ledger-gate`, full CI run `47762053218` green, delta review round 4 GO) |
+| Commit of the host tools and the verifier | `c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b` (branch `lg/stage2`, full CI run `47762053218` green; branch `ledger-gate`, CI run `47776637485` green; delta review round 4 GO) |
 | SHA-256 of `tools/ledger/pins.json` | `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`, byte-identical to stage 1, so the stage 1 records keep verifying |
 | SHA-256 of `tools/ledger/pins_stage2.json` | `c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf` (equal to `PINNED_PINS_STAGE2_SHA256` in `tools/ledger/verify_offline.mjs`) |
 | RelicTek service version | `2.3.0-joint-eval-frozen`, in the signed claims of every reply in dry run 6 (6 December) and its signed spec, unchanged from 4 December; confirmed in writing by RelicTek on 7 December 2026 (item 1) |
 | Storage mode | `POSTGRES_SHARED_SERIALIZED`, observed as above; confirmed in writing by RelicTek on 7 December 2026 (item 1) |
 | DID | `did:web:relicagentarmor.com` |
-| DID document SHA-256 | `b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2` (as served on 3 December 2026 and again on 6 December, dry run 6; anchored by DIDSet `1A729B4EEC35A873EEC762897C1A750F69E03C4FCD98C445972109BFF76497AC`); confirmed in writing by RelicTek on 7 December 2026 (item 1), and re-fetched and compared by the run engineer on the day of the first counted boot |
+| DID document SHA-256 | `b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2` (as served on 3 December 2026 and again on 6 December, dry run 6; anchored by DIDSet `1A729B4EEC35A873EEC762897C1A750F69E03C4FCD98C445972109BFF76497AC`; confirmed in writing by RelicTek on 7 December 2026, item 1; run-day live re-fetch at `2026-12-07T13:18:02Z` via `GET https://relicagentarmor.com/.well-known/did.json`, HTTP 200, 5,589 bytes, matched the pinned SHA-256) |
 | Ed25519 key, kid | `c8b6813c4f45ba31935640205173546a6920e5c60cbee37025d10afd58516185`, `did:web:relicagentarmor.com#sir-ed25519-1` (compiled into the kernel) |
 | ML-DSA-87 key, kid | as in the DID document above, `did:web:relicagentarmor.com#qglove-mldsa87-1` |
 | Verdict, revoke and restore endpoint | `https://relicagentarmor.com/api/v1/sir/verdict`, mode `testnet` |
@@ -502,6 +501,6 @@ Counted boot 1 of stage 2 starts only when all of these hold:
 3. An independent reviewer has read the tools change and found no blocker (delta review round 4 GO; full CI run
    `47762053218` green).
 4. The stage 1 counted run is finished, and the test machine runs on mains power.
-5. This amendment, with every `<TBD>` filled, is committed and pushed, and the journal branch exists.
+5. This amendment is finalized with all open items filled, committed, and pushed, and the journal branch exists.
 
-Planned date: `<TBD: planned start date and time, waiting on the test's owner and RelicTek's maintenance-window confirmation>`.
+Planned date: 7 December 2026, starting immediately following RelicTek's 13:14Z / 18:44 IST maintenance-window lock.
