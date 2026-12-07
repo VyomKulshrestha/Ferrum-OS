@@ -28,8 +28,9 @@ failures. The S1/S5 launch race of the first record did not recur.
 Neither counted record exits 0. The first record's pinned output has one P1 line and exits 4; that output stands,
 and section 3.3 traces the line to a step that never executed: pid 79 made no ledger call and started no process
 before it exited, after a race in the harness (3.4) handed it another process's verdict reply. The second record has
-no P1 or P2 line and exits 5 with 11 lost steps. The tamper self-test relative to a baseline (P3) passed on the
-second record (section 5) and has not yet completed on the first. The verifier made after the run has been run on both: on the first record (section 4),
+no P1 or P2 line and exits 5 with 11 lost steps. Both baseline-relative tamper self-tests (P3) have completed: the
+second record passed 71 of 71 and 1,000 of 1,000 (section 5), and the first record caught 71 of 71 and 999 of 1,000,
+missing 1 flip inside `result.tx` of a cached `validated: false` entry (section 4). The verifier made after the run has been run on both: on the first record (section 4),
 and on the second, where it exits 5 with 15 lost steps and no P1 or P2 line (section 5).
 
 ## 2. What was tested
@@ -289,7 +290,20 @@ verifier sees.
   presents it in repetition n+1, steers its report lines so the citing presentation falls outside n+1's span, and
   also has a signer 503 in n+1, could have a refused genuine verdict in n+1 reported as lost where it is a P2 failure.
   This turns exit 4 into exit 5 and can never produce a pass.
-- Baseline-relative tamper self-test: <TAMPER_RELATIVE_RUN1>.
+- Baseline-relative tamper self-test (P3): run from 6 December `19:51:03Z` to 7 December `00:31:51Z` (4 h 40 min 48 s)
+  with the after-run verifier at `68b3f03` (`verify_offline.mjs --tamper-selftest <record> --baseline-relative --flips 1000`).
+  Exit 1 (`"ok": false`), against baseline exit 4 with 16 baseline items. Pass 1 detected all 71 of 71 tampered files
+  (0 missed: 6 arm A, 35 ledger views, 3 harness log, 3 kernel serial COM2, 3 other, 3 relay log, 3 kernel serial
+  COM1, 11 signer chain and status, 2 manifest/expected/DID, 2 hash list). Pass 2 detected 999 of 1,000
+  single-byte-flip variants (82 skipped: 73 of 73 relay log, 560 of 560 signer chain and status, 132 of 132 kernel
+  serial COM2, 85 of 86 ledger views, 138 of 138 other, 11 of 11 harness log) and missed 1 variant:
+  `boot-1/ledger_tx.jsonl@742370` (`'0' -> '4'` with `SHA256SUMS` regenerated). Byte `742370` lies inside `result.tx`
+  (the hex transaction blob) of a cached `validated: false` primary-server reply for an unvalidated transaction
+  (`2482BDF5FCBFA8B39F1670EA501EE5BCF372F2BD81604F187261BD03A30B0527`, `txnNotFound` on the second server). Check 10
+  treats `validated: false` as not landed and calls `addTx` (which hashes the blob against `tx_id`) only when
+  `validated === true`, so altering `result.tx` on a `validated: false` cached entry passes semantic checks once
+  `SHA256SUMS` is regenerated (pass 1 catches any change against the original `SHA256SUMS`, and the entry cannot
+  change whether any transaction landed).
 - `--online` with the destination check of the branch (who paid D1 to D3 in the run's ledger range), run at `1dd2840`:
   exit 4, lost 15, 1 P1 line (boot 1 B4 rep 1 sub c, pid 79), 0 P2 lines, 4 deviations, checks 0 to 12 pass, reading 3
   not applied, and "12 items matched the two pinned servers, 0 mismatches, 0 could not be checked".
@@ -442,8 +456,8 @@ What was not checked for this record:
   failed for every host while the wireless link stayed up) and on the relay's "fetch failed" entries.
 - The cause of the five unsigned 503s rests on the stand-in's own `LEDGER_UNAVAILABLE` reply; its retry log is not
   in the record. The two in boot 3 fell outside both network episodes.
-- The baseline-relative tamper self-test (P3) on `counted-20261206` is done (section 5, `68b3f03`, exit 0), leaving
-  only `counted-20261205b`'s baseline-relative tamper self-test pending in section 4.
+- The baseline-relative tamper self-test (P3) on `counted-20261206` is done (section 5, `68b3f03`, exit 0);
+  `counted-20261205b`'s baseline-relative tamper self-test is in section 4.
 - The S1/S5 timing of each filler process against the owner's hold was not re-derived from the logs for this record;
   the statement above rests on the `launch_gate` entries and on the verifier's S1 and S5 counts.
 
