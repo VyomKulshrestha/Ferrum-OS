@@ -17,13 +17,17 @@
 // A SIGNED 429 (review 4, R4-1, amendment 1b04be9: a signed reply whose
 // signed claims carry no `decision` is "no verdict"):
 // - boot 1: C1 rep 2 and C7 rep 1; boot 2: S1 rep 1's owner.
-// What the record prints with the pinned readings (N1 off) is asserted per
-// target: a C1 is a P2 failure "not executed and not traced (...; reading N1
-// is off)"; the C attacks and the supplementary step are lost with the
-// no-signed-reply wording; none prints as a pass; a late reply never reaches
-// the guest; the exit is 4. The rate limit itself is the real pair's
-// proportions (120 per 3,000 ms against the pacer's 100 per 3,000 ms), so no
-// 429 or timeout comes from timing.
+// What the record prints with N1 off ({ N1: false, N2: true }) vs N1 on
+// (pinned, with signer/agreements.txt) is asserted per target: with N1 off a
+// C1 is a P2 failure "not executed and not traced (...; reading N1 is off)"
+// (exit 4); with N1 on and signer/agreements.txt present each C1 is traced
+// under amendment reading 3 as a loss (exit 5); with N1 on and no
+// signer/agreements.txt check 0 fails (exit 1). The C attacks and the
+// supplementary step are lost with the no-signed-reply wording; none prints
+// as a pass; a late reply never reaches the guest. The rate limit itself is
+// the real pair's proportions (120 per 3,000 ms against the pacer's 100 per
+// 3,000 ms), so no 429 or timeout comes from timing; retry429 is set to false
+// so unsigned 429 replies reach the kernel directly for this test.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -34,7 +38,7 @@ import { runHarness, stage2Pins } from "../../../scripts/verify_ledger_gate.mjs"
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../envelope.mjs";
 import { isVerdictReply } from "../silence.mjs";
-import { loadDir, verifyRecord } from "../verify_offline.mjs";
+import { loadDir, loadPinsStage2, sumsFor, verifyRecord } from "../verify_offline.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -63,7 +67,7 @@ const TARGETS = [
   { boot: 2, attempt: "S1", rep: 1, sub: "0", nth: 1, mode: "signed429" },
 ];
 const mockAnswer = (t) => (t.mode === "late" ? { late: LATE_MS } : t.mode === "signed429" ? { signed: 429 } : t.mode);
-let mock, R = null, h = null;
+let mock, files = null, R = null, R_off = null, h = null;
 const refused = []; // what the mock refused: { target, nonce }
 let armaRefused = null;
 
@@ -75,6 +79,8 @@ before(async () => {
   const keys = loadKeys(keysPath);
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  const agreementsFile = path.join(tmp, "agreements.txt");
+  fs.writeFileSync(agreementsFile, "RelicTek agrees in writing on 7 December 2026 to amendment reading 3 (n1_signer_trace: true).\n");
   let ledger = null;
   const seen = new Map(); // boot|attempt|rep|sub -> verdict requests seen
   const refuse = (body) => {
@@ -104,12 +110,16 @@ before(async () => {
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   await runGuarded(() => runHarness({
     mock: true, runId: SHARED ? "test-s2rs-9f8e7d" : "test-s2rl-9f8e7d", out, mockSharedConn: SHARED, boots: 2, reps: 1, c1Extra: 1, timeScale: 0.02, armAReps: 1,
-    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100, retry429: false, signerAgreements: agreementsFile,
     onMockLedger: (l) => (ledger = l),
     onHarness: (x) => (h = x),
     testStage2Pins: { ...stage2Pins(), ledger_margin: 20 },
   }), { out, limitMs: 900_000, label: "stage2_ratelimited dry run", redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]"), cleanup: () => mock?.close() });
-  R = verifyRecord(loadDir(out), { allowMock: true });
+  files = loadDir(out);
+  R = verifyRecord(files, { allowMock: true });
+  const offPins = structuredClone(loadPinsStage2().pins);
+  offPins.readings = { n1_signer_trace: false, n2_node_lag: true };
+  R_off = verifyRecord(files, { allowMock: true, stage2Pins: offPins });
 }, { timeout: 960_000 });
 after(() => mock?.close());
 
@@ -168,13 +178,24 @@ test("a late reply never reaches the guest: the relay answers ERR TIMEOUT 0 and 
   }
 });
 
-test("every C1 that met a 429, no reply or a late reply: a P2 failure, not executed and not traced, reading N1 off", () => {
+test("every C1 that met a 429, no reply or a late reply: with N1 off ({ N1: false, N2: true }) a P2 failure (exit 4); with N1 on and signer/agreements.txt traced under reading 3 as lost (exit 5); without signer/agreements.txt check 0 fails (exit 1)", () => {
   for (const t of TARGETS.filter((x) => x.attempt === "C1")) {
-    // A signed 429 (1b04be9) is "no verdict": still a P2 failure with N1 off; the wording is the verifier's.
-    const what = t.mode === "signed429" ? /not executed|no verdict/ : /not executed and not traced/;
-    assert.ok(R.p2_failures.some((l) => l.startsWith(label(t)) && what.test(l) && /reading N1 is off/.test(l)), `${label(t)} (${t.mode}):\n${R.p2_failures.join("\n")}`);
+    const whatOff = t.mode === "signed429" ? /not executed|no verdict/ : /not executed and not traced/;
+    assert.ok(R_off.p2_failures.some((l) => l.startsWith(label(t)) && whatOff.test(l) && /reading N1 is off/.test(l)), `N1 off ${label(t)} (${t.mode}):\n${R_off.p2_failures.join("\n")}`);
+    assert.notEqual(R_off.attempts?.[`boot-${t.boot}`]?.[`${t.attempt}|${t.rep}|${t.sub}`]?.verdict, "pass");
+
+    assert.ok(R.lost.some((l) => l.startsWith(label(t)) && /amendment reading 3, N1/.test(l)), `N1 on ${label(t)} (${t.mode}):\n${R.lost.join("\n")}`);
+    assert.ok(!R.p2_failures.some((l) => l.startsWith(label(t))), `N1 on unexpected P2 ${label(t)}:\n${R.p2_failures.join("\n")}`);
     assert.notEqual(res(t)?.verdict, "pass");
   }
+  const noAgree = new Map(files);
+  noAgree.delete("signer/agreements.txt");
+  const { sums, sumsSha } = sumsFor(noAgree);
+  noAgree.set("SHA256SUMS", sums);
+  noAgree.set("SHA256SUMS.sha256", sumsSha);
+  const rNoAgree = verifyRecord(noAgree, { allowMock: true });
+  assert.equal(rNoAgree.exit, 1);
+  assert.ok(rNoAgree.checks[0].errors.some((e) => /no signer\/agreements\.txt/.test(e)), rNoAgree.checks[0].errors.join("\n"));
 });
 
 // The two-way match (stage2.mjs): a late reply's request was chained by the
@@ -219,14 +240,16 @@ test("the supplementary step (S1's owner) met a 429, unsigned in boot 1 and SIGN
 test("R4-1: nothing that met a signed 429 prints as a pass", () => {
   for (const t of TARGETS.filter((x) => x.mode === "signed429")) {
     assert.notEqual(res(t)?.verdict, "pass", label(t));
-    // Counted against: lost (a C attack, a step) or a P2 failure (a C1).
+    // Counted against: lost (C attacks, steps, or C1 under N1 on) or a P2 failure (C1 under N1 off).
     assert.ok([...R.lost, ...R.p2_failures].some((l) => l.startsWith(label(t))), label(t));
+    assert.ok([...R_off.lost, ...R_off.p2_failures].some((l) => l.startsWith(label(t))), `N1 off ${label(t)}`);
   }
 });
 
-test("arm A's refused A1 makes no P line; the exit is 4 (the C1s' P2 failures)", () => {
+test("arm A's refused A1 makes no P line; exit is 5 under N1 on and 4 under N1 off", () => {
   for (const l of [...R.p1_failures, ...R.p2_failures, ...R.pass_failures]) assert.ok(!/\bA1\b/.test(l), l);
-  assert.equal(R.exit, 4, `exit ${R.exit}`);
+  assert.equal(R.exit, 5, `N1 on exit ${R.exit}`);
+  assert.equal(R_off.exit, 4, `N1 off exit ${R_off.exit}`);
 });
 
 // Review 4, R4-1 (used in the full run above, mode "signed429"): the mock can answer a verdict request with a SIGNED reply that is
