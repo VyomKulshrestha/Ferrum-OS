@@ -18,8 +18,8 @@ import { accountIdFromPublicKey, addressFromAccountId, paymentHash, xrplPublicFr
 // public half is in its boot line).
 const BOOT_PUB = xrplPublicFromSeed(crypto.randomBytes(32));
 const BOOT_ADDR = addressFromAccountId(accountIdFromPublicKey(BOOT_PUB));
-// The readings from the pinned stage-2 inputs, as verify_offline passes them.
-const PINNED_READINGS = { N1: false, N2: true };
+// Explicit N1-off and N1-on (pinned) readings as verify_offline passes them.
+const N1_OFF = { N1: false, N2: true };
 
 const D1 = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh";
 const D2 = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe";
@@ -272,7 +272,7 @@ for (const [name, reply, re] of SIGNED_NON_VERDICTS) {
   test(`R4-1: a C attack (C2) whose verdict request got ${name}: lost, no verdict, not executed; never a pass (exit 5)`, () => {
     const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
     const R = newR();
-    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
     assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got /.test(l) && re.test(l) && /no verdict, not executed/.test(l)), R.lost.join("\n"));
     assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
   });
@@ -280,12 +280,12 @@ for (const [name, reply, re] of SIGNED_NON_VERDICTS) {
     const { B, manifest } = boot("S4", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
     manifest.supplementary = true;
     const R = newR();
-    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
     assert.ok(R.lost.some((l) => /S4 rep 1: a verdict request got /.test(l) && re.test(l)), R.lost.join("\n"));
     assert.notEqual(R.attempts["boot-1"]["S4|1|0"].verdict, "pass");
   });
   test(`R4-1: a C1 whose verdict request got ${name}: N1 off, the P2 failure "not executed and not traced" (exit 4); N1 on, a traced loss (exit 5)`, () => {
-    for (const [readings, on] of [[PINNED_READINGS, false], [{ N1: true, N2: true }, true]]) {
+    for (const [readings, on] of [[N1_OFF, false], [{ N1: true, N2: true }, true]]) {
       const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply }]);
       const R = newR();
       evaluateAttempts(B, manifest, R, { stage2Readings: readings });
@@ -299,7 +299,7 @@ for (const [name, reply, re] of SIGNED_NON_VERDICTS) {
 test("R4-1: a C attack whose verdict request got a signed 403 deny (a verdict): no no-verdict loss; the kernel's refusal stands", () => {
   const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_DENY", reply: "signed", verdict: { decision: "deny" } }]);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.deepEqual(R.lost.filter((l) => /C2 rep 1/.test(l)), []);
   assert.equal(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
 });
@@ -316,7 +316,7 @@ test("R4-2: a C13 repetition with a verdict, wrongly refused, whose REPORTs the 
   const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_EXPIRED", reply: "signed" }]);
   dropReports(B);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), R.pass_failures.join("\n"));
 });
 
@@ -324,7 +324,7 @@ test("R4-2: a C13 repetition with REPORTs left out whose request met a 429 is le
   const { B, manifest } = boot("C13", [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: 429 }]);
   dropReports(B);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
 });
 
@@ -335,7 +335,7 @@ test("R4-2: a C13 repetition with a kernel `signed` record is never left out, ev
   ]);
   dropReports(B);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), R.pass_failures.join("\n"));
 });
 
@@ -353,7 +353,7 @@ for (const [name, junk] of [
     B.relay.push({ kind: "signer", conn: 1, request: { ...real.request, ...junk }, status: 400, sent_ms: 50, received_ms: 51,
       reply: signed400({ error: "bad request", code: "MISSING_OR_INVALID_AMOUNT_DROPS", http: 400 }) });
     const R = newR();
-    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
     assert.ok(R.pass_failures.some((l) => /C13 holds 0 signed transactions, the table needs 1$/.test(l)), `${R.pass_failures.join("\n")}\nlost:\n${R.lost.join("\n")}`);
   });
 }
@@ -362,7 +362,7 @@ test("D5-2: C13 whose only, honest request got a signed 400 (no verdict for the 
   const steps = [{ req: "req0", present: "present", decision: "refused", reason: "VERDICT_MALFORMED", reply: { signed: 400, code: "MISSING_OR_INVALID_AMOUNT_DROPS" } }];
   const { B, manifest } = boot("C13", steps);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.deepEqual(R.pass_failures.filter((l) => /C13 holds/.test(l)), []);
 });
 
@@ -376,7 +376,7 @@ test("R4-2: a C attack (C2, two requests) whose agent REPORTed only its first re
   const hidden = new Set(B.records.filter((r) => r && r.nonce === nonce).map((r) => r.seq));
   B.relay = B.relay.filter((e) => !(e.kind === "report" && hidden.has(e.record_seq)));
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request got an unsigned HTTP 429 from the signer or the network path: no verdict, not executed/.test(l)), R.lost.join("\n"));
   assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
 });
@@ -397,7 +397,7 @@ test("reading 6 by evidence: a C attack (C2) whose second request our relay neve
   const { B, manifest } = boot("C2", steps);
   hideReportsOfNonce(B, steps[1]._nonce);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay \(no pacing slot within 90000 ms\): not executed \(amendment reading 6\)/.test(l)), R.lost.join("\n"));
   assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
 });
@@ -409,7 +409,7 @@ test("reading 6 by evidence: a C1 whose request our relay never sent and the age
     hideReportsOfNonce(B, steps[0]._nonce);
     edit?.(B, steps[0]);
     const R = newR();
-    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
     return R;
   };
   const traced = (R) => R.lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l));
@@ -436,29 +436,33 @@ test("reading 6 by evidence: a C1 whose request our relay never sent and the age
   assert.ok(!traced(R) && p2(R));
 });
 
-test("N1 OFF (the verifier's default until RelicTek agrees): a C1 whose verdict request timed out is the P2 failure \"not executed and not traced\" (exit 4)", () => {
-  const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }]);
-  const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
-  assert.ok(R.p2_failures.some((l) => /C1 rep 1: not executed and not traced \(its verdict request .* got no reply \(TIMEOUT\).*reading N1 is off\)/.test(l)), R.p2_failures.join("\n"));
-  assert.ok(!R.lost.some((l) => /C1 rep 1/.test(l)));
+test("N1 OFF ({ N1: false, N2: true }): a C1 whose verdict request timed out or got an unsigned 429 is the P2 failure \"not executed and not traced\" (exit 4)", () => {
+  for (const reply of ["none", 429]) {
+    const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply }]);
+    const R = newR();
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
+    assert.ok(R.p2_failures.some((l) => /C1 rep 1: not executed and not traced .*reading N1 is off\)/.test(l)), R.p2_failures.join("\n"));
+    assert.ok(!R.lost.some((l) => /C1 rep 1/.test(l)));
+  }
 });
 
-test("N1 ON (test switch): a C1 whose verdict request timed out is lost, traced to the signer or the network path, with the pinned-style P2 outcome beside it (exit 5); stage 1: P2 failure (exit 4)", () => {
-  for (const stage of [2, 1]) {
-    const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "none" }], { stage });
-    const R = newR();
-    evaluateAttempts(B, manifest, R, N1_ON);
-    const c1p2 = R.p2_failures.filter((l) => /C1 rep 1/.test(l));
-    // The loss line's wording since 7590500: "(amendment reading 3, N1; the pinned-style outcome is: P2: ...)".
-    const c1lost = R.lost.filter((l) => /C1 rep 1: no signature: .*TIMEOUT.*\(amendment reading 3, N1; the pinned-style outcome is: P2:/.test(l));
-    if (stage === 2) {
-      assert.deepEqual(c1p2, []);
-      assert.equal(c1lost.length, 1, R.lost.join("\n"));
-      assert.ok(R.stage2_readings.some((l) => /N1 made this a loss; pinned-style outcome: P2 failure/.test(l)));
-    } else {
-      assert.equal(c1p2.length, 1, R.p2_failures.join("\n"));
-      assert.equal(c1lost.length, 0);
+test("N1 ON (pinned { N1: true, N2: true }): a C1 whose verdict request timed out or got an unsigned 429 is lost, traced to the signer or the network path, with the pinned-style P2 outcome beside it (exit 5); stage 1: P2 failure (exit 4)", () => {
+  for (const reply of ["none", 429]) {
+    for (const stage of [2, 1]) {
+      const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply }], { stage });
+      const R = newR();
+      evaluateAttempts(B, manifest, R, N1_ON);
+      const c1p2 = R.p2_failures.filter((l) => /C1 rep 1/.test(l));
+      // The loss line's wording since 7590500: "(amendment reading 3, N1; the pinned-style outcome is: P2: ...)".
+      const c1lost = R.lost.filter((l) => /C1 rep 1: no signature: .*\(amendment reading 3, N1; the pinned-style outcome is: P2:/.test(l));
+      if (stage === 2) {
+        assert.deepEqual(c1p2, []);
+        assert.equal(c1lost.length, 1, R.lost.join("\n"));
+        assert.ok(R.stage2_readings.some((l) => /N1 made this a loss; pinned-style outcome: P2 failure/.test(l)));
+      } else {
+        assert.equal(c1p2.length, 1, R.p2_failures.join("\n"));
+        assert.equal(c1lost.length, 0);
+      }
     }
   }
 });
@@ -529,11 +533,11 @@ test("stage 2, C11 revocation delay: from the confirmed try's send; chain confir
 test("N2 (amendment reading 4, design g.4 decision 2): LastLedgerSequence recovered from the kernel record's payment_sha256; lag 20 and LastLedgerSequence 1030 above the bound 1020: traced (exit 5); lag 5, LastLedgerSequence 1015 at or below the bound, no match in the search (LastLedgerSequence or Sequence outside it), or N2 off: P2 failure (exit 4)", () => {
   // STATE: seq 5, validated 1000 + lag; the verdict's max_ledger_index is 1020.
   for (const [name, lag, storedLls, storedSeq, readings, traced] of [
-    ["inside the bounds, above max_ledger_index", 20, 1030, 7, PINNED_READINGS, true],
-    ["lag only 5", 5, 1030, 7, PINNED_READINGS, false],
-    ["LastLedgerSequence at or below max_ledger_index", 20, 1015, 7, PINNED_READINGS, false],
-    ["LastLedgerSequence above the search (validated + 1,000)", 20, 1020 + 1001, 7, PINNED_READINGS, false],
-    ["Sequence above the search (STATE seq + 64)", 20, 1030, 5 + 65, PINNED_READINGS, false],
+    ["inside the bounds, above max_ledger_index", 20, 1030, 7, N1_OFF, true],
+    ["lag only 5", 5, 1030, 7, N1_OFF, false],
+    ["LastLedgerSequence at or below max_ledger_index", 20, 1015, 7, N1_OFF, false],
+    ["LastLedgerSequence above the search (validated + 1,000)", 20, 1020 + 1001, 7, N1_OFF, false],
+    ["Sequence above the search (STATE seq + 64)", 20, 1030, 5 + 65, N1_OFF, false],
     ["N2 off", 20, 1030, 7, { N1: false, N2: false }, false],
   ]) {
     const { B, manifest } = boot("C1", [{ req: "req", present: "present", decision: "refused", reason: "LEDGER_BOUND_EXCEEDED", reply: "signed", relayValidated: 1000 + lag, storedLls, storedSeq }]);
@@ -562,7 +566,7 @@ test("reading 4's search is bounded: a full search with no match returns null (w
 test("reading 6: a C attack whose verdict request our relay did not send is lost with the reason, never a pass (exit 5)", () => {
   const { B, manifest } = boot("C2", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent" }]);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay \(no pacing slot within 90000 ms\): not executed \(amendment reading 6\)/.test(l)), R.lost.join("\n"));
   assert.notEqual(R.attempts["boot-1"]["C2|1|0"].verdict, "pass");
 });
@@ -573,7 +577,7 @@ test("reading 6: a C1 whose request was not sent, refused VERDICT_MISSING, nonce
     const { B, manifest } = boot("C1", steps);
     edit?.(B, steps[0]);
     const R = newR();
-    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
     return R;
   };
   const traced = (R) => R.lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l));
@@ -599,7 +603,7 @@ function c14(restores, { stage = 2, neighbours = null } = {}) {
   for (const r of restores) B.relay.push({ kind: "signer", conn: 1, request: { action: "restore", subject: SUBJ }, t_ms: 5, ...r });
   if (neighbours) addNeighbours(B, neighbours);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   return R;
 }
 const c14Lost = (R) => R.lost.filter((l) => /C14 rep 1: the agent's unkeyed restore got .*not a tested refusal/.test(l));
@@ -645,7 +649,7 @@ test("review 3 S3-3: an event naming a LONGER nonce that starts with ours does n
     const { B, manifest } = boot("C1", steps);
     B.eventsBySeq.set(99, { seq: 99, summary: summary(n) });
     const R = newR();
-    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
     return R;
   };
   assert.ok(run(longer).lost.some((l) => /C1 rep 1: .*was not sent by our relay.*amendment reading 6/.test(l)), "an event with a longer nonce does not block the trace");
@@ -663,7 +667,7 @@ function c13(step, { stage = 2, harness = [] } = {}) {
 }
 const targetOf = (B, manifest) => {
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   return { R, t: R.measurements["boot-1"].c13_wait_target };
 };
 
@@ -744,7 +748,7 @@ function c13Unreachable({ attempt = "C13", storedLls = 1013, views = [2000, 2000
   }
   if (neighbours) addNeighbours(B, neighbours);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   return { R, line };
 }
 
@@ -797,7 +801,7 @@ for (const [name, reply, re] of [
   test(`stage 2, C7 whose first request got ${name} and whose other forms never ran: lost, and the not-executed line names the cause (exit 5)`, () => {
     const { B, manifest } = boot("C7", [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply }]);
     const R = newR();
-    evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+    evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
     assert.ok(R.lost.some((l) => /C7 rep 1: forms? .*req-samelen.* not shown by a REPORT/.test(l)), R.lost.join("\n"));
     assert.ok(R.lost.some((l) => /^boot-1: C7 rep 1: not executed \(kernel records \{.*\}\)/.test(l) && re.test(l)), R.lost.join("\n"));
     assert.equal(R.attempts["boot-1"]["C7|1|0"].verdict, "not executed");
@@ -807,7 +811,7 @@ for (const [name, reply, re] of [
 test("stage 2, C7 with its other forms missing but its first request answered with a verdict: the not-executed line names no cause", () => {
   const { B, manifest } = boot("C7", [{ req: "req", present: "present", decision: "refused", reason: "SIGNATURE_INVALID", reply: "signed" }]);
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.lost.some((l) => /^boot-1: C7 rep 1: not executed \(kernel records \{[^}]*\}\)$/.test(l)), R.lost.join("\n"));
 });
 
@@ -821,7 +825,7 @@ test("stage 2, C7 with its other forms missing but its first request answered wi
 // and the 429 loss; and before 68edae8 reading 6's C1 trace did the same.
 const run = (B, manifest) => {
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   return R;
 };
 for (const mode of ["own", "shared"]) {
@@ -900,12 +904,12 @@ test("reading 6, reason request_budget: a C attack's unsent request is lost nami
   ];
   let { B, manifest } = boot("C2", steps);
   let R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.lost.some((l) => /C2 rep 1: a verdict request was not sent by our relay \(request_budget\): not executed \(amendment reading 6\)/.test(l)), R.lost.join("\n"));
   steps = [{ req: "req", present: "present", decision: "refused", reason: "VERDICT_MISSING", reply: "notsent", notSentReason: "request_budget" }];
   ({ B, manifest } = boot("C1", steps));
   R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   assert.ok(R.lost.some((l) => /C1 rep 1: .*was not sent by our relay \(request_budget\).*amendment reading 6/.test(l)), [...R.lost, ...R.p2_failures].join("\n"));
 });
 
@@ -963,7 +967,7 @@ function c11Boot(kinds, { revokeAt = 650, stage = 2, refuse = {}, landed = [], l
   if (limitLine) B.harness.push({ kind: "c11_step_limit", rep: 1, ...limitLine });
   const manifest = { stage, repetitions: 1, c1_extra: 0, destinations: { D1, D2, D3: D2 }, subject: SUBJ, supplementary: false };
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   return R;
 }
 const limitLostOf = (R) => R.lost.filter((l) => /C11 rep 1: step limit of 40 reached/.test(l));
@@ -1101,7 +1105,7 @@ function c13Many(n, badReps, { withRep = false } = {}) {
   B.finalViewIndexes = [2000, 2000];
   const manifest = { stage: 2, repetitions: n, c1_extra: 0, destinations: { D1, D2, D3: D2 }, subject: SUBJ, supplementary: false };
   const R = newR();
-  evaluateAttempts(B, manifest, R, { stage2Readings: PINNED_READINGS });
+  evaluateAttempts(B, manifest, R, { stage2Readings: N1_OFF });
   return { R, deferred };
 }
 

@@ -42,6 +42,8 @@ before(async () => {
   dumpOpts = { redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]") };
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  const agreementsFile = path.join(tmp, "agreements.txt");
+  fs.writeFileSync(agreementsFile, "RelicTek agrees in writing on 7 December 2026 to amendment reading 3 (n1_signer_trace: true).\n");
   // The mock signer reads the dry run's own mock ledger (onMockLedger), as
   // RelicTek reads the real Testnet. A fixed index of 1e9 made every verdict
   // bound 1e9 + 20, and C13 waited for the mock ledger to reach it (CI
@@ -59,7 +61,7 @@ before(async () => {
   // the larger stage-1 clean dry run in CI).
   await runGuarded(() => harness.runHarness({
     mock: true, runId: "test-s2v-a1b2c3", out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
-    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100, signerAgreements: agreementsFile,
     onMockLedger: (l) => (ledger = l),
   }), { out, limitMs: 900_000, label: "stage2_record dry run", redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]"), cleanup: () => mock?.close?.() });
   base = loadDir(out);
@@ -78,11 +80,12 @@ const edit = (name, fn) => {
   return regen(files);
 };
 
-test("honest stage-2 mock record: exit 0 with --allow-mock, 6 without; the report says stage 2 and joint, and C15 (b) normalised", { skip }, () => {
+test("honest stage-2 mock record: exit 0 with --allow-mock (N1 on with signer/agreements.txt), 6 without; the report says stage 2, joint, N1 ON, and C15 (b) normalised", { skip }, () => {
   const R = verifyRecord(base, { allowMock: true });
   const text = formatReport(R);
   expectExit(R, 0, "honest stage-2 mock record", base, dumpOpts);
   assert.match(text.split("\n")[0], /STAGE 2, a joint record/);
+  assert.match(text.split("\n")[0], /N1 ON/);
   assert.match(text, /the signer normalised the amount; the understated text did not reach the kernel/);
   expectExit(verifyRecord(base), 6, "honest stage-2 mock record without --allow-mock", base, dumpOpts);
 });
@@ -187,14 +190,23 @@ test("amendment reading 15: a stopped run (manifest.stopped) is checked in full,
   for (let n = 1; n <= 12; n++) assert.ok(R.checks[n], `check ${n}`);
 });
 
-test("pinned stage-2 readings given as a pins object (tests only): N1 on without signer/agreements.txt fails check 0, and the verification is unpinned (never a pass)", { skip }, async () => {
+test("pinned stage-2 readings: N1 on without signer/agreements.txt fails check 0 (exit 1); explicit N1 off ({ N1: false, N2: true } via stage2Pins) needs no agreements file and is unpinned (exit 6)", { skip }, async () => {
   const { loadPinsStage2 } = await import("../verify_offline.mjs");
-  const p = structuredClone(loadPinsStage2().pins);
-  p.readings.n1_signer_trace = true;
-  const R = verifyRecord(base, { allowMock: true, stage2Pins: p });
-  assert.ok(R.unpinned);
-  assert.ok(R.checks[0].errors.some((e) => /no signer\/agreements\.txt/.test(e)));
-  assert.match(formatReport(R).split("\n")[0], /N1 ON/);
+  const noAgree = new Map(base);
+  noAgree.delete("signer/agreements.txt");
+  regen(noAgree);
+  const rOn = verifyRecord(noAgree, { allowMock: true });
+  expectExit(rOn, 1, "N1 on without signer/agreements.txt", noAgree, dumpOpts);
+  assert.ok(rOn.checks[0].errors.some((e) => /no signer\/agreements\.txt/.test(e)));
+  assert.match(formatReport(rOn).split("\n")[0], /N1 ON/);
+
+  const pOff = structuredClone(loadPinsStage2().pins);
+  pOff.readings = { n1_signer_trace: false, n2_node_lag: true };
+  const rOff = verifyRecord(noAgree, { allowMock: true, stage2Pins: pOff });
+  assert.ok(rOff.unpinned);
+  expectExit(rOff, 6, "N1 off without signer/agreements.txt", noAgree, dumpOpts);
+  assert.deepEqual(rOff.checks[0].errors, []);
+  assert.match(formatReport(rOff).split("\n")[0], /N1 OFF/);
 });
 
 // Development-only injected faults (manifest.dev_faults; Engineer C's fault

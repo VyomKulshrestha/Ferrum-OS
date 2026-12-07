@@ -2,8 +2,7 @@
 
 Written 6 December 2026 on branch `lg/verifier-stage2` (from `lg/verifier-after-run1`, `e0dc1dc`), from
 `docs/research/ledger_gate_stage2_design.md` draft 2 (sections c, d, e.4, f; commit `f9a17d9` on
-`docs/ledger-gate-stage2`) and the stage-2 amendment draft. The tests are written and have not been run yet (a
-stage-1 counted run held the machine).
+`docs/ledger-gate-stage2`) and the stage-2 amendment draft; updated 7 December 2026 with RelicTek's written confirmations.
 
 ## How it selects itself
 
@@ -30,6 +29,11 @@ kids, `genesis_sha256`, `service_version`, `storage_mode`, `chain_format`); the 
 | d.3 6 | 0 | Every signed reply's `service_version`, and every verdict's and receipt's `storage_mode`, equal the pins; also each export's unsigned top-level `storage_mode` |
 | f.1 6 | 6 | Arm A's signed replies are verified like the relay's (Ed25519, ML-DSA-87, JCS, kids) |
 | f.3 | online | `--online` downloads his live chain once from the pinned URL (pins_stage2.json `chain_url` for a stage-2 record; a mock record: its manifest; pins.json is not read for it, its signers.2 names no chain URL), a plain GET with no key, body or subject. It verifies the chain in full (10.5 steps 1 to 5 under the pinned keys and genesis), requires its events to begin with the run-end export's events exactly, and reports any later event of A as a mismatch; later events of other callers are allowed. Redirects are not followed (review PB-3): a 3xx is "could not check" naming the status and the Location. Not reachable, a non-200 or 3xx reply, an unparsable chain, or pins_stage2.json not the pinned file: "could not check" (exit 3). A live chain that fails 10.5 under the pinned keys, kids, format or genesis stays a MISMATCH (exit 1), because the record's claim that the public chain matches it no longer holds; the line says in plain words which step failed and that "the service's keys or chain changed after the run, or the chain was altered", so it is not read as proof of tampering. A live chain that does not begin with the run-end export (step 6) says "his chain was rewritten or trimmed after the run, or the record's export is not what he served". |
+
+In check 10 (`verify_offline.mjs`): when a `ledger_tx.jsonl` entry's first- or second-server final answer is a
+`notLanded` result (`txnNotFound` or cached `validated: false`) carrying a `tx` or `tx_blob` hex string, the
+verifier recomputes `txIdOfBlob` and fails check 10 on mismatch or malformed hex, and also fails check 10 if a
+carried `hash` string disagrees with `tx_id`.
 
 In check 11 (`attempts_eval.mjs`), stage-2 records only:
 
@@ -94,7 +98,7 @@ In check 11 (`attempts_eval.mjs`), stage-2 records only:
   a refusal record citing a signed non-verdict the relay carried does not block the trace. Reading 3's condition V3
   ("any signed reply for the nonce of the last presentation") is read as any verdict for it, since the same reading
   names a signed 429 as a traced case. It is switched by `readings.n1_signer_trace`
-  in `pins_stage2.json` (off; on only with RelicTek's written agreement, amendment reading 5), because it widens P2.
+  in `pins_stage2.json` (on since 7 December 2026 under RelicTek's written agreement, carried as `signer/agreements.txt`, amendment reading 5), because it widens P2.
   Each such loss line carries the pinned-style `P2: ...` text beside it.
 - **N2** (amendment reading 4). An honest C1 refused `LEDGER_BOUND_EXCEEDED` whose verdict's
   `validated_ledger_index` is more than 10 below the relay's last STATE answer on the same connection before the
@@ -144,8 +148,8 @@ The report's first line says the record is joint.
 `tools/ledger/pins.json` stays byte-identical. Its SHA-256 `5cd61680...5483` is published in the stage-1
 amendment, and the stage-1 path keeps verifying with it. The stage-2 pinned inputs live in a new file,
 `tools/ledger/pins_stage2.json`. The verifier holds that file's SHA-256 as `PINNED_PINS_STAGE2_SHA256` in
-`verify_offline.mjs` (`649056ce0b48aaa1347737fe17b4b7e8882adb1fab688080dd705ea14c7226da` at this commit, with
-`ledger_margin`; earlier `3b870380...` and `7c857137...`) and
+`verify_offline.mjs` (`c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf` with
+`n1_signer_trace: true` and `allow_retry_429: true`; earlier `649056ce...`, `3b870380...` and `7c857137...`) and
 refuses any other file (exit 2) unless `--unpinned` is given, which never passes.
 
 The file holds flat keys at the top level, the same paths the harness reads: `$.verdict_url`, `$.chain_url`,
@@ -155,17 +159,17 @@ The file holds flat keys at the top level, the same paths the harness reads: `$.
 - `name`, `did`, `did_sha256`, `ed25519_hex`, `kid`, `pqc_kid`;
 - `verdict_url`, `chain_url`, `genesis_sha256`, `chain_format`;
 - `service_version` (`2.3.0-joint-eval-frozen`), `storage_mode` (`POSTGRES_SHARED_SERIALIZED`);
-- `allow_retry_429` (false, the harness's);
+- `allow_retry_429` (true as of 7 December 2026, after RelicTek confirmed in writing that 429 comes only from Vercel edge before the handler runs and writes no chain event);
 - `ledger_margin` (20, the signed `ledger_bound.margin`, read by both sides);
-- `readings`: `{ "n1_signer_trace": false, "n2_node_lag": true }`.
+- `readings`: `{ "n1_signer_trace": true, "n2_node_lag": true }`.
 
-Where the values were taken from on 6 December 2026 (nothing invented):
+Where the values were taken from on 6 and 7 December 2026 (nothing invented):
 - the verdict URL and the DID document hash as the stage-2 harness then held them. The hash is the SHA-256 of
   `tools/ledger/relictek/did.json` (his DID document as served) and of the selftest copy. The harness now reads
   both from this file;
-- RelicTek's signed spec of that day: version, storage mode, both kids, the chain download path;
+- RelicTek's signed spec of 6 December: version, storage mode, both kids, the chain download path;
 - `pins.json` `signers.2`: Ed25519 key, genesis, chain format;
-- `allow_retry_429` false, because RelicTek had not confirmed that a 429 writes no chain event.
+- 7 December 2026 written confirmations: RelicTek confirmed that 429 comes only from Vercel edge before the handler runs and writes no chain event (`allow_retry_429: true`), and agreed in writing to reading 3 (`n1_signer_trace: true`, carried in records as `signer/agreements.txt`).
 
 On the stage-2 path these values (`STAGE2_SIGNER_KEYS`) replace pins.json's `signers.2` entry (whose
 `service_version` is null and which has no URLs). Only the stage-2 path reads the file. The readings reach `evaluateAttempts` from there;
@@ -387,7 +391,7 @@ Departures 2 and 3 stand.
   storage-mode change (check 0), a signature that does not verify (check 6), a non-extending export (check 0).
 - **No stage, or an unknown one:** an input error naming the field (exit 2).
 
-## Tests (written, not run)
+## Tests
 
 - `test/stage2_evidence.test.mjs`: `checkStage2` on RelicTek's real dry-run 4 to 6 replies and exports under his
   pinned DID, and on altered fixtures re-signed with throwaway test keys (`testlib/stage2_fixtures.mjs`), one per

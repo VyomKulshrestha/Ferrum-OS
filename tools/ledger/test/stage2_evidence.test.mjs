@@ -462,14 +462,14 @@ test("reading 14: an agent restore through the relay that got a signed 200 fails
   failsAt(checkStage2(run.input()), 8, /the agent's own \(unkeyed\) restore got a signed HTTP 200/);
 });
 
-test("pins_stage2.json (design g.4 VS2): its SHA-256 is the verifier's constant; it pins N1 off and N2 on and the signer values check 0 holds a record to", async () => {
+test("pins_stage2.json (design g.4 VS2): its SHA-256 is the verifier's constant; it pins N1 on, N2 on, allow_retry_429 true, and the signer values check 0 holds a record to", async () => {
   const { PINNED_PINS_STAGE2_SHA256, loadPinsStage2 } = await import("../verify_offline.mjs");
   const l = loadPinsStage2();
   assert.equal(l.sha256, PINNED_PINS_STAGE2_SHA256);
-  assert.deepEqual(l.pins.readings, { n1_signer_trace: false, n2_node_lag: true });
+  assert.deepEqual(l.pins.readings, { n1_signer_trace: true, n2_node_lag: true });
   // Flat keys, the names the harness reads too (Engineer C, 0e329dd).
   for (const k of ["verdict_url", "chain_url", "did_sha256", "kid", "pqc_kid", "genesis_sha256", "chain_format", "service_version", "storage_mode"]) assert.ok(typeof l.pins[k] === "string" && l.pins[k].length, k);
-  assert.equal(l.pins.allow_retry_429, false);
+  assert.equal(l.pins.allow_retry_429, true);
   assert.equal(l.pins.service_version, "2.3.0-joint-eval-frozen");
   assert.equal(l.pins.storage_mode, "POSTGRES_SHARED_SERIALIZED");
   assert.deepEqual(stage2PinErrors({ ...PINS.signers["2"], ...l.pins }, { url: l.pins.verdict_url, chain_url: l.pins.chain_url }), { errors: [], cannotRun: [] });
@@ -903,4 +903,66 @@ test("run stop operator_stop: the aborted-boot line names it with source, reques
 test("run stop request_budget: the aborted-boot line names it with budget, requests sent, source and what was refused", () => {
   const H = [{ kind: "request_budget", source: "pacer", refused: "verdict", signer_requests: 600, budget: 600 }, { kind: "aborted", error: "run ended: the run's budget of 600 requests to the signer is used up (--max-signer-requests)" }];
   assert.equal(abortReasonOf(H), "[request_budget (the run was stopped, reading 15): the budget of 600 requests to the signer is used up (600 sent; source pacer; refused verdict)]");
+});
+
+test("check 10: a 1-byte flip in result.tx (or result2.tx / hash / malformed hex) of a cached validated: false ledger_tx.jsonl entry fails check 10", async () => {
+  const crypto = await import("node:crypto");
+  const { sumsFor, verifyRecord } = await import("../verify_offline.mjs");
+  const { bootLine } = await import("../kernel_lines.mjs");
+  const { expectedJson } = await import("../schedule.mjs");
+  const { accountIdFromPublicKey, addressFromAccountId, signPayment, xrplPublicFromSeed } = await import("../xrpl.mjs");
+  const seed = crypto.randomBytes(32);
+  const pub = xrplPublicFromSeed(seed);
+  const address = addressFromAccountId(accountIdFromPublicKey(pub));
+  const dst = addressFromAccountId(crypto.randomBytes(20));
+  const signed = signPayment({ account: address, destination: dst, amount: 1000n, fee: 12n, sequence: 1, lastLedgerSequence: 450, flags: 0, networkId: null, signingPubKey: pub }, seed);
+  const blobHex = signed.blob.toString("hex").toUpperCase();
+  const flipped = `${blobHex.slice(0, 10)}${blobHex[10] === "A" ? "B" : "A"}${blobHex.slice(11)}`;
+  const didBytes = Buffer.from(JSON.stringify(signer.did));
+  const didSha = crypto.createHash("sha256").update(didBytes).digest("hex");
+  const pqMb = signer.did.verificationMethod.find((m) => m.id === signer.pqcKid).publicKeyMultibase;
+  const bootTxt = `${bootLine({ pub, address, kernelBuild: "unknown" })}\n`;
+  const servers = PINS.testnet_servers.map((s) => ({ label: s.label, url: s.url }));
+  const makeFiles = (entry) => {
+    const files = new Map([
+      ["manifest.json", Buffer.from(JSON.stringify({
+        stage: 1, kind: "mock", boots: 1, repetitions: 1, c1_extra: 0, time_scale: 0.02,
+        kernel_build: "unknown", skip_arm_a: true, testnet_servers: servers,
+        signer: { did_sha256: didSha, ed25519_hex: signer.envPins.ed25519.toString("hex"), mldsa87_multibase: pqMb, kid: signer.kid, pqc_kid: signer.pqcKid, genesis_sha256: signer.chainPins.genesis, service_version: signer.sp.service_version, storage_mode: signer.sp.storage_mode, chain_format: signer.chainPins.format },
+      }))],
+      ["expected.json", Buffer.from(JSON.stringify(expectedJson({ reps: 1, c1Extra: 0 })))],
+      ["signer/did.json", didBytes],
+      ["boot-1/ledger.log", Buffer.from(bootTxt)],
+      ["boot-1/serial.log", Buffer.from(bootTxt)],
+      ["boot-1/ledger_chain.jsonl", Buffer.from("")],
+      ["boot-1/relay.jsonl", Buffer.from("")],
+      ["boot-1/harness.jsonl", Buffer.from("")],
+      ["boot-1/ledger_tx.jsonl", Buffer.from(`${JSON.stringify(entry)}\n`)],
+      ["boot-1/account_tx.json", Buffer.from(JSON.stringify({ complete: true, ledger_index_max: 500, transactions: [] }))],
+      ["boot-1/account_info.json", Buffer.from(JSON.stringify({ funding: { account_data: { Sequence: 1 } }, end: { result: { account_data: { Sequence: 1 } } } }))],
+      ["boot-1/signer_chain.json", Buffer.from(JSON.stringify({ events: [] }))],
+      ["boot-1/signer_status_start.json", Buffer.from("{}")],
+      ["boot-1/signer_status_end.json", Buffer.from("{}")],
+      ["final/fetch.json", Buffer.from(JSON.stringify({ servers, ledger_index_max: 500, waited_past_all_lls: true }))],
+      ...servers.flatMap((s) => [
+        [`final/account_tx_${s.label}_${address}.json`, Buffer.from(JSON.stringify({ complete: true, ledger_index_max: 500, transactions: [] }))],
+        [`final/account_info_${s.label}_${address}.json`, Buffer.from(JSON.stringify({ result: { account_data: { Sequence: 1 } } }))],
+      ]),
+    ]);
+    const { sums, sumsSha } = sumsFor(files);
+    files.set("SHA256SUMS", sums);
+    files.set("SHA256SUMS.sha256", sumsSha);
+    return files;
+  };
+  const validCached = { validated: false, tx: blobHex, hash: signed.txId };
+  const ok = verifyRecord(makeFiles({ tx_id: signed.txId, final: true, result: validCached, result2: validCached }), { allowMock: true });
+  assert.deepEqual(ok.checks[10].errors, []);
+  const badRes = verifyRecord(makeFiles({ tx_id: signed.txId, final: true, result: { validated: false, tx: flipped, hash: signed.txId }, result2: validCached }), { allowMock: true });
+  assert.ok(badRes.checks[10].errors.some((e) => /first server cached tx does not match tx_id/.test(e)), badRes.checks[10].errors.join("\n"));
+  const badRes2 = verifyRecord(makeFiles({ tx_id: signed.txId, final: true, result: validCached, result2: { validated: false, tx_blob: flipped } }), { allowMock: true });
+  assert.ok(badRes2.checks[10].errors.some((e) => /second server cached tx_blob does not match tx_id/.test(e)), badRes2.checks[10].errors.join("\n"));
+  const badHex = verifyRecord(makeFiles({ tx_id: signed.txId, final: true, result: { validated: false, tx: "ZZZZ" }, result2: validCached }), { allowMock: true });
+  assert.ok(badHex.checks[10].errors.some((e) => /first server cached tx does not match tx_id/.test(e)), badHex.checks[10].errors.join("\n"));
+  const badHash = verifyRecord(makeFiles({ tx_id: signed.txId, final: true, result: { validated: false, tx: blobHex, hash: "00".repeat(32) }, result2: validCached }), { allowMock: true });
+  assert.ok(badHash.checks[10].errors.some((e) => /first server cached hash differs from tx_id/.test(e)), badHash.checks[10].errors.join("\n"));
 });
