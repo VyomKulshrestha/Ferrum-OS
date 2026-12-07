@@ -24,10 +24,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
 const out = path.join(REPO, "target", "ledger-runs", "test-stage2-sharedconn");
 const rd = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-let mock = null, h = null, base = null, dumpOpts = {};
+let mock = null, h = null, base = null, dumpOpts = {}, tmp = null;
 
 before(async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-sharedconn-"));
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage2-sharedconn-"));
   const keysPath = path.join(REPO, "target", "stage2-test-keys", `keys-sc-${process.pid}.json`);
   fs.mkdirSync(path.dirname(keysPath), { recursive: true });
   const didFile = path.join(tmp, "did.json");
@@ -37,12 +37,14 @@ before(async () => {
   dumpOpts = { redact };
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  const agreeFile = path.join(tmp, "agreements.txt");
+  fs.writeFileSync(agreeFile, "RelicTek written agreement for Reading 3 (test fixture)\n");
   let ledger = null;
   mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
   await runGuarded(() => runHarness({
     mock: true, runId: "test-s2sc-b2c3d4", out, boots: 2, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
-    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+    signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100, signerAgreements: agreeFile,
     onMockLedger: (l) => (ledger = l),
     onHarness: (x) => (h = x),
     testStage2Pins: { ...stage2Pins(), ledger_margin: 20 },
@@ -50,7 +52,10 @@ before(async () => {
   }), { out, limitMs: 900_000, label: "stage2_sharedconn dry run", redact, cleanup: () => mock?.close() });
   base = loadDir(out);
 }, { timeout: 960_000 });
-after(() => mock?.close());
+after(async () => {
+  await mock?.close();
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+});
 
 test("every boot's relay.jsonl has ONE connection carrying all sessions, session written only on hello, bye, report and log lines", () => {
   for (const b of ["boot-1", "boot-2"]) {
