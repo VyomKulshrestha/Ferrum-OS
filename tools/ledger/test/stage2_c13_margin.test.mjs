@@ -222,6 +222,8 @@ test("16 (c) backstop in a full record: the report's aborted line names c13_boun
   const redact = (t) => String(t).split(keys.harnessKey).join("[REDACTED]");
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  const agreeFile = path.join(tmp, "agreements.txt");
+  fs.writeFileSync(agreeFile, "RelicTek written agreement for Reading 3 (test fixture)\n");
   let ledger = null;
   const mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
@@ -229,13 +231,14 @@ test("16 (c) backstop in a full record: the report's aborted line names c13_boun
     await runGuarded(() => runHarness({
       mock: true, runId: "test-s2c13a-c3d4e5", out, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false,
       skipAttempts: ATTEMPTS.map((a) => a.id).filter((id) => id !== "C13"),
-      signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100,
+      signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerAgreements: agreeFile, signerPerMinute: 100,
       onMockLedger: (l) => (ledger = l),
       testStage2Pins: { ...stage2Pins(), ledger_margin: 20 },
       c13WaitMs: 1,
     }), { out, limitMs: 540_000, label: "stage2 C13 backstop dry run", redact, cleanup: () => mock.close() });
   } finally {
     await Promise.resolve().then(() => mock.close()).catch(() => {});
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
   const H = fs.readFileSync(path.join(out, "boot-1", "harness.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const ui = H.findIndex((e) => e.kind === "c13_bound_unreachable");
@@ -270,6 +273,8 @@ async function c13Run(runId, extra) {
   const keys = loadKeys(keysPath);
   const keyFile = path.join(tmp, "harness_key.txt");
   fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  const agreeFile = path.join(tmp, "agreements.txt");
+  fs.writeFileSync(agreeFile, "RelicTek written agreement for Reading 3 (test fixture)\n");
   let ledger = null;
   const mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
   const url = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
@@ -277,11 +282,12 @@ async function c13Run(runId, extra) {
     await runGuarded(() => runHarness({
       mock: true, runId, out, boots: 1, reps: 3, c1Extra: 0, timeScale: 0.02, armAReps: 1, skipArmA: true, supplementary: false,
       skipAttempts: ATTEMPTS.map((a) => a.id).filter((id) => id !== "C13"),
-      signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100, mockSharedConn: true,
+      signerUrl: url, harnessKeyFile: keyFile, signerDid: didFile, signerAgreements: agreeFile, signerPerMinute: 100, mockSharedConn: true,
       onMockLedger: (l) => (ledger = l), testStage2Pins: { ...stage2Pins(), ledger_margin: 20 }, ...extra,
     }), { out, limitMs: 540_000, label: `stage2 C13 ${runId} dry run`, redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]"), cleanup: () => mock.close() });
   } finally {
     await Promise.resolve().then(() => mock.close()).catch(() => {});
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
   const rd = (f) => fs.readFileSync(path.join(out, "boot-1", f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   return { H: rd("harness.jsonl"), R: rd("relay.jsonl") };
