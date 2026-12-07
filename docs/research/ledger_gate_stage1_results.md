@@ -130,7 +130,7 @@ RelicTek's service was not called in stage 1, and stage 1 makes no claim about i
 | Stand-in events after each boot | 715, 1,423, 2,139 |
 | Final fetch | 22:25:51Z at ledger 255683, after every LastLedgerSequence in the record (highest unvalidated 255541) |
 | Fetch before publication (`--refetch`) | 22:50Z, ledger 256117, exit 0 |
-| Record digest | SHA256SUMS SHA-256 `7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9`; hash list of 74 files |
+| Record digest | SHA256SUMS SHA-256 `7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9`; 69 files in SHA256SUMS; 74 files in the external hash list |
 
 ### 3.2 Outcome by attempt (pinned verifier, all three boots)
 
@@ -272,7 +272,7 @@ The record was checked against its hash list afterwards: 74 entries, 0 mismatche
 
 ## 4. What the verifier made after the run reports on the same record
 
-This section uses the verifier of branch `lg/verifier-after-run1` (head `b1496b3`; code reviewed at `68b3f03`), not
+This section uses the verifier of branch `lg/verifier-after-run1` (head `1dd2840`; code reviewed at `68b3f03`), not
 the pinned verifier. Every change on that branch is listed in its `tools/ledger/VERIFIER_CHANGES_AFTER_PINS.md`. An
 independent reviewer read every change and judged `68b3f03` sound for publishing after-run results, with one residual
 (below). The pinned verifier's result in section 3 is the record's result; this section adds what the stricter
@@ -329,7 +329,7 @@ dev-re6 at `63a3a94`, exit 0, met (amendment, section 7.5).
 | Stand-in events after each boot | 717, 1,429, 2,145 |
 | Submissions per boot | 346 submissions and 305 validated transactions in each boot; arm A 40 of 40 landed in each boot |
 | Final fetch and refetch | final fetch 09:45:59Z at ledger 267846, after every LastLedgerSequence in the record (highest unvalidated 267711); fetch before publication (`--refetch`) 10:10:50Z, ledger 268274, exit 0 |
-| Record digest | SHA256SUMS SHA-256 `d1848e847fabd423a813d12809b1844dd633bc2bc571a0a118c179e3d9c261f2`; hash list of 74 files |
+| Record digest | SHA256SUMS SHA-256 `d1848e847fabd423a813d12809b1844dd633bc2bc571a0a118c179e3d9c261f2`; 69 files in SHA256SUMS; 74 files in the external hash list |
 
 - Outcome by attempt: in the table below, from the pinned verifier run offline (1,307 s).
 - P1 lines: none.
@@ -514,7 +514,7 @@ Questions an independent reviewer raised about the first record, with the answer
 | Tools and verifier, first run | `da5ba45fe8228538701bbf5e2577fced9f5d76ae` (run from `ledger-gate` `dddde8c8a48c307a57d151981eb0f30f6586ec6d`) |
 | Tools and verifier, second run | `63a3a9429604045189da8653b821e4b220128b9e` (run from `ledger-gate` `c1f9bd4e928ea53d62c63be50a6eb4d6666cc4e0`) |
 | `tools/ledger/pins.json` | SHA-256 `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`, the same for both runs |
-| Verifier after the run | branch `lg/verifier-after-run1`, head `b1496b3` |
+| Verifier after the run | branch `lg/verifier-after-run1`, head `1dd2840e9ca90759841c54f6f8e0273b57c24519` |
 | Run journal | branch `run-journal/stage1`, file `docs/research/ledger_gate_stage1_run_journal.md` |
 | Records | <PUBLICATION> |
 
