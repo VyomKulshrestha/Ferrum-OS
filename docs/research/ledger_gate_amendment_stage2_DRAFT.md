@@ -19,7 +19,7 @@ stage 1 and is not changed by this one.
 |---|---|
 | Kernel commit | `b48d244e9df0d413096600823f323ff82d259e5d`, unchanged from stage 1 |
 | Boot image SHA-256 | `d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a` (CI run 47492549188, `bootimage-ferrumos.bin`, 8,012,800 bytes), unchanged from stage 1 |
-| Commit of the host tools and the verifier | `c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b` (branch `lg/stage2`, full CI run `47762053218` green, delta review round 4 GO) |
+| Commit of the host tools and the verifier | `c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b` (branch `lg/stage2` and `ledger-gate`, full CI run `47762053218` green, delta review round 4 GO) |
 | SHA-256 of `tools/ledger/pins.json` | `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483`, byte-identical to stage 1, so the stage 1 records keep verifying |
 | SHA-256 of `tools/ledger/pins_stage2.json` | `c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf` (equal to `PINNED_PINS_STAGE2_SHA256` in `tools/ledger/verify_offline.mjs`) |
 | RelicTek service version | `2.3.0-joint-eval-frozen`, in the signed claims of every reply in dry run 6 (6 December) and its signed spec, unchanged from 4 December; confirmed in writing by RelicTek on 7 December 2026 (item 1) |
