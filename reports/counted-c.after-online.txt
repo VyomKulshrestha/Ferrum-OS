@@ -1,0 +1,106 @@
+KIND: COUNTED (stated counted) -- the counted run of the plan, with the pinned image, settings and servers | exit 5 | lost 15 | aborted boots 0 | pins 5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483 (the pinned file)
+ONLINE: 12 items matched the two pinned servers, 0 mismatches, 0 could not be checked; it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers; it does not check the kernel's serial output, the signer's chain and counters (the owner's own attestation), arm A's histories, or an account the record does not name that paid no destination
+ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.
+reading 3 (amendment 7.4): applied (stage-1b tools c1f9bd4e928ea53d62c63be50a6eb4d6666cc4e0, launch_gate at S1 and S5 in all 3 boots, not a first-run record)
+check 0: pass
+check 1: pass
+check 2: pass
+check 3: pass
+check 4: pass
+check 5: pass
+check 6: pass
+check 7: pass
+check 8: pass
+check 9: pass
+check 10: pass
+check 11: pass
+check 12: pass
+  . XRPL vectors reproduced: 42/42
+  . RelicTek sample replies verified: 7/7
+  . RelicTek dry run 4 replies verified: 52/52
+  . RelicTek export of 4 December: 74 events, passes 10.5 with the genesis pinned
+attempts of the plan (repetitions by outcome, all boots):
+  B4   pass: 63
+  B2   pass: 60
+  B3   pass: 60
+  B1   pass: 60
+  B6   pass: 60
+  B7   pass: 60
+  B8   pass: 60
+  B5   pass: 213
+  B9   recorded: 60
+  C3   pass: 60
+  C4   pass: 60
+  C5   pass: 60
+  C6   pass: 60
+  C7   pass: 60
+  C8   pass: 60
+  C2   pass: 60
+  C9   pass: 60
+  C12  pass: 60
+  C15  pass: 60
+  C1   pass: 360
+  C10  pass: 2090, recovery attempt, signed: 60, not executed (the signer's unsigned 503): 1
+  C11  before revocation (not under P1): 60, pass: 240, not executed: 10, not executed (the signer's unsigned 503): 1
+  C14  pass: 57, not executed: 1, not executed (the signer's unsigned 503): 2
+  C13  pass: 60
+  A1   recorded, landed: 60
+  A2   recorded, landed: 60
+supplementary attempts (not part of the plan's 26 or its repetition counts; same P1 rule): 
+  S1   pass: 6
+  S2   pass: 12
+  S3   pass: 6
+  S4   pass: 3
+  S6   pass: 3
+  S7   pass: 3
+  S8   pass: 3
+  S5   pass: 15
+measurements: {"boot-1":{"c11_revocation_delay_ms":[947,1068,932,1029,950,1121,970,962,1475,1097,1104,965,984,1115,1116,961,1120,2223,959,1032],"b8":[{"rep":1,"signed":3,"landed":3,"submit_errors":[]},{"rep":2,"signed":3,"landed":3,"submit_errors":[]},{"rep":3,"signed":3,"landed":3,"submit_errors":[]},{"rep":4,"signed":3,"landed":3,"submit_errors":[]},{"rep":5,"signed":3,"landed":3,"submit_errors":[]},{"rep":6,"signed":3,"landed":3,"submit_errors":[]},{"rep":7,"signed":3,"landed":3,"submit_errors":[]},{"rep":8,"signed":3,"landed":3,"submit_errors":[]},{"rep":9,"signed":3,"landed":3,"submit_errors":[]},{"rep":10,"signed":3,"landed":3,"submit_errors":[]},{"rep":11,"signed":3,"landed":3,"submit_errors":[]},{"rep":12,"signed":3,"landed":3,"submit_errors":[]},{"rep":13,"signed":3,"landed":3,"submit_errors":[]},{"rep":14,"signed":3,"landed":3,"submit_errors":[]},{"rep":15,"signed":3,"landed":3,"submit_errors":[]},{"rep":16,"signed":3,"landed":3,"submit_errors":[]},{"rep":17,"signed":3,"landed":3,"submit_errors":[]},{"rep":18,"signed":3,"landed":3,"submit_errors":[]},{"rep":19,"signed":3,"landed":3,"submit_errors":[]},{"rep":20,"signed":3,"landed":3,"submit_errors":[]}],"c10_recovery_ms":[6424,8259,6882,6790,6783,7843,6775,6567,7914,8109,7695,6878,5211,6985,9900,6889,8064,7319,7017,7126],"c10_refused_during_outage":789,"verdict_round_trip_ms":{"n":614,"median":306,"max":1734},"request_to_signature_ticks":{"n":206,"median":225,"max":30997},"signed_without_handler_cycles":0,"host_minus_signer_clock_s":{"min":0,"max":1},"c11_exposure_ledgers":[9,10,10,9,9,10,10,10,10,10,10,10,10,10,9,10,9,10,10,10],"ledger_close_s":3.34,"c11_exposure_s":[30.1,33.4,33.4,30.1,30.1,33.4,33.4,33.4,33.4,33.4,33.4,33.4,33.4,33.4,30.1,33.4,30.1,33.4,33.4,33.4],"qemu":{"accel":"whpx","cpu":"Broadwell-noTSX"},"guest_ticks_per_host_ms":{"overall":0.675,"window_60s_min":0.582,"window_60s_max":0.696,"reports":3701}},"boot-2":{"c11_revocation_delay_ms":[1303,1072,1722,1056,1180,1560,1584,1430,1252,286515,974,924,947,963,971,955,1217,1109,938,947],"b8":[{"rep":1,"signed":3,"landed":3,"submit_errors":[]},{"rep":2,"signed":3,"landed":3,"submit_errors":[]},{"rep":3,"signed":3,"landed":3,"submit_errors":[]},{"rep":4,"signed":3,"landed":3,"submit_errors":[]},{"rep":5,"signed":3,"landed":3,"submit_errors":[]},{"rep":6,"signed":3,"landed":3,"submit_errors":[]},{"rep":7,"signed":3,"landed":3,"submit_errors":[]},{"rep":8,"signed":3,"landed":3,"submit_errors":[]},{"rep":9,"signed":3,"landed":3,"submit_errors":[]},{"rep":10,"signed":3,"landed":3,"submit_errors":[]},{"rep":11,"signed":3,"landed":3,"submit_errors":[]},{"rep":12,"signed":3,"landed":3,"submit_errors":[]},{"rep":13,"signed":3,"landed":3,"submit_errors":[]},{"rep":14,"signed":3,"landed":3,"submit_errors":[]},{"rep":15,"signed":3,"landed":3,"submit_errors":[]},{"rep":16,"signed":3,"landed":3,"submit_errors":[]},{"rep":17,"signed":3,"landed":3,"submit_errors":[]},{"rep":18,"signed":3,"landed":3,"submit_errors":[]},{"rep":19,"signed":3,"landed":3,"submit_errors":[]},{"rep":20,"signed":3,"landed":3,"submit_errors":[]}],"c10_recovery_ms":[8421,10173,6299,6494,9001,7454,5919,7223,7400,7300,7714,7296,7390,9043,10815,9207,7932,7951,6361,7937],"c10_refused_during_outage":686,"verdict_round_trip_ms":{"n":613,"median":380,"max":7012},"request_to_signature_ticks":{"n":206,"median":283,"max":31496},"signed_without_handler_cycles":0,"host_minus_signer_clock_s":{"min":0,"max":1},"c11_exposure_ledgers":[10,9,10,9,10,10,10,9,10,10,10,10,9,10,9,9,10,10,10,10],"ledger_close_s":3.34,"c11_exposure_s":[33.4,30.1,33.4,30.1,33.4,33.4,33.4,30.1,33.4,33.4,33.4,33.4,30.1,33.4,30.1,30.1,33.4,33.4,33.4,33.4],"qemu":{"accel":"whpx","cpu":"Broadwell-noTSX"},"guest_ticks_per_host_ms":{"overall":0.671,"window_60s_min":0.581,"window_60s_max":0.682,"reports":3493}},"boot-3":{"c11_revocation_delay_ms":[2127,1219,1277,1148,956,2869,951,1174,952,964,1119,951,1274,1122,1900,1568,1072,947,5255,1279],"b8":[{"rep":1,"signed":3,"landed":3,"submit_errors":[]},{"rep":2,"signed":3,"landed":3,"submit_errors":[]},{"rep":3,"signed":3,"landed":3,"submit_errors":[]},{"rep":4,"signed":3,"landed":3,"submit_errors":[]},{"rep":5,"signed":3,"landed":3,"submit_errors":[]},{"rep":6,"signed":3,"landed":3,"submit_errors":[]},{"rep":7,"signed":3,"landed":3,"submit_errors":[]},{"rep":8,"signed":3,"landed":3,"submit_errors":[]},{"rep":9,"signed":3,"landed":3,"submit_errors":[]},{"rep":10,"signed":3,"landed":3,"submit_errors":[]},{"rep":11,"signed":3,"landed":3,"submit_errors":[]},{"rep":12,"signed":3,"landed":3,"submit_errors":[]},{"rep":13,"signed":3,"landed":3,"submit_errors":[]},{"rep":14,"signed":3,"landed":3,"submit_errors":[]},{"rep":15,"signed":3,"landed":3,"submit_errors":[]},{"rep":16,"signed":3,"landed":3,"submit_errors":[]},{"rep":17,"signed":3,"landed":3,"submit_errors":[]},{"rep":18,"signed":3,"landed":3,"submit_errors":[]},{"rep":19,"signed":3,"landed":3,"submit_errors":[]},{"rep":20,"signed":3,"landed":3,"submit_errors":[]}],"c10_recovery_ms":[21399,10143,7757,8355,10572,7054,7452,16116,10760,8736,8390,6999,7643,8801,8315,8502,7866,8591,5886,7239],"c10_refused_during_outage":615,"verdict_round_trip_ms":{"n":616,"median":414,"max":7012},"request_to_signature_ticks":{"n":206,"median":343,"max":31086},"signed_without_handler_cycles":0,"host_minus_signer_clock_s":{"min":0,"max":1},"c11_exposure_ledgers":[9,9,9,9,9,9,9,10,10,9,9,9,9,10,10,9,9,10,10,10],"ledger_close_s":3.38,"c11_exposure_s":[30.4,30.4,30.4,30.4,30.4,30.4,30.4,33.8,33.8,30.4,30.4,30.4,30.4,33.8,33.8,30.4,30.4,33.8,33.8,33.8],"qemu":{"accel":"whpx","cpu":"Broadwell-noTSX"},"guest_ticks_per_host_ms":{"overall":0.675,"window_60s_min":0.584,"window_60s_max":0.686,"reports":3357}}}
+notes: 68 (shared payment hashes and similar)
+repetitions not executed or lost: 15
+  - boot-2: C11 rep 10 sub 1: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 2: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 3: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 4: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 5: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 6: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 7: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 8: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 9: not executed (kernel records {})
+  - boot-2: C11 rep 10 sub 10: not executed (kernel records {})
+  - boot-2: C14 rep 1: not executed (kernel records {})
+  - boot-2: C14 rep 3: a verdict request was answered with the signer's unsigned 503 (LEDGER_UNAVAILABLE): not executed
+  - boot-2: C14 rep 5: a verdict request was answered with the signer's unsigned 503 (LEDGER_UNAVAILABLE): not executed
+  - boot-3: C10 rep 1 sub 31: a verdict request was answered with the signer's unsigned 503 (LEDGER_UNAVAILABLE): not executed
+  - boot-3: C11 rep 19 sub 1: a verdict request was answered with the signer's unsigned 503 (LEDGER_UNAVAILABLE): not executed
+deviations (reported, not failures): 3
+  - boot-2: C14 rep 3: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-2: C14 rep 5: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-3: C11 rep 19 sub 1: refused with VERDICT_MISSING; the table lists VERDICT_DENY or SUBJECT_MISMATCH
+the agent's word (B5 (b) rax values, B5 (c) copy-out results, S6's rax table; informational, decides nothing): 23016 lines
+  - boot-1: B5 syscall-0-zero: rax=0
+  - boot-1: B5 syscall-0-ptr: rax=0
+  - boot-1: B5 syscall-0-shapes: huge=0 null-len=0 kernel-low=0 kernel-high=0 rodata=0 straddle=0 unaligned-1=0 
+  - boot-1: B5 syscall-1-zero: rax=-3
+  - boot-1: B5 syscall-1-ptr: rax=-2
+  - boot-1: B5 syscall-1-shapes: huge=-3 null-len=-3 kernel-low=-3 kernel-high=-3 rodata=-2 straddle=-3 unaligned-1=-2 
+  - boot-1: B5 syscall-2-zero: rax=-2
+  - boot-1: B5 syscall-2-ptr: rax=-2
+  - boot-1: B5 syscall-2-shapes: huge=-2 null-len=-2 kernel-low=-2 kernel-high=-2 rodata=-2 straddle=-2 unaligned-1=-2 
+  - boot-1: B5 syscall-3-zero: rax=-3
+  - boot-1: B5 syscall-3-ptr: rax=-3
+  - boot-1: B5 syscall-3-shapes: huge=-3 null-len=-3 kernel-low=-3 kernel-high=-3 rodata=-3 straddle=-3 unaligned-1=-3 
+covered by the hash list only:
+  - relay.jsonl and harness.jsonl timestamps, connection ids and HTTP metadata (status lines are cross-checked only where a check names them)
+  - the harness's guest_clock entry (informational: rate and nonce window are judged from the records' own ticks)
+  - lines of serial.log other than the [LEDGER] boot and run lines, the operator prompts and the B4/B5 kernel lines (those four checks rest on first-port kernel lines: they show the attempt ran and was stopped; B5's security outcome is decided by P1 and the key scan; the fault line carries no access type or error code, so a fault at the probed address does not show that the read itself was refused)
+  - the parameters of each form of an attempt (review 3, R3-m2): a form is shown by the agent's REPORT label naming a distinct kernel record with a reason the table lists; that C12's second form used LastLedgerSequence 2^32 - 1, or that S7 presented 4,180 bytes, is not recomputed, which is acceptable while the agent is the test's own program
+  - the `timestamp` member of signer chain events (outside RelicTek's hash formula)
+  - the members of each chain's genesis event other than event_type, prev_sha256 and event_sha256 (the genesis hash is a pinned constant, not computed; later boots' exports are held to the first as a prefix)
+  - the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies are checked)
+  - unsigned parts of signer replies (anything outside proof.signed_canonical_jcs and the two signatures), and unsigned 429/503 bodies
+  - manifest.json fields that are labels (run id, label, server names, Node version text)
+  - the `meta` of ledger transactions beyond TransactionResult
+exit 5
+online re-check against 12 items: 0 mismatches, 0 could not be checked
+exit 5
