@@ -112,7 +112,7 @@ evidence.
 
 ### 5.1 The run
 
-The replacement counted run started from boot 1 at `18:29:55Z` (`23:59:55 IST`) on 7 December 2026 and finished boot 3
+The replacement counted run started from boot 1 at `18:29:28Z` (`23:59:28 IST`; journal entry at `18:29:55Z` / `23:59:55 IST`) on 7 December 2026 and finished boot 3
 at `00:57:11Z` (`06:27:11 IST`) on 8 December 2026, with run-end collection at `01:02:22Z` (`06:32:22 IST`). Final fetch
 completed at `01:01:22Z` (ledger `310001`, past the highest signed LastLedgerSequence `309854`), and publication refetch
 (`final_publication/`) completed at `01:26:47Z` (journal entry `01:27:04Z / 06:57:04 IST`, ledger `310443`, exit 0).
@@ -299,7 +299,7 @@ From the stage-2 amendment and every stage-2 verification report (`stage 2 limit
 | Host tools and verifier | `c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b` (branch `lg/stage2`, CI run `47762053218`; branch `ledger-gate`, CI run `47776637485`) |
 | `tools/ledger/pins.json` | SHA-256 `5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483` |
 | `tools/ledger/pins_stage2.json` | SHA-256 `c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf` |
-| Run journal | branch `run-journal/stage2`, file `docs/research/ledger_gate_stage2_run_journal.md`, commit `ad43ffe16efcde8d2ec3b378a58ec2bbc2a071dd` |
+| Run journal | branch `run-journal/stage2`, file `docs/research/ledger_gate_stage2_run_journal.md`, commit `60a8a54d8693a408b981a0d972b5f7f170d209d8` |
 | Completed counted record | `counted-s2-20261207-6e77ac` (`SHA256SUMS` `b755b67df65e16ef1c774a88b5d63951bf7585398ed14335fbcb524c26b4f122`, 69 files in external hash list) |
 | Unfinished first attempt | `counted-s2-20261207-02dd77` (kept untouched as evidence; 32 files, `counted-s2-20261207-02dd77_sha256.txt`) |
 
