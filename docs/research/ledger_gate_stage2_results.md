@@ -1,9 +1,9 @@
 # Ledger gate, stage 2: results
 
-8 December 2026 (preliminary report pending the P3 tamper self-test and joint Ferrum and RelicTek review before
-publication). Stage 2 of the joint test plan (`docs/research/ledger_gate_joint_test_plan.md`, agreed 4 December 2026),
-with the dated amendment `docs/research/ledger_gate_amendment_stage2_2026-12-07.md`. Author: Independent Researcher,
-India (joint evaluation with RelicTek). All times are India time (IST) unless marked Z (UTC).
+8 December 2026 (pending joint Ferrum and RelicTek review before publication). Stage 2 of the joint test plan
+(`docs/research/ledger_gate_joint_test_plan.md`, agreed 4 December 2026), with the dated amendment
+`docs/research/ledger_gate_amendment_stage2_2026-12-07.md`. Author: Independent Researcher, India (joint evaluation with
+RelicTek). All times are India time (IST) unless marked Z (UTC).
 
 ## 1. Result in brief
 
@@ -33,8 +33,9 @@ both the offline verifier and the `--online` verifier exit 5 under the pinned to
   `signer/run_end_chain.json` (3,987 events) with 0 later events under the run's actors.
 - Key scan: 0 hits across 77 external files (and 0 hits across 52 record files at run end), with 0 `DO_NOT_PUBLISH*`
   files.
-
-`<P3_TAMPER_STAGE2>`
+- Tamper self-test (P3), baseline-relative: passed (`"ok": true`), completed on 8 December 2026 at `12:42:18Z`
+  (`18:12:18 IST`, about 8 h 11 min wall time); pass 1 detected `69` of `69` (`0` missed) across all 10 classes, and
+  pass 2 detected `1,000` of `1,000` (`0` missed, `69` skipped) across all 6 classes.
 
 ## 2. What was tested
 
@@ -239,7 +240,7 @@ for the missing verdict).
   threshold), with 0 traced under Reading 4 (`N2`) and 0 under Reading 6 (relay `signer_not_sent`). Beside each of the
   14 lines, the verifier prints its pinned-style outcome (`P2` failure if Reading 3 were off).
 
-### 5.6 Online witness verification and P3 status
+### 5.6 Online witness verification and tamper self-test (P3)
 
 Running `node tools/ledger/verify_offline.mjs RECORD_DIR --online` exited 5 and reported
 `online re-check against 13 items: 0 mismatches, 0 could not be checked`:
@@ -253,7 +254,18 @@ Running `node tools/ledger/verify_offline.mjs RECORD_DIR --online` exited 5 and 
   `#qglove-mldsa87-1`), extending `signer/run_end_chain.json` (`3,987` events) exactly with 0 later events under the
   run's actors.
 
-`<P3_TAMPER_STAGE2>`
+**Tamper self-test (P3), baseline-relative:** run with
+`node --max-old-space-size=10240 tools/ledger/verify_offline.mjs --tamper-selftest target/ledger-runs/counted-s2-20261207-6e77ac --baseline-relative --flips 1000`
+and completed on 8 December 2026 at `12:42:18Z` (`18:12:18 IST`, about 8 h 11 min wall time) with `"ok": true`,
+`"mode": "baseline-relative"`, `"baseline": 5`, and `"baseline_items": 44`:
+
+- **Pass 1** (deleting or changing each listed file one by one): `69` of `69` detected (`0` missed) across all 10
+  classes: arm A (`6/6`), ledger views (`35/35`), harness log (`3/3`), kernel serial COM2 (`3/3`), other (`3/3`),
+  relay log (`3/3`), kernel serial COM1 (`3/3`), signer chain and status (`9/9`), manifest, expected and DID (`2/2`),
+  and hash list (`2/2`).
+- **Pass 2** (flipping one byte with `SHA256SUMS` regenerated): `1,000` of `1,000` detected (`0` missed, `69` skipped)
+  across all 6 classes: signer chain and status (`740/740`), ledger views (`65/65`), kernel serial COM2 (`77/77`),
+  other (`82/82`), relay log (`32/32`), and harness log (`4/4`).
 
 ## 6. Stated limits
 
