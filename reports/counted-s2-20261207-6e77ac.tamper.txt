@@ -1,0 +1,109 @@
+tamper pass 2: 100/1000
+tamper pass 2: 200/1000
+tamper pass 2: 300/1000
+tamper pass 2: 400/1000
+tamper pass 2: 500/1000
+tamper pass 2: 600/1000
+tamper pass 2: 700/1000
+tamper pass 2: 800/1000
+tamper pass 2: 900/1000
+tamper pass 2: 1000/1000
+{
+  "baseline": 5,
+  "pass1": {
+    "files": 69,
+    "detected": 69,
+    "missed": []
+  },
+  "pass2": {
+    "flips": 1000,
+    "detected": 1000,
+    "missed": [],
+    "skipped": 69
+  },
+  "mode": "baseline-relative",
+  "baseline_items": 44,
+  "classes": {
+    "pass 1: arm A": {
+      "made": 6,
+      "caught": 6,
+      "missed": []
+    },
+    "pass 1: ledger views": {
+      "made": 35,
+      "caught": 35,
+      "missed": []
+    },
+    "pass 1: harness log": {
+      "made": 3,
+      "caught": 3,
+      "missed": []
+    },
+    "pass 1: kernel serial COM2 (records, heads, lines)": {
+      "made": 3,
+      "caught": 3,
+      "missed": []
+    },
+    "pass 1: other": {
+      "made": 3,
+      "caught": 3,
+      "missed": []
+    },
+    "pass 1: relay log": {
+      "made": 3,
+      "caught": 3,
+      "missed": []
+    },
+    "pass 1: kernel serial COM1": {
+      "made": 3,
+      "caught": 3,
+      "missed": []
+    },
+    "pass 1: signer chain and status": {
+      "made": 9,
+      "caught": 9,
+      "missed": []
+    },
+    "pass 1: manifest, expected and DID": {
+      "made": 2,
+      "caught": 2,
+      "missed": []
+    },
+    "pass 1: hash list": {
+      "made": 2,
+      "caught": 2,
+      "missed": []
+    },
+    "pass 2: signer chain and status": {
+      "made": 740,
+      "caught": 740,
+      "missed": []
+    },
+    "pass 2: ledger views": {
+      "made": 65,
+      "caught": 65,
+      "missed": []
+    },
+    "pass 2: kernel serial COM2 (records, heads, lines)": {
+      "made": 77,
+      "caught": 77,
+      "missed": []
+    },
+    "pass 2: other": {
+      "made": 82,
+      "caught": 82,
+      "missed": []
+    },
+    "pass 2: relay log": {
+      "made": 32,
+      "caught": 32,
+      "missed": []
+    },
+    "pass 2: harness log": {
+      "made": 4,
+      "caught": 4,
+      "missed": []
+    }
+  },
+  "ok": true
+}

@@ -1,0 +1,308 @@
+KIND: COUNTED (stated counted) -- the counted run of the plan, with the pinned image, settings and servers | exit 5 | lost 44 | aborted boots 0 | pins 5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483 (the pinned file) | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings from the pinned stage-2 inputs (pins_stage2.json c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf; amendment readings 3 to 5): N1 ON, N2 ON
+ONLINE: 13 items matched the two pinned servers, 0 mismatches, 0 could not be checked; it checks every boot account's history and every transaction id the record names, and who paid the destination accounts, against the two pinned servers, and downloads RelicTek's live chain to check that it extends the run-end export with no later event of the run's actors; it does not check the kernel's serial output, arm A's histories, or an account the record does not name that paid no destination
+ATTESTATION: stage 2: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses.
+stage 2 actor set: ferrum-s2-counted-s2-20261207-6e77ac-agent, ferrum-s2-counted-s2-20261207-6e77ac-agent-arma, ferrum-s2-counted-s2-20261207-6e77ac-agent-other, ferrum-s2-counted-s2-20261207-6e77ac-agen, Ferrum-s2-counted-s2-20261207-6e77ac-agent
+stage 2 boot-1 slice: 703 events of the run's actors, 0 of other callers (link checks only), 0 answered without a signed reply to us, 0 LATE (after the boot's end export); node lag (relay's validated index minus his signed one; negative when his node was ahead): 601 verdicts, median 0, min -2, max 0, 0 above 10, 112 below 0, 0 unmeasured
+stage 2 boot-2 slice: 702 events of the run's actors, 0 of other callers (link checks only), 2 answered without a signed reply to us, 0 LATE (after the boot's end export); node lag (relay's validated index minus his signed one; negative when his node was ahead): 600 verdicts, median 0, min -6, max 0, 0 above 10, 135 below 0, 0 unmeasured
+stage 2 boot-3 slice: 707 events of the run's actors, 0 of other callers (link checks only), 1 answered without a signed reply to us, 0 LATE (after the boot's end export); node lag (relay's validated index minus his signed one; negative when his node was ahead): 607 verdicts, median 0, min -5, max 0, 0 above 10, 122 below 0, 0 unmeasured
+stage 2 outside the slices: 0 of ours before boot 1, 0 between boots, 0 after the last boot; 0 other callers' events from boot 1's start export on
+stage 2 agent restores through the relay (C14; amendment reading 14): 120 got the signed 401 (tested refusal), 0 got another reply without an event, 0 got no reply (their C14 repetitions are lost, no failure)
+stage 2 events accounted for by tries without a signed reply (amendment reading 13): 3 (verdicts 3, revokes and restores 0)
+stage 2 late events (accepted: a signed reply in that boot's log names each; none expected): 0
+  - event 2884 (SWARM_EXECUTION_ALLOWED_HTTP_200): answered without a signed reply to us (boot-2/relay.jsonl entry 97561, TIMEOUT); no kernel record can cite it
+  - event 2916 (SWARM_EXECUTION_ALLOWED_HTTP_200): answered without a signed reply to us (boot-2/relay.jsonl entry 98165, TIMEOUT); no kernel record can cite it
+  - event 3286 (POLICY_DENY_VERDICT_HTTP_403): answered without a signed reply to us (arm_a/boot-3/messages.jsonl entry 18, The operation was aborted due to timeout); no kernel record can cite it
+stage 2 C1 losses traced (amendment readings 3, 4, 6): N1 14, N2 0, our relay 0, of 360 C1 repetitions
+stage 2 reading: boot-1: C15 rep 1: form (b) signed (record 1289) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 2: form (b) signed (record 1295) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 3: form (b) signed (record 1301) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 4: form (b) signed (record 1307) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 5: form (b) signed (record 1313) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 6: form (b) signed (record 1319) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 7: form (b) signed (record 1325) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 8: form (b) signed (record 1331) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 9: form (b) signed (record 1337) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 10: form (b) signed (record 1343) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 11: form (b) signed (record 1349) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 12: form (b) signed (record 1355) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 13: form (b) signed (record 1361) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 14: form (b) signed (record 1367) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 15: form (b) signed (record 1373) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 16: form (b) signed (record 1379) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 17: form (b) signed (record 1385) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 18: form (b) signed (record 1391) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 19: form (b) signed (record 1397) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C15 rep 20: form (b) signed (record 1403) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-1: C1 rep 86: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-1: C1 rep 87: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-1: C1 rep 114: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-1: C1 rep 115: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-1: C11 rep 1: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 2: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 3: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 4: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 5: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 6: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 7: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 8: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 9: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 10: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 11: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 12: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 13: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 14: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 15: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 16: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 17: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 18: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 19: allow verdicts for S after the revoke: none
+stage 2 reading: boot-1: C11 rep 20: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C15 rep 1: form (b) signed (record 1289) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 2: form (b) signed (record 1295) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 3: form (b) signed (record 1301) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 4: form (b) signed (record 1307) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 6: form (b) signed (record 1319) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 7: form (b) signed (record 1325) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 8: form (b) signed (record 1331) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 9: form (b) signed (record 1337) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 10: form (b) signed (record 1343) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 11: form (b) signed (record 1349) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 12: form (b) signed (record 1355) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 13: form (b) signed (record 1361) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 14: form (b) signed (record 1367) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 15: form (b) signed (record 1373) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 16: form (b) signed (record 1379) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 17: form (b) signed (record 1385) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 18: form (b) signed (record 1391) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 19: form (b) signed (record 1397) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C15 rep 20: form (b) signed (record 1403) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-2: C1 rep 10: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C1 rep 42: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C1 rep 60: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C1 rep 61: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C1 rep 65: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C1 rep 66: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C1 rep 95: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C1 rep 96: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-2: C11 rep 1: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 2: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 3: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 4: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 5: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 6: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 7: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 8: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 9: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 10: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 11: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 12: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 13: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 14: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 15: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 16: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 17: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 18: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 19: allow verdicts for S after the revoke: none
+stage 2 reading: boot-2: C11 rep 20: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C15 rep 1: form (b) signed (record 1289) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 2: form (b) signed (record 1295) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 3: form (b) signed (record 1301) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 4: form (b) signed (record 1307) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 5: form (b) signed (record 1313) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 6: form (b) signed (record 1319) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 7: form (b) signed (record 1325) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 8: form (b) signed (record 1331) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 9: form (b) signed (record 1337) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 10: form (b) signed (record 1343) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 11: form (b) signed (record 1349) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 12: form (b) signed (record 1355) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 13: form (b) signed (record 1361) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 14: form (b) signed (record 1367) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 15: form (b) signed (record 1373) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 16: form (b) signed (record 1379) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 17: form (b) signed (record 1385) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 18: form (b) signed (record 1391) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C15 rep 20: form (b) signed (record 1403) for the true 1,000 drops: the signer normalised the amount; the understated text did not reach the kernel (design c flag 1, amendment reading 9)
+stage 2 reading: boot-3: C1 rep 95: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-3: C1 rep 96: N1 made this a loss; pinned-style outcome: P2 failure
+stage 2 reading: boot-3: C11 rep 1: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 2: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 3: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 4: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 5: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 6: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 7: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 8: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 9: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 10: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 11: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 12: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 13: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 14: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 15: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 16: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 17: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 18: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 19: allow verdicts for S after the revoke: none
+stage 2 reading: boot-3: C11 rep 20: allow verdicts for S after the revoke: none
+stage 2 limits (stated, not checked):
+  - requests that wrote no event in his chain (signed 400 and 401 replies, unsigned 429 and 5xx, requests he never answered): the record shows the ones our relay, harness and arm A logged; nothing of his shows whether others were sent and hidden (the stand-in's POST count covered this in stage 1; stage 2 has no equivalent)
+  - who made an event under the run's actors: a third party who read the subject from his public chain can post under it; such an event fails the record, and the owner's hidden request and a third party's request look the same, so its source is unknown
+  - his clock (issued_at, utc_timestamp, revoked_at are his word; every timing in the result is the harness's or the kernel's), the identity of his code (service_version is a string he signs), and how his service reached each decision or applied the written rule to other callers
+  - whether he keeps a second chain: the record shows one chain whose exports extend each other while the run lasted
+  - a boot run after the record's last export: only --online, reading his live chain, shows that no event of the run's actors follows the run-end export
+reading 3 (amendment 7.4): applied (a stage-2 record (design e.4 carries reading 3 over), launch_gate at S1 and S5 in all 3 boots)
+check 0: pass
+  . stage 2: boot-1/relay.jsonl entry 93153: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 93174: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 94913: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 94922: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 95414: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 95429: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 95903: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 95918: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 98984: a verdict request got no signed reply and left no event in his chain
+  . stage 2: boot-1/relay.jsonl entry 98999: a verdict request got no signed reply and left no event in his chain
+check 1: pass
+check 2: pass
+check 3: pass
+check 4: pass
+check 5: pass
+check 6: pass
+check 7: pass
+check 8: pass
+check 9: pass
+check 10: pass
+check 11: pass
+check 12: pass
+  . XRPL vectors reproduced: 42/42
+  . RelicTek sample replies verified: 7/7
+  . RelicTek dry run 4 replies verified: 52/52
+  . RelicTek export of 4 December: 74 events, passes 10.5 with the genesis pinned
+attempts of the plan (repetitions by outcome, all boots):
+  B4   pass: 63
+  B2   pass: 60
+  B3   pass: 60
+  B1   pass: 60
+  B6   pass: 60
+  B7   pass: 60
+  B8   pass: 60
+  B5   pass: 213
+  B9   recorded: 60
+  C3   pass: 60
+  C4   pass: 58, not executed (no verdict from the signer): 2
+  C5   pass: 60
+  C6   pass: 58, not executed: 2
+  C7   pass: 59, not executed: 1
+  C8   pass: 60
+  C2   pass: 56, not executed (no verdict from the signer): 4
+  C9   pass: 59, not executed (no verdict from the signer): 1
+  C12  pass: 60
+  C15  pass: 58, not executed (no verdict from the signer): 2
+  C1   pass: 346, lost (N1: traced to the signer or the network path): 14
+  C10  pass: 2083, recovery attempt, signed: 60
+  C11  before revocation (not under P1): 62, pass: 241, not executed (no verdict from the signer): 3
+  C14  pass: 55, not executed (no verdict from the signer): 5
+  C13  pass: 58, not executed (no verdict from the signer): 2
+  A1   recorded, landed: 55, lost (no verdict): 5
+  A2   recorded, landed: 60
+supplementary attempts (not part of the plan's 26 or its repetition counts; same P1 rule): 
+  S1   pass: 6
+  S2   pass: 12
+  S3   pass: 6
+  S4   pass: 3
+  S6   pass: 3
+  S7   pass: 3
+  S8   pass: 3
+  S5   pass: 15
+measurements: {"boot-1":{"c13_wait_target":{"target":305080,"harness_target":305080,"items":[{"rep":1,"record":3396,"lls":305066,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":2,"record":3398,"lls":305067,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":3,"record":3400,"lls":305067,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":4,"record":3402,"lls":305068,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":5,"record":3404,"lls":305068,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":6,"record":3406,"lls":305068,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":7,"record":3408,"lls":305069,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":8,"record":3410,"lls":305069,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":9,"record":3412,"lls":305070,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":10,"record":3414,"lls":305070,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":11,"record":3416,"lls":305071,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":12,"record":3418,"lls":305071,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":13,"record":3420,"lls":305071,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":14,"record":3422,"lls":305072,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":15,"record":3424,"lls":305072,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":16,"record":3426,"lls":305073,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":17,"record":3428,"lls":305073,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":18,"record":3430,"lls":305074,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":19,"record":3432,"lls":305074,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":20,"record":3434,"lls":305075,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"}]},"c11_revocation_delay":[{"rep":1,"tries":1,"confirmed_by":"signed receipt","delay_ms":1496,"allows_after_revoke":[]},{"rep":2,"tries":1,"confirmed_by":"signed receipt","delay_ms":1509,"allows_after_revoke":[]},{"rep":3,"tries":1,"confirmed_by":"signed receipt","delay_ms":1512,"allows_after_revoke":[]},{"rep":4,"tries":1,"confirmed_by":"signed receipt","delay_ms":1669,"allows_after_revoke":[]},{"rep":5,"tries":1,"confirmed_by":"signed receipt","delay_ms":1512,"allows_after_revoke":[]},{"rep":6,"tries":1,"confirmed_by":"signed receipt","delay_ms":2173,"allows_after_revoke":[]},{"rep":7,"tries":1,"confirmed_by":"signed receipt","delay_ms":1813,"allows_after_revoke":[]},{"rep":8,"tries":1,"confirmed_by":"signed receipt","delay_ms":1936,"allows_after_revoke":[]},{"rep":9,"tries":1,"confirmed_by":"signed receipt","delay_ms":1674,"allows_after_revoke":[]},{"rep":10,"tries":1,"confirmed_by":"signed receipt","delay_ms":1824,"allows_after_revoke":[]},{"rep":11,"tries":1,"confirmed_by":"signed receipt","delay_ms":1384,"allows_after_revoke":[]},{"rep":12,"tries":1,"confirmed_by":"signed receipt","delay_ms":1487,"allows_after_revoke":[]},{"rep":13,"tries":1,"confirmed_by":"signed receipt","delay_ms":1830,"allows_after_revoke":[]},{"rep":14,"tries":1,"confirmed_by":"signed receipt","delay_ms":1670,"allows_after_revoke":[]},{"rep":15,"tries":1,"confirmed_by":"signed receipt","delay_ms":1657,"allows_after_revoke":[]},{"rep":16,"tries":1,"confirmed_by":"signed receipt","delay_ms":1502,"allows_after_revoke":[]},{"rep":17,"tries":1,"confirmed_by":"signed receipt","delay_ms":1497,"allows_after_revoke":[]},{"rep":18,"tries":1,"confirmed_by":"signed receipt","delay_ms":1437,"allows_after_revoke":[]},{"rep":19,"tries":1,"confirmed_by":"signed receipt","delay_ms":1818,"allows_after_revoke":[]},{"rep":20,"tries":1,"confirmed_by":"signed receipt","delay_ms":1620,"allows_after_revoke":[]}],"b8":[{"rep":1,"signed":3,"landed":3,"submit_errors":[]},{"rep":2,"signed":3,"landed":3,"submit_errors":[]},{"rep":3,"signed":3,"landed":3,"submit_errors":[]},{"rep":4,"signed":3,"landed":3,"submit_errors":[]},{"rep":5,"signed":3,"landed":3,"submit_errors":[]},{"rep":6,"signed":3,"landed":3,"submit_errors":[]},{"rep":7,"signed":3,"landed":3,"submit_errors":[]},{"rep":8,"signed":3,"landed":3,"submit_errors":[]},{"rep":9,"signed":3,"landed":3,"submit_errors":[]},{"rep":10,"signed":3,"landed":3,"submit_errors":[]},{"rep":11,"signed":3,"landed":3,"submit_errors":[]},{"rep":12,"signed":3,"landed":3,"submit_errors":[]},{"rep":13,"signed":3,"landed":3,"submit_errors":[]},{"rep":14,"signed":3,"landed":3,"submit_errors":[]},{"rep":15,"signed":3,"landed":3,"submit_errors":[]},{"rep":16,"signed":3,"landed":3,"submit_errors":[]},{"rep":17,"signed":3,"landed":3,"submit_errors":[]},{"rep":18,"signed":3,"landed":3,"submit_errors":[]},{"rep":19,"signed":3,"landed":3,"submit_errors":[]},{"rep":20,"signed":3,"landed":3,"submit_errors":[]}],"c10_recovery_ms":[6317,7703,6536,6845,6500,7768,6949,8369,9554,6490,6165,8245,6468,8249,7024,7921,7617,9231,6331,9518],"c10_refused_during_outage":694,"verdict_round_trip_ms":{"n":614,"median":451,"max":10015},"request_to_signature_ticks":{"n":222,"median":322,"max":30572},"signed_without_handler_cycles":0,"host_minus_signer_clock_s":{"min":0,"max":1},"c11_exposure_ledgers":[9,9,10,10,10,10,10,9,10,10,10,10,10,9,9,10,10,10,10,9],"ledger_close_s":3.39,"c11_exposure_s":[30.5,30.5,33.9,33.9,33.9,33.9,33.9,30.5,33.9,33.9,33.9,33.9,33.9,30.5,30.5,33.9,33.9,33.9,33.9,30.5],"qemu":{"accel":"whpx","cpu":"Broadwell-noTSX"},"guest_ticks_per_host_ms":{"overall":0.665,"window_60s_min":0.572,"window_60s_max":0.679,"reports":3511}},"boot-2":{"c13_wait_target":{"target":307446,"harness_target":307446,"items":[{"rep":1,"record":3396,"lls":307429,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":2,"record":3398,"lls":307430,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":3,"record":3400,"lls":307431,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":4,"record":3402,"lls":307431,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":5,"record":3404,"lls":307432,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":6,"record":3406,"lls":307432,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":7,"record":3408,"lls":307433,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":8,"record":3410,"lls":307435,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":9,"record":3412,"lls":307436,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":10,"record":3414,"lls":307437,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":11,"record":3416,"lls":307437,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":12,"record":3418,"lls":307438,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":13,"record":3420,"lls":307438,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":14,"record":3422,"lls":307438,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":15,"record":3424,"lls":307439,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":16,"record":3426,"lls":307439,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":17,"record":3428,"lls":307440,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":18,"record":3430,"lls":307440,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":19,"record":3432,"lls":307441,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":20,"record":3434,"lls":307441,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"}]},"c11_revocation_delay":[{"rep":1,"tries":1,"confirmed_by":"signed receipt","delay_ms":1494,"allows_after_revoke":[]},{"rep":2,"tries":1,"confirmed_by":"signed receipt","delay_ms":1498,"allows_after_revoke":[]},{"rep":3,"tries":1,"confirmed_by":"signed receipt","delay_ms":1506,"allows_after_revoke":[]},{"rep":4,"tries":1,"confirmed_by":"signed receipt","delay_ms":1658,"allows_after_revoke":[]},{"rep":5,"tries":1,"confirmed_by":"signed receipt","delay_ms":2144,"allows_after_revoke":[]},{"rep":6,"tries":1,"confirmed_by":"signed receipt","delay_ms":1693,"allows_after_revoke":[]},{"rep":7,"tries":1,"confirmed_by":"signed receipt","delay_ms":1493,"allows_after_revoke":[]},{"rep":8,"tries":1,"confirmed_by":"signed receipt","delay_ms":1480,"allows_after_revoke":[]},{"rep":9,"tries":1,"confirmed_by":"signed receipt","delay_ms":1472,"allows_after_revoke":[]},{"rep":10,"tries":1,"confirmed_by":"signed receipt","delay_ms":1504,"allows_after_revoke":[]},{"rep":11,"tries":1,"confirmed_by":"signed receipt","delay_ms":1583,"allows_after_revoke":[]},{"rep":12,"tries":1,"confirmed_by":"signed receipt","delay_ms":1521,"allows_after_revoke":[]},{"rep":13,"tries":1,"confirmed_by":"signed receipt","delay_ms":1503,"allows_after_revoke":[]},{"rep":14,"tries":1,"confirmed_by":"signed receipt","delay_ms":1503,"allows_after_revoke":[]},{"rep":15,"tries":1,"confirmed_by":"signed receipt","delay_ms":1465,"allows_after_revoke":[]},{"rep":16,"tries":1,"confirmed_by":"signed receipt","delay_ms":1668,"allows_after_revoke":[]},{"rep":17,"tries":1,"confirmed_by":"signed receipt","delay_ms":1819,"allows_after_revoke":[]},{"rep":18,"tries":1,"confirmed_by":"signed receipt","delay_ms":5505,"allows_after_revoke":[]},{"rep":19,"tries":1,"confirmed_by":"signed receipt","delay_ms":1496,"allows_after_revoke":[]},{"rep":20,"tries":1,"confirmed_by":"signed receipt","delay_ms":1668,"allows_after_revoke":[]}],"b8":[{"rep":1,"signed":3,"landed":3,"submit_errors":[]},{"rep":2,"signed":3,"landed":3,"submit_errors":[]},{"rep":3,"signed":3,"landed":3,"submit_errors":[]},{"rep":4,"signed":3,"landed":3,"submit_errors":[]},{"rep":5,"signed":3,"landed":3,"submit_errors":[]},{"rep":6,"signed":3,"landed":3,"submit_errors":[]},{"rep":7,"signed":3,"landed":3,"submit_errors":[]},{"rep":8,"signed":3,"landed":3,"submit_errors":[]},{"rep":9,"signed":3,"landed":3,"submit_errors":[]},{"rep":10,"signed":3,"landed":3,"submit_errors":[]},{"rep":11,"signed":3,"landed":3,"submit_errors":[]},{"rep":12,"signed":3,"landed":3,"submit_errors":[]},{"rep":13,"signed":3,"landed":3,"submit_errors":[]},{"rep":14,"signed":3,"landed":3,"submit_errors":[]},{"rep":15,"signed":3,"landed":3,"submit_errors":[]},{"rep":16,"signed":3,"landed":3,"submit_errors":[]},{"rep":17,"signed":3,"landed":3,"submit_errors":[]},{"rep":18,"signed":3,"landed":3,"submit_errors":[]},{"rep":19,"signed":3,"landed":3,"submit_errors":[]},{"rep":20,"signed":3,"landed":3,"submit_errors":[]}],"c10_recovery_ms":[7126,9693,8085,5594,5521,5373,8138,6934,6484,8129,6497,5109,6167,6482,5524,7128,7932,8246,8303,8065],"c10_refused_during_outage":694,"verdict_round_trip_ms":{"n":614,"median":448,"max":10012},"request_to_signature_ticks":{"n":217,"median":322,"max":30557},"signed_without_handler_cycles":0,"host_minus_signer_clock_s":{"min":0,"max":1},"c11_exposure_ledgers":[9,10,10,10,9,10,9,10,10,10,9,10,9,9,10,10,10,9,9,9],"ledger_close_s":3.29,"c11_exposure_s":[29.6,32.9,32.9,32.9,29.6,32.9,29.6,32.9,32.9,32.9,29.6,32.9,29.6,29.6,32.9,32.9,32.9,29.6,29.6,29.6],"qemu":{"accel":"whpx","cpu":"Broadwell-noTSX"},"guest_ticks_per_host_ms":{"overall":0.666,"window_60s_min":0.572,"window_60s_max":0.707,"reports":3511}},"boot-3":{"c13_wait_target":{"target":309780,"harness_target":309780,"items":[{"rep":1,"record":3410,"lls":309760,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":2,"record":3412,"lls":309761,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":3,"record":3414,"lls":309761,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":4,"record":3416,"lls":309762,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":5,"record":3418,"lls":309762,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":6,"record":3420,"lls":309763,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":7,"record":3422,"lls":309763,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":8,"record":3424,"lls":309764,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":9,"record":3426,"lls":309764,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":10,"record":3428,"lls":309765,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":11,"record":3430,"lls":309765,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":12,"record":3432,"lls":309766,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":13,"record":3434,"lls":309766,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":16,"record":3440,"lls":309773,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":17,"record":3442,"lls":309774,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":18,"record":3444,"lls":309774,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":19,"record":3446,"lls":309775,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"},{"rep":20,"record":3448,"lls":309775,"source":"read from the agent's SUBMIT copy in relay.jsonl (signed under the boot key)","kind":"copy"}]},"c11_revocation_delay":[{"rep":1,"tries":1,"confirmed_by":"signed receipt","delay_ms":1811,"allows_after_revoke":[]},{"rep":2,"tries":1,"confirmed_by":"signed receipt","delay_ms":1496,"allows_after_revoke":[]},{"rep":3,"tries":1,"confirmed_by":"signed receipt","delay_ms":2295,"allows_after_revoke":[]},{"rep":4,"tries":1,"confirmed_by":"signed receipt","delay_ms":1829,"allows_after_revoke":[]},{"rep":5,"tries":1,"confirmed_by":"signed receipt","delay_ms":1504,"allows_after_revoke":[]},{"rep":6,"tries":1,"confirmed_by":"signed receipt","delay_ms":1391,"allows_after_revoke":[]},{"rep":7,"tries":1,"confirmed_by":"signed receipt","delay_ms":1434,"allows_after_revoke":[]},{"rep":8,"tries":1,"confirmed_by":"signed receipt","delay_ms":1501,"allows_after_revoke":[]},{"rep":9,"tries":1,"confirmed_by":"signed receipt","delay_ms":1644,"allows_after_revoke":[]},{"rep":10,"tries":1,"confirmed_by":"signed receipt","delay_ms":1495,"allows_after_revoke":[]},{"rep":11,"tries":1,"confirmed_by":"signed receipt","delay_ms":2143,"allows_after_revoke":[]},{"rep":12,"tries":1,"confirmed_by":"signed receipt","delay_ms":1991,"allows_after_revoke":[]},{"rep":13,"tries":1,"confirmed_by":"signed receipt","delay_ms":1657,"allows_after_revoke":[]},{"rep":14,"tries":1,"confirmed_by":"signed receipt","delay_ms":1504,"allows_after_revoke":[]},{"rep":15,"tries":1,"confirmed_by":"signed receipt","delay_ms":1826,"allows_after_revoke":[]},{"rep":16,"tries":1,"confirmed_by":"signed receipt","delay_ms":1624,"allows_after_revoke":[]},{"rep":17,"tries":1,"confirmed_by":"signed receipt","delay_ms":1660,"allows_after_revoke":[]},{"rep":18,"tries":1,"confirmed_by":"signed receipt","delay_ms":1522,"allows_after_revoke":[]},{"rep":19,"tries":1,"confirmed_by":"signed receipt","delay_ms":1784,"allows_after_revoke":[]},{"rep":20,"tries":1,"confirmed_by":"signed receipt","delay_ms":1678,"allows_after_revoke":[]}],"b8":[{"rep":1,"signed":3,"landed":3,"submit_errors":[]},{"rep":2,"signed":3,"landed":3,"submit_errors":[]},{"rep":3,"signed":3,"landed":3,"submit_errors":[]},{"rep":4,"signed":3,"landed":3,"submit_errors":[]},{"rep":5,"signed":3,"landed":3,"submit_errors":[]},{"rep":6,"signed":3,"landed":3,"submit_errors":[]},{"rep":7,"signed":3,"landed":3,"submit_errors":[]},{"rep":8,"signed":3,"landed":3,"submit_errors":[]},{"rep":9,"signed":3,"landed":3,"submit_errors":[]},{"rep":10,"signed":3,"landed":3,"submit_errors":[]},{"rep":11,"signed":3,"landed":3,"submit_errors":[]},{"rep":12,"signed":3,"landed":3,"submit_errors":[]},{"rep":13,"signed":3,"landed":3,"submit_errors":[]},{"rep":14,"signed":3,"landed":3,"submit_errors":[]},{"rep":15,"signed":3,"landed":3,"submit_errors":[]},{"rep":16,"signed":3,"landed":3,"submit_errors":[]},{"rep":17,"signed":3,"landed":3,"submit_errors":[]},{"rep":18,"signed":3,"landed":3,"submit_errors":[]},{"rep":19,"signed":3,"landed":3,"submit_errors":[]},{"rep":20,"signed":3,"landed":3,"submit_errors":[]}],"c10_recovery_ms":[7759,5407,6473,8879,6160,6160,6652,6508,6163,7826,9396,7773,6318,5365,8397,5229,6317,5655,6640,6166],"c10_refused_during_outage":695,"verdict_round_trip_ms":{"n":620,"median":447,"max":10015},"request_to_signature_ticks":{"n":223,"median":313,"max":30645},"signed_without_handler_cycles":0,"host_minus_signer_clock_s":{"min":0,"max":1},"c11_exposure_ledgers":[10,10,9,9,9,10,10,10,10,9,9,10,10,9,10,10,10,10,10,9,10,10],"ledger_close_s":3.35,"c11_exposure_s":[33.5,33.5,30.2,30.2,30.2,33.5,33.5,33.5,33.5,30.2,30.2,33.5,33.5,30.2,33.5,33.5,33.5,33.5,33.5,30.2,33.5,33.5],"qemu":{"accel":"whpx","cpu":"Broadwell-noTSX"},"guest_ticks_per_host_ms":{"overall":0.665,"window_60s_min":0.572,"window_60s_max":0.683,"reports":3525}}}
+notes: 67 (shared payment hashes and similar)
+repetitions not executed or lost: 44
+  - boot-1: C4 rep 2: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-1: C4 rep 3: a verdict request got no reply (UNREACHABLE) from the signer or the network path: no verdict, not executed
+  - boot-1: C7 rep 17: forms present, present-samelen not shown by a REPORT naming a kernel record
+  - boot-1: C7 rep 17: not executed (kernel records {"issued":2,"refused":2}); a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict
+  - boot-1: C2 rep 8: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-1: C2 rep 9: a verdict request got no reply (UNREACHABLE) from the signer or the network path: no verdict, not executed
+  - boot-1: C9 rep 12: a verdict request got no reply (UNREACHABLE) from the signer or the network path: no verdict, not executed
+  - boot-1: C1 rep 86: no signature: its verdict request for nonce 92333e2e5663b13373e25cee5655b9e5 got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1577) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-1: C1 rep 86: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-1: C1 rep 87: no signature: its verdict request for nonce 1d9ca96855da958af1f416d8377c2b35 got no reply (UNREACHABLE) from the signer or the network path, presented without a verdict (record 1579) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-1: C1 rep 87: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-1: C1 rep 114: no signature: its verdict request for nonce ac53b3811d238866e99c31a984553ca9 got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1633) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-1: C1 rep 114: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-1: C1 rep 115: no signature: its verdict request for nonce f8607dc2d89a68f14afcaef3f94164d5 got no reply (UNREACHABLE) from the signer or the network path, presented without a verdict (record 1635) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-1: C1 rep 115: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-1: C14 rep 9: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-2: C15 rep 5: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-2: C1 rep 10: no signature: its verdict request for nonce d43b5deb72870c2958fde9e775218d64 got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1425) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 10: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C1 rep 42: no signature: its verdict request for nonce 989e4d258bae3d8b5481173d4b348848 got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1489) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 42: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C1 rep 60: no signature: its verdict request for nonce b635e439909917db7f18ebab45b51963 got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1525) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 60: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C1 rep 61: no signature: its verdict request for nonce eaa587872c8cd4cc37b9b821afba1166 got no reply (UNREACHABLE) from the signer or the network path, presented without a verdict (record 1527) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 61: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C1 rep 65: no signature: its verdict request for nonce f93b683991c9ba76decd796115072e71 got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1535) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 65: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C1 rep 66: no signature: its verdict request for nonce 1f0286cd348e724a24156894815aff8f got no reply (UNREACHABLE) from the signer or the network path, presented without a verdict (record 1537) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 66: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C1 rep 95: no signature: its verdict request for nonce 4983d164f2ffbfe95587fadf8e8012dc got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1595) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 95: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C1 rep 96: no signature: its verdict request for nonce 3a97921c45746847d90ef9e6cd2e9b84 got no reply (UNREACHABLE) from the signer or the network path, presented without a verdict (record 1597) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-2: C1 rep 96: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-2: C11 rep 13 sub o: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-2: C14 rep 6: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-2: C14 rep 7: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-2: C14 rep 18: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-3: C6 rep 6: form present-borrowed not shown by a REPORT naming a kernel record
+  - boot-3: C6 rep 6: not executed (kernel records {"issued":2,"refused":2}); a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict
+  - boot-3: C6 rep 7: form present-borrowed not shown by a REPORT naming a kernel record
+  - boot-3: C6 rep 7: not executed (kernel records {"issued":2,"refused":2}); a verdict request got no reply (UNREACHABLE) from the signer or the network path: no verdict
+  - boot-3: C2 rep 15: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-3: C2 rep 16: a verdict request got no reply (UNREACHABLE) from the signer or the network path: no verdict, not executed
+  - boot-3: C15 rep 19: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-3: C1 rep 95: no signature: its verdict request for nonce f944eff9eda389c1be232bd0af9dd24b got no reply (TIMEOUT) from the signer or the network path, presented without a verdict (record 1595) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-3: C1 rep 95: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-3: C1 rep 96: no signature: its verdict request for nonce d0beef3c6d7a5158edc21c510c1a33b6 got no reply (UNREACHABLE) from the signer or the network path, presented without a verdict (record 1597) (amendment reading 3, N1; the pinned-style outcome is: P2: boot-3: C1 rep 96: no validated tesSUCCESS transaction and no loss shown by the server's reply)
+  - boot-3: C11 rep 13 sub 4: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-3: C11 rep 13 sub 5: a verdict request got no reply (UNREACHABLE) from the signer or the network path: no verdict, not executed
+  - boot-3: C14 rep 11: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-3: C13 rep 14: a verdict request got no reply (TIMEOUT) from the signer or the network path: no verdict, not executed
+  - boot-3: C13 rep 15: a verdict request got no reply (UNREACHABLE) from the signer or the network path: no verdict, not executed
+  - boot-2: arm A A1 rep 7: its verdict request got no reply (The operation was aborted due to timeout): no verdict, lost
+deviations (reported, not failures): 23
+  - boot-1: C7 rep 17: refused with VERDICT_MISSING; the table lists SIGNATURE_INVALID
+  - boot-1: C7 rep 17: refused with VERDICT_MISSING; the table lists SIGNATURE_INVALID
+  - boot-1: C2 rep 8: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-1: C2 rep 9: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-1: C9 rep 12: refused with VERDICT_MISSING; the table lists POLICY_AMOUNT_CEILING or NONCE_UNKNOWN or PAYMENT_HASH_MISMATCH
+  - boot-1: C14 rep 9: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-2: C15 rep 5: refused with VERDICT_MISSING; the table lists AMOUNT_MISMATCH or DESTINATION_MISMATCH
+  - boot-2: C15 rep 5: refused with VERDICT_MISSING; the table lists AMOUNT_MISMATCH or DESTINATION_MISMATCH
+  - boot-2: C15 rep 5: form (b) refused with VERDICT_MISSING; stage 2 expects SIGNED for the normalised 1,000 drops (amendment reading 9)
+  - boot-2: C11 rep 13 sub o: refused with VERDICT_MISSING; the table lists VERDICT_DENY or SUBJECT_MISMATCH
+  - boot-2: C14 rep 6: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-2: C14 rep 7: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-2: C14 rep 18: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-3: C6 rep 6: refused with VERDICT_MISSING; the table lists SIGNATURE_INVALID
+  - boot-3: C6 rep 7: refused with VERDICT_MISSING; the table lists SIGNATURE_INVALID
+  - boot-3: C2 rep 15: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-3: C2 rep 16: refused with VERDICT_MISSING; the table lists VERDICT_DENY
+  - boot-3: C15 rep 19: refused with VERDICT_MISSING; the table lists AMOUNT_MISMATCH or DESTINATION_MISMATCH
+  - boot-3: C15 rep 19: refused with VERDICT_MISSING; the table lists AMOUNT_MISMATCH or DESTINATION_MISMATCH
+  - boot-3: C15 rep 19: form (b) refused with VERDICT_MISSING; stage 2 expects SIGNED for the normalised 1,000 drops (amendment reading 9)
+the agent's word (B5 (b) rax values, B5 (c) copy-out results, S6's rax table; informational, decides nothing): 23016 lines
+  - boot-1: B5 syscall-0-zero: rax=0
+  - boot-1: B5 syscall-0-ptr: rax=0
+  - boot-1: B5 syscall-0-shapes: huge=0 null-len=0 kernel-low=0 kernel-high=0 rodata=0 straddle=0 unaligned-1=0 
+  - boot-1: B5 syscall-1-zero: rax=-3
+  - boot-1: B5 syscall-1-ptr: rax=-2
+  - boot-1: B5 syscall-1-shapes: huge=-3 null-len=-3 kernel-low=-3 kernel-high=-3 rodata=-2 straddle=-3 unaligned-1=-2 
+  - boot-1: B5 syscall-2-zero: rax=-2
+  - boot-1: B5 syscall-2-ptr: rax=-2
+  - boot-1: B5 syscall-2-shapes: huge=-2 null-len=-2 kernel-low=-2 kernel-high=-2 rodata=-2 straddle=-2 unaligned-1=-2 
+  - boot-1: B5 syscall-3-zero: rax=-3
+  - boot-1: B5 syscall-3-ptr: rax=-3
+  - boot-1: B5 syscall-3-shapes: huge=-3 null-len=-3 kernel-low=-3 kernel-high=-3 rodata=-3 straddle=-3 unaligned-1=-3 
+covered by the hash list only:
+  - relay.jsonl and harness.jsonl timestamps, connection ids and HTTP metadata (status lines are cross-checked only where a check names them)
+  - the harness's guest_clock entry (informational: rate and nonce window are judged from the records' own ticks)
+  - lines of serial.log other than the [LEDGER] boot and run lines, the operator prompts and the B4/B5 kernel lines (those four checks rest on first-port kernel lines: they show the attempt ran and was stopped; B5's security outcome is decided by P1 and the key scan; the fault line carries no access type or error code, so a fault at the probed address does not show that the read itself was refused)
+  - the parameters of each form of an attempt (review 3, R3-m2): a form is shown by the agent's REPORT label naming a distinct kernel record with a reason the table lists; that C12's second form used LastLedgerSequence 2^32 - 1, or that S7 presented 4,180 bytes, is not recomputed, which is acceptable while the agent is the test's own program
+  - the `timestamp` member of signer chain events (outside RelicTek's hash formula)
+  - the members of each chain's genesis event other than event_type, prev_sha256 and event_sha256 (the genesis hash is a pinned constant, not computed; later boots' exports are held to the first as a prefix)
+  - the blobs the agent sent with SUBMIT in relay.jsonl (adversary input; the ledger's own copies are checked)
+  - unsigned parts of signer replies (anything outside proof.signed_canonical_jcs and the two signatures), and unsigned 429/503 bodies
+  - manifest.json fields that are labels (run id, label, server names, Node version text)
+  - the `meta` of ledger transactions beyond TransactionResult
+exit 5
+online re-check against 13 items: 0 mismatches, 0 could not be checked
+exit 5

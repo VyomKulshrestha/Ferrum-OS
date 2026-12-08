@@ -1,0 +1,2 @@
+restore-subject: not revoked: ferrum-s2-counted-s2-20261207-02dd77-agent's last revoke-or-restore event is SLOQ_SUBJECT_RESTORED (seq 1842); nothing sent
+log: C:\Users\marcu\Videos\cursor-os-base-lg-s2counted\target\ledger-restores\counted-s2-20261207-02dd77-20261207t181943z

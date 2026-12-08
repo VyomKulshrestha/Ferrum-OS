@@ -1,0 +1,13 @@
+stage-2 run counted-s2-20261207-02dd77: kind counted, stage 2, QEMU, boots 3
+  signer https://relicagentarmor.com/api/v1/sir/verdict (the pinned RelicTek URL)
+  chain  https://relicagentarmor.com/api/v1/a2a/pass?format=raw&download=1
+  pins_stage2.json c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf (pinned)
+  subjects ferrum-s2-counted-s2-20261207-02dd77-agent, ferrum-s2-counted-s2-20261207-02dd77-agent-arma, ferrum-s2-counted-s2-20261207-02dd77-agent-other, ferrum-s2-counted-s2-20261207-02dd77-agen, Ferrum-s2-counted-s2-20261207-02dd77-agent
+  DID document SHA-256 b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2 (pinned)
+  image C:/Users/marcu/Videos/lg-handoff/run_engineer/image-47492549188/bootimage-ferrumos/bootimage-ferrumos.bin SHA-256 d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a (the pinned image)
+  reps 20, c1-extra 100, arm-a-reps 20, supplementary on
+  requests to the signer: about 2275 expected; at most 5575 if C10's recovery and C11 run to their step limits (keyed retries not counted)
+  request budget: 5000 (--max-signer-requests; the run stops with request_budget when it is used up)
+  stop file: C:\Users\marcu\Videos\cursor-os-base-lg-s2counted\target\ledger-runs\counted-s2-20261207-02dd77.work\STOP (create it to stop the run cleanly: S restored, QEMU quit, record sealed)
+  record folder C:\Users\marcu\Videos\cursor-os-base-lg-s2counted\target\ledger-runs\counted-s2-20261207-02dd77 (new)
+plan only: nothing was contacted (no faucet, no Testnet, no request to the signer); no folder was created or deleted
