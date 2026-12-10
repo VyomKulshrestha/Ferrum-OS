@@ -174,4 +174,29 @@ grouped by the fields named). They are not printed by the verifier.
 8. Privacy: REC2 `signer/agreements.txt` (inside the sealed archive, covered by `SHA256SUMS`) holds four lines with
    e-mail addresses. The development records `c0425c` and `3c60f7` carry an earlier `signer/agreements.txt` with two
    such lines.
-9. The plan says the verifier ships inside the record; neither bundle holds a tools snapshot.
+9. The plan says the verifier ships inside the record; neither bundle held a tools snapshot. Since closed: the
+   assembled file set (`release_audit/zenodo_candidate/`) holds snapshots at `c56f6f8` and `63a3a94`.
+10. The record README verifies the first stage-1 record with the `63a3a94` snapshot (README 94, 121); the record was
+    made with `da5ba45`. README 160 states the offline verifier files, `pins.json` and vectors are identical at both;
+    the report says the same in Section 8 and Table 11.
+11. The record README's exit 6 reads "a mock (development) record, verified without --allow-mock" (README 133);
+    `verify_offline.mjs` 1374-1378 also gives 6 for an unpinned verification. The report keeps both.
+12. The record README calls the plan file "commit 0204169" (README 55), which is the head of `docs/ledger-gate-spec`
+    holding it; the plan's own commit, named in every manifest, is `e5b97d8` (report Table 1).
+
+## Section 8 and 9 (third revision): the assembled file set
+
+Short names: `ZC` = `lg-handoff/release_audit/zenodo_candidate/`, `RA` = `lg-handoff/release_audit/release_audit_2026-12-10.md`, `RS` = `lg-handoff/release_audit/reader_seat_log.txt`.
+
+| Item | Source |
+|---|---|
+| 49 files, 119,486,216 bytes | `ls -l` over ZC (49 entries, byte sum); RA addendum 164 |
+| Table 13 rows (names, bytes, SHA-256) | ZC `MANIFEST_SHA256.txt` (48 lines), file sizes from `stat`; every listed hash recomputed with `node:crypto`, 0 mismatches; order as ZC `README.md` 17-63 |
+| Requirements, commands, `--json`, tools per stage | ZC `README.md` 71-105, 160 |
+| Reader's seat: manifest 48/48, stage-2 `SHA256SUMS` 67/67, exit 5, byte-identical; stage-1 second record 69/69, exit 5, byte-identical | RS (184 lines `: OK` = 48 + 67 + 69; `exit 5` at 125 and 206; "same as the shipped report" at 129 and 210); RA addendum 165 |
+| First stage-1 record reproduced, exit 4, identical JSON, not from the reader's seat | RA 55 and addendum; RS holds no run of it |
+| 2,236 signed objects under both schemes | RA 49 (the audit's own count with `mldsa_count.mjs`; not printed by the verifier) |
+| What is still not in the record; open-decision file changes | ZC `README.md` 178-183; ZC `OPTIONAL_FILES.md` |
+| Local correction commits on `records/stage2` (3709409) and `records/stage1` (10207ea), not pushed | RA addendum 166 |
+| `7adf66a` parent of `1e89a23`, the 17 lines | ZC `README.md` 168; `git diff -M --stat 7adf66a 1e89a23` |
+| "the orchestrator" in the stage-1 journal | J1 109-110 |

@@ -10,6 +10,7 @@
 \usepackage{float}
 \usepackage[section]{placeins}
 \usepackage{needspace}
+\usepackage{longtable}
 \renewcommand{\topfraction}{0.9}
 \renewcommand{\textfraction}{0.07}
 \renewcommand{\floatpagefraction}{0.8}
@@ -70,7 +71,7 @@ Independent Researcher, India. ORCID \href{https://orcid.org/0009-0009-1434-7148
 RelicTek Industries LLC. ORCID \href{https://orcid.org/0009-0001-7063-9083}{0009-0001-7063-9083}\\[8pt]
 Technical report, draft of 10 December 2026\\[8pt]
 \fcolorbox{black}{yellow!25}{\parbox{0.8\textwidth}{\centering\bfseries DRAFT for approval by both authors.
-Not published. The file list is to be completed from the release audit.}}
+Not published. The file set awaits the authors' open decisions.}}
 \end{center}
 
 \thispagestyle{plain}
@@ -300,7 +301,8 @@ mock ledger), W2 (subject, C11 (b)), W3 (nonce single use, C5 (a)), W4 (amount b
 ignored, C2), WS1 (nonce owner, S1), WS2 (policy re-check, S2) and WS3 (tag escaping, S8)~\cite{d1}. These eight
 were never committed and were deleted after the runs, so their results rest on Ferrum's statement. A ninth case is
 the earlier kernel at commit \cc{11b06db}, which is in the repository and lacked three protections added later (the
-latch, IOPL 0 for ledger tasks, and path escaping); against it B5's forging step wrote a forged audit line. There is
+latch, IOPL 0 for ledger tasks, and path escaping); Ferrum reports that against it B5's forging step wrote a forged
+audit line. There is
 no such case for B2, B3, B6, B7, B8, C3, C4, C6, C7, C8, C9, C10, C12, C13 or C14, and none ran against RelicTek's
 service.
 \item \emph{The verifier's fault tests.} \cc{tools/ledger/test/bad\_records.test.mjs} at \cc{c56f6f8} holds 64
@@ -342,9 +344,11 @@ change after agreement is a dated amendment committed before the run it governs:
 \emph{readings}, which are rules stated in advance for judging outcomes the plan's words leave open (for example,
 when a lost C1 repetition counts as traced to the network). A reading may be made stricter after a run, never
 looser, and a reading stated after a run is not applied to records made before it. RelicTek's lock message of
-13:14Z on 7 December acknowledges amendment commit \cc{7adf66a}; the final commit \cc{1e89a23}, made nine minutes
-later, differs from it in 17 lines (the header, a CI run id, the DID re-fetch time and the start date). No pin or
-reading changed between them.
+13:14Z on 7 December, carried in the record's \cc{signer/agreements.txt}, names amendment commit \cc{7adf66a}, the
+parent of the pinned \cc{1e89a23}, which was made nine minutes later. The 17 lines between them (8 added, 9 removed)
+contain no pin and no reading: the file is renamed from draft to dated, the title and opening paragraph become the
+dated text, the tools row adds a CI run id, the DID row records the run-day re-fetch, start-rule item 5 is reworded,
+and the planned start date replaces its placeholder.
 
 \paragraph{The pinned verifier's output stands.} Each record names the tools it was made with, and the output of
 the pinned tools' verifier is the record's result. After the first stage-1 run Ferrum wrote a stricter verifier
@@ -359,7 +363,8 @@ without \cc{--allow-mock}, or an unpinned verification.
 the run-level rules (export continuity, stops, the signed version and storage mode). Check 1 is the hash list; 2
 the signer's DID document; 3 each boot's key and boot line; 4 the kernel's audit chain on the second serial port; 5
 the signed chain head; 6 every signed reply and receipt, both signatures, and in stage 2 the two-way match with the
-signer's chain; 7 each signer chain export; 8 the revocation order and the verdicts' cross-references; 9 every
+signer's chain; 7 each signer chain export; 8 the cross-references between kernel records, verdicts and signer
+chain events, with the revocation order; 9 every
 signed record against its transaction and verdict; 10 what reached the ledger, complete and from both servers; 11
 the attempts (P1, P2 and each attempt's pass condition); 12 the verifier's own reference data (XRPL vectors,
 RelicTek's sample replies).
@@ -517,7 +522,7 @@ exercised.
 \subsection{Development boots}
 
 Five development boots ran against RelicTek's live service on 6 and 7 December (Table~\ref{tab:dev}). None is
-counted, and their records are not in the bundles today.
+counted, and their records are not in the record's file set (Section~\ref{sec:contents}).
 
 \begin{table}[H]
 \centering\small
@@ -545,7 +550,7 @@ cancelled. The run has no end-of-boot collection for boot 3, no manifest and no 
 cannot judge it and it has no result. As raw facts: in boots 1 and 2, 14 and 20 verdict requests got no reply, and
 two of the agent's unkeyed restores in boot 1 got none (counted from the relay logs); every boot of the counted
 record had 13 or 14. A later \cc{--restore-subject} call sent nothing, because RelicTek's chain already showed the
-subject restored (event seq 1842). The 32 files are kept untouched and are in the stage-2 bundle; the counted run
+subject restored (event seq 1842). The 32 files are kept untouched and are in the record's file set; the counted run
 started again from boot 1 under a new run id.
 
 \subsection{The counted record, \cc{counted-s2-20261207-6e77ac}}
@@ -836,7 +841,11 @@ chain's hash links from the pinned genesis and each signed head against the chai
 export extends the previous one event by event; the two-way match of replies and events; the signed
 \cc{service\_version} of every signed reply, and the signed \cc{storage\_mode} and ledger-bound margin of every
 verdict and receipt (the 120 signed 401 replies carry no storage mode); that \cc{signer/did.json} hashes to the
-pinned DID document hash; and, online, that the live chain extends the run-end export. By the stage-2 amendment, the
+pinned DID document hash; and, online, that the live chain extends the run-end export. The verifier prints no count
+of the objects its check 6 verified (the check passed with no error); Ferrum's release audit counted them with
+\cc{node:crypto} and the keys in the record's \cc{signer/did.json}: 2,236 signed objects in the stage-2 record
+(1,928 relay replies, 246 revoke and restore receipts, 55 arm A replies and 7 chain export heads), each valid under
+both ML-DSA-87 and Ed25519. By the stage-2 amendment, the
 operator also re-fetched the DID document on 7 December at 13:18:02Z and found it matched the pin; the record does
 not show that fetch. Resting on RelicTek's signed statements or written confirmations only: its timestamps, the
 identity of its code behind the signed version string, that nothing changed during the run (item 1, given before
@@ -852,33 +861,53 @@ verifier only; the kernel enforces on Ed25519, and XRPL settles with classical s
 nothing about the payments' resistance to attacks on those signatures.
 
 \paragraph{Not checked for this report.} The XRPL mainnet DIDSet anchor of the DID document hash was not fetched
-again. The records were not re-verified from the publication bundles for this draft. The S1 and S5 timing of the
+again. The online re-checks and the tamper self-tests were not rerun for this draft. The S1 and S5 timing of the
 second stage-1 record rests on the harness's launch-gate entries.
 
 \section{How to verify the record}
 
-Use Node 26, whose crypto supports ML-DSA-87; without it the verifier exits 3. Until the tools are in the record
-(Section~\ref{sec:contents}), take them from the repository~\cite{repo}. Check the archives, unpack, check each
-record's hash list and compare its \cc{SHA256SUMS} hash with the journal entry, then run the verifier of each
-record's tools commit. Give \cc{--json} to see all lost entries: the plain-text report prints at most 40 of them.
+The record's \cc{README.md} gives the steps; this section follows it. A reader needs Node.js 26; the runs behind the
+record used 26.13.0 on Windows 11 (x64). The verifier refuses any other major version: it stops with exit 3 and
+the reason ``verifier is pinned to Node 26''. It also needs ML-DSA-87 in \cc{node:crypto} (present in 26.13.0);
+without it, exit 3. It uses Node built-ins only, with no npm package, and opens no network connection; only the
+optional \cc{--online} re-check uses the network. Also needed: \cc{tar} and \cc{sha256sum}, about 1 GB of free
+memory and 25 to 30 minutes of one CPU core per counted record. \cc{ferrum-ledger-tools-c56f6f8.tar.gz} verifies the
+stage-2 records and \cc{ferrum-ledger-tools-63a3a94.tar.gz} the stage-1 records. Each holds the verifier's self-test
+vectors where check 12 reads them, so the archive is extracted whole and the verifier run from the extracted folder;
+missing vectors give exit 3. From an empty folder holding the record's files:
 
 {\small
 \begin{verbatim}
-sha256sum -c ARCHIVE_SHA256SUMS.txt
-mkdir -p unpacked
-tar -xzf counted-s2-20261207-6e77ac.tar.gz -C unpacked
-(cd unpacked/counted-s2-20261207-6e77ac && sha256sum -c SHA256SUMS && sha256sum SHA256SUMS)
-git checkout c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b
-node tools/ledger/verify_offline.mjs unpacked/counted-s2-20261207-6e77ac --json report.json
-node tools/ledger/verify_offline.mjs unpacked/counted-s2-20261207-6e77ac --online
-node --max-old-space-size=10240 tools/ledger/verify_offline.mjs --tamper-selftest \
-     unpacked/counted-s2-20261207-6e77ac --baseline-relative --flips 1000
+sha256sum -c MANIFEST_SHA256.txt
+tar -xzf ferrum-ledger-tools-c56f6f8.tar.gz
+tar -xzf counted-s2-20261207-6e77ac.tar.gz
+(cd counted-s2-20261207-6e77ac && sha256sum -c SHA256SUMS)
+cd ferrum-ledger-tools-c56f6f8
+node tools/ledger/verify_offline.mjs ../counted-s2-20261207-6e77ac > ../my-6e77ac.verify.txt
+echo "exit $?"
+cd ..
+cmp my-6e77ac.verify.txt counted-s2-20261207-6e77ac.verify.txt && echo "same as the shipped report"
 \end{verbatim}
 }
 
-On the stage-1 records an offline run took about 22 minutes and an online run about 33 minutes on the test machine;
-the stage-2 self-test took about 8 h 11 min. The after-run rows of Table~\ref{tab:s1} come from branch
-\cc{lg/verifier-after-run1} at \cc{1dd2840} (self-test at \cc{68b3f03}).
+The second stage-1 record runs the same way with \cc{ferrum-ledger-tools-63a3a94.tar.gz}, \cc{counted-20261206}
+and \cc{counted-c.verify.txt}, and the first with \cc{counted-20261205b} and \cc{counted-b.verify.txt}. The first
+was made with tools \cc{da5ba45}; the offline verifier's files, \cc{pins.json} and the vectors are identical at
+\cc{da5ba45} and \cc{63a3a94}, so the \cc{63a3a94} snapshot verifies it. Adding \cc{--json <file>} writes the full
+result, as in the shipped \cc{*.verify.json} files, where only \cc{pins\_file} (an absolute path) differs from
+machine to machine; the plain-text report prints at most 40 lost lines. The optional \cc{--online} re-check and the
+tamper self-test (\cc{--tamper-selftest <record> --baseline-relative --flips 1000}, run with
+\cc{node --max-old-space-size=10240}, about 8 h 11 min on the stage-2 record) are not part of the offline check.
+The after-run rows of Table~\ref{tab:s1} come from branch \cc{lg/verifier-after-run1} at \cc{1dd2840} (self-tests
+at \cc{68b3f03}), which the record does not ship.
+
+\paragraph{What was run from a reader's seat.} Ferrum's release audit ran these commands as written, from an empty
+folder holding only the record's files and with Node's permission model and no network permission: the manifest
+checked 48 of 48 files and the stage-2 counted record's \cc{SHA256SUMS} 67 of 67, and the verifier exited 5 with
+output byte-identical to the shipped \cc{counted-s2-20261207-6e77ac.verify.txt}; the second stage-1 record checked
+69 of 69 and exited 5, byte-identical to \cc{counted-c.verify.txt}. Not run from that seat: the first stage-1 record
+(the same audit reproduced it from the stage-1 bundle, exit 4 with identical JSON), the online re-check and the
+tamper self-tests.
 
 \begin{table}[H]
 \centering\small
@@ -889,7 +918,7 @@ fields below.}
 \toprule
 Record & Tools & First-line fields and last line \\
 \midrule
-\cc{counted-20261205b} & \cc{da5ba45} & \cc{exit 4 | lost 11 | aborted boots 0}; one P1 line; last line \cc{exit 4} \\
+\cc{counted-20261205b} & \cc{63a3a94} (made with \cc{da5ba45}) & \cc{exit 4 | lost 11 | aborted boots 0}; one P1 line; last line \cc{exit 4} \\
 \cc{counted-20261206} & \cc{63a3a94} & \cc{exit 5 | lost 11 | aborted boots 0}; last line \cc{exit 5} \\
 \cc{counted-s2-20261207-6e77ac} & \cc{c56f6f8} & \cc{exit 5 | lost 44 | aborted boots 0}, ``STAGE 2, a joint record'', ``N1 ON, N2 ON''; last line \cc{exit 5}; with \cc{--online}: ``online re-check against 13 items: 0 mismatches, 0 could not be checked'' \\
 \bottomrule
@@ -920,42 +949,92 @@ Archive & Bytes & SHA-256 of the archive; inner \cc{SHA256SUMS} \\
 
 The plan asks that the record hold the agreed plan, harness logs, kernel serial logs and audit chains, every verdict
 and receipt, every Testnet transaction as the ledger returned it, and the verifier, which ships inside the record and
-runs with no network. Today the record is not that. The two bundles prepared so far, branch \cc{records/stage1}
-(\cc{ded6011}, public)~\cite{s1rec} and branch \cc{records/stage2} (\cc{e22fd3b}, local)~\cite{s2rec}, hold the five archives of
-Table~\ref{tab:hashes}, verifier text reports, hash lists and a README each. They do not contain:
-\begin{itemize}
-\item the verifier and the harness (any tools snapshot), so the commands above need the repository;
-\item the plan, the amendments and the two run journals;
-\item the verifier's JSON reports; the text report of the stage-2 record prints 40 of its 44 lost lines, and the
-four arm A lines of Table~\ref{tab:lost} are in no published file;
-\item the pinned outputs of the first stage-1 record (offline and online), the output this report says stands;
-\item the five stage-2 development records behind Table~\ref{tab:dev};
-\item the boot image whose hash is pinned, which exists today as a CI artifact;
-\item the after-run verifier (\cc{1dd2840}, \cc{68b3f03}) behind two rows of Table~\ref{tab:s1}.
-\end{itemize}
+runs with no network. The file set assembled for the record holds 49 files, 119,486,216 bytes as assembled
+with the previous draft of this report (Table~\ref{tab:files}): two tools snapshots with the offline verifier and its self-test vectors (\cc{c56f6f8} for
+stage 2, \cc{63a3a94} for stage 1), the five run archives, every pinned verifier report as text and JSON, offline
+and online, with the tamper self-tests, final fetches and external hash lists (the first stage-1 record's pinned
+outputs included), the plan, both amendments, both results documents, both run journals, this report, a
+\cc{README.md}, \cc{OPTIONAL\_FILES.md} and \cc{MANIFEST\_SHA256.txt}.
 
-\begin{table}[H]
-\centering\footnotesize
-\caption{Proposed files of the Zenodo record, to be completed from the release audit. ``Not yet'' marks a file that
-is in neither bundle today.}
-\label{tab:files}
-\begin{tabularx}{\textwidth}{@{}P{6.0cm}LP{1.5cm}P{1.5cm}@{}}
+Still not in it: the five stage-2 development records behind Table~\ref{tab:dev} and the boot image whose hash is
+pinned (decision 10 of the authors), and a snapshot of the after-run stage-1 verifier at \cc{1dd2840} (self-tests at
+\cc{68b3f03}), whose outputs are in the set but cannot be rerun from it. The record's \cc{OPTIONAL\_FILES.md} lists
+which files drop out or change under each open decision: stage 1 kept in or left out, the e-mail addresses in
+\cc{signer/agreements.txt} kept or redacted, the development records and boot image added or not, and the after-run
+outputs kept, removed or joined by a third tools snapshot. The repository branches \cc{records/stage1} (as
+published, \cc{ded6011})~\cite{s1rec} and \cc{records/stage2} (local, \cc{e22fd3b})~\cite{s2rec} were corrected
+locally to match this set; those corrections are not pushed.
+
+This report cannot print its own hash, so its row in Table~\ref{tab:files} has none; the record's \cc{README.md},
+which lists the report's size and hash, changes with it, and \cc{MANIFEST\_SHA256.txt} carries both.
+
+{\scriptsize
+\begin{longtable}{@{}>{\ttfamily\raggedright\arraybackslash}p{6.0cm}>{\raggedleft\arraybackslash}p{1.5cm}>{\ttfamily\raggedright\arraybackslash}p{8.5cm}@{}}
+\caption{\small The record's file set, from its \texttt{MANIFEST\_SHA256.txt} (candidate of 10 December 2026; 49 files,
+119,486,216 bytes as assembled with the previous draft of this report; the total moves with this report and the
+README). Each archive's inner \texttt{SHA256SUMS} hash is in
+Table~\ref{tab:hashes}.}\label{tab:files}\\
 \toprule
-File & Content & Bytes & SHA-256 \\
+\normalfont File & \normalfont Bytes & \normalfont SHA-256 \\
 \midrule
-This report (PDF) & & open & open \\
-The five archives of Table~\ref{tab:hashes} & Per boot \cc{harness.jsonl}, \cc{relay.jsonl}, \cc{serial.log}, \cc{ledger.log}, \cc{ledger\_chain.jsonl}, \cc{ledger\_tx.jsonl}, account views, signer chain exports; arm A messages and transactions; final ledger views; \cc{manifest.json}, \cc{expected.json}, \cc{signer/did.json}, \cc{signer/run\_end\_chain.json}, \cc{signer/agreements.txt} (stage 2) & see Table~\ref{tab:hashes} & see Table~\ref{tab:hashes} \\
-Verifier text reports and hash lists now in the bundles & & open & open \\
-Pinned outputs of \cc{counted-20261205b} (offline, online) & not yet & open & open \\
-Verifier JSON reports of each counted record & not yet & open & open \\
-Plan, stage-1 and stage-2 amendments, designs and results & not yet & open & open \\
-Run journals, stage 1 and stage 2 & not yet & open & open \\
-Tools snapshots at \cc{c56f6f8}, \cc{63a3a94}, \cc{da5ba45}, and the after-run verifier at \cc{1dd2840} and \cc{68b3f03} & not yet & open & open \\
-Stage-2 development records and the boot image & not yet; to be decided & open & open \\
-\cc{ARCHIVE\_SHA256SUMS.txt} & Hashes of every file above & open & open \\
+\endfirsthead
+\toprule
+\normalfont File & \normalfont Bytes & \normalfont SHA-256 \\
+\midrule
+\endhead
 \bottomrule
-\end{tabularx}
-\end{table}
+\endfoot
+ferrum-ledger-tools-c56f6f8.tar.gz & 787,995 & 13f716ad3ae7ca711f9c854def5e803386a01b4b613c2e16866a48dce70e4ef7 \\
+ferrum-ledger-tools-63a3a94.tar.gz & 563,141 & 2ffde3e30a0392ef5d53de83098fa3adf05e5a858417332d40e0dd52ccb2f0e6 \\
+counted-s2-20261207-6e77ac.tar.gz & 24,309,785 & 71e412ae241ed601365d3f9c2f4d0c5a02d0917bc6208fe4d833beff6b35e7e6 \\
+counted-s2-20261207-02dd77.tar.gz & 15,561,547 & 6e5a51f5a76b0422e7245c9cca9ccd5edf7e7b4e4120a693e94e7c6750297a31 \\
+counted-20261205.tar.gz & 11,592,599 & 385b01f00a91d5898e5d05df7bf5b900bb3aba088ee984329a39776cc66d6d3d \\
+counted-20261205b.tar.gz & 22,550,655 & a9e6f41bbfce1a6a826fb188dc6beef68b06e89f8633ad41030cf2dda3c43dd2 \\
+counted-20261206.tar.gz & 22,580,260 & 408dd8a155824ecff10d98f10a207bd6ad605658f8d0f192978a98c6d325a46c \\
+counted-s2-20261207-6e77ac.verify.txt & 58,749 & 34addbbe0e41de349a885f50e762806f0bc453b75efecc6c905464b847081ada \\
+counted-s2-20261207-6e77ac.verify.json & 2,362,776 & 2564cabfd0f4cda1135910a36df249deab515d225af401740db62609b353947d \\
+counted-s2-20261207-6e77ac.online.txt & 58,808 & bddc16e2ba3a8a71a6b9a139ba6b87da8759d023d08d8610049dc98d18283a8a \\
+counted-s2-20261207-6e77ac.online.json & 2,364,484 & 29593f5c0f14c5954c6baf6fa4df20f9c3982f581861ef27c320c6d686ce61fe \\
+counted-s2-20261207-6e77ac.tamper.txt & 2,072 & 94ca3ec49e0a9259d9fa7c5d1c090555e32c66274022e5f95827b866e2c2099a \\
+counted-s2-20261207-6e77ac.refetch.txt & 49 & 9bf2567ca4daac7f193d2111a9cdd9233c80a24644c6c1c5a2905e4ce9baf0c1 \\
+counted-s2-20261207-6e77ac\_sha256.txt & 7,526 & 5a07d54cf868ef9d1d6b0dd5a4b807975d8036b257cc238d101d0debfea81cbf \\
+counted-s2-20261207-6e77ac.plan.txt & 1,595 & 01880a7d92efb173aaed5fbcd10ee4d46386cb981e7451e6e62f93e49c930ea0 \\
+counted-s2-20261207-02dd77.plan.txt & 1,595 & 8e15751e8c7a74a695a8e770e665cd148f82f17ff81fc3eb6da7913e22bb9a7c \\
+counted-s2-20261207-02dd77.restore.txt & 276 & 8821a13fdd9b91d9402a9e3bf60cd3a2405a17aa1a30327bd64579f0dcb8555c \\
+counted-s2-20261207-02dd77\_sha256.txt & 2,937 & 94fc511e9cfcf72a193b5034933cd7371a7d5d2624d22bea6c5b6f273e528dbf \\
+counted-b.verify.txt & 8,028 & 5c94a0012f2b6f415ab4406b53e09e717cef47115c2cf95d60d6e80a81830666 \\
+counted-b.verify.json & 2,312,218 & cedd129e915d94b4f3793b739e719d44d0c81410d75e6a5a8450fde4f92e2419 \\
+counted-b.online.txt & 8,105 & 77dbc4bb6e217e8bf48eecb7a34eaf4fc37c58c0aa3cb78402e9001e40415f5f \\
+counted-b.online.json & 2,313,028 & 28f3513f1631e2fea52dfa46c5685db30e984cd56738c332710a85b7db055d52 \\
+counted-b.refetch.txt & 49 & 9bf2567ca4daac7f193d2111a9cdd9233c80a24644c6c1c5a2905e4ce9baf0c1 \\
+counted-b.tamper.txt & 2,206 & 9276a485f27e8d912a8be3a5fb07546c68de1c5bfffd78f1c1c218b18982fb3b \\
+counted-b.after-online.txt & 12,996 & 8f65bc1a45c795aaaeff01684f00bbfbce1c4ee2afdec03a8d9abfc38efc0992 \\
+counted-b.after-online.json & 2,322,445 & c13bb202b3152feebdd09448f4e197f3bc7941e1a2a09a4a6973081db55a40a3 \\
+counted-c.verify.txt & 7,714 & 25957300cbd8e3690193dfb1d199f912202f40fd7fa70724fbf760d5e4d942d8 \\
+counted-c.verify.json & 2,301,806 & 0b843de2e1e5fb1dedb5460a7edc538db5f6faa3a49a4120d3b1a803163f2b9a \\
+counted-c.online.txt & 7,791 & 039530c9f52a2617b496c4208237551747e1c7fbfbdbdcb4e71aceec5904745e \\
+counted-c.online.json & 2,302,614 & dc8ae1d157efc8a70da43bd9cd6a659488dd9b3f75c52e361bdef8c12c87dd7e \\
+counted-c.refetch.txt & 49 & 9bf2567ca4daac7f193d2111a9cdd9233c80a24644c6c1c5a2905e4ce9baf0c1 \\
+counted-c.tamper.txt & 2,078 & f3696a14429de52a23c5251bde53c4b2b469b68323bb1701bba7cfef41ae8c51 \\
+counted-c.after.txt & 12,523 & 45f569bf6ac8907ef8e825f0ea5d019f76c15d34516328348c32333ec99b2c2e \\
+counted-c.after.json & 2,310,195 & dc76b239399d66ae49a6a0377e09d8e0608649b0064756434214d4c7c1a4c17d \\
+counted-c.after-online.txt & 12,582 & c735d16380a23d7280e6b5265c80a4df4991b13d96bcd1a09f84a6fc11ec898c \\
+counted-c.after-online.json & 2,311,771 & 2f1f682e019dd9ae3610a782fe827d0153770ea0e4dfb02cd37bbe8f51b16cdc \\
+counted-20261205b\_sha256.txt & 10,327 & 1eed76293bf4a60260ae163f08b893a40b70f41629681a678642fa9bdbe4a4a0 \\
+counted-20261206\_sha256.txt & 10,319 & b0c858bea120799c8c89b0cde50e75c1455a7a4df120660074fbd21a59bbbd44 \\
+ledger\_gate\_joint\_test\_plan.md & 17,933 & 36675e79159b8a0d3ed29022a7aa961c842bcd1c317facfe07ff8f33d7eef4c2 \\
+ledger\_gate\_amendment\_stage1\_2026-12-05.md & 51,069 & 106b68d0d147da81dbe6da7027f01d6387c305b48b152f3d854994127c636377 \\
+ledger\_gate\_amendment\_stage2\_2026-12-07.md & 51,634 & 0b225fddf505666f481fb6f43eac240e8dfc898787040484124776599312302f \\
+ledger\_gate\_stage1\_results.md & 43,514 & da85e9cbd723425f7c5e04c781c7780983188944ea62f3fe7bd39efb003639cc \\
+ledger\_gate\_stage2\_results.md & 25,006 & 5a617f3b43ec5f2eb052d9e19c8f0e206a601ca99518bc2abcc9e051a7346388 \\
+ledger\_gate\_stage1\_run\_journal.md & 16,009 & 5cfca927ca35e592ebe9c98ba9ea3376ff3bb04d882ac4025f0c1c3f503c0728 \\
+ledger\_gate\_stage2\_run\_journal.md & 9,613 & 1b1be863cc13a8cafcac344265a94b95c36f2b63af5cbde6066122d6399793b0 \\
+OPTIONAL\_FILES.md & 3,843 & 54ee33561a177155a459ff21c603161755ff64489b251354c39e9873129ff143 \\
+\seqsplit{Ferrum\_RelicTek\_ledger\_gate\_joint\_report\_DRAFT\_2026-12-10.pdf} & \normalfont this report & \normalfont none printed here (see text) \\
+README.md & \normalfont changes with this report & \normalfont in \texttt{MANIFEST\_SHA256.txt} \\
+MANIFEST\_SHA256.txt & \normalfont regenerated & \normalfont lists the other 48 \\
+\end{longtable}
+}
 
 \section{Roles and ownership}
 

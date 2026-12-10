@@ -98,8 +98,8 @@ a new record. Both approve the title, the description and the file list before i
 
 ## Files
 
-As in Table 13 of the report. Sizes and SHA-256 values are to be completed from the release audit. Not in either
-bundle today: the verifier and harness, the plan, the amendments and journals, the JSON reports, the first stage-1
-record's pinned outputs, the development records, the boot image and the after-run verifier. The stage-2 record's
-`signer/agreements.txt`, inside the sealed archive, contains both authors' e-mail addresses; the choice is listed in
-`open_decisions_for_authors.md`.
+The file set is the one listed, with size and SHA-256 for every file, in the record's own `README.md` table and in
+`MANIFEST_SHA256.txt` (also Table 13 of the report): 49 files, 119,486,216 bytes as assembled with the previous draft
+of the report; the total moves when the report and the README are replaced. Which files drop out or change under
+each open decision is in the record's `OPTIONAL_FILES.md`. The stage-2 record's `signer/agreements.txt`, inside the
+sealed archive, contains both authors' e-mail addresses; the choice is listed in `open_decisions_for_authors.md`.

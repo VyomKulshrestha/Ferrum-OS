@@ -7,13 +7,14 @@ What is pushed to the repository today: the joint plan, the stage-1 amendment, d
 The plan says we both approve three things before anything goes up: the title, the text and the file list. Either of us can hold it back. I am asking for your approval of all three, or your objections.
 
 Attached:
-- Ferrum_RelicTek_ledger_gate_joint_report_DRAFT_2026-12-10.pdf (16 pages)
-- zenodo_metadata_DRAFT.md (titles, description, creators, licence proposal, links, file list)
+- Ferrum_RelicTek_ledger_gate_joint_report_DRAFT_2026-12-10.pdf (17 pages)
+- zenodo_metadata_DRAFT.md (titles, description, creators, licence proposal, links)
 - open_decisions_for_authors.md (the choices only the two of us can make)
+- README.md of the record (every file with its size and hash, and the steps to verify)
 
-The file list is not final. The bundles do not hold the verifier yet, nor the plan, the amendments, the journals, the JSON reports or the development records. Section 9 of the report lists what is missing. I will send the final list before anything is published.
+The file set is assembled: 49 files, about 119 MB. Its README lists every file with its hash and the steps to verify. It was verified from an empty folder using only those files: the hashes matched, and the verifier gave the same output as the shipped reports. Some files still depend on our open decisions; the record's OPTIONAL_FILES.md and Section 9 of the report say which.
 
-I would like you to run the verifier yourself before you approve. I can send you the archives (about 97 MB for all five) and a snapshot of the tools. How do you want to receive them?
+I would like you to run the verifier yourself before you approve. I can send you the archives and the tools snapshots. How do you want to receive them?
 
 Title. Pick one, or send your own:
 1. Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
