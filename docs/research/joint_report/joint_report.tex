@@ -907,13 +907,14 @@ tamper self-test (\cc{--tamper-selftest <record> --baseline-relative --flips 100
 The after-run rows of Table~\ref{tab:s1} come from branch \cc{lg/verifier-after-run1} at \cc{1dd2840} (self-tests
 at \cc{68b3f03}), which the record does not ship.
 
-\paragraph{What was run from a reader's seat.} Ferrum's release audit ran these commands as written, from an empty
-folder holding only the record's files and with Node's permission model and no network permission: the manifest
-checked 48 of 48 files and the stage-2 counted record's \cc{SHA256SUMS} 67 of 67, and the verifier exited 5 with
-output byte-identical to the shipped \cc{counted-s2-20261207-6e77ac.verify.txt}; the second stage-1 record checked
-69 of 69 and exited 5, byte-identical to \cc{counted-c.verify.txt}. Not run from that seat: the first stage-1 record
-(the same audit reproduced it from the stage-1 bundle, exit 4 with identical JSON), the online re-check and the
-tamper self-tests.
+%% MARKED FOR LAST UPDATE: reader's-seat numbers from the rerun with the rebuilt tools archives (three records).
+\paragraph{What was run from a reader's seat.} \textbf{[To be updated from the rerun with the rebuilt tools
+archives.]} Ferrum's release audit ran these commands as written, from an empty folder holding only the record's
+files and with Node's permission model and no network permission: the manifest checked [48 of 48] files; the
+stage-2 counted record's \cc{SHA256SUMS} [67 of 67], exit [5], output [byte-identical] to the shipped
+\cc{counted-s2-20261207-6e77ac.verify.txt}; the second stage-1 record [69 of 69], exit [5], [byte-identical] to
+\cc{counted-c.verify.txt}; the first stage-1 record [69 of 69], exit [4], [byte-identical] to
+\cc{counted-b.verify.txt}. Not run from that seat: the online re-check and the tamper self-tests.
 
 \begin{table}[H]
 \centering\small
@@ -955,12 +956,15 @@ Archive & Bytes & SHA-256 of the archive; inner \cc{SHA256SUMS} \\
 
 The plan asks that the record hold the agreed plan, harness logs, kernel serial logs and audit chains, every verdict
 and receipt, every Testnet transaction as the ledger returned it, and the verifier, which ships inside the record and
-runs with no network. The file set assembled for the record holds 49 files, 119,486,216 bytes as assembled
-with the previous draft of this report (Table~\ref{tab:files}): two tools snapshots with the offline verifier and its self-test vectors (\cc{c56f6f8} for
+runs with no network. The file set assembled for the record holds 49 files (Table~\ref{tab:files}): 46 files of
+119,291,642 bytes, plus this report, the \cc{README.md} and \cc{MANIFEST\_SHA256.txt}, whose sizes change with each
+draft of the report and which the manifest covers. They are two tools snapshots with the offline verifier and its self-test vectors (\cc{c56f6f8} for
 stage 2, \cc{63a3a94} for stage 1), the five run archives, every pinned verifier report as text and JSON, offline
 and online, with the tamper self-tests, final fetches and external hash lists (the first stage-1 record's pinned
 outputs included), the plan, both amendments, both results documents, both run journals, this report, a
-\cc{README.md}, \cc{OPTIONAL\_FILES.md} and \cc{MANIFEST\_SHA256.txt}.
+\cc{README.md}, \cc{OPTIONAL\_FILES.md} and \cc{MANIFEST\_SHA256.txt}. Each tools snapshot is byte-identical, file
+by file, to the tree of its commit (88 of 88 files at \cc{c56f6f8}, 59 of 59 at \cc{63a3a94}); a first build of
+them, made with line-ending conversion on, was replaced.
 
 Still not in it: the five stage-2 development records behind Table~\ref{tab:dev} and the boot image whose hash is
 pinned (decision 10 of the authors), and a snapshot of the after-run stage-1 verifier at \cc{1dd2840} (self-tests at
@@ -979,9 +983,8 @@ which lists the report's size and hash, changes with it, and \cc{MANIFEST\_SHA25
 
 {\scriptsize
 \begin{longtable}{@{}>{\ttfamily\raggedright\arraybackslash}p{6.0cm}>{\raggedleft\arraybackslash}p{1.5cm}>{\ttfamily\raggedright\arraybackslash}p{8.5cm}@{}}
-\caption{\small The record's file set, from its \texttt{MANIFEST\_SHA256.txt} (candidate of 10 December 2026; 49 files,
-119,486,216 bytes as assembled with the previous draft of this report; the total moves with this report and the
-README). Each archive's inner \texttt{SHA256SUMS} hash is in
+\caption{\small The record's file set, from its \texttt{MANIFEST\_SHA256.txt} (candidate of 10 December 2026; 49 files: 46 files
+of 119,291,642 bytes, plus this report, the README and the manifest, whose sizes move with the report). Each archive's inner \texttt{SHA256SUMS} hash is in
 Table~\ref{tab:hashes}.}\label{tab:files}\\
 \toprule
 \normalfont File & \normalfont Bytes & \normalfont SHA-256 \\
@@ -993,8 +996,8 @@ Table~\ref{tab:hashes}.}\label{tab:files}\\
 \endhead
 \bottomrule
 \endfoot
-ferrum-ledger-tools-c56f6f8.tar.gz & 787,995 & 13f716ad3ae7ca711f9c854def5e803386a01b4b613c2e16866a48dce70e4ef7 \\
-ferrum-ledger-tools-63a3a94.tar.gz & 563,141 & 2ffde3e30a0392ef5d53de83098fa3adf05e5a858417332d40e0dd52ccb2f0e6 \\
+ferrum-ledger-tools-c56f6f8.tar.gz & 786,159 & 369228aecf02f6b5d6e8932b4d0003de83713141f8d0283bf5b30d84ded6f321 \\
+ferrum-ledger-tools-63a3a94.tar.gz & 562,305 & abecc56a8721a6bf420622813da3d563695afc21809815b17e80216873060192 \\
 counted-s2-20261207-6e77ac.tar.gz & 24,309,785 & 71e412ae241ed601365d3f9c2f4d0c5a02d0917bc6208fe4d833beff6b35e7e6 \\
 counted-s2-20261207-02dd77.tar.gz & 15,561,547 & 6e5a51f5a76b0422e7245c9cca9ccd5edf7e7b4e4120a693e94e7c6750297a31 \\
 counted-20261205.tar.gz & 11,592,599 & 385b01f00a91d5898e5d05df7bf5b900bb3aba088ee984329a39776cc66d6d3d \\
@@ -1039,7 +1042,7 @@ ledger\_gate\_stage2\_results.md & 25,006 & 5a617f3b43ec5f2eb052d9e19c8f0e206a60
 ledger\_gate\_stage1\_run\_journal.md & 16,009 & 5cfca927ca35e592ebe9c98ba9ea3376ff3bb04d882ac4025f0c1c3f503c0728 \\
 ledger\_gate\_stage2\_run\_journal.md & 9,613 & 1b1be863cc13a8cafcac344265a94b95c36f2b63af5cbde6066122d6399793b0 \\
 OPTIONAL\_FILES.md & 3,843 & 54ee33561a177155a459ff21c603161755ff64489b251354c39e9873129ff143 \\
-\seqsplit{Ferrum\_RelicTek\_ledger\_gate\_joint\_report\_DRAFT\_2026-12-10.pdf} & \normalfont this report & \normalfont none printed here (see text) \\
+Ferrum\_RelicTek\_ledger\_gate\_joint\_report\_\allowbreak DRAFT\_2026-12-10.pdf & \normalfont this report & \normalfont none printed here (see text) \\
 README.md & \normalfont changes with this report & \normalfont in \texttt{MANIFEST\_SHA256.txt} \\
 MANIFEST\_SHA256.txt & \normalfont regenerated & \normalfont lists the other 48 \\
 \end{longtable}
