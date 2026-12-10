@@ -1,35 +1,49 @@
 Hi Yohonis,
 
-The joint report and the Zenodo record are drafted. Nothing is published. The plan says we both approve the title, the text and the file list before it goes up, and either of us can hold it back. So please review, then approve or object.
+The joint report and the Zenodo record are drafted. Neither the report nor the record is published.
+
+What is public today on the repository: the stage-1 records branch (records/stage1), both run journals (run-journal/stage1 and run-journal/stage2, with the stage-2 result lines), the stage-2 amendment (1e89a23) and the tools commit (c56f6f8). What is not public: the stage-2 records bundle, the stage-2 results document, the stage-2 verifier reports and this report.
+
+The plan says we both approve three things before anything goes up: the title, the text and the file list. Either of us can hold it back. I am asking for your approval of all three, or your objections.
 
 Attached:
-- Ferrum_RelicTek_ledger_gate_joint_report_DRAFT_2026-12-10.pdf (13 pages)
-- zenodo_metadata_DRAFT.md (title options, description, creators, licence, links, file list)
+- Ferrum_RelicTek_ledger_gate_joint_report_DRAFT_2026-12-10.pdf (16 pages)
+- zenodo_metadata_DRAFT.md (titles, description, creators, licence proposal, links, file list)
+- open_decisions_for_authors.md (the choices only the two of us can make)
+
+The file list is not final. The bundles do not hold the verifier yet, nor the plan, the amendments, the journals, the JSON reports or the development records. Section 9 of the report lists what is missing. I will send the final list before anything is published.
+
+I would like you to run the verifier yourself before you approve. I can send you the archives (about 97 MB for all five) and a snapshot of the tools. How do you want to receive them?
 
 Title. Pick one, or send your own:
 1. Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
-2. Can a ring-3 agent get an XRPL Testnet payment signed past the kernel's policy and a signed external verdict? Records and report of a two-stage joint test
-3. Kernel-held signing key and signed external verdicts on XRPL Testnet: test records, verifier and report from Ferrum and RelicTek
+2. Ledger gate joint test: ring-3 attempts to get XRPL Testnet payments signed past a kernel policy and an external signed verdict
+3. Kernel-held signing key and external signed verdicts on XRPL Testnet: records and report of a two-stage joint test by Ferrum and RelicTek
 
-The result, in short: no counted record exits 0. The stage-2 record exits 5. No P1 line, no P2 line, no aborted boot. 44 entries lost to verdict requests that got no reply. 13 of 13 online items matched, your live chain of 3,987 events included. The report never calls a run a pass.
+The result: no counted record exits 0. The stage-2 record exits 5. It has no P1 line and no aborted boot. It has no P2 line only under reading 3, which you agreed before the run; without it the record would exit 4. 44 entries were lost to verdict requests that got no reply. The report never calls a run a pass.
 
-Sentences about your service I need you to check, by section:
-- Section 2, Signers: how I describe your endpoint (a written rule, both signatures over the JCS form of the claims, one chain event per verdict, revoke or restore).
-- Section 4, your written confirmations: my one-paragraph summary of your 16 items of 7 December. Is it fair?
-- Section 6.1: the five-step rule as I wrote it.
-- Section 6.5, C15 form (b): "RelicTek's service normalised the amount, so the understated text never reached the kernel."
-- Section 6.5, two-way match: events 2884 and 2916 (allows) and 3286 (deny) were written for requests that got no signed reply on our side.
-- Section 7, Losses: "the record cannot tell whether a given drop happened on the test machine's connection, in transit or at RelicTek's hosting."
-- Section 7, Paths not exercised: no 429 and no 5xx in the counted run; C10 is a relay simulation and your service was never down.
-- Section 7, Redirects: the first development boot on 6 December ran with a client that followed redirects, the harness key header included. The record shows no redirect and cannot exclude one. Fixed before the counted run.
-- Section 7, what your service was trusted for, what we checked ourselves, and what rests on your word only (timestamps, code identity, decision logic, a second chain, requests that wrote no event, synchronous revocation, the edge-layer 429, events committed before replies).
-- Section 10, Roles: what it says you did, and the Background IP sentence quoted from the plan.
+Please check what the report says about your service:
+- Section 2 and Table 1: your endpoint, keys, version, storage mode, chain export and DID document hash.
+- Section 4: my list of your 16 items of 7 December. I say they were given before the run and that no statement from you after the run exists yet.
+- Section 6.1: your five-step rule.
+- Section 6.3: two counted attempts ran against your frozen service. The first stopped in boot 3 and was started again under a new run id.
+- Table 6: the five development boots. The fault exercise sent one malformed request to your endpoint (answered with a signed 400).
+- Table 7: chain events of the run's subjects per boot, 703, 702 and 707; your chain head 2578, 3280 and 3987.
+- Table 10: verdict round trip medians of 451, 448 and 447 ms; the maxima of about 10 s are our relay's timeout.
+- Section 6.5: revoke-to-refusal delays of 1,384 to 2,173 ms, 1,465 to 5,505 ms and 1,391 to 2,295 ms per boot; no allow after any revoke; all 120 unkeyed restores got your signed 401.
+- Section 6.5: events 2884 and 2916 (allows) and 3286 (deny) were written for requests whose reply never reached us.
+- Section 7: your service answered 1,397 allows, 174 force_rule denies and 237 revoked denies; 40 requests got no reply. For 42 unanswered requests the record cannot tell where they were lost. Rules 1 and 3 and the 0000 branch of rule 4 never fired. No 429, no 5xx.
+- Section 7: what your service was trusted for, what we checked with your public keys, and what rests on your word only.
+- Section 10: what it says you did, and the Background IP sentence from the plan.
 
-Three decisions I need from you:
-1. Licence. I propose CC BY 4.0 for the record. It covers your signed verdicts, receipts and chain exports inside it. You allowed publishing the exports on 7 December. Do you agree to that licence for them?
-2. The stage-2 record carries your confirmation e-mail as signer/agreements.txt, with both our e-mail addresses in it. It is inside the sealed hash list. We can publish it as it is, or I redact the addresses and say so in the record. Your call.
-3. The link to your v1.0.0 baseline (10.5281/zenodo.24786521). I propose the relation "References". "Is supplement to" also works if you prefer.
-
-Sizes and hashes in the file list come from a release audit that is still running. I will send the final list before anything is published.
+Questions for you:
+1. Can you confirm in writing, after the fact, that the freeze held from 13:14Z on 7 December until after the final chain export at 01:01:42Z on 8 December, through both counted attempts? Did you know of the restart at 18:29Z?
+2. Does your endpoint or its host ever answer with a redirect? Our first development boot on 6 December used a client that followed redirects, with the harness key in a header. The record shows no redirect and cannot exclude one. Now that the test is over, I suggest we retire that harness key. Do you agree?
+3. Licence. I propose CC BY 4.0 for the record. It would cover your signed verdicts, receipts and chain exports. Your permission of 7 December covers publishing, not a licence. Do you agree to that licence for them?
+4. The stage-2 record holds your confirmation e-mail as signer/agreements.txt, with both our e-mail addresses in it. Redacting them changes the record's hash list. That hash is already named in the public stage-2 journal and in every verifier report, so we would have to verify again and journal the new hash. The alternative is that we both consent to the addresses being public. Which do you prefer?
+5. The link to your v1.0.0 baseline (10.5281/zenodo.24786521): "References" or "Is supplement to"?
+6. Stage 1 is my own work under the plan. Are you content to be a creator of a record that holds it?
+7. The report says "the hosting platform's edge layer". The amendment and agreements.txt name the platform and the database. Is that fine with you?
+8. Is your name, affiliation and ORCID printed the way you want: Yohonis R. Borders Sr., RelicTek Industries LLC, 0009-0001-7063-9083?
 
 Vyom

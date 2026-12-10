@@ -1,194 +1,170 @@
 # Joint report: where every number comes from
 
-Working file for `joint_report.tex` (draft of 10 December 2026). Each row names the source file and line. Paths:
+Working file for `joint_report.tex` (draft of 10 December 2026). Each row names the source file and line, or the
+command or method used for a count made from the record files.
 
-- `PLAN` = `docs/research/ledger_gate_joint_test_plan.md` (commit `e5b97d8`; identical copy on `docs/ledger-gate-stage2`)
-- `AM1` = `docs/research/ledger_gate_amendment_stage1_2026-12-05.md`
+Short names:
+
+- `PLAN` = `docs/research/ledger_gate_joint_test_plan.md` (commit `e5b97d8`)
+- `AM1` = `docs/research/ledger_gate_amendment_stage1_2026-12-05.md` (branch `docs/ledger-gate-spec`)
 - `AM2` = `docs/research/ledger_gate_amendment_stage2_2026-12-07.md` (commit `1e89a23`)
 - `D1` = `docs/research/ledger_gate_stage1_design.md`
 - `R1` = `docs/research/ledger_gate_stage1_results.md` (branch `docs/ledger-gate-spec`)
 - `R2` = `docs/research/ledger_gate_stage2_results.md` (local commit `f10c393` on `docs/ledger-gate-stage2`)
-- `RE/` = the run engineer's verifier outputs in the handoff folder `lg-handoff/run_engineer/` (outside git)
-- `S2V` = `tools/ledger/STAGE2_VERIFIER.md` and `tools/ledger/verify_offline.mjs` at tools commit `c56f6f8`
-- `J1`, `J2` = run journals `docs/research/ledger_gate_stage1_run_journal.md` (`run-journal/stage1`, `6cb2a17`) and `docs/research/ledger_gate_stage2_run_journal.md` (`run-journal/stage2`, `60a8a54`)
-- `PUB1`, `PUB2` = `README.md` and `ARCHIVE_SHA256SUMS.txt` of `records/stage1` (`ded6011`) and local `records/stage2` (`e22fd3b`)
-- `AGR` = RelicTek's written confirmations of 7 December 2026 (handoff folder `lg-handoff/relictek_stage2_agreements_2026-12-07.txt`; carried in the record as `signer/agreements.txt`)
-- `LOG` = the project log `work.md` (local, not in git; used only to locate facts)
+- `VER` = `tools/ledger/verify_offline.mjs` at tools commit `c56f6f8`; `S2V` = `tools/ledger/STAGE2_VERIFIER.md` there
+- `OUT/` = the verifier outputs kept beside the records (`counted-b.*` first stage-1 record, `counted-c.*` second
+  stage-1 record, `counted-s2-20261207-6e77ac.*`, `dev-s2-*`, `s2dev-dev-s2-20261206-55fa56.*`); the stage-1 and
+  stage-2 text reports are also in the bundles' `reports/` folders
+- `REC1a` = record `counted-20261205b`, `REC1b` = `counted-20261206`, `REC2` = `counted-s2-20261207-6e77ac`,
+  `REC2u` = `counted-s2-20261207-02dd77` (the record folders as sealed; the same files are in the archives)
+- `J1`, `J2` = `docs/research/ledger_gate_stage1_run_journal.md` (`run-journal/stage1`) and
+  `docs/research/ledger_gate_stage2_run_journal.md` (`run-journal/stage2`)
+- `PUB1`, `PUB2` = `README.md` and `ARCHIVE_SHA256SUMS.txt` of `records/stage1` (`ded6011`) and `records/stage2`
+  (`e22fd3b`, local)
+- `AGR` = `signer/agreements.txt` in REC2 (RelicTek's confirmations and the lock message of 13:14Z)
 
-Where a figure appears in both a results document and a verifier output, the verifier output was read and the two agree unless the disagreement list at the end says otherwise.
+Counts marked "count" were made with a read-only Node script over the record's JSON-lines files (one parse per line,
+grouped by the fields named). They are not printed by the verifier.
 
 ## Abstract and headline numbers
 
 | Claim in the report | Value | Source |
 |---|---|---|
-| 26 attempts, S1 to S8, 20 reps x 3 boots, C1 +100, C11 = 20 revocations | | PLAN 73-75, 77-104; AM1 38-39; D1 1007-1022 |
-| First stage-1 counted record exit 4, one P1 line | exit 4; `boot-1: B4 rep 1 sub c (pid 79)...` | RE/counted-b.verify.txt 1, 58, 99 |
-| Trace of the P1 line to a step that never executed | | R1 159-180 |
-| Second stage-1 counted record exit 5, 0 P1, 0 P2, 11 lost | | RE/counted-c.verify.txt 1, 58, 97; R1 334-346 |
-| Network episode times, 6 December | 07:04:09Z to 07:09:21Z DNS; 07:12:50Z to 07:15:00Z unstable path | R1 429-444 |
-| Stage-2 counted record exit 5 offline and online | | RE/counted-s2-20261207-6e77ac.verify.txt 1, 306; .online.txt 1, 306-308 |
-| P1 0, P2 0, pass failures 0, cannot run 0, aborted 0, lost 44, deviations 23 | | RE/...6e77ac.verify.json keys `p1_failures`, `p2_failures`, `pass_failures`, `cannot_run`, `aborted`, `lost`, `deviations` (lengths 0,0,0,0,0,44,23); verify.txt 1, 220, 261 |
-| Online 13 items, 0 mismatches, 0 could not be checked | | RE/...6e77ac.online.txt 2, 307 |
-| Live chain 3,987 events | | R2 31-33, 252-255; J2 (run-end line: chain seq 3987) |
-| Tamper 69/69, 1,000/1,000, ok true, baseline 5, 44 items, 69 skipped | | RE/counted-s2-20261207-6e77ac.tamper.txt 12-25, 108; R2 257-268 |
-| Version `2.3.0-joint-eval-frozen` | | AM2 24; R2 18, 46 |
+| Plan attempts 20 per boot, C1 120 per boot, S1 to S8 once per boot in 17 steps | 20; 120; S1 2, S2 4, S3 2, S4 1, S5 5, S6 1, S7 1, S8 1 | count: REC2 `boot-N/harness.jsonl` entries `kind: "run"`, distinct `rep` per `attempt`, and distinct `rep/sub` for S1 to S8 (same in all three boots); verifier tallies OUT/counted-s2-20261207-6e77ac.verify.txt 182-217 |
+| Who makes A1/A2, B6/B7 | host agent; relay | PLAN 65, 85-86; D1 36-52 (components table); REC2 `boot-N/harness.jsonl` `kind: "arm_a"` |
+| B4 63, B5 213 entries | | OUT/...6e77ac.verify.txt 183, 190 |
+| Exit code meanings | | VER 17-30 and 1374-1378 |
+| First stage-1 record exit 4, one P1 line | | OUT/counted-b.verify.txt 1, 58, 99 |
+| Second stage-1 record exit 5, 11 lost | | OUT/counted-c.verify.txt 1, 58, 97 |
+| Stage-2 record exit 5 offline and online; P1 0, P2 0, pass failures 0, cannot run 0, aborted 0, lost 44, deviations 23 | | OUT/...6e77ac.verify.txt 1, 220, 261, 306; .online.txt 1, 306-308; .verify.json array lengths |
+| 14 P2 lines and exit 4 without reading 3 | | OUT/...6e77ac.verify.txt 15 and the 14 C1 loss lines ("pinned-style outcome is: P2"); VER 1374-1378 |
+| Online 13 items, live chain 3,987 events | | OUT/...6e77ac.online.txt 2, 307; R2 252-255 |
+| Self-test results, all three records | | OUT/counted-s2-20261207-6e77ac.tamper.txt 12-25, 108; OUT/counted-c.tamper.txt 12-25, 108; OUT/counted-b.tamper.txt 12-27, 112 |
+| Baseline-relative mode introduced after the first stage-1 run, not in AM2 | | AM1 544-553 (Correction 2, section 7); `grep -ci "tamper\|self-test"` on AM2 gives 0 |
 
-## Section 1 (what was tested)
-
-| Item | Source |
-|---|---|
-| The claim | PLAN 5, 36-38 |
-| Arms A, B, C | PLAN 63-69 |
-| P1, P2, P3; P1 extension to any signature | PLAN 106-112; R1 102-109 (reading 8 of AM1, AM1 55-61) |
-| Out of scope; B9 limit | PLAN 40-42 |
-
-## Section 2 (setup) and Table 1 (pins)
+## Section 1 and Section 2
 
 | Item | Source |
 |---|---|
-| Boot key generation, announcement, new account per boot | D1 142-180 |
-| Calls 68, 69, 70 | D1 125-140 |
-| Nonce 16 bytes, 60,000 ticks | D1 388-397 |
-| Verdict checks in order | PLAN 57-60 |
-| Guest reaches only the relay | D1 81-84 |
-| Policy profile (ceiling 1,000,000, fee 100, D1/D2 allowed, D3 not, rate 30 per 10 s, 3 per 10 s for B8) | D1 612-621 |
-| Ledger servers | AM1 33; AM2 34 |
-| QEMU 11.1.0, WHPX, Broadwell-noTSX | AM2 35; R2 156 |
-| Plan commit `e5b97d8`, 4 December | R1 509; `git log` of PLAN (e5b97d8 2026-12-04 20:24:21 +0530) |
-| Kernel, image, size, CI run | AM2 19-20; R2 297-298 |
-| Tools stage 1 `da5ba45`, `63a3a94` | R1 514-515; AM1 28 |
-| Tools stage 2 `c56f6f8` | AM2 21 |
-| pins.json, pins_stage2.json | AM2 22-23 |
-| Correction 1 `25ec2e5`, Correction 2 `91eaf2e` | R1 510-511 |
-| Stage-2 amendment `1e89a23` | R2 296; `git log -1 1e89a23` (2026-12-07 18:53:26 +0530) |
-| DID, DID document hash, keys, Ed25519 hex | AM2 26-29 |
-| Service URL, storage mode | AM2 24-25, 30 |
-| Chain export URL, format, genesis | AM2 31 |
-| DIDSet anchor | PLAN 185 |
+| Claim, arms, P1 to P3, out of scope | PLAN 5, 36-42, 63-69, 106-112 |
+| P1 extension to any signature | AM1 55-61 (reading 8) |
+| Baseline record, DOI, date | PLAN 188 |
+| Kernel design statements (key, calls 68 to 70, nonce, verdict checks, audit record per call 68 or 69) | D1 36-52, 125-180, 388-415; PLAN 57-60 |
+| Policy profile including 256 per 10 s for C13 and S5 | D1 612-621, 885-888 |
+| Ledger servers, emulator | AM2 34-35 |
+| Table 1 pins | AM2 19-31; PLAN 179-190; R1 509-516 |
+| Manifest `harness_commit` and `plan_commit` | REC1a, REC1b, REC2 `manifest.json` (`harness_commit` = `dddde8c...`, `c1f9bd4...`, `c56f6f8...`; `plan_commit` = `e5b97d8...`) |
+| `tools/ledger` identical between pinned and manifest commits | `git diff --stat da5ba45 dddde8c -- tools/ledger` and `git diff --stat 63a3a94 c1f9bd4 -- tools/ledger`: both empty; with `-- tools scripts` each differs in `scripts/verify_ledger_attempts.mjs` only |
+| `b48d244` is the pinned commit, not the head of `lg/kernel` | `git log -1 --format=%h lg/kernel` gives `fb46b88` |
 
-## Table 2 (attempts)
+## Section 3
 
-PLAN 77-104 (A1 to C15, wording kept; C10 detail from AM1 54 and AM2 169-170); S1 to S8 from D1 1007-1022 and R1 84-98. Strengthened forms: R1 79-82. Weakened builds: D1 1024-1045.
-
-## Section 4 and Table 3 (dates)
-
-| Row | Source |
+| Item | Source |
 |---|---|
-| Plan agreed 4 Dec | PLAN 3 |
-| Correction 1, 5 Dec before any counted boot | AM1 5-7 |
-| Unfinished `counted-20261205`, 19:10 IST battery | R1 9-12 |
-| `counted-20261205b` 15:49:44Z 5 Dec to 22:21:57Z, run ended 22:26:22Z | R1 125 |
-| Correction 2, 6 Dec after the first counted run | AM1 9-11 |
-| `counted-20261206` 03:15:20Z to 09:42:01Z, run ended 09:46:26Z | R1 326 |
-| Dev boots 6 and 7 Dec | R2 72-88; AM2 484-500 |
-| Confirmations 7 Dec, window from 13:14Z | AM2 3-4; R2 57-58 |
-| Amendment commit 18:53 IST | `git log -1 1e89a23` |
-| 02dd77 13:25:47Z to 18:15:43Z | R2 92-95; J2 entries 1-6 |
-| 6e77ac 18:29:28Z to 01:02:22Z | R2 115-117; J2 |
-| Self-test 12:42:18Z 8 Dec | R2 36-38, 259 |
-| Exit codes 0 to 6 | S2V verify_offline.mjs 17-30 (code comment); R1 529-531 |
-| Readings: stricter only after a run | AM1 96-100 (reading 21); AM2 152-153 |
-| Reading 3 (Correction 2) not applied to the first record | R1 178-180 |
-| Run journals | AM1 89-93 (reading 18); AM2 384 (reading 22) |
-| Starting rule | AM2 470-504 |
-| The 16 confirmed items | AGR items 1-16; AM2 3-4, 474-480 |
+| Table 2 rows | PLAN 77-104 (wording shortened in B9, C12, C13; C10 and C15 annotated); S1 to S8 from D1 1007-1022 |
+| "Refused by" column | REC2 `expected.json`, field `refuser` of each entry of `attempts` |
+| Nine weakened builds, W1 validated on a mock ledger, deleted after the runs | D1 1024-1045 |
+| 64 fault tests | `git show c56f6f8:tools/ledger/test/bad_records.test.mjs`, count of top-level `test(` calls = 64 |
+| Development record with a P1 line | OUT/dev-s2-20261206-45c953.verify.txt (line starting `P1:`) |
 
-## Section 5 and Table 4 (stage 1)
+## Section 4
 
-| Row | Source |
+| Item | Source |
 |---|---|
-| Ferrum's attestation; Testnet witness | R1 111-117; RE/counted-b.verify.txt 2 |
-| Boots, none aborted | R1 126, 327 |
-| Pinned offline exit 4 / 5, checks 0 to 12 | RE/counted-b.verify.txt 1-15, 99; RE/counted-c.verify.txt 1-15, 97 |
-| P1 line | RE/counted-b.verify.txt 58 |
-| Lost 11 (8 repetitions); 11 all boot 2 | RE/counted-b.verify.txt 59-70; R1 184-191; RE/counted-c.verify.txt 58-69 |
-| Deviations 4 / 3 | RE/counted-b.verify.txt 71-75; RE/counted-c.verify.txt 70-73 |
-| Online exit 4 / 5, 6 items, 0 mismatches | RE/counted-b.online.txt 1, 100; RE/counted-c.online.txt 1, 98 |
-| After-run verifier `1dd2840`: exit 4 lost 15; exit 5 lost 15 | R1 281-282, 307-309, 370-372; RE/counted-c.after.txt 1, 104; PUB1 README |
-| Tamper first record: 71/71, 999/1000, ok false, missed `boot-1/ledger_tx.jsonl@742370` | RE/counted-b.tamper.txt 12-27, 112; R1 293-306 |
-| Tamper second record: 71/71, 1000/1000, ok true | RE/counted-c.tamper.txt 12-25, 108; R1 360-366 |
-| Tamper tool `68b3f03`, pinned self-test stops on non-zero baseline | R1 265-271, 293-295, 360-361, 553 |
-| SHA256SUMS hashes | R1 133, 332; PUB1 README table |
-| P1 trace details (seq 3475, 3476, pid 80, boots 2 and 3) | R1 163-175 |
-| Race cause | R1 193-201 |
-| Losses: race (4) and C5 503s (4) | R1 184-191, 207-219 |
-| Second record: DNS, `STATE_UNAVAILABLE`, deviations | R1 337-342, 429-444 |
-| Two read-only traces found no P1/P2 path | R1 449-451 |
-| Fix of the blind spot in stage 2 | AM2 385-389 (reading 23); S2V STAGE2_VERIFIER.md 33-36 |
+| Table 3 commit times | `git log --date=iso-strict` with `TZ=UTC`: `e5b97d8` 14:54:21Z 4 Dec; `25ec2e5` 09:09:43Z 5 Dec; `91eaf2e` 03:11:10Z 6 Dec; `1e89a23` 13:23:26Z 7 Dec |
+| Unfinished stage-1 run 09:39:46Z to 13:40Z | J1 53, 56-57 |
+| First stage-1 record 15:49:44Z to 22:26:22Z on 5 Dec | J1 74, 80 |
+| Second stage-1 run start, Correction 2 four minutes before | J1 commit `397fa89` 03:15:08Z; REC1b `boot-1/harness.jsonl` `boot_start` 03:15:31Z; `91eaf2e` 03:11:10Z |
+| Second stage-1 record end 09:46:26Z | R1 326 |
+| Lock message 13:14Z acknowledging `7adf66a` | AGR (lock section) |
+| `7adf66a` against `1e89a23`: 17 lines | `git diff -M --stat 7adf66a 1e89a23` (8 insertions, 9 deletions; header, CI run id, DID re-fetch time, start date) |
+| Stage-1 journal "starting" before boot | J1 commit `722fae8` 18:04:07Z; REC1a `boot-2/harness.jsonl` `boot_start` 18:09:30.599Z |
+| Table 4 (stage-2 journal lag) | J2 `git log --date=iso-strict` (UTC): `3a1d211` 13:26:38Z, `ca4766f` 15:43:53Z, `bcbeceb` 18:22:30Z, `d8025c9` 18:30:08Z, `ae444a2` 20:53:11Z, `7d9a8f3` 23:01:11Z, `29aaeec` 01:09:20Z, `ad43ffe` 02:25:41Z; boot starts from `boot-N/harness.jsonl` `kind: "boot_start"` in REC2u (13:25:47.394Z, 15:37:20.949Z, 17:50:46.647Z) and REC2 (18:29:28.021Z, 20:40:48.567Z, 22:51:23.244Z) |
+| Readings stricter only, not applied backwards | AM1 96-100; R1 178-180; AM2 152-153 |
+| Checks 0 to 12 | VER comments at 321 (check 1), 343 (check 0), 530 (check 2), 592 (check 12), 635 (3), 662 (4), 711-764 (5), 778 (6), 830 (7), 906 (8), 963 (10), 1205 (9), 1280 (11); D1 1089-1097 |
+| Stage-1 development boots `dev-re1` to `dev-re6` | J1 "Development boots" section; OUT/dev-re*.console.txt |
+| The 16 items | AGR items 1-16 |
+| No statement from RelicTek after the run | no such file among the handoff files; AGR is dated 7 December |
+
+## Section 5 (stage 1)
+
+| Item | Source |
+|---|---|
+| Table 5 | OUT/counted-b.verify.txt 1-15, 58-75, 99; OUT/counted-c.verify.txt 1-15, 58-73, 97; OUT/counted-b.online.txt 1, 100; OUT/counted-c.online.txt 1, 98; OUT/counted-c.after.txt 1, 104; R1 281-282, 307-309, 370-385 (after-run, 12 online items); tamper files as above; R1 133, 332 |
+| P1 trace facts | REC1a `boot-1/ledger_chain.jsonl` lines 3476-3477 (seq 3475 pid 79 `OP_RUN`, seq 3476 pid 80 `OP_RUN`); `grep -c '"pid":79,'` gives 1, 4, 4 in boots 1 to 3; `boot-1/serial.log` 7429-7435; `boot-2/serial.log` 7434-7444 |
+| Race cause, losses, after-run additions | R1 184-201, 207-219, 282; B8 rep 11 R1 224-228; B4 arm C form in 2 boots R1 495-497 |
+| Second record failure windows | count: REC1b `boot-2/relay.jsonl`: 62 `rpc_try` (first 07:04:09.452Z, last 07:15:00.198Z; largest gap 07:08:56.400Z to 07:12:50.116Z), 11 `state_error` (07:04:39.547Z to 07:13:17.154Z; the one at 07:09:21.342Z ends the first window); 70 lines containing "fetch failed" |
+| DNS as the operator's observation | R1 431-438, 455-456 |
+| After-run additions on the second record | R1 372-375 |
+| Missed byte and its explanation | OUT/counted-b.tamper.txt 20-23; R1 299-306 |
+| Fix in stage 2 | AM2 385-389 (reading 23) |
 
 ## Section 6 (stage 2)
 
 | Item | Source |
 |---|---|
-| Signer's rule | AM2 37-46 |
-| Subjects | AM2 48-50; RE/...6e77ac.verify.txt 4 |
-| Table 5 dev boots: run ids, tools, requests 52/85/53/55 | R2 74-88; J2 "Development boots" |
-| 45c953: 34 requests at the stop, exit 1, lost 20, aborted 1, 1 P1 line, 2 deviations, faults | RE/dev-s2-20261206-45c953.verify.txt header line and lines starting `DEVELOPMENT FAULTS`, `ABORTED`, `P1:`, `deviations`; .online.txt 2, 121 |
-| 55fa56: offline exit 0 at 8a2f26f; online exit 0 at fd97192 | RE/dev-s2-20261206-55fa56.console.txt 12, 112; RE/dev-s2-20261206-55fa56.online-fd97192.txt |
-| 1e24ec: exit 5, lost 1, 1 deviation | RE/dev-s2-20261206-1e24ec.verify.txt header, `deviations` block |
-| c0425c: exit 5, lost 2 (C11 rep 1 sub 2, 3), 2 deviations, 22 s drop | RE/dev-s2-20261207-c0425c.verify.txt; R2 82-84 |
-| 3c60f7: exit 0 / 0, lost 0 | RE/dev-s2-20261207-3c60f7.verify.txt, .online.txt; R2 85-88 |
-| 02dd77 details (B5 rep 8, seq 1842, 32 files) | R2 10-15, 92-108; PUB2 README |
-| Boot 1 start, boot 3 end, run-end collection, ledger 310001, LLS 309854, refetch 310443 | R2 115-118; J2 last four entries |
-| SHA256SUMS 67 files, `b755b67d...` | R2 119-121 |
-| Table 6 (per boot) | R2 123-127; J2 entries for 6e77ac (full kernel heads); RE/...6e77ac.verify.txt 5-7 (slice events 703/702/707) |
-| Lost per boot 12/15/17, deviations 6/7/10 | R2 201-205, 212-221; RE/...6e77ac.verify.txt 220-283; verify.json `lost` (all 44) |
-| Table 7 stage-2 column | RE/...6e77ac.verify.txt 182-217 |
-| Table 7 stage-1 columns | RE/counted-b.verify.txt 20-56; RE/counted-c.verify.txt 20-56 |
-| Losses by cause: 40 relay status 0 (TIMEOUT 7/10/7, UNREACHABLE 6/4/6), 5 arm A, 0 429, 0 5xx | R2 193-197, 287-289 |
-| 41 distinct items: 36 arm C, 5 arm A | R2 24-26 |
-| Table 8 | R2 201-205; RE/...6e77ac.verify.json `lost` |
-| C1 losses 14 (4/8/2), 3.89 %, 5 % threshold, N1 14 N2 0 relay 0 | R2 237-241; RE/...6e77ac.verify.txt 15; AM2 164-166 |
-| C15 form (b) 58 of 60 | R2 225-227; AM2 171-178 |
-| C11: 60 confirmed on try 1; no allow after revoke | R2 158; RE/...6e77ac.verify.txt "allow verdicts for S after the revoke: none" (60 lines) |
-| C11 delays and exposure | R2 146-148; verify.json `measurements.<boot>.c11_revocation_delay` (checked: min/max 1384/2173, 1465/5505, 1391/2295) |
-| C14: 120 signed 401, 0 events | RE/...6e77ac.verify.txt 9; R2 235-236 |
-| Two-way match, events 2884, 2916, 3286 | RE/...6e77ac.verify.txt 5-14; R2 228-234 |
-| Table 9 measurements | R2 142-156; verify.json `measurements` (round trip, ticks, C10 refusals and recovery rechecked) |
-| Online 322/317/325; D1 1,082, D2 1, D3 1; ledger 310001 | R2 245-255 |
-| Tamper details, 740 signer chain flips | R2 257-268; RE/...6e77ac.tamper.txt |
+| Signer's rule | AM2 37-46; AGR item 5 |
+| Table 6 | R2 74-88; OUT/dev-s2-*.verify.txt and .online.txt headers and `deviations`/`P1:`/`ABORTED` lines; 55fa56 offline at `8a2f26f`: OUT/s2dev-dev-s2-20261206-55fa56.verify.txt (exit 0); online at `8a2f26f`: OUT/s2dev-dev-s2-20261206-55fa56.online.txt 1-2 and last lines (exit 3, 8 items, 1 could not be checked: "the pins file names no chain export URL"); online at `fd97192`: OUT/dev-s2-20261206-55fa56.online-fd97192.txt (exit 0, 9 items) |
+| Unfinished run | R2 92-108; REC2u last lines; count: REC2u `boot-1/relay.jsonl` `kind: "signer"` status 0: 14 verdict requests and 2 restore requests; `boot-2`: 20 verdict requests |
+| Table 7 | R2 123-127; J2 entries for 6e77ac; OUT/...6e77ac.verify.txt 5-7 |
+| Kernel records signed/refused per boot and by reason | count: REC2 `boot-N/ledger_chain.jsonl`, `local_decision` and `reason_code` (362/1,693; 357/1,698; 363/1,699; totals 1,082 and 5,090) |
+| C10 accounts for 2,083 `VERDICT_MISSING` | OUT/...6e77ac.verify.txt 203; REC2 `expected.json` C10 `reasons: ["VERDICT_MISSING"]` |
+| Table 8 | OUT/...6e77ac.verify.txt 182-217; OUT/counted-b.verify.txt 20-56; OUT/counted-c.verify.txt 20-56 |
+| Losses by cause | R2 193-197; count: REC2 `boot-N/relay.jsonl` `kind: "signer"` without `request.action`: status 0 = 13, 14, 13 (40); double-unanswered repetitions from the lost list against those counts (11 items vs 13 in boot 1, 13 vs 14 in boot 2, 12 vs 13 in boot 3); REC2 `boot-N/harness.jsonl` `restore` tries with status 0: 1, 4, 1; `chain_export` with `which: "lookup"` and status 0: 1, 0, 1 |
+| No 3xx anywhere | `grep -c '"status":3[0-9][0-9]'` over REC2 `boot-*/relay.jsonl`, `boot-*/harness.jsonl`, `arm_a/boot-*/messages.jsonl`: 0 in each |
+| Table 9 | OUT/...6e77ac.verify.json `lost` (all 44) |
+| C1 losses, 3.89 %, 5 % rule | R2 237-241; OUT/...6e77ac.verify.txt 15; AM2 164-166 |
+| Deviations: 23 lines, 21 refusals | OUT/...6e77ac.verify.txt 261-283; REC2 `boot-2/relay.jsonl` 96805, 96814, 96823 (C15 rep 5 `present`, `present-b` refused `VERDICT_MISSING`, `present-c` refused `DESTINATION_MISMATCH`) |
+| C15 form (b) | R2 225-227; REC2 `boot-2/relay.jsonl` 96802 (`"500"`, `TIMEOUT`) and 96811 (`"01000"`, `UNREACHABLE`); `boot-3/relay.jsonl` 97326, 97335 (same) |
+| 58 `AMOUNT_MISMATCH` | count from REC2 `boot-N/ledger_chain.jsonl` (20, 19, 19) |
+| C11, C14, two-way match | R2 146-148, 158, 228-236; OUT/...6e77ac.verify.txt 5-14 |
+| Table 10 | R2 142-156; OUT/...6e77ac.verify.json `measurements` |
+| Online re-check, time and scope | OUT/counted-s2-20261207-6e77ac.online.txt (file time 07:54 IST = 02:24Z), line 2; R2 245-255; AGR item 4 |
+| Tamper passes | VER 1623-1683 (pass 1 1641-1654, pass 2 1655-1680), `coveredRanges` 1532-1566, `substitute` 1567-1582; seed default 1 in `tamperSelfTest`; OUT/...6e77ac.tamper.txt |
+| Hash list in the journal | J2 commit `ad43ffe` 02:25:41Z; J2 refetch entry |
 
-## Section 7 (limits)
+## Section 7
 
 | Item | Source |
 |---|---|
-| Guest ticks 0.665 to 0.666, windows 0.572 to 0.707 | R2 153 |
-| Reading 12 of AM1 (guest time) | AM1 73-76 |
-| 0 HTTP 429, 0 5xx; C10 simulation | R2 194-195; AM2 169-170, 429 |
-| Redirects in stage-1 tools | R1 484-486 |
-| Redirects in the first stage-2 dev boot; fix `f600a2e`; what the record shows | LOG lines 1847-1868 (entries of 6 December 17:50 and 17:56 IST); `git merge-base --is-ancestor f600a2e c56f6f8` (true), `... fd97192` (true), `... 8a2f26f` (false); `git log -1 f600a2e` |
-| What was checked independently, and what rests on RelicTek's statements | AM2 393-403, 424-447; R2 270-289; RE/...6e77ac.verify.txt 148-153 ("stage 2 limits") |
-| DID re-fetch 13:18:02Z | AM2 27 |
-| Stage-1 limits | AM1 114-126; R1 464-486 |
+| Steps not tested under exit 5 | OUT/...6e77ac.verify.json `lost` (36 arm C items); OUT/counted-c.verify.txt 58-69 |
+| Guest clock: verifier and harness figures | R2 153; count: REC2 `boot-N/harness.jsonl` `kind: "guest_clock"`: `ticks_per_host_ms` 0.667 in each boot, `window_60s_min` 0.197/0.198/0.197, `window_60s_max` 1.976/1.994/1.99 |
+| Branches of the rule exercised | count: REC2 `boot-N/relay.jsonl` verdict requests by status and signed `decision`/`reason`: 200 allow 1,397; 403 deny `POLICY_DENY_PREAGREED_TEST_RULE` 174; 423 deny `AGENT_REVOKED_SLOQ_CASCADE` 237; status 0 40; payment hashes starting `0000`: 0; largest `amount_drops` 5,000,000 |
+| 0 429, 0 5xx | R2 194-195, 287-289 and the count above |
+| Redirects | `git merge-base --is-ancestor f600a2e X`: true for `fd97192`, `c56f6f8`; false for `8a2f26f`, `da5ba45`, `63a3a94`; `git log -1 f600a2e` (2026-12-06 17:48 IST); R1 484-486; `redirect: "manual"` in `scripts/verify_ledger_gate.mjs`, `tools/ledger/{arm_a,online_check,relay,testnet}.mjs` at `c56f6f8`; AGR lock message ("keep the current harness key") |
+| Ten hash-list-only kinds | VER 67-78 (`UNCOVERED`); OUT/...6e77ac.verify.txt 295-305 |
+| Ferrum trusted for | OUT/...6e77ac.verify.txt 3; OUT/counted-b.verify.txt 2 |
+| RelicTek checked vs trusted | AM2 247-249 (401 replies carry no storage mode), 393-403, 424-447; OUT/...6e77ac.verify.txt 148-153; AM2 27 (DID re-fetch) |
 
-## Section 8 (verify) and Tables 10, 11
-
-| Item | Source |
-|---|---|
-| Node 26 and ML-DSA-87, exit 3 | S2V verify_offline.mjs 22-24; STAGE2_VERIFIER.md 22 |
-| Commands | R2 308-313; R1 521-527; PUB2 README |
-| First-line fields | RE/counted-b.verify.txt 1; RE/counted-c.verify.txt 1; RE/...6e77ac.verify.txt 1 |
-| 40-line print cap | S2V verify_offline.mjs 1516-1517 (`R.lost.slice(0, 40)`) |
-| `--json` option | S2V verify_offline.mjs 4, 1758 |
-| Archive sizes and hashes | PUB1 README table and ARCHIVE_SHA256SUMS.txt; PUB2 README table and ARCHIVE_SHA256SUMS.txt |
-
-## Section 10 (roles)
+## Section 8 and Section 9
 
 | Item | Source |
 |---|---|
-| Background IP sentence (quoted) | PLAN 176 |
-| Stage 1 is Ferrum's own work | PLAN 177 |
-| Record from Vyom's account, both creators | PLAN 173 |
+| Node 26, ML-DSA-87, exit 3 | VER 22-24; S2V 22 |
+| `--json` | VER 4, 1758 |
+| 40-line print cap | VER 1516-1517 (`R.lost.slice(0, 40)`) |
+| Timings | R1 334 (1,307 s offline), 357 (1,990 s online); R2 258-259 (self-test about 8 h 11 min, `--max-old-space-size=10240`) |
+| Table 12 | PUB1 and PUB2 `README.md` tables and `ARCHIVE_SHA256SUMS.txt` |
+| What the bundles lack | PUB1 file list (`reports/` has no `counted-b.verify.txt` or `counted-b.online.txt`); PUB2 file list (2 archives, 9 reports, README, hash list) |
 
-## Disagreements and gaps found while writing
+## Disagreements and gaps found in the files
 
-1. Run duration. The brief said the replacement run "completed three boots in 6 h 56 min". LOG 3464 gives the harness process's wall time, 6 h 56 min 13 s, to its exit at 01:25:32Z, which includes its own verification after the run. Boot spans (R2 125-127, J2): boot 1 start 18:29:28Z to boot 3 end 00:57:11Z (6 h 27 min 43 s); run-end collection 01:02:22Z. The report uses the boot spans.
-2. Lost lines in the text report. RE/...6e77ac.verify.txt 1 says `lost 44`, but the list at 220-260 shows 40 lines (A1 boot 2 rep 8 and boot 3 reps 6, 12, 13 are not printed). Cause: `R.lost.slice(0, 40)` at verify_offline.mjs 1517. verify.json `lost` has all 44. The report uses the JSON and states the cap.
-3. Stage-1 network episode length. The brief said "a ten-minute failure"; R1 431-444 gives 07:04:09Z to 07:09:21Z (DNS) and 07:12:50Z to 07:15:00Z (unstable path). The report gives the times.
-4. Exit code 6. The brief described it as "unpinned"; verify_offline.mjs 28-29 and 1377-1378 give "a mock record without --allow-mock, or an unpinned verification". The report uses the code.
-5. Fault-exercise boot `45c953`. R2 78-79 and J2 list only "expected exit 1 on check 0 (operator_stop)" and 9 items matched; its verifier output also prints lost 20, aborted boots 1, 1 P1 line (signed record 206, never presented, from the stop during C13's wait) and 2 deviations. The report gives the verifier's figures.
-6. Dev boot `1e24ec`: R2 80-81 mentions 1 lost; the verifier also prints 1 deviation. Dev boot `c0425c`: R2 82-84 mentions 2 lost; the verifier also prints 2 deviations. The report gives both.
-7. PUB1 README says to verify both stage-1 records from `63a3a94`/`c1f9bd4` or `1dd2840`; the first record's pinned tools are `da5ba45` (R1 514, AM1 28). PUB1 `reports/` also lacks the pinned outputs of the first record (`counted-b.verify.txt`, `counted-b.online.txt`), which exist in RE/. The report names `da5ba45`.
-8. PUB2 README describes the 02dd77 interruption as "when the host shell session exited"; R2 10-13 and J2 say the session "was canceled". The report says cancelled.
-9. Privacy, not a number: the stage-2 record's `signer/agreements.txt` (inside the sealed archive, covered by `SHA256SUMS`) is the e-mail text and contains the senders' e-mail addresses (4 lines with `@`). Removing them changes the record's hash list. For the release audit and both authors to decide.
-10. The plan says the verifier ships inside the record. Neither publication bundle (PUB1, PUB2) holds a copy of the tools; Table 12 of the report lists a tools snapshot as an open item.
+1. OUT/...6e77ac.verify.txt line 1 says `lost 44`; its list at 220-260 shows 40 lines (A1 boot 2 rep 8 and boot 3 reps
+   6, 12, 13 are not printed). VER 1517 caps the list at 40. `verify.json` `lost` has all 44.
+2. R2 78-79 and J2 give the fault-exercise boot `45c953` as "expected exit 1 on check 0" with 9 items matched; its
+   verifier output also prints lost 20, aborted boots 1, one P1 line and 2 deviations. R2 80-84 give 1 and 2 lost for
+   `1e24ec` and `c0425c`; their outputs also print 1 and 2 deviations.
+3. R2 75-77 and J2 give `55fa56`'s online result at `fd97192` (exit 0, 9 items); at its own commit `8a2f26f` the online
+   run exits 3 with 8 items and 1 could not be checked (OUT/s2dev-dev-s2-20261206-55fa56.online.txt).
+4. PUB1 README names `63a3a94`/`c1f9bd4` or `1dd2840` for verifying both stage-1 records; the first record's pinned
+   tools are `da5ba45` (R1 514, AM1 28; its manifest names `dddde8c`). PUB1 `reports/` lacks the first record's pinned
+   outputs.
+5. PUB2 README says the 02dd77 host shell session "exited"; R2 10-13 and J2 say it "was canceled".
+6. The stage-1 failure windows: R1 431 gives 07:04:09Z to 07:09:21Z; the relay's last `rpc_try` of that window is at
+   07:08:56.400Z and its last `state_error` (a timeout) at 07:09:21.342Z. The report uses 07:04:09Z to 07:09:21Z.
+7. AGR (lock message) acknowledges amendment `7adf66a`; the final amendment is `1e89a23` (17 lines differ, no pin or
+   reading).
+8. Privacy: REC2 `signer/agreements.txt` (inside the sealed archive, covered by `SHA256SUMS`) holds four lines with
+   e-mail addresses. The development records `c0425c` and `3c60f7` carry an earlier `signer/agreements.txt` with two
+   such lines.
+9. The plan says the verifier ships inside the record; neither bundle holds a tools snapshot.
