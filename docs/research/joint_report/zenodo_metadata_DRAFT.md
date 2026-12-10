@@ -101,7 +101,7 @@ a new record. Both approve the title, the description and the file list before i
 
 The file set is the one listed, with size and SHA-256 for every file, in the record's own `README.md` table and in
 `MANIFEST_SHA256.txt` (also Table 13 of the report): 49 files, about 119.5 MB. Of these, 46 files total
-119,293,561 bytes; the other three (the report, the README and the manifest) change size whenever the report is
+119,293,597 bytes; the other three (the report, the README and the manifest) change size whenever the report is
 replaced, and the manifest covers them. Which files drop out or change under
 each open decision is in the record's `OPTIONAL_FILES.md`. The stage-2 record's `signer/agreements.txt`, inside the
 sealed archive, contains both authors' e-mail addresses; the choice is listed in `open_decisions_for_authors.md`.

@@ -192,8 +192,8 @@ Short names: `ZC` = `lg-handoff/release_audit/zenodo_candidate/`, `RA` = `lg-han
 
 | Item | Source |
 |---|---|
-| 49 files; 46 of them 119,293,561 bytes (all but the report, README.md and MANIFEST_SHA256.txt) | `ls -l` over ZC after the tools rebuild and the `OPTIONAL_FILES.md` update, byte sum of the 46 files (folder total 119,504,602 with README 29,267) |
-| Table 13 rows (names, bytes, SHA-256) | ZC `MANIFEST_SHA256.txt`, file sizes from `stat`; all 48 hashes recomputed, 0 mismatches; order as ZC `README.md` 17-63. Tools rows: c56f6f8 786,159 bytes `369228ae...f321`, 63a3a94 562,305 bytes `abecc56a...0192`; `OPTIONAL_FILES.md` 5,762 bytes `2b19233e...151b` |
+| 49 files; 46 of them 119,293,597 bytes (all but the report, README.md and MANIFEST_SHA256.txt) | `ls -l` over ZC after the tools rebuild and the `OPTIONAL_FILES.md` update, byte sum of the 46 files (folder total 119,504,602 with README 29,267) |
+| Table 13 rows (names, bytes, SHA-256) | ZC `MANIFEST_SHA256.txt`, file sizes from `stat`; all 48 hashes recomputed, 0 mismatches; order as ZC `README.md` 17-63. Tools rows: c56f6f8 786,159 bytes `369228ae...f321`, 63a3a94 562,305 bytes `abecc56a...0192`; `OPTIONAL_FILES.md` 5,798 bytes `157f2483...26f5` |
 | Tools snapshots byte-identical to their commits (88 of 88, 59 of 59 files) | release audit of 10 December (blob hashes against `git ls-tree`, git 2.54.0 with `core.autocrlf=false`); not rechecked here |
 | Requirements, commands, `--json`, tools per stage | ZC `README.md` 69-114, 171 |
 | About 20 to 25 minutes per counted record | reader's-seat runs of 23, 22 and 21.5 minutes (release audit) |
