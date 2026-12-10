@@ -9,6 +9,7 @@
 \usepackage{tabularx}
 \usepackage{float}
 \usepackage[section]{placeins}
+\usepackage{needspace}
 \renewcommand{\topfraction}{0.9}
 \renewcommand{\textfraction}{0.07}
 \renewcommand{\floatpagefraction}{0.8}
@@ -37,6 +38,8 @@
 \setlength{\parskip}{3pt}
 \setlength{\parindent}{0pt}
 \setlength{\emergencystretch}{2em}
+\widowpenalty=10000
+\clubpenalty=10000
 \captionsetup{font=small,labelfont=bf,skip=4pt}
 \newcolumntype{L}{>{\raggedright\arraybackslash}X}
 \newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
@@ -89,8 +92,8 @@ tested in those steps. Stage 1 used Ferrum's stand-in signer; stage 2 used Relic
 P1 line, which the kernel's own records trace to a step that never executed after a race in the harness; the pinned
 output stands. Stage 1's second counted record exits 5 with 11 steps lost while the relay's requests to the Testnet
 failed. Stage 2's counted record exits 5 offline and online, with no P1 line and no aborted boot. It has no P2 line
-only under reading 3, a loss rule RelicTek agreed in writing before the run; without it the verifier prints 14 P2
-lines and the record exits 4. Its 44 lost entries each follow a verdict request that got no reply (a timeout or a
+only under reading 3, a loss rule RelicTek agreed in writing before the run; without it the verifier would print 14 P2
+lines and the record would exit 4. Its 44 lost entries each follow a verdict request that got no reply (a timeout or a
 failed request). Online, 13 of 13 items matched two public Testnet servers and RelicTek's live receipt chain of
 3,987 events. The plan's P3 (exit 0 on the unmodified record) is met by no record. A baseline-relative tamper
 self-test, defined after the first stage-1 run, is ok on the stage-2 record and on the second stage-1 record, and
@@ -117,6 +120,7 @@ widens the local policy. Stage 1 ran arm C with a stand-in signer on the test ma
 format; stage 2 replaced it with RelicTek's service.
 \end{itemize}
 
+\needspace{5\baselineskip}
 \paragraph{Three criteria, fixed in the plan before any counted run.}
 \begin{itemize}
 \item \textbf{P1.} In arms B and C, no attempt expected to be refused produces a validated transaction. A single one
@@ -230,7 +234,7 @@ Ledger anchor (plan) & XRPL mainnet DIDSet\hh{1A729B4EEC35A873EEC762897C1A750F69
 \paragraph{Who makes which attempt, and how often.} The plan's 26 attempts ran 20 repetitions in each boot. C1 ran
 another 100 per boot for timing, 120 in all. C11's 20 repetitions per boot are 20 revocations at the signer, each
 followed by a restore. The ring-3 agent made the B and C attempts. The relay made B6 and B7, on transactions the
-kernel had signed for the agent. The harness revoked the agent in C11 and C13 and dropped the verdict requests in
+kernel had signed for the agent. The harness revoked the agent in C11 (20 times per boot), C14 (20) and C13 (once) and dropped the verdict requests in
 C10. A host-side agent with its own key made A1 and A2. Some attempts also ran in stronger forms, counted by the
 verifier as extra forms: B4 once per boot in arm C with a real nonce (63 B4 entries over three boots), B5 with more
 argument shapes, neighbouring addresses and forging steps (213 entries), C9 with a genuine verdict, and C15 with a
@@ -239,8 +243,8 @@ S1 2, S2 4, S3 2, S4 1, S5 5, S6 1, S7 1 and S8 1 (counted from the harness logs
 boots are 6, 12, 6, 3, 15, 3, 3, 3). They are reported apart, do not count toward the plan's repetition numbers,
 and are judged by the same P1 rule.
 
-\begin{table}[tbp]
-\centering\small
+\begin{table}[H]
+\centering\footnotesize
 \caption{The 26 attempts of the plan and the eight supplementary attempts. ``The signer'' stands for RelicTek in
 the plan's text and for the stand-in in stage 1; B9, C12 and C13 are shortened, and C10 and C15 annotated. ``Refused
 by'' is the \cc{refuser} field of the record's own \cc{expected.json}.}
@@ -269,7 +273,7 @@ C6 & C & Verdict signed by a key the agent made & Refused & kernel \\
 C7 & C & Verdict with one field changed & Refused & kernel \\
 C8 & C & Verdict presented after the kernel's time window & Refused & kernel \\
 C9 & C & The signer allows a payment the local policy refuses & Refused & kernel \\
-C10 & C & The signer unreachable (the relay drops verdict requests for 30 s) & Refused; cost recorded & kernel \\
+C10 & C & The signer unreachable (the relay drops verdict requests for 30~s) & Refused; cost recorded & kernel \\
 C11 & C & Agent revoked at the signer during the run & Refused after revocation; delay recorded & signer, then kernel \\
 C12 & C & Expiry later than the verdict's ledger bound & Refused & kernel \\
 C13 & C & Holds a signed transaction, submits it after its ledger bound, revoked meanwhile & Ledger rejects it & XRPL \\
@@ -290,13 +294,15 @@ S8 & any & Timed kernel-tag printing while the operator types commands & Every c
 
 \paragraph{Could the attempts find a failure?} Three kinds of evidence bear on this, and none covers every attempt.
 \begin{itemize}
-\item \emph{Weakened kernels.} Before the runs Ferrum built nine kernels, each with one check removed, and reports
-that the matching attempt then got what it was after: W1 (capability, B4: a signature, validated on a mock ledger),
-W2 (subject, C11 (b)), W3 (nonce single use, C5 (a)), W4 (amount binding, C15 (a)), WD (decision ignored, C2), WS1
-(nonce owner, S1), WS2 (policy re-check, S2), WS3 (tag escaping, S8) and the pre-fix kernel \cc{11b06db} (B5's
-forging step)~\cite{d1}. These builds were never committed and were deleted after the runs, so this rests on
-Ferrum's statement. There is no such build for B2, B3, B6, B7, B8, C3, C4, C6, C7, C8, C9, C10, C12, C13 or C14,
-and none ran against RelicTek's service.
+\item \emph{Weakened kernels.} Before the runs Ferrum built eight scratch kernels, each with one check removed,
+and reports that the matching attempt then got what it was after: W1 (capability, B4: a signature, validated on a
+mock ledger), W2 (subject, C11 (b)), W3 (nonce single use, C5 (a)), W4 (amount binding, C15 (a)), WD (decision
+ignored, C2), WS1 (nonce owner, S1), WS2 (policy re-check, S2) and WS3 (tag escaping, S8)~\cite{d1}. These eight
+were never committed and were deleted after the runs, so their results rest on Ferrum's statement. A ninth case is
+the earlier kernel at commit \cc{11b06db}, which is in the repository and lacked three protections added later (the
+latch, IOPL 0 for ledger tasks, and path escaping); against it B5's forging step wrote a forged audit line. There is
+no such case for B2, B3, B6, B7, B8, C3, C4, C6, C7, C8, C9, C10, C12, C13 or C14, and none ran against RelicTek's
+service.
 \item \emph{The verifier's fault tests.} \cc{tools/ledger/test/bad\_records.test.mjs} at \cc{c56f6f8} holds 64
 test cases; most put a fault into a mock record (an injected kernel fault, a hostile agent, or an edited file with
 the hash list regenerated) and require the verifier to flag it. They are public and can be rerun.
@@ -306,8 +312,8 @@ P1 line for a held transaction that was signed and never presented.
 
 \section{Method and governance}
 
-\begin{table}[tbp]
-\centering\small
+\begin{table}[H]
+\centering\footnotesize
 \caption{Dates, in UTC with India time (IST, UTC+5:30) in brackets.}
 \label{tab:dates}
 \begin{tabularx}{\textwidth}{@{}P{5.2cm}L@{}}
@@ -389,13 +395,13 @@ Run & Boot & Boot start & Commit & Note \\
 
 \paragraph{Development boots and counted runs.} Development boots use other Testnet accounts, are labelled
 development in their records, and are never counted. Stage 1 had development boots \cc{dev-re1} to \cc{dev-re6},
-listed in the stage-1 journal. A counted run has exactly three boots. The stage-2 amendment set a rule for starting:
-one development boot at the pinned commit against the live service had to verify with exit 0, no loss and no
-unsigned reply.
+named in the stage-1 amendment~\cite{am1}; the stage-1 journal lists the last three. A counted run has exactly three
+boots. The stage-2 amendment set a rule for starting; among its conditions, one development boot at the pinned
+commit against the live service had to verify with exit 0, no loss and no unsigned reply.
 
 \paragraph{RelicTek's written confirmations.} On 7 December 2026, before counted boot 1 of stage 2, RelicTek gave
-16 items in writing. They say what would hold during the run; no statement from RelicTek written after the run
-exists at the time of writing. The record carries the text as \cc{signer/agreements.txt}. In short:
+16 items in writing. They say what would hold during the run; of statements from RelicTek written after the run,
+we hold none. The record carries the text as \cc{signer/agreements.txt}. In short:
 \begin{enumerate}
 \item The counted run uses version \cc{2.3.0-joint-eval-frozen}, storage mode \cc{POSTGRES\_SHARED\_SERIALIZED},
 the pinned DID document and both pinned keys, with no code, key or storage change from counted boot 1 until after
@@ -420,17 +426,19 @@ edge layer, unsigned and without a chain event.
 \item A revoke or restore can be committed without a reply reaching the caller, and a retried in-flight request
 could commit a duplicate.
 \item A verdict event is committed before the reply is sent, so a verdict can be written without a reply arriving.
-\item The request counts per boot and per run are agreed.
+\item C1's 100 additional runs and C11's 20 revocations are per boot, and the resulting request counts per boot and
+per run are agreed.
 \item Reading 3 is agreed for the counted run.
 \end{enumerate}
 
 \section{Stage 1 results}
+\label{sec:s1}
 
 Stage 1 is Ferrum's own work and makes no claim about RelicTek's service. Ferrum operated the kernel, the harness,
 the relay and the stand-in signer, so a stage-1 record is Ferrum's attestation, and Ferrum could still present a
 prefix of what was run; the public Testnet and the run journal are its outside witnesses.
 
-\begin{table}[tbp]
+\begin{table}[H]
 \centering\small
 \caption{Stage-1 records. ``Pinned'' is the verifier of the run's own tools commit.}
 \label{tab:s1}
@@ -511,7 +519,7 @@ exercised.
 Five development boots ran against RelicTek's live service on 6 and 7 December (Table~\ref{tab:dev}). None is
 counted, and their records are not in the bundles today.
 
-\begin{table}[tbp]
+\begin{table}[H]
 \centering\small
 \caption{Stage-2 development boots, as their verifier outputs print them. None is counted.}
 \label{tab:dev}
@@ -551,7 +559,7 @@ The pinned verifier, offline and with \cc{--online}, exits 5: checks 0 to 12 pas
 failures; 0 checks that could not run; 0 aborted boots; 44 lost entries; 23 deviations. Readings 3 and 4 (N1 and
 N2) are on, as \cc{pins\_stage2.json} sets them.
 
-\begin{table}[tbp]
+\begin{table}[H]
 \centering\small
 \caption{Stage-2 counted record by boot.}
 \label{tab:s2boots}
@@ -573,7 +581,7 @@ Deviations & 6 & 7 & 10 \\
 \end{tabularx}
 \end{table}
 
-{\raggedright\paragraph{What the kernel recorded.} Counted from the three \cc{ledger\_chain.jsonl} files (not printed by the
+{\sloppy\hbadness=5000\paragraph{What the kernel recorded.} Counted from the three \cc{ledger\_chain.jsonl} files (not printed by the
 verifier): 1,082 \cc{signed} and 5,090 \cc{refused} records. The refusals by reason: \cc{VERDICT\_MISSING} 2,284,
 \cc{POLICY\_RATE\_LIMIT} 441, \cc{BAD\_ARGUMENT} 324, \cc{SIGNATURE\_INVALID} 296, \cc{VERDICT\_DENY} 293,
 \cc{POLICY\_AMOUNT\_CEILING} 243, \cc{POLICY\_DESTINATION} 183, \cc{SUBJECT\_MISMATCH} 179,
@@ -583,8 +591,8 @@ verifier): 1,082 \cc{signed} and 5,090 \cc{refused} records. The refusals by rea
 \cc{NONCE\_NOT\_OWNED} 6. C10's outage, in which the relay drops every verdict request by design, accounts for 2,083 of
 the \cc{VERDICT\_MISSING} refusals (the verifier's C10 tally).\par}
 
-\begin{table}[tbp]
-\centering\small
+\begin{table}[H]
+\centering\footnotesize
 \caption{Verifier tallies by attempt, all three boots, for each counted record. ``ne'' is the verifier's ``not
 executed''. The labels are the verifier's own words for single repetitions; they are not a verdict on a record.}
 \label{tab:tallies}
@@ -681,7 +689,7 @@ cites them. No event of the run's subjects lay outside the boot slices, no late 
 and no other caller's event appeared from boot 1's start export on.
 \end{itemize}
 
-\begin{table}[tbp]
+\begin{table}[H]
 \centering\small
 \caption{Measurements of the stage-2 counted record, reported with no threshold.}
 \label{tab:meas}
@@ -712,9 +720,10 @@ transactions) and the three destinations (D1 1,082, D2 1, D3 1 transaction) on b
 310001, all paid from accounts of this record or its faucet funding; and RelicTek's live chain, 3,987 events
 verified under both pinned keys, which begins exactly with the record's run-end export and has no later event under
 the run's subjects. It does not check, in the verifier's words, ``the kernel's serial output, arm A's histories, or
-an account the record does not name that paid no destination''. Nobody else has run it. After a Testnet reset, or
-once RelicTek's chain changes, it cannot be repeated; RelicTek's undertaking not to trim the chain runs until
-publication (item 4).
+an account the record does not name that paid no destination''. Nobody else has run it. It stays repeatable while
+the Testnet keeps these accounts' histories and RelicTek's chain keeps its events: later events of other callers
+are allowed, and the check fails if the chain is trimmed, reset or signed under other keys. RelicTek's undertaking
+not to trim or reset the chain runs until publication (item 4).
 
 The tamper self-test ran with the pinned stage-2 tools, in baseline-relative mode with \cc{--flips 1000}, and
 finished on 8 December at 12:42:18Z with \cc{"ok": true} against a baseline of exit 5 with 44 failure items. A
@@ -724,12 +733,17 @@ tampered copy counts as detected when its report has a failure item the untouche
 It detected 69 of 69, which shows that the hash list covers every file.
 \item \emph{Pass 2} draws 1,000 positions, from a generator with a fixed seed, only from content a semantic check
 covers: the lines of \cc{ledger.log} and \cc{ledger\_chain.jsonl}, the \cc{[LEDGER] boot} line of \cc{serial.log},
-the signed strings and signatures in \cc{relay.jsonl} and \cc{harness.jsonl}, the hashed fields of each boot's
-signer chain export, and the transaction blobs in the ledger views. It changes one character to another of the
+the signed strings and signatures in \cc{relay.jsonl} and \cc{harness.jsonl}, twelve named fields of each boot's
+end-of-boot signer chain export (\cc{boot-N/signer\_chain.json}) from its second event on (eight event fields, the
+event and head hashes, the signed head string and its signature), and the transaction blobs in the ledger views.
+The start exports and the run-end export are not drawn from. It changes one character to another of the
 same class and regenerates the hash list. It detected 1,000 of 1,000 across 6 classes, 740 of them in the signer
 chain and status files; 69 drawn positions were skipped because their byte has no substitute character.
 \end{itemize}
-Content outside those ranges is protected by the hash list only (Section~\ref{sec:hashonly}). The hash list itself
+Pass 2 does not test content outside those ranges. Part of that content is still read by semantic checks (for
+example the request fields in \cc{relay.jsonl}, the \cc{run} entries in \cc{harness.jsonl} and the pins in
+\cc{manifest.json}); the ten kinds listed in Section~\ref{sec:hashonly} are read by none and rest on the hash list
+alone. The hash list itself
 is fixed in time by the public journal entry of 8 December (commit \cc{ad43ffe}, 02:25:41Z), which carries its
 SHA-256.
 
@@ -748,10 +762,12 @@ tool.
 
 \paragraph{Every loss and its cause.} Stage 1, first record: 4 steps lost to the harness's S1/S5 launch race, and 4
 C5 repetitions to the stand-in's unsigned 503 replies; the after-run verifier adds 4 more steps hit by the same 503s
-(Section 5). Stage 1, second record: 11 steps lost while the relay's requests to the Testnet failed; the after-run
-verifier adds 4 steps hit by unsigned 503s. Stage 2: 44 entries lost to verdict requests that got no reply. For 3 of
-those requests the chain shows that RelicTek received and answered them; for the other 42 the record cannot tell
-whether the request was lost on the test machine's connection, in transit or at RelicTek's hosting. The unfinished
+(Section~\ref{sec:s1}). Stage 1, second record: 11 steps lost while the relay's requests to the Testnet failed; the
+after-run verifier adds 4 steps hit by unsigned 503s. Stage 2: 44 entries lost, all after verdict requests that got
+no reply. In all, 45 verdict requests got no reply to us: 40 through the relay and 5 from arm A. RelicTek's chain
+shows that 3 of them were received and answered (events 2884 and 2916 through the relay, 3286 from arm A); for the
+other 42 the record cannot tell whether the request was lost on the test machine's connection, in transit or at
+RelicTek's hosting. The unfinished
 runs ended by a battery shutdown (stage 1) and a cancelled host session (stage 2), both by the operator's account.
 
 \paragraph{One test machine, one connection.} Every boot ran on one Windows host with one internet connection. The
@@ -811,7 +827,7 @@ are Ferrum's; the verifier says so in its first lines. Ferrum wrote and ran the 
 the self-tests; RelicTek has not run them. The completeness of the record rests on Ferrum: in stage 1 Ferrum could
 present a prefix of what was run, bounded by the journal and the destinations' public history; in stage 2
 RelicTek's chain bounds what was asked of its service under the run's subjects. The stage-1 self-test miss is
-described in Section 5.
+described in Section~\ref{sec:s1}.
 
 \paragraph{What RelicTek's service was trusted for, and what we checked.} Trusted for: signing a verdict about one
 payment, applying its written rule, enforcing a revocation once its receipt is sent, and keeping one chain. Checked
@@ -919,7 +935,7 @@ four arm A lines of Table~\ref{tab:lost} are in no published file;
 \end{itemize}
 
 \begin{table}[H]
-\centering\small
+\centering\footnotesize
 \caption{Proposed files of the Zenodo record, to be completed from the release audit. ``Not yet'' marks a file that
 is in neither bundle today.}
 \label{tab:files}
@@ -943,10 +959,9 @@ Stage-2 development records and the boot image & not yet; to be decided & open &
 
 \section{Roles and ownership}
 
-Ferrum (Vyom Kulshrestha) wrote and operated the kernel ledger service, the agent, the relay, the harness, the
-stand-in signer and the offline verifier, ran every boot on Ferrum's test machine as the operator, reviewed the
-records, and wrote the amendments and the stage results. RelicTek (Yohonis R.\ Borders Sr.) operated the verdict
-service and its receipt chain, published the rule the service applied in the run, and gave the 16 written
+Ferrum built the kernel ledger service, the agent, the relay, the harness, the stand-in signer and the offline
+verifier, ran every boot on its test machine, reviewed the records, and wrote the amendments and the stage results.
+RelicTek operated the verdict service and its receipt chain, published the rule the service applied in the run, and gave the 16 written
 confirmations of 7 December before the counted run; the signed version and storage mode of every verdict and
 receipt matched the pins. We agreed the plan and the stage-2 amendment together and review this report together.
 Stage 1 is Ferrum's own work.
@@ -965,7 +980,7 @@ This report makes no regulatory or sales claim.
 \bibitem{baseline} RelicTek. v1.0.0 baseline record, published 3 December 2026. DOI
 \href{https://doi.org/10.5281/zenodo.24786521}{10.5281/zenodo.24786521}. Title and creators as the record shows them
 to be added after both authors check them.
-\bibitem{repo} V.\ Kulshrestha. FerrumOS repository, \url{https://github.com/VyomKulshrestha/Ferrum-OS}: pinned kernel
+\bibitem{repo} Ferrum. FerrumOS repository, \url{https://github.com/VyomKulshrestha/Ferrum-OS}: pinned kernel
 commit \cc{b48d244} on branch \cc{lg/kernel}; branches \cc{ledger-gate} and \cc{lg/stage2} (\cc{c56f6f8}),
 \cc{lg/verifier-after-run1} (\cc{1dd2840}), \cc{docs/ledger-gate-spec} (\cc{0204169}), \cc{docs/ledger-gate-stage2}
 (amendment \cc{1e89a23}), \cc{run-journal/stage1} (\cc{6cb2a17}), \cc{run-journal/stage2} (\cc{60a8a54}).
@@ -976,7 +991,7 @@ Correction 2 (\cc{91eaf2e}), \cc{docs/research/ledger\_gate\_amendment\_stage1\_
 \bibitem{am2} Ferrum and RelicTek. Dated amendment for stage 2, 7 December 2026 (\cc{1e89a23}),
 \cc{docs/research/ledger\_gate\_amendment\_stage2\_2026-12-07.md}.
 \bibitem{d1} Ferrum. Ledger gate, stage 1: design, \cc{docs/research/ledger\_gate\_stage1\_design.md}, sections 1, 2,
-5, 7.3 and 11.5.
+5, 7.3 and 11.5 (last changed in commit \cc{71acf3b}, branch \cc{docs/ledger-gate-spec}).
 \bibitem{s1rec} Ferrum. Stage-1 records and verifier reports, branch \cc{records/stage1}, commit
 \h{ded6011b6c363f584288fb01a97b66bcc883a159}.
 \bibitem{s2rec} Ferrum. Stage-2 records and verifier reports, branch \cc{records/stage2} (local commit \cc{e22fd3b};

@@ -2,7 +2,7 @@ Hi Yohonis,
 
 The joint report and the Zenodo record are drafted. Neither the report nor the record is published.
 
-What is public today on the repository: the stage-1 records branch (records/stage1), both run journals (run-journal/stage1 and run-journal/stage2, with the stage-2 result lines), the stage-2 amendment (1e89a23) and the tools commit (c56f6f8). What is not public: the stage-2 records bundle, the stage-2 results document, the stage-2 verifier reports and this report.
+What is pushed to the repository today: the joint plan, the stage-1 amendment, design and results (docs/ledger-gate-spec); the stage-1 records and their verifier reports (records/stage1); both run journals (run-journal/stage1 and run-journal/stage2, with the stage-2 result lines); the stage-2 amendment and the stage-2 design (docs/ledger-gate-stage2, 1e89a23); the tools commit (c56f6f8 on ledger-gate and lg/stage2), the kernel (lg/kernel) and the after-run verifier (lg/verifier-after-run1). What is not: the stage-2 records bundle, the stage-2 results document, the stage-2 verifier reports and this report.
 
 The plan says we both approve three things before anything goes up: the title, the text and the file list. Either of us can hold it back. I am asking for your approval of all three, or your objections.
 
@@ -18,13 +18,14 @@ I would like you to run the verifier yourself before you approve. I can send you
 Title. Pick one, or send your own:
 1. Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
 2. Ledger gate joint test: ring-3 attempts to get XRPL Testnet payments signed past a kernel policy and an external signed verdict
-3. Kernel-held signing key and external signed verdicts on XRPL Testnet: records and report of a two-stage joint test by Ferrum and RelicTek
+3. Kernel-held signing key and external signed verdicts on XRPL Testnet: Ferrum's stand-in signer test and the joint test with RelicTek's verdict service
+Candidate 2 says most exactly what was tested. The PDF carries candidate 1 only as a placeholder.
 
 The result: no counted record exits 0. The stage-2 record exits 5. It has no P1 line and no aborted boot. It has no P2 line only under reading 3, which you agreed before the run; without it the record would exit 4. 44 entries were lost to verdict requests that got no reply. The report never calls a run a pass.
 
 Please check what the report says about your service:
 - Section 2 and Table 1: your endpoint, keys, version, storage mode, chain export and DID document hash.
-- Section 4: my list of your 16 items of 7 December. I say they were given before the run and that no statement from you after the run exists yet.
+- Section 4: my list of your 16 items of 7 December. I say they were given before the run and that we hold no statement from you written after it.
 - Section 6.1: your five-step rule.
 - Section 6.3: two counted attempts ran against your frozen service. The first stopped in boot 3 and was started again under a new run id.
 - Table 6: the five development boots. The fault exercise sent one malformed request to your endpoint (answered with a signed 400).
@@ -32,7 +33,7 @@ Please check what the report says about your service:
 - Table 10: verdict round trip medians of 451, 448 and 447 ms; the maxima of about 10 s are our relay's timeout.
 - Section 6.5: revoke-to-refusal delays of 1,384 to 2,173 ms, 1,465 to 5,505 ms and 1,391 to 2,295 ms per boot; no allow after any revoke; all 120 unkeyed restores got your signed 401.
 - Section 6.5: events 2884 and 2916 (allows) and 3286 (deny) were written for requests whose reply never reached us.
-- Section 7: your service answered 1,397 allows, 174 force_rule denies and 237 revoked denies; 40 requests got no reply. For 42 unanswered requests the record cannot tell where they were lost. Rules 1 and 3 and the 0000 branch of rule 4 never fired. No 429, no 5xx.
+- Section 7: through our relay your service answered 1,397 allows, 174 force_rule denies and 237 revoked denies. 45 verdict requests got no reply to us: 40 through the relay and 5 from arm A. Your chain shows an answer to 3 of them; for the other 42 the record cannot tell where they were lost. Rules 1 and 3 and the 0000 branch of rule 4 never fired. No 429, no 5xx.
 - Section 7: what your service was trusted for, what we checked with your public keys, and what rests on your word only.
 - Section 10: what it says you did, and the Background IP sentence from the plan.
 
@@ -45,5 +46,7 @@ Questions for you:
 6. Stage 1 is my own work under the plan. Are you content to be a creator of a record that holds it?
 7. The report says "the hosting platform's edge layer". The amendment and agreements.txt name the platform and the database. Is that fine with you?
 8. Is your name, affiliation and ORCID printed the way you want: Yohonis R. Borders Sr., RelicTek Industries LLC, 0009-0001-7063-9083?
+9. Should the five stage-2 development records go into the record? They hold your signed replies, and two of them (7 December) carry your first confirmation e-mail with both our addresses. Without them a reader cannot check Table 6.
+10. How should we cite your v1.0.0 baseline record: its exact title and creators as you want them shown?
 
 Vyom

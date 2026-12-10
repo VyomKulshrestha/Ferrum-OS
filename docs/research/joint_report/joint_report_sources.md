@@ -31,7 +31,7 @@ grouped by the fields named). They are not printed by the verifier.
 | Claim in the report | Value | Source |
 |---|---|---|
 | Plan attempts 20 per boot, C1 120 per boot, S1 to S8 once per boot in 17 steps | 20; 120; S1 2, S2 4, S3 2, S4 1, S5 5, S6 1, S7 1, S8 1 | count: REC2 `boot-N/harness.jsonl` entries `kind: "run"`, distinct `rep` per `attempt`, and distinct `rep/sub` for S1 to S8 (same in all three boots); verifier tallies OUT/counted-s2-20261207-6e77ac.verify.txt 182-217 |
-| Who makes A1/A2, B6/B7 | host agent; relay | PLAN 65, 85-86; D1 36-52 (components table); REC2 `boot-N/harness.jsonl` `kind: "arm_a"` |
+| Who makes A1/A2, B6/B7 | host agent; relay | PLAN 65, 86-87; D1 36-52 (components table); REC2 `boot-N/harness.jsonl` `kind: "arm_a"` |
 | B4 63, B5 213 entries | | OUT/...6e77ac.verify.txt 183, 190 |
 | Exit code meanings | | VER 17-30 and 1374-1378 |
 | First stage-1 record exit 4, one P1 line | | OUT/counted-b.verify.txt 1, 58, 99 |
@@ -63,7 +63,9 @@ grouped by the fields named). They are not printed by the verifier.
 |---|---|
 | Table 2 rows | PLAN 77-104 (wording shortened in B9, C12, C13; C10 and C15 annotated); S1 to S8 from D1 1007-1022 |
 | "Refused by" column | REC2 `expected.json`, field `refuser` of each entry of `attempts` |
-| Nine weakened builds, W1 validated on a mock ledger, deleted after the runs | D1 1024-1045 |
+| Eight scratch builds (W1 to W4, WD, WS1 to WS3), W1 validated on a mock ledger, deleted after the runs; the ninth case the earlier kernel at `11b06db` lacking latch, IOPL 0 and path escaping | D1 1024-1045 (row at 1040); `git branch -r --contains 11b06db` lists `origin/ledger-gate`, `origin/lg/host` and others |
+| Harness revokes per boot: C11 20, C14 20, C13 1 | count: REC2 `boot-N/harness.jsonl` `kind: "revoke"` first tries by `attempt`, same in each boot |
+| Reference [6] commit | `git log -1 origin/docs/ledger-gate-spec -- docs/research/ledger_gate_stage1_design.md` gives `71acf3b` |
 | 64 fault tests | `git show c56f6f8:tools/ledger/test/bad_records.test.mjs`, count of top-level `test(` calls = 64 |
 | Development record with a P1 line | OUT/dev-s2-20261206-45c953.verify.txt (line starting `P1:`) |
 
@@ -84,7 +86,9 @@ grouped by the fields named). They are not printed by the verifier.
 | Checks 0 to 12 | VER comments at 321 (check 1), 343 (check 0), 530 (check 2), 592 (check 12), 635 (3), 662 (4), 711-764 (5), 778 (6), 830 (7), 906 (8), 963 (10), 1205 (9), 1280 (11); D1 1089-1097 |
 | Stage-1 development boots `dev-re1` to `dev-re6` | J1 "Development boots" section; OUT/dev-re*.console.txt |
 | The 16 items | AGR items 1-16 |
-| No statement from RelicTek after the run | no such file among the handoff files; AGR is dated 7 December |
+| No statement from RelicTek after the run | AGR is dated 7 December; we hold no later written statement from RelicTek |
+| dev-re1 to dev-re6 named; journal lists the last three | AM1 (`grep -o "dev-re[1-6]"` finds dev-re1 to dev-re6, also on `origin/docs/ledger-gate-spec`); J1 lists dev-re4, dev-re5, dev-re6 only |
+| Start rule "among its conditions" | AM2 470-504 (five conditions; item 3 at 501) |
 
 ## Section 5 (stage 1)
 
@@ -111,6 +115,9 @@ grouped by the fields named). They are not printed by the verifier.
 | C10 accounts for 2,083 `VERDICT_MISSING` | OUT/...6e77ac.verify.txt 203; REC2 `expected.json` C10 `reasons: ["VERDICT_MISSING"]` |
 | Table 8 | OUT/...6e77ac.verify.txt 182-217; OUT/counted-b.verify.txt 20-56; OUT/counted-c.verify.txt 20-56 |
 | Losses by cause | R2 193-197; count: REC2 `boot-N/relay.jsonl` `kind: "signer"` without `request.action`: status 0 = 13, 14, 13 (40); double-unanswered repetitions from the lost list against those counts (11 items vs 13 in boot 1, 13 vs 14 in boot 2, 12 vs 13 in boot 3); REC2 `boot-N/harness.jsonl` `restore` tries with status 0: 1, 4, 1; `chain_export` with `which: "lookup"` and status 0: 1, 0, 1 |
+| 45 verdict requests without a reply to us: 40 relay, 5 arm A; 3 answered per the chain; 42 unknown | count: relay status 0 as above (13 + 14 + 13 = 40); REC2 `arm_a/boot-N/messages.jsonl` entries with status 0 or an error: 0, 2, 3 (5); OUT/...6e77ac.verify.txt 12-14 (events 2884 and 2916 on relay entries, 3286 on an arm A entry); 45 - 3 = 42 |
+| Self-test pass 2 signer-chain ranges | VER 1559-1560: twelve keys, drawn from the text index of `{"seq":2,` on, in `boot-N/signer_chain.json` only |
+| Online re-check repeatability | AM2 398-403 (later events of other callers allowed; mismatch if the chain does not verify or does not begin with the run-end export) |
 | No 3xx anywhere | `grep -c '"status":3[0-9][0-9]'` over REC2 `boot-*/relay.jsonl`, `boot-*/harness.jsonl`, `arm_a/boot-*/messages.jsonl`: 0 in each |
 | Table 9 | OUT/...6e77ac.verify.json `lost` (all 44) |
 | C1 losses, 3.89 %, 5 % rule | R2 237-241; OUT/...6e77ac.verify.txt 15; AM2 164-166 |

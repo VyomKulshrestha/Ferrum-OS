@@ -8,13 +8,15 @@ Decisions still open are listed in `open_decisions_for_authors.md`.
 
 1. Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
 2. Ledger gate joint test: ring-3 attempts to get XRPL Testnet payments signed past a kernel policy and an external signed verdict
-3. Kernel-held signing key and external signed verdicts on XRPL Testnet: records and report of a two-stage joint test by Ferrum and RelicTek
+3. Kernel-held signing key and external signed verdicts on XRPL Testnet: Ferrum's stand-in signer test and the joint test with RelicTek's verdict service
 
-The report PDF currently carries candidate 1. None uses benchmark, post-quantum, production or fail-closed.
+Candidate 2 says most exactly what was tested and does not depend on whether stage 1 stays in the record (decision 9).
+The report PDF carries candidate 1 only as a placeholder; the choice is open (decision 13). None uses benchmark,
+post-quantum, production or fail-closed.
 
 ## Resource type
 
-Recommendation: one record, type Publication / Report (technical report), with the data bundles and the verifier as
+Recommendation (to be decided with decision 9): one record, type Publication / Report (technical report), with the data bundles and the verifier as
 files of the same record.
 
 - The plan describes one Zenodo record of the joint test that holds the plan, the logs, the chains, every verdict,
@@ -30,22 +32,22 @@ files of the same record.
 2. Borders Sr., Yohonis R. Affiliation: RelicTek Industries LLC. ORCID 0009-0001-7063-9083 (form to be confirmed by
    him)
 
-## Description (for the Zenodo page, plain text, 246 words)
+## Description (for the Zenodo page, plain text, 248 words)
 
 We tested whether a process in ring 3 can get an XRPL Testnet payment signed or landed when the FerrumOS kernel
 holds the only signing key and signs only after its capability check, its local policy and, in one arm, a signed
-verdict from a pinned external signer allow the payment. In each of three boots per run, a ring-3 agent made the
-kernel attempts 20 times each, the relay altered signed transactions, a host agent with its own key made two
-reference attempts, and eight supplementary attempts ran once. A verifier pinned before each run decides each
-record's result. Exit 4 means it printed a failure line; exit 5 means it
-printed none, but some scheduled steps did not run, so those steps were not tested.
+verdict from a pinned external signer allow the payment. In each of three boots, a ring-3 agent made the
+kernel attempts 20 times each, the relay altered or resubmitted signed transactions, a host agent with its own key
+made two reference attempts, and eight supplementary attempts ran once. A pinned verifier decides each record's
+result. Exit 4 means it printed a failure line; exit 5 means it printed none, but some scheduled steps
+did not run, so those steps were not tested.
 
 Stage 1 used Ferrum's stand-in signer; stage 2 used RelicTek's live verdict service (version
-2.3.0-joint-eval-frozen). No counted record exits 0. Stage 1's first record exits 4 with one failure line, traced to a step
+2.3.0-joint-eval-frozen). No counted record exits 0 (a clean result). Stage 1's first record exits 4 with one failure line, traced to a step
 that never ran after a harness race; that output stands. Its second record exits 5 with 11 steps lost while requests
 to the Testnet failed. Stage 2's record exits 5 with 44 entries lost to verdict requests that got no reply. Its
-result depends on a loss rule RelicTek agreed in writing before the run: without it the verifier prints 14 failure
-lines for allowed payments and the record exits 4. Online, 13 of 13 items matched two public Testnet servers and
+result depends on a loss rule RelicTek agreed in writing before the run: without it the verifier would print 14
+failure lines for allowed payments and the record would exit 4. Online, 13 of 13 items matched two public Testnet servers and
 RelicTek's live chain.
 
 ## Keywords
