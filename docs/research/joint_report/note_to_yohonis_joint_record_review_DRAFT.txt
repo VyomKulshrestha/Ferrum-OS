@@ -12,7 +12,7 @@ Attached:
 - open_decisions_for_authors.md (the choices only the two of us can make)
 - README.md of the record (every file with its size and hash, and the steps to verify)
 
-The file set is assembled: 49 files, about 119 MB. Its README lists every file with its hash and the steps to verify. It was verified from an empty folder using only those files: the hashes matched, and the verifier gave the same output as the shipped reports. Some files still depend on our open decisions; the record's OPTIONAL_FILES.md and Section 9 of the report say which.
+The file set is assembled: 49 files, about 119.5 MB. Its README lists every file with its hash and the steps to verify. It was verified from an empty folder using only those files: the hashes matched, and for all three counted records the verifier gave the same output as the shipped reports. Some files still depend on our open decisions; the record's OPTIONAL_FILES.md and Section 9 of the report say which.
 
 I would like you to run the verifier yourself before you approve. I can send you the archives and the tools snapshots. How do you want to receive them?
 

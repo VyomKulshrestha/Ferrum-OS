@@ -190,13 +190,15 @@ Short names: `ZC` = `lg-handoff/release_audit/zenodo_candidate/`, `RA` = `lg-han
 
 | Item | Source |
 |---|---|
-| 49 files; 46 of them 119,291,642 bytes (all but the report, README.md and MANIFEST_SHA256.txt) | `ls -l` over ZC after the tools rebuild, byte sum of the 46 files |
-| Table 13 rows (names, bytes, SHA-256) | ZC `MANIFEST_SHA256.txt`, file sizes from `stat`; hashes recomputed, 0 mismatches; order as ZC `README.md` 17-63. Tools rows from the rebuilt archives: c56f6f8 786,159 bytes `369228ae...f321`, 63a3a94 562,305 bytes `abecc56a...0192`, both rechecked with `stat` and `sha256sum` against the coordinator's figures |
-| Tools snapshots byte-identical to their commits (88 of 88, 59 of 59 files) | coordinator's message of 10 December (blob hashes against `git ls-tree`, git 2.54.0 with `core.autocrlf=false`); not rechecked by me |
+| 49 files; 46 of them 119,293,561 bytes (all but the report, README.md and MANIFEST_SHA256.txt) | `ls -l` over ZC after the tools rebuild and the `OPTIONAL_FILES.md` update, byte sum of the 46 files (folder total 119,504,602 with README 29,267) |
+| Table 13 rows (names, bytes, SHA-256) | ZC `MANIFEST_SHA256.txt`, file sizes from `stat`; all 48 hashes recomputed, 0 mismatches; order as ZC `README.md` 17-63. Tools rows: c56f6f8 786,159 bytes `369228ae...f321`, 63a3a94 562,305 bytes `abecc56a...0192`; `OPTIONAL_FILES.md` 5,762 bytes `2b19233e...151b` |
+| Tools snapshots byte-identical to their commits (88 of 88, 59 of 59 files) | release audit of 10 December (blob hashes against `git ls-tree`, git 2.54.0 with `core.autocrlf=false`); not rechecked here |
 | Requirements, commands, `--json`, tools per stage | ZC `README.md` 71-105, 160 |
-| Reader's seat (three records, rebuilt tools) | MARKED: the paragraph's bracketed numbers await the rerun log; the earlier run (RS: 48/48, 67/67 exit 5, 69/69 exit 5, first stage-1 record not run) used the first tools build |
+| Reader's seat (three records, rebuilt tools): manifest 48/48; 6e77ac 67/67 exit 5 byte-identical; counted-20261206 69/69 exit 5 byte-identical; counted-20261205b 69/69 exit 4 byte-identical | RS block summaries at lines 52, 134, 218, 301; `exit` at 129, 213, 296; "same as the shipped report" at 133, 217, 300; Node 26.13.0 as stated by the release audit |
+| Known properties (paths, role names, agreements.txt em dashes and addresses) | ZC `README.md` 183-188; em dashes checked at `signer/agreements.txt` lines 61 and 68 |
+| Role-name counts in the snapshots (8 and 6) | `git grep -n -i coordinator c56f6f8` / `63a3a94` over the snapshot paths |
 | 2,236 signed objects under both schemes | RA 49 (the audit's own count with `mldsa_count.mjs`; not printed by the verifier) |
 | What is still not in the record; open-decision file changes | ZC `README.md` 178-183; ZC `OPTIONAL_FILES.md` |
-| `records/stage1` published at `ded6011`, corrected at `f39a551` (pushed 10 December); `records/stage2` local head `5f7265e`, not pushed | coordinator's message of 10 December; RA addendum 166 for the local commits |
+| `records/stage1` published at `ded6011`, corrected at `f39a551` (pushed 10 December); `records/stage2` local head `5f7265e`, not pushed | push of 10 December (fast-forward of `10207ea` and `f39a551`); RA addendum 166 for the local commits |
 | `7adf66a` parent of `1e89a23`, the 17 lines | ZC `README.md` 168; `git diff -M --stat 7adf66a 1e89a23` |
 | "the orchestrator" in the stage-1 journal | J1 109-110 |
