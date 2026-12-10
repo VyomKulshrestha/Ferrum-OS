@@ -88,8 +88,8 @@ How these are entered on the upload form is to be settled when the record is cre
 | https://github.com/VyomKulshrestha/Ferrum-OS | Is supplemented by | Software | Repository |
 | https://github.com/VyomKulshrestha/Ferrum-OS/tree/c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b | Is supplemented by | Software | Stage-2 tools and verifier |
 | https://github.com/VyomKulshrestha/Ferrum-OS/tree/b48d244e9df0d413096600823f323ff82d259e5d | Is supplemented by | Software | Pinned kernel commit |
-| https://github.com/VyomKulshrestha/Ferrum-OS/tree/ded6011b6c363f584288fb01a97b66bcc883a159 | Is supplemented by | Dataset | Stage-1 records branch `records/stage1` |
-| `records/stage2` commit URL | Is supplemented by | Dataset | Fill after the branch is pushed (local head `e22fd3b` today) |
+| https://github.com/VyomKulshrestha/Ferrum-OS/tree/f39a551e217a1dce1abefdba998a125f425deb6a | Is supplemented by | Dataset | Stage-1 records branch `records/stage1`, corrected head of 10 December (first published at `ded6011` on 7 December; the correction added a `.gitattributes` so the checksum list verifies on a fresh clone, and the first record's pinned reports; the archives did not change) |
+| `records/stage2` commit URL | Is supplemented by | Dataset | Fill after the branch is pushed (local head `5f7265e` today, not pushed) |
 
 ## Account and approval
 

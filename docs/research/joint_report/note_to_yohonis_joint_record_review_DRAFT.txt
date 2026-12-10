@@ -2,7 +2,7 @@ Hi Yohonis,
 
 The joint report and the Zenodo record are drafted. Neither the report nor the record is published.
 
-What is pushed to the repository today: the joint plan, the stage-1 amendment, design and results (docs/ledger-gate-spec); the stage-1 records and their verifier reports (records/stage1); both run journals (run-journal/stage1 and run-journal/stage2, with the stage-2 result lines); the stage-2 amendment and the stage-2 design (docs/ledger-gate-stage2, 1e89a23); the tools commit (c56f6f8 on ledger-gate and lg/stage2), the kernel (lg/kernel) and the after-run verifier (lg/verifier-after-run1). What is not: the stage-2 records bundle, the stage-2 results document, the stage-2 verifier reports and this report.
+What is pushed to the repository today: the joint plan, the stage-1 amendment, design and results (docs/ledger-gate-spec); the stage-1 records and their verifier reports (records/stage1, corrected on 10 December at f39a551 so its checksum list verifies on a fresh clone); both run journals (run-journal/stage1 and run-journal/stage2, with the stage-2 result lines); the stage-2 amendment and the stage-2 design (docs/ledger-gate-stage2, 1e89a23); the tools commit (c56f6f8 on ledger-gate and lg/stage2), the kernel (lg/kernel) and the after-run verifier (lg/verifier-after-run1). What is not: the stage-2 records bundle, the stage-2 results document, the stage-2 verifier reports and this report.
 
 The plan says we both approve three things before anything goes up: the title, the text and the file list. Either of us can hold it back. I am asking for your approval of all three, or your objections.
 

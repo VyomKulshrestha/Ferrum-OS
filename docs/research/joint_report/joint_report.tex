@@ -860,6 +860,12 @@ Some memory is not wiped after signing (registers, stack above the wiping functi
 verifier only; the kernel enforces on Ed25519, and XRPL settles with classical signatures, so the record says
 nothing about the payments' resistance to attacks on those signatures.
 
+\paragraph{The stage-1 branch as first published.} A reader who cloned \cc{records/stage1} between its publication
+at \cc{ded6011} on 7 December and its correction at \cc{f39a551} on 10 December could not verify its checksum list
+as cloned: line-ending conversion changed the two stage-1 hash lists, so 2 of 12 checksums failed with conversion
+off and all 12 with it on. The archives themselves are byte-identical at both commits, and at \cc{f39a551} fresh
+clones pass 16 of 16 checksums under either setting.
+
 \paragraph{Not checked for this report.} The XRPL mainnet DIDSet anchor of the DID document hash was not fetched
 again. The online re-checks and the tamper self-tests were not rerun for this draft. The S1 and S5 timing of the
 second stage-1 record rests on the harness's launch-gate entries.
@@ -961,9 +967,12 @@ pinned (decision 10 of the authors), and a snapshot of the after-run stage-1 ver
 \cc{68b3f03}), whose outputs are in the set but cannot be rerun from it. The record's \cc{OPTIONAL\_FILES.md} lists
 which files drop out or change under each open decision: stage 1 kept in or left out, the e-mail addresses in
 \cc{signer/agreements.txt} kept or redacted, the development records and boot image added or not, and the after-run
-outputs kept, removed or joined by a third tools snapshot. The repository branches \cc{records/stage1} (as
-published, \cc{ded6011})~\cite{s1rec} and \cc{records/stage2} (local, \cc{e22fd3b})~\cite{s2rec} were corrected
-locally to match this set; those corrections are not pushed.
+outputs kept, removed or joined by a third tools snapshot. The branch \cc{records/stage1}~\cite{s1rec}, published at
+\cc{ded6011} on 7 December, was corrected at \cc{f39a551} on 10 December: its README now names the pinned tools per
+record and the steps to verify, the first record's pinned reports were added, and a \cc{.gitattributes} stops
+line-ending conversion, which had changed the bytes of the two stage-1 hash lists so that the branch's checksum list
+did not verify on a fresh clone; the three archives did not change. The branch \cc{records/stage2} (local, head
+\cc{5f7265e})~\cite{s2rec} was corrected the same way; that correction is not pushed.
 
 This report cannot print its own hash, so its row in Table~\ref{tab:files} has none; the record's \cc{README.md},
 which lists the report's size and hash, changes with it, and \cc{MANIFEST\_SHA256.txt} carries both.
@@ -1071,9 +1080,10 @@ Correction 2 (\cc{91eaf2e}), \cc{docs/research/ledger\_gate\_amendment\_stage1\_
 \cc{docs/research/ledger\_gate\_amendment\_stage2\_2026-12-07.md}.
 \bibitem{d1} Ferrum. Ledger gate, stage 1: design, \cc{docs/research/ledger\_gate\_stage1\_design.md}, sections 1, 2,
 5, 7.3 and 11.5 (last changed in commit \cc{71acf3b}, branch \cc{docs/ledger-gate-spec}).
-\bibitem{s1rec} Ferrum. Stage-1 records and verifier reports, branch \cc{records/stage1}, commit
-\h{ded6011b6c363f584288fb01a97b66bcc883a159}.
-\bibitem{s2rec} Ferrum. Stage-2 records and verifier reports, branch \cc{records/stage2} (local commit \cc{e22fd3b};
+\bibitem{s1rec} Ferrum. Stage-1 records and verifier reports, branch \cc{records/stage1}: published at
+\h{ded6011b6c363f584288fb01a97b66bcc883a159} (7 December 2026), corrected at
+\h{f39a551e217a1dce1abefdba998a125f425deb6a} (10 December 2026).
+\bibitem{s2rec} Ferrum. Stage-2 records and verifier reports, branch \cc{records/stage2} (local head \cc{5f7265e};
 to be pushed after approval).
 \end{thebibliography}
 
