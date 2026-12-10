@@ -17,7 +17,9 @@ quoted copy of Ferrum's own note left out).
 | Same two URLs in the first development boot | `dev-s2-20261206-55fa56/manifest.json`, `signer.url` and `signer.chain_url` |
 | Both sides agreed to retire the harness key (not stated as retired) | RR answer 2 |
 | CC BY 4.0 for RelicTek's verdicts, receipts and chain exports, Background IP untouched | RR answer 3 |
-| `signer/agreements.txt` to be published as sealed, so the journaled `SHA256SUMS` hash stays intact; the two authors' consent is being confirmed | RR answer 4. The line opens with `[ "` and is not closed, so a one-line confirmation is asked of RelicTek (not stated in the report) |
+| RelicTek agreed to publish `signer/agreements.txt` as sealed, so the journaled `SHA256SUMS` hash stays intact | RR answer 4. The line opens with `[ "` and is not closed, so a one-line confirmation is asked of RelicTek with this draft (not stated in the report) |
+| Vyom Kulshrestha consents to his address being public in the file; title candidate 1 chosen by him | His decisions of 11 December 2026, relayed in his own words |
+| Published only with both authors' final approval of the file list | The plan, "Names, claims and ownership": both approve the title, the text and the file list before publication |
 | Relation "References" | RR answer 5 |
 | One combined record with both stages, both creators | RR answer 6 |
 | Hosting wording: no change | RR answer 7 |

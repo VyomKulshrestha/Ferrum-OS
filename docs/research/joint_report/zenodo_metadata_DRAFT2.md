@@ -7,14 +7,10 @@ changed since draft 1 is in `changes_draft1_to_draft2.md`.
 
 ## Title
 
-DRAFT 2 uses candidate 1. RelicTek prefers candidate 1 (10 December); Vyom Kulshrestha has not chosen yet
-(decision 13).
+Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
 
-1. Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
-2. Ledger gate joint test: ring-3 attempts to get XRPL Testnet payments signed past a kernel policy and an external signed verdict
-3. Kernel-held signing key and external signed verdicts on XRPL Testnet: Ferrum's stand-in signer test and the joint test with RelicTek's verdict service
-
-None uses benchmark, post-quantum, production or fail-closed.
+Chosen by both authors: RelicTek on 10 December 2026, Vyom Kulshrestha on 11 December 2026 (decision 13). Two other
+candidates of draft 1 were considered and not chosen.
 
 ## Resource type
 
@@ -111,7 +107,8 @@ for the final version (the report's file name, for one, changes).
 - The five stage-2 development records stay out (settled 10 December); the report says that Table 6 cannot be
   checked from the record's files and gives the hash of each record's `SHA256SUMS`.
 - The stage-2 record's `signer/agreements.txt`, inside the sealed archive, contains both authors' e-mail
-  addresses. RelicTek has agreed to publish it as sealed; a one-line confirmation of that answer is being asked of
-  RelicTek, and Vyom Kulshrestha's own consent is still to be given (decision 1).
+  addresses. RelicTek agreed on 10 December 2026 to publish it as sealed, and Vyom Kulshrestha consents
+  (11 December 2026) to his address being public in it; a one-line confirmation of RelicTek's answer is being
+  asked of RelicTek (decision 1).
 - The boot image and the after-run outputs remain open (decisions 10 and 18). Which files drop out or change under
   each is in the record's `OPTIONAL_FILES.md`.

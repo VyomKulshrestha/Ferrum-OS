@@ -4,8 +4,8 @@ Draft 1: `joint_report.tex`, built as `Ferrum_RelicTek_ledger_gate_joint_report_
 bytes, SHA-256 `b40f0142465d27579ffad5b2357746489acf9977397ff5f982015449e5fc9d52`), unchanged.
 DRAFT 2: `joint_report_r2.tex`, built as `Ferrum_RelicTek_ledger_gate_joint_report_DRAFT2_2026-12-11.pdf`.
 
-Every change comes from RelicTek's reply of 10 December 2026, from Ferrum's decisions in answer to it, or from
-the baseline record's Zenodo page, read on 11 December 2026. In this file, "answer N" means the numbered answer N in
+Every change comes from RelicTek's reply of 10 December 2026, from Ferrum's decisions in answer to it (those of 11
+December 2026 included), or from the baseline record's Zenodo page, read on 11 December 2026. In this file, "answer N" means the numbered answer N in
 RelicTek's reply. Checked with `diff joint_report.tex joint_report_r2.tex`: 20 hunks, all listed below and nothing
 else. Table 13, its rows and the file totals are unchanged. The abstract is unchanged. The draft-1 files are
 left as they were.
@@ -31,7 +31,8 @@ sentences (items A to F).
 2. Date line. Old: "Technical report, draft of 10 December 2026". New: "Technical report, draft 2 of 11 December
    2026".
 3. Banner, first sentence. Old: "DRAFT for approval by both authors." New: "DRAFT 2 for final approval by both
-   authors." The banner's second sentence and the title (candidate 1, which RelicTek prefers) are unchanged.
+   authors." The banner's second sentence and the title (candidate 1, chosen by RelicTek on 10 December 2026 and by Vyom Kulshrestha on 11 December 2026) are
+   unchanged.
 
 ## Section 1, "The baseline record" (the record page, read on 11 December 2026)
 
@@ -121,10 +122,10 @@ The sentences before these, including "they show no evidence of a redirect and c
 26. Old: "The branch records/stage2 (local, head 5f7265e) [8] was corrected the same way; that correction is not
     pushed." New: "The branch records/stage2 (local, head 5f7265e) [8] was corrected the same way; that correction
     is not pushed, and the branch is to be pushed after both authors give final approval."
-27. Old: "Whether to keep these as they are is open between the two authors." New: "RelicTek answered on 10
-    December 2026 that it agrees to publish the file as sealed, so that the journaled hash of SHA256SUMS stays
-    intact; the two authors' consent to the addresses being public is being confirmed."
-28. New: "This is the one open item on that file."
+27. Old: "Whether to keep these as they are is open between the two authors." New: "Vyom Kulshrestha consents to
+    his address being public in the file, and RelicTek agreed on 10 December 2026 to publish the file as sealed,
+    addresses included, so that the journaled hash of SHA256SUMS stays intact."
+28. New: "Like every file of the record, it is published only with both authors' final approval of the file list."
 29. New, marked in bold as a note: "Note on Table 13: the table and the totals in this section are as of the frozen
     file set of 10 December 2026 and will be regenerated for the final version."
 
@@ -154,5 +155,6 @@ The sentences before these, including "they show no evidence of a redirect and c
 
 - Answer 3 (licence): the report states no licence; the licence is in the metadata draft.
 - Answer 7 (hosting wording) and answer 8 (name, affiliation, ORCID): no change.
-- Title preference (candidate 1): the title stays candidate 1; only the banner, header and date line change.
+- Title (candidate 1, now chosen by both authors): the title stays as it was; only the banner, header and date line
+  change.
 - Role wording and local path notes as documented in the record README: no change in the report.
