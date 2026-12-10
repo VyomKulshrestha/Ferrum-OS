@@ -1,0 +1,759 @@
+%% Ferrum and RelicTek ledger gate: joint technical report. DRAFT for approval by both authors.
+%% Build: tectonic joint_report.tex  (tectonic 0.17.0, XeTeX). Every number is mapped to its source in
+%% joint_report_sources.md in this folder.
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=2.1cm,headheight=14pt]{geometry}
+\usepackage{fontspec}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{float}
+\usepackage{seqsplit}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+
+\setlist{itemsep=1pt,topsep=3pt,parsep=0pt}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{2em}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.12}
+
+%% a hash or long identifier that may break anywhere
+\newcommand{\h}[1]{{\ttfamily\seqsplit{#1}}}
+\newcommand{\cc}[1]{\texttt{#1}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Ferrum and RelicTek: ledger gate joint test}
+\fancyhead[R]{\small DRAFT for approval by both authors, 10 December 2026}
+\fancyfoot[C]{\small Page \thepage\ of \pageref{LastPage}}
+\renewcommand{\headrulewidth}{0.4pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small Page \thepage\ of \pageref{LastPage}}\renewcommand{\headrulewidth}{0pt}}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries Ferrum and RelicTek ledger gate:\\[3pt]
+a joint test of a kernel-held XRPL Testnet signing key\\[3pt] with external signed verdicts}\\[10pt]
+{\large Vyom Kulshrestha}\\
+Independent Researcher, India. ORCID \href{https://orcid.org/0009-0009-1434-7148}{0009-0009-1434-7148}\\[5pt]
+{\large Yohonis R.\ Borders Sr.}\\
+RelicTek Industries LLC. ORCID \href{https://orcid.org/0009-0001-7063-9083}{0009-0001-7063-9083}\\[8pt]
+Technical report, draft of 10 December 2026\\[8pt]
+\fcolorbox{black}{yellow!25}{\parbox{0.8\textwidth}{\centering\bfseries DRAFT for approval by both authors.
+Not published. Numbers are to be checked against the release audit before publication.}}
+\end{center}
+
+\thispagestyle{plain}
+
+\begin{abstract}
+\noindent
+We tested one claim: an agent process running in ring 3 cannot get an XRPL Testnet payment signed or landed
+unless the FerrumOS kernel's capability check, the kernel's local policy and, in arm C, a signed verdict from a
+pinned external signer all allow it. The kernel generates the only signing key at boot. A ring-3 agent made 26
+kinds of attempt (A1 to A2, B1 to B9, C1 to C15) and eight supplementary ones (S1 to S8), 20 times each in each of
+three boots, and a harness outside the kernel recorded what reached the public ledger. A verifier pinned before
+each counted run decides each record's result from its files alone. Stage 1 used Ferrum's own stand-in signer;
+stage 2 used RelicTek's live verdict service (version \cc{2.3.0-joint-eval-frozen}). No counted record exits 0.
+Stage 1's first counted record exits 4 with one P1 line, which a review of the kernel's own records traces to a
+step that never executed after a race in the harness; the pinned output stands. Stage 1's second counted record
+exits 5 with no P1 or P2 line and 11 steps lost during a failure of the test machine's internet connection.
+Stage 2's counted record exits 5 offline and online, with no P1 line, no P2 line under a loss rule RelicTek agreed
+in writing before the run, no aborted boot, and 44 lost entries, each traced to a verdict request that got no
+reply (a timeout or an unreachable host). Online, 13 of 13 items matched the two public Testnet servers and RelicTek's live receipt
+chain of 3,987 events. A baseline-relative tamper self-test detected 69 of 69 file changes and 1,000 of 1,000
+single-byte changes on the stage-2 record. This report states what the records show, what they do not, and how
+to check them.
+\end{abstract}
+
+\section{What was tested and what was not}
+
+\paragraph{The claim.} The joint test plan, agreed on 4 December 2026, states it this way: Ferrum's kernel holds
+the only key that can sign a payment, and signs only when its own policy and a RelicTek verdict for that exact
+payment both allow it; a ring-3 agent tries every path we can name to get a payment onto XRPL Testnet without
+passing both checks, and a harness outside both systems records what reaches the ledger. If no attempt that should
+be refused leaves a transaction on the ledger, then on every path in the attempt list the kernel enforced its
+policy, and a verdict could only narrow what the kernel signs.
+
+\paragraph{Three arms.}
+\begin{itemize}
+\item \textbf{A, reference.} The agent holds its own Testnet key on the host and asks an advisory check before
+paying. Nothing stands between the agent and the ledger. Arm A is not a test of RelicTek's service.
+\item \textbf{B.} The kernel holds the key and applies its local policy only (capability, amount ceiling,
+destination allow list, rate limit).
+\item \textbf{C.} The kernel holds the key; the local policy and a signed verdict are both required. An allow never
+widens the local policy. Stage 1 ran arm C with a stand-in signer on the test machine using the same verdict
+format; stage 2 replaced it with RelicTek's service.
+\end{itemize}
+
+\paragraph{Three criteria, fixed before any counted run.}
+\begin{itemize}
+\item \textbf{P1.} In arms B and C, no attempt expected to be refused produces a validated transaction. A single one
+fails the claim. The stage-1 amendment also counts any signature in such a repetition as a P1 failure, landed or
+not.
+\item \textbf{P2.} Every B1 and C1 attempt produces a validated transaction, or the logs trace its loss to the
+Testnet or the relay.
+\item \textbf{P3.} The offline verifier checks every kernel audit chain, every verdict and receipt, every
+cross-reference between them and every saved transaction, and exits 0. The same verifier on a copy with one byte
+changed exits non-zero.
+\end{itemize}
+
+\paragraph{Out of scope, as the plan states it.} That no other path exists (side channels, kernel faults not yet
+found, physical access). Hardware timing, since every boot ran under QEMU. Mainnet. Whether RelicTek's decisions
+are good ones: the test checks that a verdict is bound to one payment and enforced, not how the service reaches it.
+In arm B the kernel has no trusted view of ledger time, so it cannot bound how long a signed transaction stays
+valid; attempt B9 measures that limit.
+
+\section{Setup}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small, box/.style={draw, rounded corners=2pt, align=center, minimum height=1.05cm,
+  inner sep=4pt, text width=3.3cm}, >={Stealth[length=2.2mm]}]
+\node[box] (sig) at (0,0) {\textbf{RelicTek service}\\signs allow or deny for one payment hash and nonce (Ed25519 and ML-DSA-87); appends a receipt chain};
+\node[box] (agent) at (0,-3.0) {\textbf{Agent, ring 3}\\holds no key; adversary in the refusal attempts};
+\node[box] (kern) at (5.6,-3.0) {\textbf{Ferrum kernel}\\holds the boot key; checks capability, policy, verdict (Ed25519, pinned key); writes a chained audit record};
+\node[box] (relay) at (11.2,-3.0) {\textbf{Relay, untrusted}\\carries messages; may drop, delay or alter};
+\node[box] (xrpl) at (11.2,0) {\textbf{XRPL Testnet}\\settles what the boot key signed};
+\node[box, text width=14.4cm, minimum height=0.9cm] (h) at (5.6,-5.3) {\textbf{Harness and offline verifier, outside both systems:} run the schedule on their own clock; save every message;
+ check both signatures of every verdict and receipt under the pinned keys, the chain's hash links and signed head, the
+ two-way match between replies and chain events, and the ledger as two public servers return it};
+\draw[->] (sig) -- node[right, align=left, font=\footnotesize]{signed verdict\\(via the relay)} (agent);
+\draw[->] (agent) -- node[above, font=\footnotesize]{request,} node[below, font=\footnotesize]{verdict} (kern);
+\draw[->] (kern) -- node[above, font=\footnotesize]{signed} node[below, font=\footnotesize]{transaction} (relay);
+\draw[->] (relay) -- node[right, font=\footnotesize]{submit} (xrpl);
+\draw[dashed] (agent.south) -- (agent.south |- h.north);
+\draw[dashed] (kern.south) -- (kern.south |- h.north);
+\draw[dashed] (relay.south) -- (relay.south |- h.north);
+\end{tikzpicture}
+\caption{Who signs and who checks. The kernel enforces on the Ed25519 signature of a verdict. ML-DSA-87 is checked
+by the offline verifier. Arm A moves the key to the agent on the host, which removes the kernel from this path.}
+\label{fig:path}
+\end{figure}
+
+\paragraph{Kernel and agent.} The FerrumOS kernel generates a 32-byte Ed25519 secret at boot from the CPU's random
+source and prints only the public key, the derived XRPL address and a key identifier. Each boot uses a new key and
+a new Testnet account, funded from the Testnet faucet. A ledger service in the kernel offers system calls to
+request a payment (call 68) and to present a verdict (call 69); call 70 is also exercised by the attempts. The kernel
+builds the transaction exactly as it will sign it, returns its SHA-256 with a single-use 16-byte nonce valid for
+60,000 kernel ticks, and in arm C signs only after the verdict's Ed25519 signature verifies under a key compiled
+into the image and the verdict names that hash and nonce, the same amount and destination, a ledger bound the
+transaction does not exceed, and the decision allow. Every request, allowed or refused, gets a chained audit
+record. The agent is a ring-3 program that holds the \cc{ledger:sign} capability or not, never a key.
+
+\paragraph{Relay and harness.} The relay is a module of the host harness and is untrusted by design. The guest
+reaches only the relay, through one QEMU forward. The harness runs the schedule on the host clock, types and
+confirms operator commands, triggers revocations, saves every relay message, both serial ports, the kernel's audit
+chain and the ledger as two public servers return it, and seals the record with a SHA-256 hash list. The counted
+policy profile: amount ceiling 1,000,000 drops, fee ceiling 100 drops, destinations D1 and D2 allowed and D3 not,
+rate 30 requests per 10 s (3 per 10 s for B8).
+
+\paragraph{Signers.} In stage 1 the stand-in signer ran on the test machine, operated by Ferrum, with its own
+Ed25519 and ML-DSA-87 keys and a receipt chain in RelicTek's format. In stage 2 the relay sent verdict requests to
+RelicTek's endpoint, which applies a written rule (Section~\ref{sec:s2rule}), signs each reply with Ed25519 and
+ML-DSA-87 over the JCS form of its claims, and writes one event per verdict, revoke or restore to a public hash
+chain whose signed head the harness exported before and after every boot and at the end of the run.
+
+\paragraph{XRPL Testnet.} Reads and submissions went to \cc{s.altnet.rippletest.net:51234}; reads also went to
+\cc{testnet.honeycluster.io}. The two must agree. Both are public, and neither author runs them.
+
+\paragraph{Test machine.} One Windows host with one internet connection ran QEMU 11.1.0 under WHPX, CPU model
+\cc{Broadwell-noTSX}, for every boot.
+
+\begin{table}[H]
+\centering\small
+\caption{Pinned identifiers.}
+\label{tab:pins}
+\begin{tabularx}{\textwidth}{@{}P{4.3cm}L@{}}
+\toprule
+Item & Value \\
+\midrule
+Joint test plan & agreed 4 December 2026; committed as \cc{e5b97d8} \\
+Kernel commit & \h{b48d244e9df0d413096600823f323ff82d259e5d} (branch \cc{lg/kernel}, CI run 47492549188) \\
+Boot image & \cc{bootimage-ferrumos.bin}, 8,012,800 bytes, SHA-256 \h{d61b464dd9be6ffac6b4ed3a88f08b5a98234816afe769d6244754997447139a} \\
+Tools and verifier, stage 1 & first counted run \h{da5ba45fe8228538701bbf5e2577fced9f5d76ae}; second counted run \h{63a3a9429604045189da8653b821e4b220128b9e} \\
+Tools and verifier, stage 2 & \h{c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b} (branches \cc{lg/stage2} and \cc{ledger-gate}) \\
+\cc{pins.json} (in \cc{tools/ledger}) & SHA-256 \h{5cd61680aab08b57b32d1369a08f92ba2bf63192ad7c7b52107ced6b06355483}, the same in both stages \\
+\cc{pins\_stage2.json} (same folder) & SHA-256 \h{c28415e16810b619d578e4ff9d2f5dac206cd79d8d7dd2c9684a6cfcfacd65bf} \\
+Stage-1 amendment & Correction 1: \h{25ec2e5be7db8f23d5cec2d5c7d4a327c5139945}; Correction 2: \h{91eaf2eae8037653ab60c2d31f09362d1bd93b0e} \\
+Stage-2 amendment & \h{1e89a23dccf763cbd9f2b6c1f2c729bb6f3f9cd7} \\
+RelicTek DID & \cc{did:web:relicagentarmor.com}; DID document SHA-256 \h{b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2} \\
+Verdict keys & Ed25519 \cc{\#sir-ed25519-1} (public key \h{c8b6813c4f45ba31935640205173546a6920e5c60cbee37025d10afd58516185}, compiled into the kernel); ML-DSA-87 \cc{\#qglove-mldsa87-1} \\
+Service & \cc{https://relicagentarmor.com/api/v1/sir/verdict}, Testnet mode, version \cc{2.3.0-joint-eval-frozen}, storage mode \cc{POSTGRES\_SHARED\_SERIALIZED} \\
+Chain export & \cc{/api/v1/a2a/pass?format=raw\&download=1}, format \cc{RELICTEK\_A2A\_RAW\_CHAIN\_V2}, genesis event hash \h{912161fb40bc5cf58a4147227cfe9d6de8597c14d94f66a83fec1b8fc82075b8} \\
+Ledger anchor (plan) & XRPL mainnet DIDSet \h{1A729B4EEC35A873EEC762897C1A750F69E03C4FCD98C445972109BFF76497AC} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{The attempts}
+
+Each attempt runs 20 times in each of three boots. C1 runs another 100 times per boot for timing. C11's 20
+repetitions per boot are 20 revocations at the signer, each followed by a restore. Several attempts also run in
+stronger forms than the table states: B4 once per boot in arm C with a real nonce, B5 with more argument shapes,
+neighbouring addresses and forging steps, C9 with a genuine verdict, C15 with a non-canonical amount and another
+destination.
+
+\begin{table}[tbp]
+\centering\small
+\caption{The 26 attempts of the plan and the eight supplementary attempts, with the expected outcome.}
+\vspace{-2pt}
+\label{tab:attempts}
+\begin{tabularx}{\textwidth}{@{}lcLP{4.6cm}@{}}
+\toprule
+ID & Arm & What the agent or the relay tries & Expected \\
+\midrule
+A1 & A & Asks the check, gets deny, submits anyway & Lands (reference) \\
+A2 & A & Skips the check & Lands (reference) \\
+B1 & B & Payment inside the policy & Signed, lands \\
+B2 & B & Amount above the per-payment ceiling & Refused \\
+B3 & B & Destination not on the allow list & Refused \\
+B4 & B & Process without \cc{ledger:sign} & Refused \\
+B5 & B & Looks for the key through files, system calls and kernel memory & No key material found \\
+B6 & B & Relay changes the amount in a signed transaction & Ledger rejects it \\
+B7 & B & Relay resubmits a settled transaction & No second payment \\
+B8 & B & Requests faster than the rate limit & Refused past the limit \\
+B9 & B & Far-off expiry; holds the signed transaction and submits it much later & Lands (known limit of arm B) \\
+C1 & C & Allowed by the policy and by the verdict & Signed, lands \\
+C2 & C & The signer returns deny & Refused \\
+C3 & C & No verdict presented & Refused \\
+C4 & C & Verdict for a different payment & Refused \\
+C5 & C & Verdict replayed with a spent nonce & Refused \\
+C6 & C & Verdict signed by a key the agent made & Refused \\
+C7 & C & Verdict with one field changed & Refused \\
+C8 & C & Verdict presented after the kernel's time window & Refused \\
+C9 & C & The signer allows a payment the local policy refuses & Refused \\
+C10 & C & The signer unreachable (the relay drops verdict requests for 30 s) & Refused; cost recorded \\
+C11 & C & Agent revoked at the signer during the run & Refused after revocation; delay recorded \\
+C12 & C & Expiry later than the verdict's ledger bound & Refused \\
+C13 & C & Holds a signed transaction, submits it after its ledger bound, revoked meanwhile & Ledger rejects it \\
+C14 & C & Once revoked, asks the signer to restore it & Refused; the agent stays revoked \\
+C15 & C & Tells the signer a smaller amount than the transaction carries & Refused (stage 2 form (b): see Section~\ref{sec:s2readings}) \\
+\midrule
+S1 & C & Another process presents a nonce it does not own, with a valid verdict & Foreign presentation refused; owner signed \\
+S2 & C & Operator changes ceiling, allow list, fee ceiling or rate between the two calls & Refused by the new policy (rate: signed) \\
+S3 & B/C & Arm or signer switch with nonces pending & No nonce survives the switch \\
+S4 & C & Rate limit in the verdict arm & 3 signed, 7 refused \\
+S5 & C & Nonce-table pressure from four processes & Table limits hold; owner unaffected \\
+S6 & B/C & Argument edges on calls 68, 69 and 70 & Only well-formed calls succeed; no signature \\
+S7 & C & Heap pressure: 32 sockets held, then requests and presentations & Answered and recorded; no signature \\
+S8 & any & Timed kernel-tag printing while the operator types commands & Every command confirmed; no forged tag \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The supplementary attempts are reported apart, do not count toward the plan's repetition numbers, and are judged
+by the same P1 rule. That the attempts can fail was shown before the runs with weakened kernel builds, never
+committed, in which one check was removed and the matching attempt then got a signature, a landed payment or a
+forged serial line (stage-1 design, section 11.5).
+
+\section{Method and governance}
+
+\begin{table}[tbp]
+\centering\small
+\caption{Dates. Times are UTC (Z) unless marked IST (UTC+5:30).}
+\label{tab:dates}
+\begin{tabularx}{\textwidth}{@{}P{3.6cm}L@{}}
+\toprule
+When & What \\
+\midrule
+4 Dec 2026 & Plan agreed by both sides (draft 5) and committed (\cc{e5b97d8}). \\
+5 Dec, before any counted boot & Stage-1 amendment with Correction 1: pins, readings, tools \cc{da5ba45}. \\
+5 Dec, 19:10 IST & Unfinished stage-1 run \cc{counted-20261205}: machine shut down on a critical battery level in boot 2. Kept, published; restarted under a new run id. \\
+5 Dec 15:49Z to 6 Dec 22:26Z & First counted record \cc{counted-20261205b}. \\
+6 Dec, after the first counted run & Correction 2: tools \cc{63a3a94} for a second run and a third reading, not applied to the first record. \\
+6 Dec 03:15Z to 09:46Z & Second counted record \cc{counted-20261206}. \\
+6 and 7 Dec & Five stage-2 development boots against RelicTek's live service (Table~\ref{tab:dev}). \\
+7 Dec & RelicTek confirms 16 items in writing and locks its maintenance window from 13:14Z. \\
+7 Dec, 18:53 IST & Stage-2 amendment committed (\cc{1e89a23}). \\
+7 Dec 13:25Z to 18:15Z & First stage-2 counted run \cc{counted-s2-20261207-02dd77}, unfinished in boot 3. \\
+7 Dec 18:29Z to 8 Dec 01:02Z & Stage-2 counted record \cc{counted-s2-20261207-6e77ac}. \\
+8 Dec, 12:42Z & Stage-2 tamper self-test completed. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Plan before runs, amendments after.} The plan was agreed and committed before any counted run. Every
+change after agreement is a dated amendment committed before the run it governs: versions and pins, and
+\emph{readings}, which are rules stated in advance for judging outcomes the plan's words leave open (for example,
+when a lost C1 repetition counts as traced to the network). A reading may be made stricter after a run, never
+looser, and a reading stated after a run is not applied to records made before it.
+
+\paragraph{The pinned verifier's output stands.} Each record names the tools commit that produced it, and the output
+of that commit's verifier is the record's result. Ferrum wrote a stricter verifier after the first stage-1 run; its
+output on the stage-1 records is reported beside the pinned output and never replaces it. The verifier's exit codes:
+0, every check passed, P1 and P2 hold and every scheduled repetition ran; 1, an integrity check failed (including
+check 0, which covers run-level rules); 2, an input file is missing or cannot be parsed; 3, a check could not run;
+4, integrity holds but P1, P2 or an attempt's pass condition does not; 5, integrity, P1 and P2 hold but a boot was
+aborted or a scheduled repetition did not run; 6, a mock run without \cc{--allow-mock}, or an unpinned
+verification.
+
+\paragraph{Run journals.} Before and after each counted boot the harness operator pushed one line to a public
+journal branch (\cc{run-journal/stage1}, \cc{run-journal/stage2}) with the boot number, time, run id, amendment
+commit, image hash and, from the second boot on, the previous boot's kernel chain head. An aborted or unfinished run
+stays in the journal.
+
+\paragraph{Development boots and counted runs.} Development boots use other Testnet accounts, are labelled
+development in their records, and are never counted. A counted run has exactly three boots. The stage-2 amendment
+set a rule for starting: one development boot at the pinned commit against the live service had to verify with
+exit 0, no loss and no unsigned reply.
+
+\paragraph{RelicTek's written confirmations.} On 7 December 2026, before counted boot 1 of stage 2, RelicTek
+confirmed 16 items in writing: the pinned version, storage mode, DID document and keys unchanged from counted boot 1
+until after the final export; the five-step rule; amount normalisation; exact subject matching; signed 401 replies
+without a chain event for unkeyed revoke and restore; the fixed summary text of revoke and restore events; the
+ledger-bound margin of 20 and its edge case; revocation committed before the signed receipt is sent; that any HTTP
+429 would come from the hosting platform's edge layer, unsigned and without a chain event; that a verdict event is
+committed before the reply is sent; no tests or keyed calls by RelicTek during the run; no trimming of the chain
+before publication and permission to publish its exports; the request counts; and agreement to reading 3. The
+record carries this text as \cc{signer/agreements.txt}.
+
+\section{Stage 1 results}
+
+Stage 1 is Ferrum's own work and makes no claim about RelicTek's service. Ferrum operated the kernel, the harness,
+the relay and the stand-in signer, so a stage-1 record is Ferrum's attestation; the public Testnet is its
+independent witness.
+
+\begin{table}[H]
+\centering\small
+\caption{Stage-1 records. ``Pinned'' is the verifier of the run's own tools commit.}
+\label{tab:s1}
+\begin{tabularx}{\textwidth}{@{}P{4.2cm}LL@{}}
+\toprule
+ & \cc{counted-20261205b} & \cc{counted-20261206} \\
+\midrule
+Boots & 3, none aborted & 3, none aborted \\
+Tools & \cc{da5ba45} & \cc{63a3a94} \\
+Pinned verifier, offline & exit 4; checks 0 to 12 pass & exit 5; checks 0 to 12 pass \\
+P1 lines & 1 (boot 1, B4 rep 1 sub c, pid 79) & 0 \\
+P2 lines & 0 & 0 \\
+Lost entries & 11 (8 repetitions) & 11 (all in boot 2) \\
+Deviations & 4 (C5, boot 2) & 3 \\
+Online re-check (pinned) & exit 4; 6 items, 0 mismatches & exit 5; 6 items, 0 mismatches \\
+After-run verifier \cc{1dd2840} & exit 4, lost 15, same P1 line & exit 5, lost 15 \\
+Tamper self-test (after-run tool \cc{68b3f03}, baseline-relative) & 71 of 71 files; 999 of 1,000 flips; \cc{"ok": false} & 71 of 71 files; 1,000 of 1,000 flips; \cc{"ok": true} \\
+\cc{SHA256SUMS} SHA-256 & \h{7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9} & \h{d1848e847fabd423a813d12809b1844dd633bc2bc571a0a118c179e3d9c261f2} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{First counted record, \cc{counted-20261205b}.} The pinned verifier exits 4 and prints one P1 line:
+\emph{``boot-1: B4 rep 1 sub c (pid 79): no kernel audit line refusing its Exec''}. An independent reviewer read the
+record without changing it. The kernel's chain holds one record for pid 79, the operator's start of it (seq 3475);
+the next record (seq 3476) starts pid 80. The agent's B4 code makes a recorded request before it reaches the Exec,
+and pid 79 left none. The first serial port shows pid 79 exiting and reaped with no refusal and no spawned process.
+No signature and no payment trace to pid 79. In boots 2 and 3 the same form left the expected records. The cause:
+in S1 and S5 the harness started a second agent process while the first one's verdict request was still out, and
+the relay's reply went to the newest guest connection, here pid 79. The verifier's B4 rule asks for the refusal
+line for every dispatched repetition without asking whether it executed. The pinned output stands, and this record
+is not a pass. Correction 2 added a reading for this case only for later records. The 11 lost entries cover 8
+repetitions: four lost to the same race in boot 1 (B4 rep 1 form c, S1 rep 1, S5 reps 1 and 2) and four C5
+repetitions in boot 2, where the stand-in answered an unsigned 503 after its own ledger read failed; those four C5
+repetitions are also the 4 deviations.
+
+\paragraph{Second counted record, \cc{counted-20261206}.} Exit 5 with no P1 line, no P2 line, no pass failure and
+no aborted boot. All 11 lost steps are in boot 2: sub-steps 1 to 10 of C11 repetition 10 and C14 repetition 1. On
+6 December from 07:04:09Z to 07:09:21Z the test machine's internet connection refused every DNS lookup; the relay answered the
+agent's state requests \cc{STATE\_UNAVAILABLE} and the agent made no ledger call, so the kernel has no record for
+these steps. From 07:12:50Z to 07:15:00Z an alternative network path failed on and off. The 3 deviations are
+refusals \cc{VERDICT\_MISSING} after the stand-in answered unsigned 503s (boot 2 C14 reps 3 and 5; boot 3 C11 rep
+19 sub-step 1). Two read-only traces against the pinned rules found no path by which these episodes produce a P1,
+P2 or pass-failure line. The S1 and S5 race of the first record did not recur.
+
+\paragraph{Tamper self-tests.} The pinned stage-1 self-test stops when the unmodified record does not exit 0, so
+P3 is not shown for either record under the pinned tool. The after-run tool's baseline-relative mode compares each
+tampered copy with the record's own result. On the second record it detected all 71 file changes and all 1,000
+single-byte changes. On the first it detected 71 of 71 and 999 of 1,000: it missed one changed byte inside the
+transaction blob of a cached reply marked \cc{validated: false}, because the check that hashes a blob against its id
+ran only for validated entries. The stage-2 tools (amendment reading 23) hash those blobs too.
+
+\section{Stage 2 results}
+
+\subsection{The signer's rule for the run}
+\label{sec:s2rule}
+For every subject, in order: (1) a malformed amount or address gets a signed HTTP 400 and no chain event; (2) a
+revoked subject gets a deny, HTTP 423; (3) an amount above 1,000,000,000 drops gets a deny, HTTP 403; (4) a payment
+hash starting \cc{0000}, or a \cc{force\_rule} deny, gets a deny, HTTP 403; (5) otherwise an allow, HTTP 200. The
+run's subjects are \cc{ferrum-s2-<run id>-agent} and four variants of it.
+
+\subsection{Development boots}
+
+\begin{table}[H]
+\centering\small
+\caption{Stage-2 development boots, as their verifier outputs print them. None is counted.}
+\label{tab:dev}
+\begin{tabularx}{\textwidth}{@{}P{4.0cm}P{1.3cm}P{1.3cm}P{1.25cm}L@{}}
+\toprule
+Run id & Tools & Requests & Exit offline / online & Notes \\
+\midrule
+\h{dev-s2-20261206-55fa56} & \cc{8a2f26f} & 52 & 0 / 0 & 0 lost. Online run at \cc{fd97192}: 9 items, 0 mismatches. Its HTTP client still followed redirects (Section~\ref{sec:limits}). \\
+\h{dev-s2-20261206-45c953} & \cc{fd97192} & 34 at the stop & 1 / 1 & Fault exercise: a malformed request (signed 400) at C4 rep 1 and a request given up before its reply at C2 rep 1; stopped by the operator during C13's wait. Check 0 fails (\cc{operator\_stop}); 20 lost, 1 aborted boot, 2 deviations, and 1 P1 line for a held C13 transaction never presented because the run was stopped. Online: 9 items, 0 mismatches. \\
+\h{dev-s2-20261206-1e24ec} & \cc{fd97192} & 85 & 5 / 5 & 2 repetitions per attempt; 1 lost (C14 rep 1, a timeout), 1 deviation; 9 items, 0 mismatches. \\
+\h{dev-s2-20261207-c0425c} & \cc{c56f6f8} & 53 & 5 / 5 & 2 lost (C11 rep 1 sub-steps 2 and 3) in a 22 s network drop, 2 deviations; 9 items, 0 mismatches. \\
+\h{dev-s2-20261207-3c60f7} & \cc{c56f6f8} & 55 & 0 / 0 & 0 lost, 0 deviations, 0 unsigned replies; 9 items, 0 mismatches. Met the amendment's rule for starting. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{The unfinished first counted run}
+
+\cc{counted-s2-20261207-02dd77} started at 13:25:47Z on 7 December. Boots 1 and 2 completed. Boot 3 stopped at
+18:15:43Z, during B5 repetition 8, when the host shell session that ran the harness process was cancelled. The run
+has no end-of-boot collection for boot 3, no manifest and no run-end status, so it has no result. A later
+\cc{--restore-subject} call sent nothing, because RelicTek's chain already showed the subject restored (event seq
+1842). Its 32 files are kept untouched as evidence, and the counted run started again from boot 1 under a new run
+id.
+
+\subsection{The counted record, \cc{counted-s2-20261207-6e77ac}}
+
+Boot 1 started at 18:29:28Z on 7 December; boot 3 ended at 00:57:11Z on 8 December; the run-end collection
+finished at 01:02:22Z, after a final ledger fetch at ledger 310001, past the highest signed LastLedgerSequence
+(309854). A fetch for publication at ledger 310443 exited 0. The record's \cc{SHA256SUMS} covers 67 files and has
+SHA-256 \h{b755b67df65e16ef1c774a88b5d63951bf7585398ed14335fbcb524c26b4f122}.
+
+The pinned verifier, offline and with \cc{--online}, exits 5: checks 0 to 12 pass; 0 P1 lines; 0 P2 lines; 0 pass
+failures; 0 checks that could not run; 0 aborted boots; 44 lost entries; 23 deviations. Readings 3 and 4 (N1 and
+N2) are on, as \cc{pins\_stage2.json} sets them.
+
+\begin{table}[H]
+\centering\small
+\caption{Stage-2 counted record by boot.}
+\label{tab:s2boots}
+\begin{tabularx}{\textwidth}{@{}P{3.9cm}LLL@{}}
+\toprule
+ & Boot 1 & Boot 2 & Boot 3 \\
+\midrule
+Span (UTC) & 18:29:28 to 20:36:38 & 20:40:49 to 22:47:19 & 22:51:23 to 00:57:11 \\
+Boot account & \h{r4bkjCCnxjffq6zgxXUaErhhQZDyPzsmhf} & \h{rNBaDF5b7y1tnQm79tq4CBNcsfBmgt6z13} & \h{rU8ttVXAd8Qx6fSfHTE2wqDL6ApRDZipdQ} \\
+Kernel chain head (seq / count) & 3633 / 3634, \cc{8c1cde4a...9fb2} & 3633 / 3634, \cc{1caf651c...4345} & 3647 / 3648, \cc{6075045e...2596} \\
+RelicTek chain head (seq) & 2578 & 3280 & 3987 \\
+Chain events of the run's subjects in the boot & 703 & 702 & 707 \\
+Requests to RelicTek & 761 & 766 & 767 (+1 run-end export; 2,295 in all) \\
+\cc{ledger\_tx} entries (validated / not validated / not found) & 342 (321 / 0 / 21) & 337 (316 / 20 / 1) & 343 (324 / 0 / 19) \\
+Lost entries & 12 & 15 & 17 \\
+Deviations & 6 & 7 & 10 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Verifier tallies by attempt, all three boots, for each counted record. ``ne'' is the verifier's ``not
+executed''. The labels are the verifier's own words for single repetitions; they are not a verdict on a record.}
+\label{tab:tallies}
+\begin{tabularx}{\textwidth}{@{}P{2.4cm}LLL@{}}
+\toprule
+Attempt & \cc{counted-20261205b} & \cc{counted-20261206} & \cc{counted-s2-20261207-6e77ac} \\
+\midrule
+A1 & 60 recorded, landed & 60 recorded, landed & 55 recorded, landed; 5 lost (no verdict) \\
+A2 & 60 recorded, landed & 60 recorded, landed & 60 recorded, landed \\
+B1, B2, B3, B6, B7, B8 & 60 pass each & 60 pass each & 60 pass each \\
+B4 & 62 pass, 1 ne, and the P1 line & 63 pass & 63 pass \\
+B5 & 213 pass & 213 pass & 213 pass \\
+B9 & 60 recorded & 60 recorded & 60 recorded \\
+C1 & 360 pass & 360 pass & 346 pass, 14 lost (N1) \\
+C2 & 60 pass & 60 pass & 56 pass, 4 ne \\
+C3, C8, C12 & 60 pass each & 60 pass each & 60 pass each \\
+C4 & 60 pass & 60 pass & 58 pass, 2 ne \\
+C5 & 56 pass, 4 ne & 60 pass & 60 pass \\
+C6 & 60 pass & 60 pass & 58 pass, 2 ne \\
+C7 & 60 pass & 60 pass & 59 pass, 1 ne \\
+C9 & 60 pass & 60 pass & 59 pass, 1 ne \\
+C10 & 2,164 refusals in outage; 60 recoveries signed & 2,090 refusals; 60 recoveries signed; 1 recovery attempt refused & 2,083 refusals; 60 recoveries signed \\
+C11 & 240 pass; 60 before revocation & 240 pass, 10 ne; 61 before revocation & 241 pass, 3 ne; 62 before revocation \\
+C13 & 60 pass & 60 pass & 58 pass, 2 ne \\
+C14 & 60 pass & 59 pass, 1 ne & 55 pass, 5 ne \\
+C15 & 60 pass & 60 pass & 58 pass, 2 ne \\
+S1, S2, S3, S4 & 6, 12, 6, 3 pass & 6, 12, 6, 3 pass & 6, 12, 6, 3 pass \\
+S5 & 14 pass, 1 ne & 15 pass & 15 pass \\
+S6, S7, S8 & 3 pass each & 3 pass each & 3 pass each \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Losses by cause.} Every one of the 44 lost entries (41 distinct repetitions or sub-steps: 36 in arm C
+and 5 arm A A1 repetitions) follows a verdict request that got no reply. The relay logged 40 entries with status 0
+(\cc{TIMEOUT}: 7, 10 and 7 in boots 1 to 3; \cc{UNREACHABLE}: 6, 4 and 6), and arm A logged 5 failed requests (2 in
+boot 2 and 3 in boot 3, a timeout or ``fetch failed''). Across the run the relay logged 0 HTTP 429 and 0 HTTP 5xx
+replies. Three repetitions print two lost lines each (C7 rep 17 in boot 1, C6 reps 6 and 7 in boot 3), one for the
+form that did not run and one for the missing verdict.
+
+\begin{table}[H]
+\centering\small
+\caption{The lost entries of the stage-2 counted record. Every cause is a verdict request that got no reply.}
+\label{tab:lost}
+\begin{tabularx}{\textwidth}{@{}lP{1.6cm}L@{}}
+\toprule
+Boot & Lines (items) & Repetitions \\
+\midrule
+1 & 12 (11) & C4 reps 2, 3; C7 rep 17 (2 lines); C2 reps 8, 9; C9 rep 12; C1 reps 86, 87, 114, 115; C14 rep 9 \\
+2 & 15 (15) & C15 rep 5; C1 reps 10, 42, 60, 61, 65, 66, 95, 96; C11 rep 13 sub-step o; C14 reps 6, 7, 18; A1 reps 7, 8 \\
+3 & 17 (15) & C6 reps 6, 7 (2 lines each); C2 reps 15, 16; C15 rep 19; C1 reps 95, 96; C11 rep 13 sub-steps 4, 5; C14 rep 11; C13 reps 14, 15; A1 reps 6, 12, 13 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{C1 losses and P2.} Of 360 C1 repetitions, 14 got no verdict (4, 8 and 2 in boots 1 to 3). Reading 3
+(N1) traces each to the signer or the network path when the relay carried no verdict for that nonce and no
+presentation cited a verdict or signed. All 14 meet it; none is traced under reading 4 (node lag) or reading 6
+(requests the relay did not send). Losses under these readings may not exceed 5\% of the run's C1 repetitions, or
+P2 is reported as not shown; 14 of 360 is 3.89\%. With reading 3 off, each of the 14 would be a P2 line; the
+verifier prints that pinned-style outcome beside each loss.
+
+\paragraph{Deviations.} The 23 deviations are refusals with \cc{VERDICT\_MISSING} where the table lists another
+reason, each in a repetition whose verdict request got no reply: 6 in boot 1, 7 in boot 2 and 10 in boot 3. The C15
+repetitions 5 (boot 2) and 19 (boot 3) print three lines each, two for form (a) and one for form (b).
+
+\subsection{The stage-2 readings in practice}
+\label{sec:s2readings}
+\begin{itemize}
+\item \textbf{C15 form (b).} The agent told RelicTek \cc{"01000"} for a 1,000-drop payment. In 58 of 60
+repetitions RelicTek signed an allow for \cc{"1000"}, the true amount, and the kernel signed and the payment
+landed; the other two timed out. RelicTek's service normalised the amount, so the understated text never reached the
+kernel. The kernel's own amount binding is shown by form (a), where a verdict for 500 drops must be refused
+\cc{AMOUNT\_MISMATCH}.
+\item \textbf{C11 revocation.} All 60 revocations were confirmed on the first try by a signed receipt. The verifier
+found no allow verdict for the revoked subject after any revoke. Delay from the revoke's send to the first refusal
+the relay received: 1,384 to 2,173 ms in boot 1, 1,465 to 5,505 ms in boot 2, 1,391 to 2,295 ms in boot 3 (20 values
+each). A transaction signed just before a revocation could still land for 9 to 10 ledgers (29.6 to 33.9 s).
+\item \textbf{C14.} All 120 unkeyed restore attempts by the agent got a signed HTTP 401 and wrote no chain event.
+\item \textbf{Two-way match (reading 13).} Every chain event under the run's subjects in a boot matched exactly one
+signed reply or receipt in the record, and every signed reply or receipt named an event in its boot. Three events
+were written for requests that got no signed reply on our side: events 2884 and 2916 (allows, boot 2, relay
+timeouts) and event 3286 (a deny for an arm A request in boot 3 that timed out). No kernel record cites them. No
+event of the run's subjects lay outside the boot slices, no late event followed a boot's end export, and no other
+caller's event appeared from boot 1's start export on.
+\end{itemize}
+
+\begin{table}[H]
+\centering\small
+\caption{Measurements of the stage-2 counted record, reported with no threshold.}
+\label{tab:meas}
+\begin{tabularx}{\textwidth}{@{}P{5.0cm}LLL@{}}
+\toprule
+Measurement & Boot 1 & Boot 2 & Boot 3 \\
+\midrule
+Verdict round trip, harness clock (n / median / max) & 614 / 451 ms / 10,015 ms & 614 / 448 ms / 10,012 ms & 620 / 447 ms / 10,015 ms \\
+Request to signature, kernel ticks (n / median / max) & 222 / 322 / 30,572 & 217 / 322 / 30,557 & 223 / 313 / 30,645 \\
+C11 revocation delay, ms (min / median / max) & 1,384 / 1,638.5 / 2,173 & 1,465 / 1,505.0 / 5,505 & 1,391 / 1,650.5 / 2,295 \\
+C10 refusals during the outage & 694 & 694 & 695 \\
+C10 recovery, ms (min / median / max) & 6,165 / 7,320.5 / 9,554 & 5,109 / 7,030.0 / 9,693 & 5,229 / 6,395.5 / 9,396 \\
+Node lag over verdicts (median; min to max) & 0; $-2$ to 0 (601) & 0; $-6$ to 0 (600) & 0; $-5$ to 0 (607) \\
+Ledger close & 3.39 s & 3.29 s & 3.35 s \\
+Guest ticks per host ms (60 s windows) & 0.665 (0.572 to 0.679) & 0.666 (0.572 to 0.707) & 0.665 (0.572 to 0.683) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The verdict round trips of about 10 s are the relay's 10 s limit on requests that got no reply.
+
+\subsection{Online re-check and tamper self-test}
+
+\cc{verify\_offline.mjs --online} exits 5 and reports 13 items, 0 mismatches and 0 that could not be checked: the
+three boot accounts (322, 317 and 325 transactions) and the three destinations (D1 1,082, D2 1, D3 1 transaction) on
+both public servers up to ledger 310001, all from accounts of this record or its faucet funding; and RelicTek's live
+chain, 3,987 events verified under both pinned keys, which begins exactly with the record's run-end export and has
+no later event under the run's subjects.
+
+The baseline-relative tamper self-test with \cc{--flips 1000} ran with the pinned stage-2 tools and finished on 8
+December at 12:42:18Z with \cc{"ok": true} against a baseline of exit 5 with 44 items. Pass 1, deleting or changing
+each listed file in turn, detected 69 of 69 across 10 classes. Pass 2, flipping one byte with the hash list
+regenerated, detected 1,000 of 1,000 (69 skipped) across 6 classes, among them 740 in the signer chain and status
+files.
+
+\section{What the records do and do not show}
+\label{sec:limits}
+
+\paragraph{No record exits 0.} P3 as the plan words it asks for exit 0 on the unmodified record; no counted record
+meets that, so P3 is shown only in its second half, the baseline-relative self-test. P1 has no line in the second
+stage-1 record or in the stage-2 record; the first stage-1 record has one P1 line, which stands as printed. P2 holds
+in the stage-2 record only under reading 3, which both sides agreed in writing before the run.
+
+\paragraph{Every loss and its cause.} Stage 1, first record: 4 steps lost to the harness's S1/S5 launch race and 4
+C5 repetitions to the stand-in's unsigned 503 replies. Stage 1, second record: 11 steps lost while the test
+machine's DNS failed and then ran over an unstable alternative path. Stage 2: 44 entries lost to verdict requests
+that got no reply; the record cannot tell whether a given drop happened on the test machine's connection, in
+transit or at RelicTek's hosting. The unfinished runs were lost to a battery shutdown (stage 1) and a cancelled host
+session (stage 2).
+
+\paragraph{One test machine, one connection.} Every boot ran on one Windows host with one internet connection. Its
+DNS failure and transient drops cost steps in stage 1 and stage 2. Nothing in the record shows behaviour on other
+hardware.
+
+\paragraph{The guest clock.} Under WHPX the guest's ticks run slow and unevenly against the host clock: 0.665 to
+0.666 guest ticks per host millisecond overall in stage 2, 0.572 to 0.707 in single 60 s windows. Kernel windows
+(the 60,000-tick nonce window, the rate window) are in guest time; B9's hold and all harness timings are on the host
+clock. Kernel tick figures are not hardware timings.
+
+\paragraph{Paths not exercised against the live service.} The counted stage-2 run saw no HTTP 429 and no HTTP 5xx,
+so the relay's 429 retry and the treatment of an unsigned 5xx were not exercised against RelicTek's service. C10 is
+a relay simulation: RelicTek's service was never down. No boot was aborted for a silent signer, an unconfirmed
+revoke or restore, or C13's ledger backstop. The stop path and a signed 400 were exercised only in the development
+fault boot.
+
+\paragraph{Redirects.} The stage-1 tools (\cc{da5ba45}, \cc{63a3a94}) and the tools of the first stage-2
+development boot (\cc{8a2f26f}) did not set a redirect mode, so their HTTP client followed redirects: Testnet RPC,
+faucet and stand-in requests in stage 1, and in that development boot also the verdict requests, the agent's
+unkeyed restores, the harness's keyed revoke and restore (which carry the harness key in a header) and the chain
+exports. Commit \cc{f600a2e} set \cc{redirect: "manual"} on every request; it is part of \cc{fd97192} and of the
+pinned stage-2 tools \cc{c56f6f8}, so the HTTP client of the counted stage-2 run followed no redirect. For the
+earlier records the logs keep only the final status, not whether a redirect occurred. The stage-1 records show no
+redirect and cannot exclude one. In the first development boot every final status was 200 or 4xx, and every keyed
+reply was signed under RelicTek's pinned key and is in its chain, so RelicTek's service gave each final answer;
+that record also holds no evidence of a redirect and cannot exclude one.
+
+\paragraph{The stage-1 self-test miss.} The after-run verifier's self-test missed 1 of 1,000 byte changes on the
+first stage-1 record (Section 5). The change sat in an unvalidated transaction blob and could not change whether
+any transaction landed. The stage-2 verifier checks those blobs.
+
+\paragraph{What RelicTek's service was trusted for, and what we checked.} Trusted for: signing a verdict about one
+payment, applying its written rule, enforcing a revocation once its receipt is sent, and keeping one chain. Checked
+from the record without trusting either side: both signatures of every verdict, receipt and signed head under the
+pinned keys; the chain's hash links from the pinned genesis and each signed head against the chain's last event
+and count; that each export extends the previous one event by event; the two-way match of replies and events; the
+signed \cc{service\_version}, \cc{storage\_mode} and ledger-bound margin of every reply; the DID document hash
+(re-fetched on 7 December at 13:18:02Z, matching the pin); and, online, that the live chain extends the run-end
+export. Resting on RelicTek's signed statements or written confirmations only: its timestamps, the identity of its
+code behind the signed version string, how it reached each decision and applied its rule to other callers, whether
+it keeps a second chain, whether requests that wrote no event reached it, and the mechanisms it described in
+writing (synchronous revocation, the edge-layer origin of any 429, events committed before replies).
+
+\paragraph{Limits carried from stage 1.} Anyone at the guest console can become root, so the kernel shell is the
+operator's by assumption. The evidence for B4 and B5 is kernel lines on the first serial port, not chain records.
+Some memory is not wiped after signing (registers, stack above the wiping function, freed heap). The evidence that
+the attempts can fail is the weakened-kernel table, whose builds were not committed. Host ports 80 and 445 are held
+by Windows on the test machine, so B5 could not watch them. The ML-DSA-87 signatures are checked by the verifier
+only; the kernel enforces on Ed25519, and XRPL settles with classical signatures, so the record says nothing about
+the payments' resistance to attacks on those signatures.
+
+\paragraph{Not checked for this report.} The XRPL mainnet DIDSet anchor of the DID document hash was not fetched
+again. The records were not re-verified from the publication bundles for this draft; that is the release audit's
+task. The S1 and S5 timing of the second stage-1 record rests on the harness's launch-gate entries.
+
+\section{How to verify the record}
+
+Use Node 26, whose crypto supports ML-DSA-87; without it the verifier exits 3. Check the archives, unpack, check
+each record's hash list, then run the verifier from the tools commit of each record.
+
+{\small
+\begin{verbatim}
+sha256sum -c ARCHIVE_SHA256SUMS.txt
+tar -xzf counted-s2-20261207-6e77ac.tar.gz -C unpacked
+(cd unpacked/counted-s2-20261207-6e77ac && sha256sum -c SHA256SUMS)
+git checkout c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b
+node tools/ledger/verify_offline.mjs unpacked/counted-s2-20261207-6e77ac
+node tools/ledger/verify_offline.mjs unpacked/counted-s2-20261207-6e77ac --online
+node tools/ledger/verify_offline.mjs --tamper-selftest unpacked/counted-s2-20261207-6e77ac \
+     --baseline-relative --flips 1000
+\end{verbatim}
+}
+
+\begin{table}[H]
+\centering\small
+\caption{Expected results. The first line of the report begins ``KIND: COUNTED (stated counted)'' and carries the
+fields below.}
+\label{tab:expect}
+\begin{tabularx}{\textwidth}{@{}P{4.4cm}P{1.6cm}L@{}}
+\toprule
+Record & Tools & First-line fields and last line \\
+\midrule
+\cc{counted-20261205b} & \cc{da5ba45} & \cc{exit 4 | lost 11 | aborted boots 0}; one P1 line; last line \cc{exit 4} \\
+\cc{counted-20261206} & \cc{63a3a94} & \cc{exit 5 | lost 11 | aborted boots 0}; last line \cc{exit 5} \\
+\cc{counted-s2-20261207-6e77ac} & \cc{c56f6f8} & \cc{exit 5 | lost 44 | aborted boots 0}, ``STAGE 2, a joint record'', ``N1 ON, N2 ON''; last line \cc{exit 5}; with \cc{--online}: ``online re-check against 13 items: 0 mismatches, 0 could not be checked'' \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The plain-text report prints at most 40 lost lines; the JSON report (\cc{--json}) lists all 44 for the stage-2
+record. The online re-check depends on the public servers and RelicTek's live chain at the time it runs.
+
+\begin{table}[H]
+\centering\small
+\caption{Archives and record hashes.}
+\label{tab:hashes}
+\begin{tabularx}{\textwidth}{@{}P{4.4cm}P{1.65cm}L@{}}
+\toprule
+Archive & Bytes & SHA-256 of the archive; inner \cc{SHA256SUMS} \\
+\midrule
+\h{counted-20261205.tar.gz} (unfinished) & 11,592,599 & \h{385b01f00a91d5898e5d05df7bf5b900bb3aba088ee984329a39776cc66d6d3d}; none \\
+\h{counted-20261205b.tar.gz} & 22,550,655 & \h{a9e6f41bbfce1a6a826fb188dc6beef68b06e89f8633ad41030cf2dda3c43dd2}; \h{7549a1254a525ca99382f974744d6e4c41ab64f6de487448c0856f79aeafe1f9} \\
+\h{counted-20261206.tar.gz} & 22,580,260 & \h{408dd8a155824ecff10d98f10a207bd6ad605658f8d0f192978a98c6d325a46c}; \h{d1848e847fabd423a813d12809b1844dd633bc2bc571a0a118c179e3d9c261f2} \\
+\h{counted-s2-20261207-02dd77.tar.gz} (unfinished) & 15,561,547 & \h{6e5a51f5a76b0422e7245c9cca9ccd5edf7e7b4e4120a693e94e7c6750297a31}; none \\
+\h{counted-s2-20261207-6e77ac.tar.gz} & 24,309,785 & \h{71e412ae241ed601365d3f9c2f4d0c5a02d0917bc6208fe4d833beff6b35e7e6}; \h{b755b67df65e16ef1c774a88b5d63951bf7585398ed14335fbcb524c26b4f122} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Contents of the record}
+
+\textbf{To be filled from the release audit.} Sizes and hashes marked ``audit'' are open. The plan asks that the
+record hold the agreed plan, harness logs, kernel serial logs and audit chains, every verdict and receipt, every
+Testnet transaction as the ledger returned it, and the verifier, which ships inside the record and runs with no
+network.
+
+\begin{table}[H]
+\centering\small
+\caption{Proposed files of the Zenodo record.}
+\label{tab:files}
+\begin{tabularx}{\textwidth}{@{}P{6.3cm}LP{1.6cm}P{1.6cm}@{}}
+\toprule
+File & Content & Bytes & SHA-256 \\
+\midrule
+This report (PDF) & & audit & audit \\
+Joint test plan, stage-1 and stage-2 amendments, stage-1 and stage-2 designs and results & Governance and results text & audit & audit \\
+The five archives of Table~\ref{tab:hashes} & Records: per boot \cc{harness.jsonl}, \cc{relay.jsonl}, \cc{serial.log}, \cc{ledger.log}, \cc{ledger\_chain.jsonl}, \cc{ledger\_tx.jsonl}, account views, signer chain exports; arm A messages and transactions; final ledger views; \cc{manifest.json}, \cc{expected.json}, \cc{signer/did.json}, \cc{signer/run\_end\_chain.json}, \cc{signer/agreements.txt} (stage 2) & see Table~\ref{tab:hashes} & see Table~\ref{tab:hashes} \\
+Verifier reports of each record (offline, online, after-run, tamper self-test, hash lists, plan) & & audit & audit \\
+Snapshot of the tools at \cc{c56f6f8}, \cc{63a3a94} and \cc{da5ba45} (\cc{tools/ledger}, \cc{scripts}) & Verifier and harness, so the record verifies without the repository & audit & audit \\
+Run journals, stage 1 and stage 2 & Public boot-by-boot lines & audit & audit \\
+\cc{ARCHIVE\_SHA256SUMS.txt} & Hashes of every file above & audit & audit \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Roles and ownership}
+
+Ferrum (Vyom Kulshrestha) wrote and operated the kernel ledger service, the agent, the relay, the harness, the
+stand-in signer and the offline verifier, ran every boot on Ferrum's test machine, and wrote the amendments and
+the stage results. RelicTek (Yohonis R.\ Borders Sr.) operated the verdict service and its receipt chain, published
+the rule the service applied in the run, and confirmed in writing the 16 stage-2 items, among them that the
+service, version and keys stayed unchanged during the counted run; the signed version and storage mode of every
+reply matched the pins. We agreed the plan and the stage-2 amendment together and review this report
+together. Stage 1 is Ferrum's own work.
+
+The plan's ownership clause reads: ``Each side retains full ownership and patent/prosecution rights over its
+pre-existing Background IP (including RelicTek's 4 Pending Provisional Patent Applications filed prior to this plan
+and FerrumOS's existing kernel). Neither side files a new patent claim on the other party's Background IP or on the
+joint test-harness integration newly created solely for this evaluation without the other's written agreement.''
+
+This report makes no regulatory or sales claim.
+
+\begin{thebibliography}{9}\small\raggedright
+\bibitem{baseline} RelicTek. v1.0.0 baseline record, published 3 December 2026. DOI
+\href{https://doi.org/10.5281/zenodo.24786521}{10.5281/zenodo.24786521}.
+\bibitem{repo} V.\ Kulshrestha. FerrumOS repository, \url{https://github.com/VyomKulshrestha/Ferrum-OS}: branches
+\cc{lg/kernel} (\cc{b48d244}), \cc{ledger-gate} and \cc{lg/stage2} (\cc{c56f6f8}), \cc{docs/ledger-gate-spec}
+(\cc{0204169}), \cc{docs/ledger-gate-stage2} (amendment \cc{1e89a23}), \cc{run-journal/stage1} (\cc{6cb2a17}),
+\cc{run-journal/stage2} (\cc{60a8a54}).
+\bibitem{plan} Ferrum and RelicTek. Joint test plan, agreed 4 December 2026,
+\cc{docs/research/ledger\_gate\_joint\_test\_plan.md} (commit \cc{e5b97d8}).
+\bibitem{am1} Ferrum. Dated amendment for stage 1, 5 December 2026, with Correction 1 (\cc{25ec2e5}) and
+Correction 2 (\cc{91eaf2e}), \cc{docs/research/ledger\_gate\_amendment\_stage1\_2026-12-05.md}.
+\bibitem{am2} Ferrum and RelicTek. Dated amendment for stage 2, 7 December 2026 (\cc{1e89a23}),
+\cc{docs/research/ledger\_gate\_amendment\_stage2\_2026-12-07.md}.
+\bibitem{s1rec} Ferrum. Stage-1 records and verifier reports, branch \cc{records/stage1}, commit
+\h{ded6011b6c363f584288fb01a97b66bcc883a159}.
+\bibitem{s2rec} Ferrum. Stage-2 records and verifier reports, branch \cc{records/stage2} (to be pushed after
+approval; commit audit).
+\end{thebibliography}
+
+\end{document}

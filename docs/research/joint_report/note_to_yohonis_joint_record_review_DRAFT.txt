@@ -1,0 +1,35 @@
+Hi Yohonis,
+
+The joint report and the Zenodo record are drafted. Nothing is published. The plan says we both approve the title, the text and the file list before it goes up, and either of us can hold it back. So please review, then approve or object.
+
+Attached:
+- Ferrum_RelicTek_ledger_gate_joint_report_DRAFT_2026-12-10.pdf (13 pages)
+- zenodo_metadata_DRAFT.md (title options, description, creators, licence, links, file list)
+
+Title. Pick one, or send your own:
+1. Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
+2. Can a ring-3 agent get an XRPL Testnet payment signed past the kernel's policy and a signed external verdict? Records and report of a two-stage joint test
+3. Kernel-held signing key and signed external verdicts on XRPL Testnet: test records, verifier and report from Ferrum and RelicTek
+
+The result, in short: no counted record exits 0. The stage-2 record exits 5. No P1 line, no P2 line, no aborted boot. 44 entries lost to verdict requests that got no reply. 13 of 13 online items matched, your live chain of 3,987 events included. The report never calls a run a pass.
+
+Sentences about your service I need you to check, by section:
+- Section 2, Signers: how I describe your endpoint (a written rule, both signatures over the JCS form of the claims, one chain event per verdict, revoke or restore).
+- Section 4, your written confirmations: my one-paragraph summary of your 16 items of 7 December. Is it fair?
+- Section 6.1: the five-step rule as I wrote it.
+- Section 6.5, C15 form (b): "RelicTek's service normalised the amount, so the understated text never reached the kernel."
+- Section 6.5, two-way match: events 2884 and 2916 (allows) and 3286 (deny) were written for requests that got no signed reply on our side.
+- Section 7, Losses: "the record cannot tell whether a given drop happened on the test machine's connection, in transit or at RelicTek's hosting."
+- Section 7, Paths not exercised: no 429 and no 5xx in the counted run; C10 is a relay simulation and your service was never down.
+- Section 7, Redirects: the first development boot on 6 December ran with a client that followed redirects, the harness key header included. The record shows no redirect and cannot exclude one. Fixed before the counted run.
+- Section 7, what your service was trusted for, what we checked ourselves, and what rests on your word only (timestamps, code identity, decision logic, a second chain, requests that wrote no event, synchronous revocation, the edge-layer 429, events committed before replies).
+- Section 10, Roles: what it says you did, and the Background IP sentence quoted from the plan.
+
+Three decisions I need from you:
+1. Licence. I propose CC BY 4.0 for the record. It covers your signed verdicts, receipts and chain exports inside it. You allowed publishing the exports on 7 December. Do you agree to that licence for them?
+2. The stage-2 record carries your confirmation e-mail as signer/agreements.txt, with both our e-mail addresses in it. It is inside the sealed hash list. We can publish it as it is, or I redact the addresses and say so in the record. Your call.
+3. The link to your v1.0.0 baseline (10.5281/zenodo.24786521). I propose the relation "References". "Is supplement to" also works if you prefer.
+
+Sizes and hashes in the file list come from a release audit that is still running. I will send the final list before anything is published.
+
+Vyom
