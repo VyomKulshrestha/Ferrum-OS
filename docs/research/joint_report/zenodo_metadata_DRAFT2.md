@@ -9,7 +9,7 @@ changed since draft 1 is in `changes_draft1_to_draft2.md`.
 
 Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts
 
-Chosen by both authors: RelicTek on 10 December 2026, Vyom Kulshrestha on 11 December 2026 (decision 13). Two other
+Preferred by RelicTek (10 December 2026) and chosen by Vyom Kulshrestha (11 December 2026) (decision 13). Two other
 candidates of draft 1 were considered and not chosen.
 
 ## Resource type

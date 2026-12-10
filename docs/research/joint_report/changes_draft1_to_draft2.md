@@ -31,7 +31,7 @@ sentences (items A to F).
 2. Date line. Old: "Technical report, draft of 10 December 2026". New: "Technical report, draft 2 of 11 December
    2026".
 3. Banner, first sentence. Old: "DRAFT for approval by both authors." New: "DRAFT 2 for final approval by both
-   authors." The banner's second sentence and the title (candidate 1, chosen by RelicTek on 10 December 2026 and by Vyom Kulshrestha on 11 December 2026) are
+   authors." The banner's second sentence and the title (candidate 1, preferred by RelicTek on 10 December 2026 and chosen by Vyom Kulshrestha on 11 December 2026) are
    unchanged.
 
 ## Section 1, "The baseline record" (the record page, read on 11 December 2026)
@@ -155,6 +155,6 @@ The sentences before these, including "they show no evidence of a redirect and c
 
 - Answer 3 (licence): the report states no licence; the licence is in the metadata draft.
 - Answer 7 (hosting wording) and answer 8 (name, affiliation, ORCID): no change.
-- Title (candidate 1, now chosen by both authors): the title stays as it was; only the banner, header and date line
+- Title (candidate 1, preferred by RelicTek and chosen by Vyom Kulshrestha): the title stays as it was; only the banner, header and date line
   change.
 - Role wording and local path notes as documented in the record README: no change in the report.
