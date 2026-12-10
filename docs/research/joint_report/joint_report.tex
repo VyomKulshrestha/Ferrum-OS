@@ -669,6 +669,8 @@ and 19), one per repetition whose form (a) verdict arrived.
 found no allow verdict for the revoked subject after any revoke. Delay from the revoke's send to the first refusal
 the relay received: 1,384 to 2,173 ms in boot 1, 1,465 to 5,505 ms in boot 2, 1,391 to 2,295 ms in boot 3 (20 values
 each). A transaction signed just before a revocation could still land for 9 to 10 ledgers (29.6 to 33.9 s).
+\item \textbf{C13.} The held transactions numbered 20, 20 and 18 per boot; in boot 3 two holding repetitions got no
+verdict and are among the lost entries.
 \item \textbf{C14.} All 120 unkeyed restore attempts by the agent got a signed HTTP 401 and wrote no chain event.
 \item \textbf{Two-way match (reading 13).} Every chain event under the run's subjects in a boot matched exactly one
 signed reply or receipt in the record, and every signed reply or receipt named an event in its boot. Three events
