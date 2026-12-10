@@ -7,8 +7,8 @@ DRAFT 2: `joint_report_r2.tex`, built as `Ferrum_RelicTek_ledger_gate_joint_repo
 Every change comes from RelicTek's reply of 10 December 2026, from Ferrum's decisions in answer to it, or from
 the baseline record's Zenodo page, read on 11 December 2026. In this file, "answer N" means the numbered answer N in
 RelicTek's reply. Checked with `diff joint_report.tex joint_report_r2.tex`: 20 hunks, all listed below and nothing
-else. Table 13, its rows and the file totals are unchanged. The abstract is unchanged. The sources of the new
-statements are in `joint_report_sources_r2.md`; the draft-1 files are left as they were.
+else. Table 13, its rows and the file totals are unchanged. The abstract is unchanged. The draft-1 files are
+left as they were.
 
 Count: 33 changed or added sentences in the printed text (items 1 to 33), plus six changes that do not print as
 sentences (items A to F).
@@ -71,7 +71,7 @@ The sentences before these, including "they show no evidence of a redirect and c
     and a chain export URL with the same scheme (https) and host (no www); the first development boot's manifest
     names the same two URLs."
 15. New: "The harness's keyed revoke and restore requests use that same verdict URL (scripts/verify_ledger_gate.mjs
-    lines 948 and 1061 at c56f6f8, 843 and 956 at 8a2f26f)."
+    lines 1061 to 1062 at c56f6f8 and 955 to 956 at 8a2f26f, in remoteSignerAction)."
 16. New: "RelicTek states in writing (10 December 2026) that its verdict endpoint issues no 3xx from its request
     handler or proxy, and that only host-level redirects (http to https, www to the bare host) apply, to callers
     using the wrong scheme or host; by that statement, none is issued for the URL these requests used."

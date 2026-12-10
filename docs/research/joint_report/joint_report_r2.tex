@@ -820,8 +820,8 @@ boot every final status was 200 or 4xx, and every keyed reply was signed under R
 chain, so RelicTek's service gave each final answer. The counted record's \cc{manifest.json} names the verdict URL
 \url{https://relicagentarmor.com/api/v1/sir/verdict} and a chain export URL with the same scheme (https) and host
 (no www); the first development boot's manifest names the same two URLs. The harness's keyed revoke and restore
-requests use that same verdict URL (\cc{scripts/verify\_ledger\_gate.mjs} lines 948 and 1061 at \cc{c56f6f8},
-843 and 956 at \cc{8a2f26f}). RelicTek states in writing (10 December 2026) that its verdict endpoint issues no 3xx
+requests use that same verdict URL (\cc{scripts/verify\_ledger\_gate.mjs} lines 1061 to 1062 at \cc{c56f6f8}
+and 955 to 956 at \cc{8a2f26f}, in \cc{remoteSignerAction}). RelicTek states in writing (10 December 2026) that its verdict endpoint issues no 3xx
 from its request handler or proxy, and that only host-level redirects (http to https, www to the bare host) apply,
 to callers using the wrong scheme or host; by that statement, none is issued for the URL these requests used. The assumption that only the harness and RelicTek hold the
 harness key therefore rests on RelicTek's item 2, on that statement, and, for the dry runs of 4 to 6 December,
