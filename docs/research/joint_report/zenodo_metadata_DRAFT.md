@@ -75,8 +75,9 @@ The repository's `LICENSE` file is the MIT License, "Copyright (c) 2026 Vyom Kul
 - Data (run records, logs, verifier reports): CC BY 4.0. The records contain RelicTek's signed verdicts, receipts and
   chain exports. RelicTek gave written permission on 7 December 2026 to publish the exports in the joint record
   (item 4); that permission is not a licence, and the licence on that material needs RelicTek's agreement.
-- Code (the tools and verifier snapshot, once added): MIT, as in the repository, with the `LICENSE` file inside the
-  snapshot.
+- Code (the two tools and verifier snapshots in the record, at `c56f6f8` and `63a3a94`): MIT, as in the repository.
+  Neither snapshot contains a `LICENSE` file; the repository's `LICENSE` sits at its root (present at both commits).
+  Whether to add a copy of it to the record is part of the licence decision.
 
 How these are entered on the upload form is to be settled when the record is created.
 
@@ -99,7 +100,8 @@ a new record. Both approve the title, the description and the file list before i
 ## Files
 
 The file set is the one listed, with size and SHA-256 for every file, in the record's own `README.md` table and in
-`MANIFEST_SHA256.txt` (also Table 13 of the report): 49 files, 119,486,216 bytes as assembled with the previous draft
-of the report; the total moves when the report and the README are replaced. Which files drop out or change under
+`MANIFEST_SHA256.txt` (also Table 13 of the report): 49 files, about 119.5 MB. Of these, 46 files total
+119,293,561 bytes; the other three (the report, the README and the manifest) change size whenever the report is
+replaced, and the manifest covers them. Which files drop out or change under
 each open decision is in the record's `OPTIONAL_FILES.md`. The stage-2 record's `signer/agreements.txt`, inside the
 sealed archive, contains both authors' e-mail addresses; the choice is listed in `open_decisions_for_authors.md`.

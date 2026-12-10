@@ -877,7 +877,7 @@ record used 26.13.0 on Windows 11 (x64). The verifier refuses any other major ve
 the reason ``verifier is pinned to Node 26''. It also needs ML-DSA-87 in \cc{node:crypto} (present in 26.13.0);
 without it, exit 3. It uses Node built-ins only, with no npm package, and opens no network connection; only the
 optional \cc{--online} re-check uses the network. Also needed: \cc{tar} and \cc{sha256sum}, about 1 GB of free
-memory and 25 to 30 minutes of one CPU core per counted record. \cc{ferrum-ledger-tools-c56f6f8.tar.gz} verifies the
+memory and about 20 to 25 minutes of one CPU core per counted record on the test machine. \cc{ferrum-ledger-tools-c56f6f8.tar.gz} verifies the
 stage-2 records and \cc{ferrum-ledger-tools-63a3a94.tar.gz} the stage-1 records. Each holds the verifier's self-test
 vectors where check 12 reads them, so the archive is extracted whole and the verifier run from the extracted folder;
 missing vectors give exit 3. From an empty folder holding the record's files:
@@ -981,7 +981,7 @@ did not verify on a fresh clone; the three archives did not change. The branch \
 The record's \cc{README.md} lists known properties of the files, all shipped unchanged. The test machine's user
 folder name appears in local paths: in every boot's \cc{harness.jsonl}, in several reports (in the JSON reports only
 the field \cc{pins\_file}), and in both tools snapshots (two scripts and the vectors' \cc{SOURCES.txt}). The tools'
-comments, tests and that \cc{SOURCES.txt} use working role names such as ``coordinator'' for Ferrum's own work;
+comments, tests, documentation files and that one vectors note (\cc{SOURCES.txt}) use working role names such as ``coordinator'' for Ferrum's own work;
 they name no separate party. The stage-2 record's \cc{signer/agreements.txt} holds RelicTek's confirmations as
 received, with two e-mail addresses in the message headers and two em dashes in RelicTek's own text. Whether to keep
 these as they are is open between the two authors.

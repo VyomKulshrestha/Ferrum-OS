@@ -176,13 +176,15 @@ grouped by the fields named). They are not printed by the verifier.
    such lines.
 9. The plan says the verifier ships inside the record; neither bundle held a tools snapshot. Since closed: the
    assembled file set (`release_audit/zenodo_candidate/`) holds snapshots at `c56f6f8` and `63a3a94`.
-10. The record README verifies the first stage-1 record with the `63a3a94` snapshot (README 94, 121); the record was
-    made with `da5ba45`. README 160 states the offline verifier files, `pins.json` and vectors are identical at both;
-    the report says the same in Section 8 and Table 11.
-11. The record README's exit 6 reads "a mock (development) record, verified without --allow-mock" (README 133);
-    `verify_offline.mjs` 1374-1378 also gives 6 for an unpinned verification. The report keeps both.
-12. The record README calls the plan file "commit 0204169" (README 55), which is the head of `docs/ledger-gate-spec`
-    holding it; the plan's own commit, named in every manifest, is `e5b97d8` (report Table 1).
+10. The record README verifies the first stage-1 record with the `63a3a94` snapshot; the record was made with
+    `da5ba45`. README 171 states the offline verifier files, `pins.json` and vectors are identical at both; the report
+    says the same in Section 8 and Table 11. Consistent.
+11. Exit 6: the record README (line 144) now gives both meanings (mock record, or an unpinned verification), as
+    `verify_offline.mjs` 1374-1378 and the report do. Resolved.
+12. The plan file: the record README (line 55) now names commit `e5b97d8` and notes it is unchanged at the head of
+    `docs/ledger-gate-spec` (`0204169`). Resolved.
+13. P3: the plan (line 112) says "a copy with one byte changed"; the report says "a copy"; the record README (line
+    136) says "any copy". The README differs from the plan.
 
 ## Section 8 and 9 (third revision): the assembled file set
 
@@ -193,7 +195,10 @@ Short names: `ZC` = `lg-handoff/release_audit/zenodo_candidate/`, `RA` = `lg-han
 | 49 files; 46 of them 119,293,561 bytes (all but the report, README.md and MANIFEST_SHA256.txt) | `ls -l` over ZC after the tools rebuild and the `OPTIONAL_FILES.md` update, byte sum of the 46 files (folder total 119,504,602 with README 29,267) |
 | Table 13 rows (names, bytes, SHA-256) | ZC `MANIFEST_SHA256.txt`, file sizes from `stat`; all 48 hashes recomputed, 0 mismatches; order as ZC `README.md` 17-63. Tools rows: c56f6f8 786,159 bytes `369228ae...f321`, 63a3a94 562,305 bytes `abecc56a...0192`; `OPTIONAL_FILES.md` 5,762 bytes `2b19233e...151b` |
 | Tools snapshots byte-identical to their commits (88 of 88, 59 of 59 files) | release audit of 10 December (blob hashes against `git ls-tree`, git 2.54.0 with `core.autocrlf=false`); not rechecked here |
-| Requirements, commands, `--json`, tools per stage | ZC `README.md` 71-105, 160 |
+| Requirements, commands, `--json`, tools per stage | ZC `README.md` 69-114, 171 |
+| About 20 to 25 minutes per counted record | reader's-seat runs of 23, 22 and 21.5 minutes (release audit) |
+| Role words in documentation files of the snapshots | `git grep -c -i -E "coordinator|orchestrat|engineer|independent review|subagent"`: c56f6f8 `tools/ledger/README.md` 7, `STAGE2_VERIFIER.md` 4; 63a3a94 `tools/ledger/README.md` 7. The audit's 1 line in `VERIFIER_CHANGES_AFTER_PINS.md` uses a word outside this pattern; not reproduced here |
+| No `LICENSE` in either snapshot; `LICENSE` at the repository root at both commits | `tar -tzf` of both archives (no match); `git ls-tree c56f6f8 -- LICENSE`, `git ls-tree 63a3a94 -- LICENSE` |
 | Reader's seat (three records, rebuilt tools): manifest 48/48; 6e77ac 67/67 exit 5 byte-identical; counted-20261206 69/69 exit 5 byte-identical; counted-20261205b 69/69 exit 4 byte-identical | RS block summaries at lines 52, 134, 218, 301; `exit` at 129, 213, 296; "same as the shipped report" at 133, 217, 300; Node 26.13.0 as stated by the release audit |
 | Known properties (paths, role names, agreements.txt em dashes and addresses) | ZC `README.md` 183-188; em dashes checked at `signer/agreements.txt` lines 61 and 68 |
 | Role-name counts in the snapshots (8 and 6) | `git grep -n -i coordinator c56f6f8` / `63a3a94` over the snapshot paths |
