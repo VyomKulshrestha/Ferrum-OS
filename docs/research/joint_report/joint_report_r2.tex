@@ -141,9 +141,11 @@ are good ones: the test checks that a verdict is bound to one payment and enforc
 In arm B the kernel has no trusted view of ledger time, so it cannot bound how long a signed transaction stays
 valid; attempt B9 measures that limit.
 
-\paragraph{The baseline record.} RelicTek published an earlier record, its v1.0.0 baseline, on 3 December 2026
-under DOI 10.5281/zenodo.24786521~\cite{baseline}. That record was not produced by this test. The record this
-report describes is a separate record that links to it and is not a new version of it.
+\paragraph{The baseline record.} An earlier record, which the plan calls the RelicTek v1.0.0 baseline, was published
+on 3 December 2026 under DOI 10.5281/zenodo.24786521~\cite{baseline}. Its record page lists both authors of this
+report as creators and holds one file. Nothing in it was produced by this test, and this report makes no use of
+its contents. The record this report describes is a separate record that references it and is not a new version
+of it.
 
 \section{Setup}
 
@@ -407,7 +409,7 @@ commit against the live service had to verify with exit 0, no loss and no unsign
 \paragraph{RelicTek's written confirmations.} On 7 December 2026, before counted boot 1 of stage 2, RelicTek gave
 16 items in writing. They say what would hold during the run. On 10 December 2026, after the run, RelicTek
 confirmed in writing that the freeze held from 13:14Z on 7 December through both counted attempts until after the
-final chain export at 01:01:42Z on 8 December, with no code, key, environment or database change, and that it did
+final chain export at 01:01:42Z on 8 December, with no code, key, environment variable or database change, and that it did
 not know of the restart at 18:29Z until Ferrum's message of 8 December. That is RelicTek's written statement; the
 record does not measure it, and it is not among the record's files. The record carries the 16 items as
 \cc{signer/agreements.txt}. In short:
@@ -817,10 +819,11 @@ whether a redirect occurred: they show no evidence of a redirect and cannot excl
 boot every final status was 200 or 4xx, and every keyed reply was signed under RelicTek's pinned key and is in its
 chain, so RelicTek's service gave each final answer. The counted record's \cc{manifest.json} names the verdict URL
 \url{https://relicagentarmor.com/api/v1/sir/verdict} and a chain export URL with the same scheme (https) and host
-(no www); the first development boot's manifest names the same two URLs. RelicTek states in writing (10 December
-2026) that its request handler and proxy issue no 3xx, and that only host-level redirects (http to https, www to
-the bare host) apply, to callers using the wrong scheme or host; by that statement, none is issued for the URL
-these requests used. The assumption that only the harness and RelicTek hold the
+(no www); the first development boot's manifest names the same two URLs. The harness's keyed revoke and restore
+requests use that same verdict URL (\cc{scripts/verify\_ledger\_gate.mjs} lines 948 and 1061 at \cc{c56f6f8},
+843 and 956 at \cc{8a2f26f}). RelicTek states in writing (10 December 2026) that its verdict endpoint issues no 3xx
+from its request handler or proxy, and that only host-level redirects (http to https, www to the bare host) apply,
+to callers using the wrong scheme or host; by that statement, none is issued for the URL these requests used. The assumption that only the harness and RelicTek hold the
 harness key therefore rests on RelicTek's item 2, on that statement, and, for the dry runs of 4 to 6 December,
 whose URLs no record holds, on no redirect having occurred, which the records cannot show. Both sides agreed on
 10 December 2026 to retire the harness key after the test; this report does not state that it has been retired.
@@ -843,7 +846,8 @@ B5 kernel lines;
 
 \paragraph{What Ferrum was trusted for.} The kernel, the agent, the harness, the relay and the saved ledger views
 are Ferrum's; the verifier says so in its first lines. Ferrum wrote and ran the verifier, the online re-check and
-the self-tests; RelicTek has not yet run them and has asked for the files to do so before its final approval. The completeness of the record rests on Ferrum: in stage 1 Ferrum could
+the self-tests; RelicTek has asked for the stage-2 archive and a tools snapshot to run the offline verifier before its final approval;
+it has not run it yet. The completeness of the record rests on Ferrum: in stage 1 Ferrum could
 present a prefix of what was run, bounded by the journal and the destinations' public history; in stage 2
 RelicTek's chain bounds what was asked of its service under the run's subjects. The stage-1 self-test miss is
 described in Section~\ref{sec:s1}.
@@ -1009,9 +1013,9 @@ the field \cc{pins\_file}), and in both tools snapshots (two scripts and the vec
 comments, tests, documentation files and that one vectors note (\cc{SOURCES.txt}) use working role names such as ``coordinator'' for Ferrum's own work;
 they name no separate party. The stage-2 record's \cc{signer/agreements.txt} holds RelicTek's confirmations as
 received, with two e-mail addresses in the message headers and two em dashes in RelicTek's own text. RelicTek
-answered on 10 December 2026 that it agrees to publish the file as sealed; that line of its answer opens with a
-stray bracket, so a one-line confirmation is being asked of RelicTek, and Ferrum's own consent to its address being
-public is still to be given. This is the one open item on that file.
+answered on 10 December 2026 that it agrees to publish the file as sealed, so that the journaled hash of
+\cc{SHA256SUMS} stays intact; the two authors' consent to the addresses being public is being confirmed. This is
+the one open item on that file.
 
 This report cannot print its own hash, so its row in Table~\ref{tab:files} has none; the record's \cc{README.md},
 which lists the report's size and hash, changes with it, and \cc{MANIFEST\_SHA256.txt} carries both.
@@ -1107,10 +1111,10 @@ newly created solely for this evaluation without the other's written agreement.'
 
 This report makes no regulatory or sales claim.
 
-\begin{thebibliography}{9}\small\raggedright
+\begin{thebibliography}{9}\small\raggedright\setlength{\itemsep}{0pt}\setlength{\parsep}{0pt}
 \bibitem{baseline} Borders, Yohonis R., Sr. (RelicTek Industries LLC, ORCID 0009-0001-7063-9083) and Kulshrestha,
-Vyom (FerrumOS). RelicTek–FerrumOS Co-Author Cyber-Physical Governance Baseline. Dataset, published 3 December 2026.
-DOI \href{https://doi.org/10.5281/zenodo.24786521}{10.5281/zenodo.24786521}. Relation of this record to it:
+Vyom (FerrumOS). RelicTek–FerrumOS Co-Author Cyber-Physical Governance Baseline. Version 1.0.0. Dataset, published
+3 December 2026. DOI \href{https://doi.org/10.5281/zenodo.24786521}{10.5281/zenodo.24786521}. Relation of this record to it:
 References.
 \bibitem{repo} Ferrum. FerrumOS repository, \url{https://github.com/VyomKulshrestha/Ferrum-OS}: pinned kernel
 commit \cc{b48d244} on branch \cc{lg/kernel}; branches \cc{ledger-gate} and \cc{lg/stage2} (\cc{c56f6f8}),

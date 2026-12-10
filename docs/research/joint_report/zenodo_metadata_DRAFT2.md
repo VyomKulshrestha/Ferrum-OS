@@ -30,8 +30,9 @@ stages; stage 1 remains Ferrum's own work under the plan, as Section 10 of the r
 ## Creators, in order
 
 1. Kulshrestha, Vyom. Affiliation: Independent Researcher, India. ORCID 0009-0009-1434-7148
-2. Borders Sr., Yohonis R. Affiliation: RelicTek Industries LLC. ORCID 0009-0001-7063-9083 (name, affiliation and
-   ORCID confirmed exact by RelicTek on 10 December 2026)
+2. Borders, Yohonis R., Sr. Affiliation: RelicTek Industries LLC. ORCID 0009-0001-7063-9083 (name, affiliation and
+   ORCID confirmed exact by RelicTek on 10 December 2026; the inverted form is the one on the baseline record and in
+   RelicTek's own citation of it, and RelicTek will see it in the final metadata)
 
 ## Description (for the Zenodo page, plain text, 248 words; unchanged from draft 1)
 
@@ -84,7 +85,7 @@ How these are entered on the upload form is to be settled when the record is cre
 
 | Identifier | Relation | Resource type | Note |
 |---|---|---|---|
-| 10.5281/zenodo.24786521 | References | Dataset | Borders, Yohonis R., Sr. and Kulshrestha, Vyom. "RelicTek–FerrumOS Co-Author Cyber-Physical Governance Baseline", published 3 December 2026. Relation agreed by RelicTek on 10 December. The joint record is a separate record, not a new version of it. |
+| 10.5281/zenodo.24786521 | References | Dataset | Borders, Yohonis R., Sr. and Kulshrestha, Vyom. "RelicTek–FerrumOS Co-Author Cyber-Physical Governance Baseline", version 1.0.0, published 3 December 2026 (record page read on 11 December 2026). Relation agreed by RelicTek on 10 December. The joint record is a separate record, not a new version of it. |
 | https://github.com/VyomKulshrestha/Ferrum-OS | Is supplemented by | Software | Repository |
 | https://github.com/VyomKulshrestha/Ferrum-OS/tree/c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b | Is supplemented by | Software | Stage-2 tools and verifier |
 | https://github.com/VyomKulshrestha/Ferrum-OS/tree/b48d244e9df0d413096600823f323ff82d259e5d | Is supplemented by | Software | Pinned kernel commit |
