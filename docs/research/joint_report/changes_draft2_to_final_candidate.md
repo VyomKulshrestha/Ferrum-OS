@@ -1,100 +1,166 @@
-# Changes from the second draft to the final candidate of the joint report
+# Changes from the second draft to the final text of the joint report
 
 Second draft: `Ferrum_RelicTek_ledger_gate_joint_report_DRAFT2_2026-12-11.pdf` (SHA-256
 `8e498daec79c93115e9ca96be079d8506c0b7125edaff70a116d2bb083cb1cc8`), unchanged.
-Final candidate: `Ferrum_RelicTek_ledger_gate_joint_report_FINAL_CANDIDATE_2026-12-11.pdf`, built from the same
-source that will build the final report.
+Final text: `Ferrum_RelicTek_ledger_gate_joint_report.pdf` in the record, built from `joint_report_final.tex` by the
+assembly script; a copy is `Ferrum_RelicTek_ledger_gate_joint_report_FINAL_CANDIDATE_2026-12-11.pdf`.
 
-Every change comes from RelicTek's reply of 10 December 2026 at 20:54Z, from Vyom Kulshrestha's decisions of
-11 December 2026, or from Ferrum's dry-run scripts and logs of 4 to 6 December 2026. Checked against a line diff
-of the two sources: 15 hunks, all listed below and nothing else. The abstract, every table (Table 13 included) and
-every number of the results are unchanged.
+Every change comes from RelicTek's two replies of 10 December 2026, from Vyom Kulshrestha's decisions of 11 December
+2026, from the record's DOI reserved on 11 December 2026, or from Ferrum's dry-run scripts and logs of 4 to 6
+December 2026. Checked against a line diff of the two sources: 22 hunks, all listed below and nothing else. The
+abstract, every number of the results and Tables 1 to 12 are unchanged. Table 13 and the counts of Section 9 are now
+computed from the files on disk when the record is assembled.
 
-Count: 18 changed or added sentences in the printed text (items 1 to 18), plus four changes that do not print
-(items A to D).
+Count: 39 changed or added sentences or table parts in the printed text (items 1 to 39), plus four changes that do
+not print (items A to D). One of them, item 23, is the sentence on RelicTek's own run of the offline verifier; it is
+the only text still to change, and it changes only when RelicTek's report of its run arrives.
 
 ## Not printed
 
-- A. A settings block at the top of the source: a switch that builds either the final candidate (banner) or the
-  final (no banner); the date printed on the title page and in the header; and the one sentence about RelicTek's
-  own verifier run, with its two prepared versions (item 12).
-- B. PDF title and subject metadata: "(DRAFT 2)" and "draft 2 for final approval by both authors" become "(final
-  candidate)" and "final candidate, not yet approved for publication" in the candidate; the final build carries the
-  title alone and "Technical report".
-- C. A label on the paragraph "What Ferrum was trusted for", so that Section 10 can point to it.
-- D. Two comments marking placeholders: the note on Table 13 (removed once the table is regenerated) and reference
-  [8] with the matching sentence of Section 9 (completed once `records/stage2` is pushed).
+- A. A settings block at the top of the source: a build switch (the default builds the report as published, with no
+  banner), the date "December 2026", and the input of three generated files: the two outside inputs (the record's
+  DOI and the verifier sentence) and the file counts and Table 13.
+- B. PDF title and subject: "(DRAFT 2)" and "draft 2 for final approval by both authors" become the title alone and
+  "Technical report".
+- C. Labels on the paragraph "What Ferrum was trusted for" and on Section 10, so that other sections can point to
+  them.
+- D. Table 13 moves from the source into a generated file.
 
 ## Title page and running header
 
-1. Header. Old: "DRAFT 2 for final approval by both authors, 11 December 2026". New (candidate): "FINAL
-   CANDIDATE, 11 December 2026". In the final build: "Technical report, <date>".
-2. Date line. Old: "Technical report, draft 2 of 11 December 2026". New: "Technical report, 11 December 2026" (the
-   publication date in the final build).
+1. Header. Old: "DRAFT 2 for final approval by both authors, 11 December 2026". New: "Technical report, December 2026".
+2. Date line. Old: "Technical report, draft 2 of 11 December 2026". New: "Technical report, December 2026. Zenodo
+   record, DOI 10.5281/zenodo.25083194".
 3. Banner. Old: "DRAFT 2 for final approval by both authors. Not published. The file set awaits the authors' open
-   decisions." New (candidate only): "FINAL CANDIDATE, not yet approved for publication." The final build has no
-   banner.
+   decisions." New: no banner.
+
+## Section 6.6, online re-check
+
+4. Old: "Nobody else has run it." New: "No other run of it is reported in this record."
 
 ## Section 7, "Redirects"
 
-4. Old: "The client used for RelicTek's dry runs of 4 to 6 December, which also sent the harness key, is not in
-   any record, and its redirect setting is not established." New: "The dry runs against RelicTek's service of 4 to
-   6 December were made with Ferrum's own scripts, which are not in the record."
-5. New: "Each sends its requests with the runtime's default fetch, with no redirect option, which follows
-   redirects; every request went to https://relicagentarmor.com (no www), to the verdict URL, the chain export or
-   the DID document."
-6. New: "That includes the keyed revoke and restore requests: four on 4 December, with a key in an Authorization
-   header, and four on 6 December, with the harness key in its own header."
-7. New: "The dry runs' logs keep the final status only (200 or 4xx for every keyed request, and no 3xx in any
-   log), not the URL that answered, so they cannot show whether a redirect occurred."
-8. Old: "The assumption that only the harness and RelicTek hold the harness key therefore rests on RelicTek's item
-   2, on that statement, and, for the dry runs of 4 to 6 December, whose URLs no record holds, on no redirect
-   having occurred, which the records cannot show." New: "The assumption that only the harness and RelicTek hold
-   the harness key therefore rests on RelicTek's item 2, on that statement, which also covers the URL the dry runs
-   used, and on no redirect having occurred, which neither the records nor the dry runs' logs can show."
-9. Old: "Both sides agreed on 10 December 2026 to retire the harness key after the test; this report does not
-   state that it has been retired." New: "Both sides agreed on 10 December 2026 to retire the harness key after the
-   test, and RelicTek stated the same day that it was rotating or retiring the key on its side."
-10. New: "This report does not state that the key no longer works, which was not tested, or that Ferrum has
-    retired its copy."
+5. Old: "The client used for RelicTek's dry runs of 4 to 6 December, which also sent the harness key, is not in any
+   record, and its redirect setting is not established." New: "The dry runs against RelicTek's service of 4 to 6
+   December were made with Ferrum's own scripts."
+6. New: "The scripts, and the logs of every dry run but the fourth, are not in the record, so what follows about
+   them is Ferrum's statement."
+7. New: "Each script sends its requests with the runtime's default fetch, with no redirect option, which follows
+   redirects; every request these scripts made went to https://relicagentarmor.com (no www), to the verdict URL,
+   the chain export or the DID document."
+8. New: "That includes the keyed revoke and restore requests: four on 4 December, with the harness key in an
+   Authorization header, and four on 6 December, with the harness key in its own header."
+9. New: "The logs keep, for each request, the request body, the reply body and the final status (dry runs 2 and 6
+   also keep request headers, and dry run 6 the response headers; the harness key is in none of them), not the URL
+   that answered: every keyed request got 200 or 4xx, and no log holds a 3xx, so the logs cannot show whether a
+   redirect occurred."
+10. New: "The log of dry run 4 is in the record, as the self-test vector
+    userland/ledger-core/vectors/relictek/relictek_dryrun4_2026-12-04.jsonl of both tools snapshots (the same bytes
+    in each), and holds two of the four keyed requests of 4 December, so a reader can check that part."
+11. Old: "The assumption that only the harness and RelicTek hold the harness key therefore rests on RelicTek's item
+    2, on that statement, and, for the dry runs of 4 to 6 December, whose URLs no record holds, on no redirect
+    having occurred, which the records cannot show." New: "The assumption that only the harness and RelicTek hold
+    the harness key therefore rests on RelicTek's item 2, on that statement, which also covers the URL the dry runs
+    used, and on no redirect having occurred, which neither the records nor the dry runs' logs can show."
+12. Old: "Both sides agreed on 10 December 2026 to retire the harness key after the test; this report does not
+    state that it has been retired." New: "Both sides agreed on 10 December 2026 to retire the harness key after the
+    test, and RelicTek stated the same day that it was rotating or retiring the key on its side."
+13. New: "This report does not state that the key no longer works, which was not tested, or that Ferrum has retired
+    its copy."
 
 ## Section 7, "What Ferrum was trusted for"
 
-11. Old: "Ferrum wrote and ran the verifier, the online re-check and the self-tests; RelicTek has asked for the
+14. Old: "Ferrum wrote and ran the verifier, the online re-check and the self-tests; RelicTek has asked for the
     stage-2 archive and a tools snapshot to run the offline verifier before its final approval; it has not run it
     yet." New: "Ferrum wrote and ran the verifier, the online re-check and the self-tests."
-12. New, as its own sentence, and the only place in the report that states RelicTek's own verifier run: in the
-    candidate, "RelicTek has asked for the stage-2 archive and a tools snapshot to run the offline verifier before
-    its final approval; it has not run it yet." Once RelicTek reports its run, it becomes: "RelicTek reports that
-    on <date> it ran the offline verifier of the stage-2 tools snapshot on the stage-2 counted record on its own
-    machine, with Node.js <version>, and that the verifier exited 5 with output identical to the shipped
-    counted-s2-20261207-6e77ac.verify.txt. This is RelicTek's report to Ferrum; Ferrum did not observe that run."
+23. (Listed here because it stands here.) New, the sentence on RelicTek's own run, today: "Ferrum shared the
+    record's files with RelicTek on 10 December 2026 for its own run of the offline verifier; no report of that run
+    had reached Ferrum when this report was completed." When RelicTek's report arrives it becomes, with each bracketed
+    part kept only if RelicTek's message states it: "In its message of <date>, RelicTek reports that it ran the
+    offline verifier of the stage-2 tools snapshot on the stage-2 counted record[, on <date of the run>][, on its own
+    machine][, with Node.js <version>]. [It reports that the verifier exited <code>.] [It reports that its output was
+    identical to the shipped counted-s2-20261207-6e77ac.verify.txt.] This is RelicTek's report to Ferrum; Ferrum did
+    not observe that run."
 
 ## Section 7, "Not checked for this report"
 
-13. Old: "The online re-checks and the tamper self-tests were not rerun for this draft." New: "The online
-    re-checks and the tamper self-tests were not rerun for this report."
+15. Old: "The online re-checks and the tamper self-tests were not rerun for this draft." New: "... for this report."
+
+## Section 8, "What was run from a reader's seat"
+
+16. Old: "Ferrum's release audit ran the README's commands verbatim with Node.js 26.13.0, in a fresh folder holding
+    only the record's files, with no network." New: "Ferrum's release audit of the file set of 10 December 2026 ran
+    the README's commands verbatim with Node.js 26.13.0, in a fresh folder holding only that set's files, with no
+    network."
+17. Old: "The manifest checked 48 of 48 files." New: "Its manifest checked 48 of 48 files."
+18. New: "The published set differs from the set of 10 December 2026 only in this report (a new file in place of
+    the draft of 10 December 2026), the README.md, the MANIFEST_SHA256.txt, ledger_gate_stage2_results.md (line 306,
+    which names the record's DOI), OPTIONAL_FILES.md (rewritten to state what the authors decided) and the added
+    LICENSE; every other file is byte-identical to it."
 
 ## Section 9, contents of the record
 
-14. Old: "Vyom Kulshrestha consents to his address being public in the file, and RelicTek agreed on 10 December
-    2026 to publish the file as sealed, addresses included, so that the journaled hash of SHA256SUMS stays intact."
-    New: "Both authors consented in writing to their addresses being public in the file: RelicTek on 10 December
-    2026, confirmed in one line the same day at 20:54Z, and Vyom Kulshrestha on 11 December 2026."
-15. Old: "Like every file of the record, it is published only with both authors' final approval of the file
-    list." New: "The file is published as sealed, so the journaled hash of SHA256SUMS stays intact."
+19. Old: "The file set assembled for the record holds 49 files (Table 13): 46 files of 119,293,597 bytes, plus this
+    report, the README.md and MANIFEST_SHA256.txt, whose sizes change with each draft of the report and which the
+    manifest covers." New: "The record holds 50 files (Table 13): 47 files of 119,290,699 bytes, plus this report,
+    the README.md, which gives this report's size and SHA-256, and MANIFEST_SHA256.txt, which covers every other
+    file." (The counts and the total are computed from the files on disk.)
+20. In the list of contents, old: "a README.md, OPTIONAL_FILES.md and MANIFEST_SHA256.txt". New: "a README.md,
+    OPTIONAL_FILES.md, LICENSE and MANIFEST_SHA256.txt".
+21. Old: "Still not in it: the boot image whose hash is pinned (decision 10 of the authors), and a snapshot of the
+    after-run stage-1 verifier at 1dd2840 (self-tests at 68b3f03), whose outputs are in the set but cannot be rerun
+    from it." New: "The boot image, whose SHA-256 is pinned (Table 1), is not in the record: the authors decided not
+    to add it."
+22. New: "Nor is a snapshot of the after-run stage-1 verifier at 1dd2840 (self-tests at 68b3f03): the authors kept
+    its outputs in the record as reports a reader can read but not rerun from it."
+24. Old: "The record's OPTIONAL_FILES.md, written while these were open, lists which files drop out or change under
+    each decision: ..." New: "The record's OPTIONAL_FILES.md states what the authors decided for each group of files
+    that was optional when the set was first assembled."
+25. Old: "The branch records/stage2 (local, head 5f7265e) [8] was corrected the same way; that correction is not
+    pushed, and the branch is to be pushed after both authors give final approval." New: "The branch records/stage2
+    [8], corrected the same way, holds the stage-2 archives and reports of this record and was published together
+    with it."
+26. New paragraph "Licences", first sentence: "The record carries two licences."
+27. "The two tools archives, ferrum-ledger-tools-c56f6f8.tar.gz and ferrum-ledger-tools-63a3a94.tar.gz, are under the
+    MIT licence of the repository; the record's LICENSE file is a byte-for-byte copy of the repository's LICENSE,
+    which is the same file at c56f6f8, at 63a3a94 and on the branch main."
+28. "Every other file of the record, this report, the plan, the amendments, the results documents, the run journals,
+    the run records and verifier reports, and RelicTek's signed verdicts, receipts and chain exports inside the
+    records, is under the Creative Commons Attribution 4.0 International licence (CC BY 4.0); RelicTek agreed to that
+    licence for its material on 10 December 2026."
+29. "Neither licence changes the plan's ownership clause, quoted in Section 10."
+30. Old: "Vyom Kulshrestha consents to his address being public in the file, and RelicTek agreed on 10 December 2026
+    to publish the file as sealed, addresses included, so that the journaled hash of SHA256SUMS stays intact." New:
+    "Both authors consented in writing to their addresses being public in the file: RelicTek on 10 December 2026,
+    confirmed in one line the same day at 20:54Z, and Vyom Kulshrestha on 11 December 2026."
+31. Old: "Like every file of the record, it is published only with both authors' final approval of the file list."
+    New: "The file is published as sealed, so the journaled hash of SHA256SUMS stays intact."
+32. Old: "This report cannot print its own hash, so its row in Table 13 has none; the record's README.md, which lists
+    the report's size and hash, changes with it, and MANIFEST_SHA256.txt carries both." New: "This report cannot
+    print its own hash, so its row in Table 13 has none; the record's README.md gives the report's size and hash, and
+    MANIFEST_SHA256.txt carries both."
+33. Removed: "Note on Table 13: the table and the totals in this section are as of the frozen file set of 10
+    December 2026 and will be regenerated for the final version."
+34. Table 13, caption. Old: "The record's file set, from its MANIFEST_SHA256.txt (candidate of 10 December 2026; 49
+    files: 46 files of 119,293,597 bytes, plus this report, the README and the manifest, whose sizes move with the
+    report). ..." New: "The record's file set (50 files: 47 files of 119,290,699 bytes, plus this report, the README
+    and the manifest). ..."
+35. Table 13, rows. Changed: ledger_gate_stage2_results.md (25,076 bytes and a new hash, for its line 306) and
+    OPTIONAL_FILES.md (1,757 bytes and a new hash, rewritten); added: LICENSE (1,073 bytes). The last three rows now
+    read: the report "Ferrum_RelicTek_ledger_gate_joint_report.pdf", "this report", "in README.md and the manifest";
+    "README.md", "in the manifest", "in MANIFEST_SHA256.txt"; "MANIFEST_SHA256.txt", "written last", "lists the other
+    49". The other 44 rows are unchanged.
 
 ## Section 10, roles and ownership
 
-16. Old: "We agreed the plan and the stage-2 amendment together and review this report together." New: "We agreed
-    the plan and the stage-2 amendment together and reviewed this report together."
-17. New: "RelicTek approved the title and text of the second draft of this report on 10 December 2026; its own run
-    of the offline verifier is stated in Section 7."
-18. New: "Both authors approve the final file list before the record is published."
+36. Old: "We agreed the plan and the stage-2 amendment together and review this report together." New: "... and
+    reviewed this report together."
+37. New: "RelicTek approved the title and text of the second draft of this report on 10 December 2026."
+38. New: "As the plan requires, both authors approve the final text and the final file list before the record is
+    published." Followed by: "RelicTek's own run of the offline verifier is stated in Section 7."
 
-## Placeholders still in the final candidate
+## References
 
-- The publication date (title page and header).
-- Item 12, RelicTek's own verifier run.
-- The note on Table 13, Table 13 itself and the totals of Section 9, regenerated from the final manifest.
-- Section 9's sentence on `records/stage2` and reference [8], completed after the push.
+39. Reference [8]. Old: "Ferrum. Stage-2 records and verifier reports, branch records/stage2 (local head 5f7265e; to
+    be pushed after final approval by both authors)." New: "Ferrum. Stage-2 records and verifier reports, branch
+    records/stage2 of the repository [2], published together with this record."

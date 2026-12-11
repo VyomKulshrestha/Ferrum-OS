@@ -1,9 +1,16 @@
-# Zenodo record metadata: FINAL CANDIDATE, not yet approved for publication
+# Zenodo record metadata: final
 
-Final candidate of 11 December 2026. Nothing here is uploaded. Both authors approve the title, the text and the file
-list before the record is published, and either can withhold approval (joint test plan, "Names, claims and
-ownership"). RelicTek approved the title and text of the second draft on 10 December 2026; its own run of the offline
-verifier (see "Account and approval") and the approval of the final file list are the remaining steps.
+The metadata of the joint record, as it is entered on Zenodo. Nothing here is uploaded yet. Both authors approve the
+final text and the final file list before the record is published (joint test plan, line 173). RelicTek approved the
+title and text of the second draft on 10 December 2026.
+
+One input still comes from outside: the sentence on RelicTek's own run of the offline verifier ("RelicTek's own
+verifier run" below). Everything else is final.
+
+## DOI
+
+10.5281/zenodo.25083194, reserved on Zenodo on 11 December 2026 for this record (draft 25083194). It is the record's
+DOI from publication on.
 
 ## Title
 
@@ -17,11 +24,6 @@ draft 1 were considered and not chosen.
 One record holding both stages, type Publication / Report (technical report), with the data bundles and the verifier
 as files of the same record. RelicTek agreed on 10 December to be a creator of one combined record holding both
 stages; stage 1 remains Ferrum's own work under the plan, as Section 10 of the report says.
-
-- The plan describes one Zenodo record of the joint test that holds the plan, the logs, the chains, every verdict,
-  receipt and transaction, and the verifier.
-- One DOI keeps the report and the files it describes under one approval and one version; a reader who cites the
-  findings cites the files with them.
 
 ## Creators, in order
 
@@ -49,7 +51,7 @@ failure lines for allowed payments and the record would exit 4. Online, 13 of 13
 RelicTek's live chain.
 
 The description does not mention RelicTek's own verifier run. If both authors want it on the Zenodo page, add the
-sentence of "Account and approval" below, in the version that applies, as its last sentence.
+sentence of "RelicTek's own verifier run" below, in the version that applies, as its last sentence.
 
 ## Keywords
 
@@ -62,7 +64,7 @@ chain; audit record; adversarial testing; QEMU; offline verification; FerrumOS; 
 
 ## Publication date
 
-PLACEHOLDER: the date both authors give final approval (also the report's `\reportdate`).
+The day of publication. The report itself is dated by month, December 2026.
 
 ## Language
 
@@ -70,15 +72,16 @@ English (eng)
 
 ## Licences
 
-- Report text and data (run records, logs, verifier reports): CC BY 4.0. This includes RelicTek's signed verdicts,
-  receipts and chain exports inside the record: RelicTek agreed to CC BY 4.0 for them on 10 December 2026. The
-  ownership clause of the plan (Background IP, quoted in Section 10 of the report) is untouched by this licence.
-- Code (the two tools and verifier snapshots in the record, at `c56f6f8` and `63a3a94`): MIT, under the
-  repository's `LICENSE` ("Copyright (c) 2026 Vyom Kulshrestha"). Neither snapshot contains a `LICENSE` file; the
-  repository's `LICENSE` sits at its root (present at both commits). Whether to add a copy of it to the record, as
-  a 50th file, is not yet decided.
+The record carries two licences; enter both on the upload form.
 
-How these are entered on the upload form is to be settled when the record is created.
+- MIT (the repository's `LICENSE`, "Copyright (c) 2026 Vyom Kulshrestha"), for the two tools archives only:
+  `ferrum-ledger-tools-c56f6f8.tar.gz` and `ferrum-ledger-tools-63a3a94.tar.gz`. The record's `LICENSE` file is a
+  byte-for-byte copy of the repository's `LICENSE` (git blob 83b56fd7, the same at c56f6f8, 63a3a94 and `main`;
+  1,073 bytes, SHA-256 645f21a62edb2553f77b0d2698b092bd827ffa33d4f6e39ee4de7f76e090d5ed).
+- CC BY 4.0, for every other file: the report, the plan, the amendments, the results documents, the run journals,
+  the run records and verifier reports, and RelicTek's signed verdicts, receipts and chain exports inside the
+  records. RelicTek agreed to CC BY 4.0 for its material on 10 December 2026. The ownership clause of the plan
+  (Background IP, quoted in Section 10 of the report) is untouched by either licence.
 
 ## Related identifiers
 
@@ -88,41 +91,40 @@ How these are entered on the upload form is to be settled when the record is cre
 | https://github.com/VyomKulshrestha/Ferrum-OS | Is supplemented by | Software | Repository |
 | https://github.com/VyomKulshrestha/Ferrum-OS/tree/c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b | Is supplemented by | Software | Stage-2 tools and verifier |
 | https://github.com/VyomKulshrestha/Ferrum-OS/tree/b48d244e9df0d413096600823f323ff82d259e5d | Is supplemented by | Software | Pinned kernel commit |
-| https://github.com/VyomKulshrestha/Ferrum-OS/tree/f39a551e217a1dce1abefdba998a125f425deb6a | Is supplemented by | Dataset | Stage-1 records branch `records/stage1`, corrected head of 10 December (first published at `ded6011` on 7 December; the correction added a `.gitattributes` so the checksum list verifies on a fresh clone, and the first record's pinned reports; the archives did not change) |
-| PLACEHOLDER: `records/stage2` commit URL | Is supplemented by | Dataset | Fill after the branch is pushed, which happens after both authors give final approval (local head `5f7265e` today, not pushed) |
+| https://github.com/VyomKulshrestha/Ferrum-OS/tree/f39a551e217a1dce1abefdba998a125f425deb6a | Is supplemented by | Dataset | Stage-1 records branch `records/stage1`, corrected head of 10 December (first published at `ded6011` on 7 December; the archives did not change) |
+| https://github.com/VyomKulshrestha/Ferrum-OS/tree/records/stage2 | Is supplemented by | Dataset | Stage-2 records branch, pushed together with publication (enter the commit URL of the pushed head on the form) |
 
 ## Account and approval
 
 The record is created from Vyom Kulshrestha's Zenodo account with both authors as creators, as the plan says. It is
-a new record. RelicTek approved the title and text of the second draft on 10 December 2026. Both give final approval
-to the file list before the record is published.
+a new record. RelicTek approved the title and text of the second draft on 10 December 2026. Both authors approve the
+final text and the final file list before the record is published.
 
-RelicTek's own verifier run. Exactly one of these two sentences applies; it is the same sentence as the report's
-`\relictekverifier` (Section 7), and both change together.
+## RelicTek's own verifier run
 
-- (b), active now: "RelicTek has asked for the stage-2 archive and a tools snapshot to run the offline verifier
-  before its final approval; it has not run it yet."
-- (a), after its report arrives: "RelicTek reports that on <DATE> it ran the offline verifier of the stage-2 tools
-  snapshot on the stage-2 counted record on its own machine, with Node.js <VERSION>, and that the verifier exited 5
-  with output identical to the shipped counted-s2-20261207-6e77ac.verify.txt. This is RelicTek's report to Ferrum;
-  Ferrum did not observe that run."
+The one input still to come. It is the same sentence as the report's `\relictekverifier` (Section 7); it is passed
+to the assembly script as parameters, and the script writes it into the report.
+
+- (b), in the files now: "Ferrum shared the record's files with RelicTek on 10 December 2026 for its own run of the
+  offline verifier; no report of that run had reached Ferrum when this report was completed."
+- (a), after its message arrives, built from separable clauses, each kept only if the message states it, dated by
+  the message: "In its message of <message date>, RelicTek reports that it ran the offline verifier of the stage-2
+  tools snapshot on the stage-2 counted record[, on <run date>][, on its own machine][, with Node.js <version>]."
+  ["It reports that the verifier exited <code>."] ["It reports that its output was identical to the shipped
+  counted-s2-20261207-6e77ac.verify.txt."] "This is RelicTek's report to Ferrum; Ferrum did not observe that run."
 
 ## Files
 
-The file set is the one listed, with size and SHA-256 for every file, in the record's own `README.md` table and in
-`MANIFEST_SHA256.txt` (also Table 13 of the report). As of the frozen set of 10 December 2026: 49 files, about
-119.5 MB. Of these, 46 files total 119,293,597 bytes; the other three (the report, the README and the manifest)
-change size whenever the report is replaced, and the manifest covers them. PLACEHOLDER: the table and totals are
-regenerated at assembly (the report's final file name is `Ferrum_RelicTek_ledger_gate_joint_report.pdf`, and
-`ledger_gate_stage2_results.md` gets this record's DOI).
+50 files: 47 data files, the report `Ferrum_RelicTek_ledger_gate_joint_report.pdf`, `README.md` and
+`MANIFEST_SHA256.txt`. Each file's size and SHA-256 is in the record's `README.md` and `MANIFEST_SHA256.txt`, and the
+47 data files are in Table 13 of the report; all figures are computed from the files on disk by the assembly script.
 
-- Stage 1 stays in the record.
-- The five stage-2 development records stay out; the report says that Table 6 cannot be checked from the record's
-  files and gives the hash of each record's `SHA256SUMS`.
+- Stage 1 is in the record.
+- The five stage-2 development records are not; the report gives the hash of each record's `SHA256SUMS`.
 - The stage-2 record's `signer/agreements.txt`, inside the sealed archive, contains both authors' e-mail addresses.
   Both authors consented in writing to their addresses being public in the file: RelicTek on 10 December 2026,
   confirmed in one line the same day at 20:54Z, and Vyom Kulshrestha on 11 December 2026. The file is published as
   sealed.
 - The harness key: RelicTek stated on 10 December 2026 that it was rotating or retiring the key on its side.
-- As in the second draft, the boot image is not in the record (its SHA-256 is pinned in the report and the README),
-  and the after-run stage-1 outputs are in it as reports a reader can read but not rerun from it.
+- The boot image is not in the record (its SHA-256 is pinned in the report and the README); the after-run stage-1
+  outputs are in it as reports a reader can read but not rerun from it; `LICENSE` is in it.

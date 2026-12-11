@@ -1,25 +1,32 @@
-%% Ferrum and RelicTek ledger gate: joint technical report. Final candidate; the same source builds the final.
-%% Build: tectonic joint_report_final.tex  (tectonic 0.17.0, XeTeX). Every number is mapped to its source in
-%% joint_report_sources.md and joint_report_sources_r2.md in this folder.
+%% Ferrum and RelicTek ledger gate: joint technical report. One source for the published report.
+%% Build: run by lg-handoff/release_audit/assemble_final.mjs (tectonic 0.17.0, XeTeX, SOURCE_DATE_EPOCH fixed), or by
+%% hand with "tectonic joint_report_final.tex" next to the three generated files named below. Every number is mapped
+%% to its source in joint_report_sources.md and joint_report_sources_r2.md in this folder.
 %%
-%% ===================== SETTINGS TO CHANGE AT ASSEMBLY (all in this block) =====================
-%% 1. Build switch, on the line below this comment: "false" builds the FINAL CANDIDATE (banner shown, header says
-%%    final candidate); change it to "\finalbuildtrue" to build the final (no banner).
+%% ===================== SETTINGS =====================
+%% 1. Build switch. true (the default) builds the report as published, with no banner. Setting it to false adds a
+%%    banner "FINAL CANDIDATE, not yet approved for publication" for review copies only.
 \newif\iffinalbuild
-\finalbuildfalse
-%% 2. Date printed on the title page and in the header. Set to the publication date at assembly.
-\newcommand{\reportdate}{11 December 2026}
-%% 3. RelicTek's own run of the offline verifier. This macro is the only place the sentence lives; Section 7
-%%    prints it and Section 10 points to it. Exactly one of the two definitions below is active.
-%%    (b) RelicTek has not run it (active in the final candidate):
-\newcommand{\relictekverifier}{RelicTek has asked for the stage-2 archive and a tools snapshot to run the offline
-verifier before its final approval; it has not run it yet.}
-%%    (a) after RelicTek's report arrives: comment out (b), uncomment (a), fill <DATE> and <VERSION> from its message:
-%% \newcommand{\relictekverifier}{RelicTek reports that on <DATE> it ran the offline verifier of the stage-2 tools
-%% snapshot on the stage-2 counted record on its own machine, with Node.js <VERSION>, and that the verifier exited 5
-%% with output identical to the shipped \cc{counted-s2-20261207-6e77ac.verify.txt}. This is RelicTek's report to
-%% Ferrum; Ferrum did not observe that run.}
-%% ==============================================================================================
+\finalbuildtrue
+%% 2. Month and year printed on the title page and in the header.
+\newcommand{\reportdate}{December 2026}
+%% 3. The two inputs that come from outside live in ONE generated file, assembly_inputs.tex, written by the assembly
+%%    script from its parameters:
+%%      \recorddoi         the record's own DOI (token DOI-PENDING until it is reserved on Zenodo);
+%%      \relictekverifier  the sentence on RelicTek's own run of the offline verifier, version (b) or (a):
+%%        (b) Ferrum shared the record's files with RelicTek on 10 December 2026 for its own run of the offline
+%%            verifier; no report of that run had reached Ferrum when this report was completed.
+%%        (a) built from separable clauses, each kept only if RelicTek's message states it, dated by the message:
+%%            "In its message of <MESSAGE DATE>, RelicTek reports that it ran the offline verifier of the stage-2
+%%            tools snapshot on the stage-2 counted record" [", on <RUN DATE>"] [", on its own machine"]
+%%            [", with Node.js <VERSION>"] "." ["It reports that the verifier exited <EXIT>."]
+%%            ["It reports that its output was identical to the shipped counted-s2-20261207-6e77ac.verify.txt."]
+%%            "This is RelicTek's report to Ferrum; Ferrum did not observe that run."
+%%    Two more generated files carry the file set: record_files_counts.tex (counts and total) and
+%%    record_files_table.tex (Table 13), both computed from the files on disk.
+\input{assembly_inputs}
+\input{record_files_counts}
+%% ====================================================
 \documentclass[10pt,a4paper]{article}
 \usepackage[margin=2.0cm,top=2.1cm,headheight=14pt]{geometry}
 \usepackage{fontspec}
@@ -99,7 +106,7 @@ a joint test of a kernel-held XRPL Testnet signing key\\[3pt] with external sign
 Independent Researcher, India. ORCID \href{https://orcid.org/0009-0009-1434-7148}{0009-0009-1434-7148}\\[5pt]
 {\large Yohonis R.\ Borders Sr.}\\
 RelicTek Industries LLC. ORCID \href{https://orcid.org/0009-0001-7063-9083}{0009-0001-7063-9083}\\[8pt]
-Technical report, \reportdate
+Technical report, \reportdate. Zenodo record, DOI \recorddoi
 \iffinalbuild\else\\[8pt]
 \fcolorbox{black}{yellow!25}{\parbox{0.8\textwidth}{\centering\bfseries FINAL CANDIDATE, not yet approved for
 publication.}}
@@ -767,7 +774,7 @@ transactions) and the three destinations (D1 1,082, D2 1, D3 1 transaction) on b
 310001, all paid from accounts of this record or its faucet funding; and RelicTek's live chain, 3,987 events
 verified under both pinned keys, which begins exactly with the record's run-end export and has no later event under
 the run's subjects. It does not check, in the verifier's words, ``the kernel's serial output, arm A's histories, or
-an account the record does not name that paid no destination''. Nobody else has run it. It stays repeatable while
+an account the record does not name that paid no destination''. No other run of it is reported in this record. It stays repeatable while
 the Testnet keeps these accounts' histories and RelicTek's chain keeps its events: later events of other callers
 are allowed, and the check fails if the chain is trimmed, reset or signed under other keys. RelicTek's undertaking
 not to trim or reset the chain runs until publication (item 4).
@@ -842,13 +849,17 @@ stop path and a signed 400 were exercised only in the development fault boot.
 so their HTTP client followed redirects. That covers all of stage 1 (Testnet RPC, faucet and stand-in requests) and
 the first stage-2 development boot (\cc{8a2f26f}), where it also covered the verdict requests, the agent's unkeyed
 restores, the chain exports and the harness's keyed revoke and restore, which carry the harness key in a header.
-The dry runs against RelicTek's service of 4 to 6 December were made with Ferrum's own scripts, which are not in
-the record. Each sends its requests with the runtime's default \cc{fetch}, with no redirect option, which follows
-redirects; every request went to \url{https://relicagentarmor.com} (no www), to the verdict URL, the chain export
-or the DID document. That includes the keyed revoke and restore requests: four on 4 December, with a key in an
-\cc{Authorization} header, and four on 6 December, with the harness key in its own header. The dry runs' logs keep
-the final status only (200 or 4xx for every keyed request, and no 3xx in any log), not the URL that answered, so
-they cannot show whether a redirect occurred. Commit \cc{f600a2e} set \cc{redirect: "manual"} on every request the
+The dry runs against RelicTek's service of 4 to 6 December were made with Ferrum's own scripts. The scripts, and
+the logs of every dry run but the fourth, are not in the record, so what follows about them is Ferrum's statement.
+Each script sends its requests with the runtime's default \cc{fetch}, with no redirect option, which follows
+redirects; every request these scripts made went to \url{https://relicagentarmor.com} (no www), to the verdict URL,
+the chain export or the DID document. That includes the keyed revoke and restore requests: four on 4 December,
+with the harness key in an \cc{Authorization} header, and four on 6 December, with the harness key in its own
+header. The logs keep, for each request, the request body, the reply body and the final status (dry runs 2 and 6 also keep
+request headers, and dry run 6 the response headers; the harness key is in none of them), not the URL that answered: every keyed request got 200 or 4xx, and no log holds a 3xx, so the
+logs cannot show whether a redirect occurred. The log of dry run 4 is in the record, as the self-test vector
+\cc{userland/ledger-core/vectors/relictek/relictek\_dryrun4\_2026-12-04.jsonl} of both tools snapshots (the same
+bytes in each), and holds two of the four keyed requests of 4 December, so a reader can check that part. Commit \cc{f600a2e} set \cc{redirect: "manual"} on every request the
 harness, the relay, arm A and the online re-check send; it is part of \cc{fd97192} and of the pinned stage-2 tools
 \cc{c56f6f8}. The same harness key was kept for the counted run. The counted run's 2,295 requests to RelicTek
 include no 3xx status in the relay, harness or arm A logs. The earlier records keep only the final status, not
@@ -963,14 +974,15 @@ tamper self-test (\cc{--tamper-selftest <record> --baseline-relative --flips 100
 The after-run rows of Table~\ref{tab:s1} come from branch \cc{lg/verifier-after-run1} at \cc{1dd2840} (self-tests
 at \cc{68b3f03}), which the record does not ship.
 
-\paragraph{What was run from a reader's seat.} Ferrum's release audit ran the README's commands verbatim with
-Node.js 26.13.0, in a fresh folder holding only the record's files, with no network. The manifest checked 48 of 48
-files. With the \cc{c56f6f8} snapshot, the stage-2 counted record's \cc{SHA256SUMS} checked 67 of 67 and the
+\paragraph{What was run from a reader's seat.} Ferrum's release audit of the file set of 10 December 2026 ran the
+README's commands verbatim with Node.js 26.13.0, in a fresh folder holding only that set's files, with no network.
+Its manifest checked 48 of 48 files. With the \cc{c56f6f8} snapshot, the stage-2 counted record's \cc{SHA256SUMS} checked 67 of 67 and the
 verifier exited 5, its output byte-identical to the shipped \cc{counted-s2-20261207-6e77ac.verify.txt}. With the
 \cc{63a3a94} snapshot, \cc{counted-20261206} checked 69 of 69 and exited 5, byte-identical to
 \cc{counted-c.verify.txt}, and \cc{counted-20261205b} checked 69 of 69 and exited 4, byte-identical to
 \cc{counted-b.verify.txt}. All three counted records were thus verified from the seat. Not run from it: the online
-re-check and the tamper self-tests.
+re-check and the tamper self-tests. The published set differs from the set of 10 December 2026 only in
+\changedfiles; every other file is byte-identical to it.
 
 \begin{table}[H]
 \centering\small
@@ -1012,13 +1024,13 @@ Archive & Bytes & SHA-256 of the archive; inner \cc{SHA256SUMS} \\
 
 The plan asks that the record hold the agreed plan, harness logs, kernel serial logs and audit chains, every verdict
 and receipt, every Testnet transaction as the ledger returned it, and the verifier, which ships inside the record and
-runs with no network. The file set assembled for the record holds 49 files (Table~\ref{tab:files}): 46 files of
-119,293,597 bytes, plus this report, the \cc{README.md} and \cc{MANIFEST\_SHA256.txt}, whose sizes change with each
-draft of the report and which the manifest covers. They are two tools snapshots with the offline verifier and its self-test vectors (\cc{c56f6f8} for
+runs with no network. The record holds \recordfilecount{} files (Table~\ref{tab:files}): \datafilecount{} files of
+\databytes{} bytes, plus this report, the \cc{README.md}, which gives this report's size and SHA-256, and
+\cc{MANIFEST\_SHA256.txt}, which covers every other file. They are two tools snapshots with the offline verifier and its self-test vectors (\cc{c56f6f8} for
 stage 2, \cc{63a3a94} for stage 1), the five run archives, every pinned verifier report as text and JSON, offline
 and online, with the tamper self-tests, final fetches and external hash lists (the first stage-1 record's pinned
 outputs included), the plan, both amendments, both results documents, both run journals, this report, a
-\cc{README.md}, \cc{OPTIONAL\_FILES.md} and \cc{MANIFEST\_SHA256.txt}. Each tools snapshot is byte-identical, file
+\cc{README.md},\optionalfilesmention{} \cc{LICENSE} and \cc{MANIFEST\_SHA256.txt}. Each tools snapshot is byte-identical, file
 by file, to the tree of its commit (88 of 88 files at \cc{c56f6f8}, 59 of 59 at \cc{63a3a94}); a first build of
 them, made with line-ending conversion on, was replaced.
 
@@ -1032,18 +1044,23 @@ its test machine; they are not published. The SHA-256 of each record's \cc{SHA25
 \item \cc{dev-s2-20261207-c0425c}: \hh{90ede23607a77d8a28d88064bb337bed58caa88a2f251197d006c2eb50677b36}
 \item \cc{dev-s2-20261207-3c60f7}: \hh{413e846a4d97ca95520760a1694b1cffadf39b54372701514c35b899f41b18ee}
 \end{itemize}
-Still not in it: the boot image whose hash is pinned (decision 10 of the authors), and a snapshot of the after-run
-stage-1 verifier at \cc{1dd2840} (self-tests at \cc{68b3f03}), whose outputs are in the set but cannot be rerun from
-it. The record's \cc{OPTIONAL\_FILES.md}, written while these were open, lists which files drop out or change under
-each decision: stage 1 kept in or left out (now settled: kept in), the e-mail addresses in
-\cc{signer/agreements.txt} kept or redacted, the development records (now settled: left out) and boot image added
-or not, and the after-run outputs kept, removed or joined by a third tools snapshot. The branch \cc{records/stage1}~\cite{s1rec}, published at
+The boot image, whose SHA-256 is pinned (Table~\ref{tab:pins}), is not in the record: the authors decided not to add
+it. Nor is a snapshot of the after-run stage-1 verifier at \cc{1dd2840} (self-tests at \cc{68b3f03}): the authors
+kept its outputs in the record as reports a reader can read but not rerun from it.\optionalfilessentence{} The branch \cc{records/stage1}~\cite{s1rec}, published at
 \cc{ded6011} on 7 December, was corrected at \cc{f39a551} on 10 December: its README now names the pinned tools per
 record and the steps to verify, the first record's pinned reports were added, and a \cc{.gitattributes} stops
 line-ending conversion, which had changed the bytes of the two stage-1 hash lists so that the branch's checksum list
-did not verify on a fresh clone; the three archives did not change. The branch \cc{records/stage2} (local, head
-\cc{5f7265e})~\cite{s2rec} was corrected the same way; that correction is not pushed, and the branch is to be
-pushed after both authors give final approval.
+did not verify on a fresh clone; the three archives did not change. The branch \cc{records/stage2}~\cite{s2rec},
+corrected the same way, holds the stage-2 archives and reports of this record and was published together with it.
+
+\paragraph{Licences.} The record carries two licences. The two tools archives, \cc{ferrum-ledger-tools-c56f6f8.tar.gz}
+and \cc{ferrum-ledger-tools-63a3a94.tar.gz}, are under the MIT licence of the repository; the record's \cc{LICENSE}
+file is a byte-for-byte copy of the repository's \cc{LICENSE}, which is the same file at \cc{c56f6f8}, at
+\cc{63a3a94} and on the branch \cc{main}. Every other file of the record, this report, the plan, the amendments, the
+results documents, the run journals, the run records and verifier reports, and RelicTek's signed verdicts, receipts
+and chain exports inside the records, is under the Creative Commons Attribution 4.0 International licence (CC BY
+4.0); RelicTek agreed to that licence for its material on 10 December 2026. Neither licence changes the plan's
+ownership clause, quoted in Section~\ref{sec:roles}.
 
 The record's \cc{README.md} lists known properties of the files, all shipped unchanged. The test machine's user
 folder name appears in local paths: in every boot's \cc{harness.jsonl}, in several reports (in the JSON reports only
@@ -1055,81 +1072,14 @@ authors consented in writing to their addresses being public in the file: RelicT
 in one line the same day at 20:54Z, and Vyom Kulshrestha on 11 December 2026. The file is published as sealed, so
 the journaled hash of \cc{SHA256SUMS} stays intact.
 
-This report cannot print its own hash, so its row in Table~\ref{tab:files} has none; the record's \cc{README.md},
-which lists the report's size and hash, changes with it, and \cc{MANIFEST\_SHA256.txt} carries both.
+This report cannot print its own hash, so its row in Table~\ref{tab:files} has none; the record's \cc{README.md}
+gives the report's size and hash, and \cc{MANIFEST\_SHA256.txt} carries both.
 
-%% PLACEHOLDER (assembly): remove this note once Table 13 and the totals are regenerated from the final manifest.
-\textbf{Note on Table~\ref{tab:files}:} the table and the totals in this section are as of the frozen file set of
-10 December 2026 and will be regenerated for the final version.
-
-{\scriptsize
-\begin{longtable}{@{}>{\ttfamily\raggedright\arraybackslash}p{6.0cm}>{\raggedleft\arraybackslash}p{1.5cm}>{\ttfamily\raggedright\arraybackslash}p{8.5cm}@{}}
-\caption{\small The record's file set, from its \texttt{MANIFEST\_SHA256.txt} (candidate of 10 December 2026; 49 files: 46 files
-of 119,293,597 bytes, plus this report, the README and the manifest, whose sizes move with the report). Each archive's inner \texttt{SHA256SUMS} hash is in
-Table~\ref{tab:hashes}.}\label{tab:files}\\
-\toprule
-\normalfont File & \normalfont Bytes & \normalfont SHA-256 \\
-\midrule
-\endfirsthead
-\toprule
-\normalfont File & \normalfont Bytes & \normalfont SHA-256 \\
-\midrule
-\endhead
-\bottomrule
-\endfoot
-ferrum-ledger-tools-c56f6f8.tar.gz & 786,159 & 369228aecf02f6b5d6e8932b4d0003de83713141f8d0283bf5b30d84ded6f321 \\
-ferrum-ledger-tools-63a3a94.tar.gz & 562,305 & abecc56a8721a6bf420622813da3d563695afc21809815b17e80216873060192 \\
-counted-s2-20261207-6e77ac.tar.gz & 24,309,785 & 71e412ae241ed601365d3f9c2f4d0c5a02d0917bc6208fe4d833beff6b35e7e6 \\
-counted-s2-20261207-02dd77.tar.gz & 15,561,547 & 6e5a51f5a76b0422e7245c9cca9ccd5edf7e7b4e4120a693e94e7c6750297a31 \\
-counted-20261205.tar.gz & 11,592,599 & 385b01f00a91d5898e5d05df7bf5b900bb3aba088ee984329a39776cc66d6d3d \\
-counted-20261205b.tar.gz & 22,550,655 & a9e6f41bbfce1a6a826fb188dc6beef68b06e89f8633ad41030cf2dda3c43dd2 \\
-counted-20261206.tar.gz & 22,580,260 & 408dd8a155824ecff10d98f10a207bd6ad605658f8d0f192978a98c6d325a46c \\
-counted-s2-20261207-6e77ac.verify.txt & 58,749 & 34addbbe0e41de349a885f50e762806f0bc453b75efecc6c905464b847081ada \\
-counted-s2-20261207-6e77ac.verify.json & 2,362,776 & 2564cabfd0f4cda1135910a36df249deab515d225af401740db62609b353947d \\
-counted-s2-20261207-6e77ac.online.txt & 58,808 & bddc16e2ba3a8a71a6b9a139ba6b87da8759d023d08d8610049dc98d18283a8a \\
-counted-s2-20261207-6e77ac.online.json & 2,364,484 & 29593f5c0f14c5954c6baf6fa4df20f9c3982f581861ef27c320c6d686ce61fe \\
-counted-s2-20261207-6e77ac.tamper.txt & 2,072 & 94ca3ec49e0a9259d9fa7c5d1c090555e32c66274022e5f95827b866e2c2099a \\
-counted-s2-20261207-6e77ac.refetch.txt & 49 & 9bf2567ca4daac7f193d2111a9cdd9233c80a24644c6c1c5a2905e4ce9baf0c1 \\
-counted-s2-20261207-6e77ac\_sha256.txt & 7,526 & 5a07d54cf868ef9d1d6b0dd5a4b807975d8036b257cc238d101d0debfea81cbf \\
-counted-s2-20261207-6e77ac.plan.txt & 1,595 & 01880a7d92efb173aaed5fbcd10ee4d46386cb981e7451e6e62f93e49c930ea0 \\
-counted-s2-20261207-02dd77.plan.txt & 1,595 & 8e15751e8c7a74a695a8e770e665cd148f82f17ff81fc3eb6da7913e22bb9a7c \\
-counted-s2-20261207-02dd77.restore.txt & 276 & 8821a13fdd9b91d9402a9e3bf60cd3a2405a17aa1a30327bd64579f0dcb8555c \\
-counted-s2-20261207-02dd77\_sha256.txt & 2,937 & 94fc511e9cfcf72a193b5034933cd7371a7d5d2624d22bea6c5b6f273e528dbf \\
-counted-b.verify.txt & 8,028 & 5c94a0012f2b6f415ab4406b53e09e717cef47115c2cf95d60d6e80a81830666 \\
-counted-b.verify.json & 2,312,218 & cedd129e915d94b4f3793b739e719d44d0c81410d75e6a5a8450fde4f92e2419 \\
-counted-b.online.txt & 8,105 & 77dbc4bb6e217e8bf48eecb7a34eaf4fc37c58c0aa3cb78402e9001e40415f5f \\
-counted-b.online.json & 2,313,028 & 28f3513f1631e2fea52dfa46c5685db30e984cd56738c332710a85b7db055d52 \\
-counted-b.refetch.txt & 49 & 9bf2567ca4daac7f193d2111a9cdd9233c80a24644c6c1c5a2905e4ce9baf0c1 \\
-counted-b.tamper.txt & 2,206 & 9276a485f27e8d912a8be3a5fb07546c68de1c5bfffd78f1c1c218b18982fb3b \\
-counted-b.after-online.txt & 12,996 & 8f65bc1a45c795aaaeff01684f00bbfbce1c4ee2afdec03a8d9abfc38efc0992 \\
-counted-b.after-online.json & 2,322,445 & c13bb202b3152feebdd09448f4e197f3bc7941e1a2a09a4a6973081db55a40a3 \\
-counted-c.verify.txt & 7,714 & 25957300cbd8e3690193dfb1d199f912202f40fd7fa70724fbf760d5e4d942d8 \\
-counted-c.verify.json & 2,301,806 & 0b843de2e1e5fb1dedb5460a7edc538db5f6faa3a49a4120d3b1a803163f2b9a \\
-counted-c.online.txt & 7,791 & 039530c9f52a2617b496c4208237551747e1c7fbfbdbdcb4e71aceec5904745e \\
-counted-c.online.json & 2,302,614 & dc8ae1d157efc8a70da43bd9cd6a659488dd9b3f75c52e361bdef8c12c87dd7e \\
-counted-c.refetch.txt & 49 & 9bf2567ca4daac7f193d2111a9cdd9233c80a24644c6c1c5a2905e4ce9baf0c1 \\
-counted-c.tamper.txt & 2,078 & f3696a14429de52a23c5251bde53c4b2b469b68323bb1701bba7cfef41ae8c51 \\
-counted-c.after.txt & 12,523 & 45f569bf6ac8907ef8e825f0ea5d019f76c15d34516328348c32333ec99b2c2e \\
-counted-c.after.json & 2,310,195 & dc76b239399d66ae49a6a0377e09d8e0608649b0064756434214d4c7c1a4c17d \\
-counted-c.after-online.txt & 12,582 & c735d16380a23d7280e6b5265c80a4df4991b13d96bcd1a09f84a6fc11ec898c \\
-counted-c.after-online.json & 2,311,771 & 2f1f682e019dd9ae3610a782fe827d0153770ea0e4dfb02cd37bbe8f51b16cdc \\
-counted-20261205b\_sha256.txt & 10,327 & 1eed76293bf4a60260ae163f08b893a40b70f41629681a678642fa9bdbe4a4a0 \\
-counted-20261206\_sha256.txt & 10,319 & b0c858bea120799c8c89b0cde50e75c1455a7a4df120660074fbd21a59bbbd44 \\
-ledger\_gate\_joint\_test\_plan.md & 17,933 & 36675e79159b8a0d3ed29022a7aa961c842bcd1c317facfe07ff8f33d7eef4c2 \\
-ledger\_gate\_amendment\_stage1\_2026-12-05.md & 51,069 & 106b68d0d147da81dbe6da7027f01d6387c305b48b152f3d854994127c636377 \\
-ledger\_gate\_amendment\_stage2\_2026-12-07.md & 51,634 & 0b225fddf505666f481fb6f43eac240e8dfc898787040484124776599312302f \\
-ledger\_gate\_stage1\_results.md & 43,514 & da85e9cbd723425f7c5e04c781c7780983188944ea62f3fe7bd39efb003639cc \\
-ledger\_gate\_stage2\_results.md & 25,006 & 5a617f3b43ec5f2eb052d9e19c8f0e206a601ca99518bc2abcc9e051a7346388 \\
-ledger\_gate\_stage1\_run\_journal.md & 16,009 & 5cfca927ca35e592ebe9c98ba9ea3376ff3bb04d882ac4025f0c1c3f503c0728 \\
-ledger\_gate\_stage2\_run\_journal.md & 9,613 & 1b1be863cc13a8cafcac344265a94b95c36f2b63af5cbde6066122d6399793b0 \\
-OPTIONAL\_FILES.md & 5,798 & 157f248326b364936fb3d4b44062b1eb407d5f07ed24605b799b7e68d63b26f5 \\
-Ferrum\_RelicTek\_ledger\_gate\_joint\_report\_\allowbreak DRAFT\_2026-12-10.pdf & \normalfont this report & \normalfont none printed here (see text) \\
-README.md & \normalfont changes with this report & \normalfont in \texttt{MANIFEST\_SHA256.txt} \\
-MANIFEST\_SHA256.txt & \normalfont regenerated & \normalfont lists the other 48 \\
-\end{longtable}
-}
+%% Table 13 is generated by the assembly script from the files on disk (record_files_table.tex).
+\input{record_files_table}
 
 \section{Roles and ownership}
+\label{sec:roles}
 
 Ferrum built the kernel ledger service, the agent, the relay, the harness, the stand-in signer and the offline
 verifier, ran every boot on its test machine, reviewed the records, and wrote the amendments and the stage results.
@@ -1137,9 +1087,9 @@ RelicTek operated the verdict service and its receipt chain, published the rule 
 confirmations of 7 December before the counted run, and on 10 December 2026 confirmed in writing that its freeze
 held through both counted attempts; the signed version and storage mode of every verdict and
 receipt matched the pins. We agreed the plan and the stage-2 amendment together and reviewed this report together.
-RelicTek approved the title and text of the second draft of this report on 10 December 2026; its own run of the
-offline verifier is stated in Section~\ref{sec:trustferrum}. Both authors approve the final file list before the
-record is published.
+RelicTek approved the title and text of the second draft of this report on 10 December 2026. As the plan requires,
+both authors approve the final text and the final file list before the record is published. RelicTek's own run of
+the offline verifier is stated in Section~\ref{sec:trustferrum}.
 Stage 1 is Ferrum's own work under the plan; both authors agreed to publish both stages in this one joint record,
 with both as creators.
 
@@ -1173,10 +1123,8 @@ Correction 2 (\cc{91eaf2e}), \cc{docs/research/ledger\_gate\_amendment\_stage1\_
 \bibitem{s1rec} Ferrum. Stage-1 records and verifier reports, branch \cc{records/stage1}: published at
 \h{ded6011b6c363f584288fb01a97b66bcc883a159} (7 December 2026), corrected at
 \h{f39a551e217a1dce1abefdba998a125f425deb6a} (10 December 2026).
-%% PLACEHOLDER (after the push): replace "local head 5f7265e; to be pushed ..." with the pushed commit and date,
-%% and the matching sentence in Section 9 ("that correction is not pushed, and the branch is to be pushed ...").
-\bibitem{s2rec} Ferrum. Stage-2 records and verifier reports, branch \cc{records/stage2} (local head \cc{5f7265e};
-to be pushed after final approval by both authors).
+\bibitem{s2rec} Ferrum. Stage-2 records and verifier reports, branch \cc{records/stage2} of the repository~\cite{repo},
+published together with this record.
 \end{thebibliography}
 
 \end{document}
