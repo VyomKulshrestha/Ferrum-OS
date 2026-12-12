@@ -303,7 +303,7 @@ From the stage-2 amendment and every stage-2 verification report (`stage 2 limit
 | Completed counted record | `counted-s2-20261207-6e77ac` (`SHA256SUMS` `b755b67df65e16ef1c774a88b5d63951bf7585398ed14335fbcb524c26b4f122`, 69 files in external hash list) |
 | Unfinished first attempt | `counted-s2-20261207-02dd77` (kept untouched as evidence; 32 files, `counted-s2-20261207-02dd77_sha256.txt`) |
 
-`<STAGE2_PUBLICATION>`
+Published in the joint record of Ferrum and RelicTek on Zenodo, DOI 10.5281/zenodo.25083194.
 
 Commands, with Node 26, from commit `c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b`:
 
