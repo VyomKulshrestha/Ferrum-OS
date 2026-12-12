@@ -6,8 +6,8 @@ title and text of the second draft on 10 December 2026, and in its message of 11
 with the repository's `LICENSE` file added, and the second draft's text with the sentence on its own verifier run
 updated.
 
-The file set is assembled: 50 files in `release_audit/zenodo_final2`, manifest SHA-256
-469973cdc5a81688e369734b3b3b20a6545dfcdd5fec9726e2a3fb577b3e94a5.
+The file set is assembled: 50 files in `release_audit/zenodo_final3`, manifest SHA-256
+75270869881eb546e362a7764d50b2bf2130f68842585605b700260fb903dc25.
 
 ## DOI
 
@@ -114,7 +114,7 @@ The same sentence as the report's Section 7 and the record's `README.md`:
 
 "In its message of 11 December 2026, RelicTek reports that it ran the record's offline verifier
 (tools/ledger/verify_offline.mjs) on the stage-2 counted record, with Node.js 26.15.0 on Windows x64, with no
-network. It reports that that record's SHA256SUMS check passed 67 of 67. It reports that the verifier exited 5. It
+network. It reports that the SHA256SUMS check of that record passed 67 of 67. It reports that the verifier exited 5. It
 reports that its output was byte-identical to the shipped counted-s2-20261207-6e77ac.verify.txt (58,749 of 58,749
 bytes). This is RelicTek's report to Ferrum; Ferrum did not observe that run."
 
@@ -123,7 +123,7 @@ bytes). This is RelicTek's report to Ferrum; Ferrum did not observe that run."
 50 files: 47 data files, the report `Ferrum_RelicTek_ledger_gate_joint_report.pdf`, `README.md` and
 `MANIFEST_SHA256.txt`. Each file's size and SHA-256 is in the record's `README.md` and `MANIFEST_SHA256.txt`, and the
 47 data files are in Table 13 of the report; all figures are computed from the files on disk by the assembly script.
-In all, 119,512,544 bytes; the 47 data files total 119,290,890 bytes.
+In all, 119,512,466 bytes; the 47 data files total 119,290,890 bytes.
 
 - Stage 1 is in the record.
 - The five stage-2 development records are not; the report gives the hash of each record's `SHA256SUMS`.

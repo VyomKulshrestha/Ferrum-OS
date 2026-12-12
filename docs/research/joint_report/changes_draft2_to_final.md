@@ -3,17 +3,17 @@
 Second draft: `Ferrum_RelicTek_ledger_gate_joint_report_DRAFT2_2026-12-11.pdf` (SHA-256
 `8e498daec79c93115e9ca96be079d8506c0b7125edaff70a116d2bb083cb1cc8`), unchanged.
 Final text: `Ferrum_RelicTek_ledger_gate_joint_report.pdf` in the record (SHA-256
-`86352fc1a694864951e12999c9fc1c7960ff02e12c69bb4e0c8619eb48dbfd2c`, 185,284 bytes, 18 pages), built from
+`925494acca2754236a423a8df93d598ae8a0d7d4a424745a52ba3d36adaa5a15`, 185,171 bytes, 18 pages), built from
 `joint_report_final.tex`.
 
 Every change comes from RelicTek's messages of 10 and 11 December 2026, from Vyom Kulshrestha's decisions of 11
 December 2026, from the record's DOI reserved on 11 December 2026, or from Ferrum's dry-run scripts and logs of 4 to
-6 December 2026. Checked against a line diff of the two sources: 22 hunks, all listed below and nothing else. The
+6 December 2026. Checked against a line diff of the two sources: 23 hunks, all listed below and nothing else. The
 abstract, every number of the results and Tables 1 to 12 are unchanged. Table 13 and the counts of Section 9 are now
 computed from the files on disk when the record is assembled.
 
-Count: 39 changed or added sentences or table parts in the printed text (items 1 to 39), plus four changes that do
-not print (items A to D). Item 23 is the statement of RelicTek's own run of the offline verifier, from its message of
+Count: 39 changed or added sentences or table parts in the printed text (items 1 to 39), plus five changes that do
+not print (items A to E). Item 23 is the statement of RelicTek's own run of the offline verifier, from its message of
 11 December 2026.
 
 ## Not printed
@@ -26,6 +26,7 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
 - C. Labels on the paragraph "What Ferrum was trusted for" and on Section 10, so that other sections can point to
   them.
 - D. Table 13 moves from the source into a generated file.
+- E. A layout command keeps the line "The plan's ownership clause reads:" on the same page as the quotation.
 
 ## Title page and running header
 
@@ -77,7 +78,7 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
 23. (Listed here because it stands here.) New, the statement of RelicTek's own run, five sentences taken from its
     message of 11 December 2026: "In its message of 11 December 2026, RelicTek reports that it ran the record's
     offline verifier (tools/ledger/verify_offline.mjs) on the stage-2 counted record, with Node.js 26.15.0 on
-    Windows x64, with no network. It reports that that record's SHA256SUMS check passed 67 of 67. It reports that the
+    Windows x64, with no network. It reports that the SHA256SUMS check of that record passed 67 of 67. It reports that the
     verifier exited 5. It reports that its output was byte-identical to the shipped
     counted-s2-20261207-6e77ac.verify.txt (58,749 of 58,749 bytes). This is RelicTek's report to Ferrum; Ferrum did
     not observe that run."
@@ -120,7 +121,7 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
     pushed, and the branch is to be pushed after both authors give final approval." New: "The branch records/stage2
     [8], corrected the same way, holds the stage-2 archives and reports of this record and was published together
     with it."
-26. New paragraph "Licences" (the second draft had none; it said nothing on licences). Its six sentences, in full,
+26. New paragraph "Licences" (the second draft had none; it said nothing on licences). Its seven sentences, in full,
     are items 26 to 29. First sentence: "The record carries two licences."
 27. Second and third sentences: "The two tools archives, ferrum-ledger-tools-c56f6f8.tar.gz and
     ferrum-ledger-tools-63a3a94.tar.gz, are under the MIT licence of the repository, except RelicTek's reference data
@@ -129,11 +130,11 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
     the c56f6f8 archive), which is RelicTek's material under the Creative Commons Attribution 4.0 International
     licence (CC BY 4.0). The record's LICENSE file is a byte-for-byte copy of the repository's LICENSE, which is the
     same file at c56f6f8, at 63a3a94 and on the branch main."
-28. Fourth and fifth sentences: "Every other file of the record except LICENSE itself, this report, the plan, the
-    amendments, the results documents, the run journals, the run records and verifier reports, and RelicTek's signed
-    verdicts, receipts and chain exports inside the records, is under CC BY 4.0. RelicTek agreed on 10 December 2026
-    to CC BY 4.0 for its signed verdicts, receipts and chain exports in the record."
-29. Sixth sentence: "Neither licence changes the plan's ownership clause, quoted in Section 10."
+28. Fourth, fifth and sixth sentences: "Apart from LICENSE itself, every other file of the record is under CC BY
+    4.0. That covers this report, the plan, the amendments, the results documents, the run journals, the run records
+    and verifier reports, and RelicTek's signed verdicts, receipts and chain exports inside the records. RelicTek
+    agreed on 10 December 2026 to CC BY 4.0 for its signed verdicts, receipts and chain exports in the record."
+29. Seventh sentence: "Neither licence changes the plan's ownership clause, quoted in Section 10."
 30. Old: "Vyom Kulshrestha consents to his address being public in the file, and RelicTek agreed on 10 December 2026
     to publish the file as sealed, addresses included, so that the journaled hash of SHA256SUMS stays intact." New:
     "Both authors consented in writing to their addresses being public in the file: RelicTek on 10 December 2026,
