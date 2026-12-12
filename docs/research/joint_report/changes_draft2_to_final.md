@@ -2,18 +2,19 @@
 
 Second draft: `Ferrum_RelicTek_ledger_gate_joint_report_DRAFT2_2026-12-11.pdf` (SHA-256
 `8e498daec79c93115e9ca96be079d8506c0b7125edaff70a116d2bb083cb1cc8`), unchanged.
-Final text: `Ferrum_RelicTek_ledger_gate_joint_report.pdf` in the record, built from `joint_report_final.tex` by the
-assembly script; a copy is `Ferrum_RelicTek_ledger_gate_joint_report_FINAL_CANDIDATE_2026-12-11.pdf`.
+Final text: `Ferrum_RelicTek_ledger_gate_joint_report.pdf` in the record (SHA-256
+`e30c6f112e44b92b58b9c17e5fd8217a31afe772d6cdb30304217ca636f70ea0`, 184,904 bytes, 18 pages), built from
+`joint_report_final.tex`.
 
-Every change comes from RelicTek's two replies of 10 December 2026, from Vyom Kulshrestha's decisions of 11 December
-2026, from the record's DOI reserved on 11 December 2026, or from Ferrum's dry-run scripts and logs of 4 to 6
-December 2026. Checked against a line diff of the two sources: 22 hunks, all listed below and nothing else. The
+Every change comes from RelicTek's messages of 10 and 11 December 2026, from Vyom Kulshrestha's decisions of 11
+December 2026, from the record's DOI reserved on 11 December 2026, or from Ferrum's dry-run scripts and logs of 4 to
+6 December 2026. Checked against a line diff of the two sources: 22 hunks, all listed below and nothing else. The
 abstract, every number of the results and Tables 1 to 12 are unchanged. Table 13 and the counts of Section 9 are now
 computed from the files on disk when the record is assembled.
 
 Count: 39 changed or added sentences or table parts in the printed text (items 1 to 39), plus four changes that do
-not print (items A to D). One of them, item 23, is the sentence on RelicTek's own run of the offline verifier; it is
-the only text still to change, and it changes only when RelicTek's report of its run arrives.
+not print (items A to D). Item 23 is the statement of RelicTek's own run of the offline verifier, from its message of
+11 December 2026.
 
 ## Not printed
 
@@ -36,7 +37,7 @@ the only text still to change, and it changes only when RelicTek's report of its
 
 ## Section 6.6, online re-check
 
-4. Old: "Nobody else has run it." New: "No other run of it is reported in this record."
+4. Old: "Nobody else has run it." New: "No other run of the online re-check is reported in this record."
 
 ## Section 7, "Redirects"
 
@@ -73,13 +74,12 @@ the only text still to change, and it changes only when RelicTek's report of its
 14. Old: "Ferrum wrote and ran the verifier, the online re-check and the self-tests; RelicTek has asked for the
     stage-2 archive and a tools snapshot to run the offline verifier before its final approval; it has not run it
     yet." New: "Ferrum wrote and ran the verifier, the online re-check and the self-tests."
-23. (Listed here because it stands here.) New, the sentence on RelicTek's own run, today: "Ferrum shared the
-    record's files with RelicTek on 10 December 2026 for its own run of the offline verifier; no report of that run
-    had reached Ferrum when this report was completed." When RelicTek's report arrives it becomes, with each bracketed
-    part kept only if RelicTek's message states it: "In its message of <date>, RelicTek reports that it ran the
-    offline verifier of the stage-2 tools snapshot on the stage-2 counted record[, on <date of the run>][, on its own
-    machine][, with Node.js <version>]. [It reports that the verifier exited <code>.] [It reports that its output was
-    identical to the shipped counted-s2-20261207-6e77ac.verify.txt.] This is RelicTek's report to Ferrum; Ferrum did
+23. (Listed here because it stands here.) New, the statement of RelicTek's own run, five sentences taken from its
+    message of 11 December 2026: "In its message of 11 December 2026, RelicTek reports that it ran the record's
+    offline verifier (tools/ledger/verify_offline.mjs) on the stage-2 counted record, with Node.js 26.15.0 on
+    Windows x64, with no network. It reports that the record's SHA256SUMS check passed 67 of 67. It reports that the
+    verifier exited 5. It reports that its output was byte-identical to the shipped
+    counted-s2-20261207-6e77ac.verify.txt (58,749 of 58,749 bytes). This is RelicTek's report to Ferrum; Ferrum did
     not observe that run."
 
 ## Section 7, "Not checked for this report"
@@ -155,9 +155,12 @@ the only text still to change, and it changes only when RelicTek's report of its
 
 36. Old: "We agreed the plan and the stage-2 amendment together and review this report together." New: "... and
     reviewed this report together."
-37. New: "RelicTek approved the title and text of the second draft of this report on 10 December 2026."
+37. New: "RelicTek approved the title and text of the second draft of this report on 10 December 2026." Followed
+    by: "In its message of 11 December 2026 it approved the record's file list, with the repository's LICENSE file
+    added, and the second draft's text with the sentence on its own run of the offline verifier updated; that run is
+    stated in Section 7."
 38. New: "As the plan requires, both authors approve the final text and the final file list before the record is
-    published." Followed by: "RelicTek's own run of the offline verifier is stated in Section 7."
+    published."
 
 ## References
 

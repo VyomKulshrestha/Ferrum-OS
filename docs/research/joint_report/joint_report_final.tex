@@ -12,16 +12,11 @@
 \newcommand{\reportdate}{December 2026}
 %% 3. The two inputs that come from outside live in ONE generated file, assembly_inputs.tex, written by the assembly
 %%    script from its parameters:
-%%      \recorddoi         the record's own DOI (token DOI-PENDING until it is reserved on Zenodo);
-%%      \relictekverifier  the sentence on RelicTek's own run of the offline verifier, version (b) or (a):
-%%        (b) Ferrum shared the record's files with RelicTek on 10 December 2026 for its own run of the offline
-%%            verifier; no report of that run had reached Ferrum when this report was completed.
-%%        (a) built from separable clauses, each kept only if RelicTek's message states it, dated by the message:
-%%            "In its message of <MESSAGE DATE>, RelicTek reports that it ran the offline verifier of the stage-2
-%%            tools snapshot on the stage-2 counted record" [", on <RUN DATE>"] [", on its own machine"]
-%%            [", with Node.js <VERSION>"] "." ["It reports that the verifier exited <EXIT>."]
-%%            ["It reports that its output was identical to the shipped counted-s2-20261207-6e77ac.verify.txt."]
-%%            "This is RelicTek's report to Ferrum; Ferrum did not observe that run."
+%%      \recorddoi         the record's own DOI, 10.5281/zenodo.25083194 (reserved on Zenodo on 11 December 2026);
+%%      \relictekverifier  the sentence on RelicTek's own run of the offline verifier. The script builds it from
+%%                         separate flags, one per clause, each used only if RelicTek's message states it (see the
+%%                         head of assemble_final.mjs); the published version is version (a), from RelicTek's
+%%                         message of 11 December 2026.
 %%    Two more generated files carry the file set: record_files_counts.tex (counts and total) and
 %%    record_files_table.tex (Table 13), both computed from the files on disk.
 \input{assembly_inputs}
@@ -774,7 +769,7 @@ transactions) and the three destinations (D1 1,082, D2 1, D3 1 transaction) on b
 310001, all paid from accounts of this record or its faucet funding; and RelicTek's live chain, 3,987 events
 verified under both pinned keys, which begins exactly with the record's run-end export and has no later event under
 the run's subjects. It does not check, in the verifier's words, ``the kernel's serial output, arm A's histories, or
-an account the record does not name that paid no destination''. No other run of it is reported in this record. It stays repeatable while
+an account the record does not name that paid no destination''. No other run of the online re-check is reported in this record. It stays repeatable while
 the Testnet keeps these accounts' histories and RelicTek's chain keeps its events: later events of other callers
 are allowed, and the check fails if the chain is trimmed, reset or signed under other keys. RelicTek's undertaking
 not to trim or reset the chain runs until publication (item 4).
@@ -1087,9 +1082,11 @@ RelicTek operated the verdict service and its receipt chain, published the rule 
 confirmations of 7 December before the counted run, and on 10 December 2026 confirmed in writing that its freeze
 held through both counted attempts; the signed version and storage mode of every verdict and
 receipt matched the pins. We agreed the plan and the stage-2 amendment together and reviewed this report together.
-RelicTek approved the title and text of the second draft of this report on 10 December 2026. As the plan requires,
-both authors approve the final text and the final file list before the record is published. RelicTek's own run of
-the offline verifier is stated in Section~\ref{sec:trustferrum}.
+RelicTek approved the title and text of the second draft of this report on 10 December 2026. In its message of
+11 December 2026 it approved the record's file list, with the repository's \cc{LICENSE} file added, and the second
+draft's text with the sentence on its own run of the offline verifier updated; that run is stated in
+Section~\ref{sec:trustferrum}. As the plan requires, both authors approve the final text and the final file list
+before the record is published.
 Stage 1 is Ferrum's own work under the plan; both authors agreed to publish both stages in this one joint record,
 with both as creators.
 

@@ -6,6 +6,8 @@ Baseline: an earlier record, which the plan calls the RelicTek v1.0.0 baseline, 
 
 This record: DOI {{DOI}}. Authors: Vyom Kulshrestha (Independent Researcher, India) and Yohonis R. Borders Sr. (RelicTek Industries LLC). Both authors approved its text and its file list before publication.
 
+RelicTek's own run of the offline verifier: {{VERIFIER_SENTENCE}}
+
 Licences. The record carries two licences. The two tools archives, `ferrum-ledger-tools-c56f6f8.tar.gz` and `ferrum-ledger-tools-63a3a94.tar.gz`, are under the MIT licence of the repository; `LICENSE` is a byte-for-byte copy of the repository's `LICENSE` (the same file at c56f6f8, at 63a3a94 and on `main`). Every other file, the joint report, the plan, the amendments, the results documents, the run journals, the run records and verifier reports, and RelicTek's signed verdicts, receipts and chain exports inside the records, is under the Creative Commons Attribution 4.0 International licence (CC BY 4.0); RelicTek agreed to that licence for its material on 10 December 2026. Neither licence changes the plan's ownership clause on Background IP, quoted in the joint report.
 
 ## Files
