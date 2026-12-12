@@ -1,8 +1,10 @@
 # Stage-2 Ledger Gate Counted Records and Verifier Reports
 
-This local orphan branch (`records/stage2`) stages the Stage-2 counted run archives and verifier outputs on XRPL Testnet using RelicTek (`did:web:relicagentarmor.com`, service `2.3.0-joint-eval-frozen`, storage mode `POSTGRES_SHARED_SERIALIZED`), pending joint review before publication.
+This orphan branch (`records/stage2`) holds the Stage-2 counted run archives and verifier outputs on XRPL Testnet using RelicTek (`did:web:relicagentarmor.com`, service `2.3.0-joint-eval-frozen`, storage mode `POSTGRES_SHARED_SERIALIZED`). It was published together with the joint record of Ferrum and RelicTek, DOI 10.5281/zenodo.25083194, which holds the same two archives and reports, byte for byte, with the stage-1 records, the tools, the documents and the joint report.
 
-The joint record links to RelicTek's earlier, separate v1.0.0 baseline record, DOI 10.5281/zenodo.24786521 (published 3 December 2026). It does not replace or version it.
+Licences: every file of this branch is under the Creative Commons Attribution 4.0 International licence (CC BY 4.0), including RelicTek's signed verdicts, receipts and chain exports inside the archives (RelicTek agreed to that licence for its material on 10 December 2026). In the joint record, the two tools archives are under the repository's MIT licence and every other file under CC BY 4.0.
+
+The joint record references an earlier record, which the plan calls the RelicTek v1.0.0 baseline, published on 3 December 2026 under DOI 10.5281/zenodo.24786521. Its record page lists both authors of the joint record as creators and holds one file. Nothing in it was produced by this test, and the joint record does not replace or version it.
 
 Pinned configuration:
 - Amendment (`docs/research/ledger_gate_amendment_stage2_2026-12-07.md`, branch `docs/ledger-gate-stage2`): `1e89a23dccf763cbd9f2b6c1f2c729bb6f3f9cd7`. RelicTek's written confirmation (`signer/agreements.txt` in the record) names its parent `7adf66a268f65f776746fa7275d80d6e0f13c09e`; the 17 changed lines between them change no pin or reading (file name, title and opening paragraph, the green CI run of `ledger-gate`, the run-day DID re-fetch, start-rule item 5 wording, the planned start date).
@@ -66,7 +68,7 @@ node tools/ledger/verify_offline.mjs /path/to/unpacked/counted-s2-20261207-6e77a
 cmp my.verify.txt /path/to/reports/counted-s2-20261207-6e77ac.verify.txt
 ```
 
-Expected: exit 5, and output byte-identical to `reports/counted-s2-20261207-6e77ac.verify.txt`, whose first line begins `KIND: COUNTED (stated counted) -- the counted run of the plan, with the pinned image, settings and servers | exit 5 | lost 44 | aborted boots 0 |`. Exit 5 means the integrity checks, P1 and P2 hold, and some scheduled repetitions did not run (lost); no counted record of this test exits 0. This was reproduced on 10 December 2026 from the archives of this branch, with the tools exported at `c56f6f8`, Node 26.13.0 and no network permission.
+Expected: exit 5, and output byte-identical to `reports/counted-s2-20261207-6e77ac.verify.txt`, whose first line begins `KIND: COUNTED (stated counted) -- the counted run of the plan, with the pinned image, settings and servers | exit 5 | lost 44 | aborted boots 0 |`. Exit 5 means the integrity checks, P1 and P2 hold, and some scheduled repetitions did not run (lost); no counted record of this test exits 0. This was reproduced on 10 December 2026 from the archives of this branch, with the tools exported at `c56f6f8`, Node 26.13.0 and no network permission. In its message of 11 December 2026, RelicTek reports that it ran the record's offline verifier on the stage-2 counted record with Node.js 26.15.0 on Windows x64, with no network, that the record's `SHA256SUMS` check passed 67 of 67, that the verifier exited 5, and that its output was byte-identical to the shipped report (58,749 of 58,749 bytes); this is RelicTek's report, and Ferrum did not observe that run.
 
 The online re-check (`--online`) needs the network; it contacts the two pinned Testnet servers and RelicTek's chain endpoint:
 
