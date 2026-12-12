@@ -14,6 +14,10 @@ the 16 cm runtime robot becomes 11.2 cm, about a GRITSbot).
 | `video_frames.py` | syncs the returned video to the log, fits the camera, writes rectified per-step frames |
 | `camera_track.py` | measures robot and obstacle positions from the rectified frames for a state model |
 | `dev_tracking_v4.py` | exploratory check on spent runs: tracked-position model, a threshold rule that travels, v4 power |
+| `camera_track_causal.py` | study D: the same tracker with a background from frames 0..t only (`--selftest`, `--check`) |
+| `prevalence_study_d.py` | study D: per-seed testbed checks and simulated hazard prevalence in the official simulator |
+| `power_study_d.py` | study D: parametric power of the primary gate from study C's effect sizes |
+| `make_submissions_d.py` | study D: writes the upload copies for the sealed seeds (refuses while the protocol is a draft) |
 
 Testbed limits respected: 600 s per experiment (8 episodes take about 450 s), no robot
 pair within 0.135 m (a local safety layer keeps robot 0 at least 0.20 m from the
@@ -188,6 +192,23 @@ sha256 of each file as written on Windows. The `.pkl` models are binary and comm
 `thresholds.json` is stored with LF line endings (`.gitattributes`), so its committed copy hashes to
 `a9b0fcb12dae0a66f218d36c10457779b4f971e87b653c4e40042ea7eb00b21a` instead of the recorded `d3eaf5ee01a64a8a636994b52690d1e3411984d82900842ed8f2d7a29b3e49a0` (CRLF). The same applies to study B's
 `thresholds.json`.
+
+## Study D (protocol v5, DRAFT, not registered)
+
+`docs/research/vision_caution_robotarium_protocol_v5.json`, plan in
+`docs/research/vision_caution_robotarium_study_d_plan.md`. Primary: a causal tracker (background from
+frames 0..t only) feeding study C's frozen state model at its frozen threshold, with v4's gates (beats
+action-only, false alarms at most 0.10, recall CI95 lower bound at least 0.30) on the run-cluster
+bootstrap. Key secondary: a DINOv2 head fine-tuned on all 58 spent runs, added as a caution-only alarm,
+must beat the tracker at the same false-alarm rate. Proposed sealed seeds 901-930: all pass the
+simulator's testbed checks at a simulated prevalence of 0.144; primary power 0.74 / 0.85 / 0.92 at 15 /
+20 / 25 usable runs in the main scenario. Nothing is submitted; the head is fine-tuned after the spent
+runs are re-downloaded, and its digest goes into amendment 1 before the first submission.
+
+The earlier simulator venv lived in `target/` and was deleted on 2026-12-12. `prevalence_study_d.py
+--sim <folder>` takes the simulator folder and, when cvxopt is missing, solves the barrier
+certificates' QP with Clarabel; it reproduces the simulated rates recorded before studies B and C to
+within 0.008.
 
 ## Check before uploading
 
