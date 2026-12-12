@@ -10,7 +10,7 @@ Kulshrestha's decisions of 11 December 2026).
 - Both authors' approval of the final text and of the final file list (plan, line 173). RelicTek approved the
   second draft's text with the verifier sentence updated and the file list with `LICENSE` added (11 December 2026);
   it has not seen the final text. Both.
-- Pushing `records/stage2` together with publication, at local head `b9359fd` (README brought in line with the
+- Pushing `records/stage2` together with publication, at local head `f542c53` (README brought in line with the
   final set on 12 December 2026). Vyom Kulshrestha.
 
 ## Settled
