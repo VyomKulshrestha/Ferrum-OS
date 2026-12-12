@@ -3,7 +3,7 @@
 Second draft: `Ferrum_RelicTek_ledger_gate_joint_report_DRAFT2_2026-12-11.pdf` (SHA-256
 `8e498daec79c93115e9ca96be079d8506c0b7125edaff70a116d2bb083cb1cc8`), unchanged.
 Final text: `Ferrum_RelicTek_ledger_gate_joint_report.pdf` in the record (SHA-256
-`e30c6f112e44b92b58b9c17e5fd8217a31afe772d6cdb30304217ca636f70ea0`, 184,904 bytes, 18 pages), built from
+`86352fc1a694864951e12999c9fc1c7960ff02e12c69bb4e0c8619eb48dbfd2c`, 185,284 bytes, 18 pages), built from
 `joint_report_final.tex`.
 
 Every change comes from RelicTek's messages of 10 and 11 December 2026, from Vyom Kulshrestha's decisions of 11
@@ -77,7 +77,7 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
 23. (Listed here because it stands here.) New, the statement of RelicTek's own run, five sentences taken from its
     message of 11 December 2026: "In its message of 11 December 2026, RelicTek reports that it ran the record's
     offline verifier (tools/ledger/verify_offline.mjs) on the stage-2 counted record, with Node.js 26.15.0 on
-    Windows x64, with no network. It reports that the record's SHA256SUMS check passed 67 of 67. It reports that the
+    Windows x64, with no network. It reports that that record's SHA256SUMS check passed 67 of 67. It reports that the
     verifier exited 5. It reports that its output was byte-identical to the shipped
     counted-s2-20261207-6e77ac.verify.txt (58,749 of 58,749 bytes). This is RelicTek's report to Ferrum; Ferrum did
     not observe that run."
@@ -102,7 +102,7 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
 
 19. Old: "The file set assembled for the record holds 49 files (Table 13): 46 files of 119,293,597 bytes, plus this
     report, the README.md and MANIFEST_SHA256.txt, whose sizes change with each draft of the report and which the
-    manifest covers." New: "The record holds 50 files (Table 13): 47 files of 119,290,699 bytes, plus this report,
+    manifest covers." New: "The record holds 50 files (Table 13): 47 files of 119,290,890 bytes, plus this report,
     the README.md, which gives this report's size and SHA-256, and MANIFEST_SHA256.txt, which covers every other
     file." (The counts and the total are computed from the files on disk.)
 20. In the list of contents, old: "a README.md, OPTIONAL_FILES.md and MANIFEST_SHA256.txt". New: "a README.md,
@@ -120,15 +120,20 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
     pushed, and the branch is to be pushed after both authors give final approval." New: "The branch records/stage2
     [8], corrected the same way, holds the stage-2 archives and reports of this record and was published together
     with it."
-26. New paragraph "Licences", first sentence: "The record carries two licences."
-27. "The two tools archives, ferrum-ledger-tools-c56f6f8.tar.gz and ferrum-ledger-tools-63a3a94.tar.gz, are under the
-    MIT licence of the repository; the record's LICENSE file is a byte-for-byte copy of the repository's LICENSE,
-    which is the same file at c56f6f8, at 63a3a94 and on the branch main."
-28. "Every other file of the record, this report, the plan, the amendments, the results documents, the run journals,
-    the run records and verifier reports, and RelicTek's signed verdicts, receipts and chain exports inside the
-    records, is under the Creative Commons Attribution 4.0 International licence (CC BY 4.0); RelicTek agreed to that
-    licence for its material on 10 December 2026."
-29. "Neither licence changes the plan's ownership clause, quoted in Section 10."
+26. New paragraph "Licences" (the second draft had none; it said nothing on licences). Its six sentences, in full,
+    are items 26 to 29. First sentence: "The record carries two licences."
+27. Second and third sentences: "The two tools archives, ferrum-ledger-tools-c56f6f8.tar.gz and
+    ferrum-ledger-tools-63a3a94.tar.gz, are under the MIT licence of the repository, except RelicTek's reference data
+    inside them (its signed sample replies, the signed replies of dry run 4, a chain export, its DID document and its
+    service description, under userland/ledger-core/vectors/relictek/ in both archives and tools/ledger/relictek/ in
+    the c56f6f8 archive), which is RelicTek's material under the Creative Commons Attribution 4.0 International
+    licence (CC BY 4.0). The record's LICENSE file is a byte-for-byte copy of the repository's LICENSE, which is the
+    same file at c56f6f8, at 63a3a94 and on the branch main."
+28. Fourth and fifth sentences: "Every other file of the record except LICENSE itself, this report, the plan, the
+    amendments, the results documents, the run journals, the run records and verifier reports, and RelicTek's signed
+    verdicts, receipts and chain exports inside the records, is under CC BY 4.0. RelicTek agreed on 10 December 2026
+    to CC BY 4.0 for its signed verdicts, receipts and chain exports in the record."
+29. Sixth sentence: "Neither licence changes the plan's ownership clause, quoted in Section 10."
 30. Old: "Vyom Kulshrestha consents to his address being public in the file, and RelicTek agreed on 10 December 2026
     to publish the file as sealed, addresses included, so that the journaled hash of SHA256SUMS stays intact." New:
     "Both authors consented in writing to their addresses being public in the file: RelicTek on 10 December 2026,
@@ -138,17 +143,17 @@ not print (items A to D). Item 23 is the statement of RelicTek's own run of the 
 32. Old: "This report cannot print its own hash, so its row in Table 13 has none; the record's README.md, which lists
     the report's size and hash, changes with it, and MANIFEST_SHA256.txt carries both." New: "This report cannot
     print its own hash, so its row in Table 13 has none; the record's README.md gives the report's size and hash, and
-    MANIFEST_SHA256.txt carries both."
+    MANIFEST_SHA256.txt carries the hashes of the report and of the README.md."
 33. Removed: "Note on Table 13: the table and the totals in this section are as of the frozen file set of 10
     December 2026 and will be regenerated for the final version."
 34. Table 13, caption. Old: "The record's file set, from its MANIFEST_SHA256.txt (candidate of 10 December 2026; 49
     files: 46 files of 119,293,597 bytes, plus this report, the README and the manifest, whose sizes move with the
-    report). ..." New: "The record's file set (50 files: 47 files of 119,290,699 bytes, plus this report, the README
+    report). ..." New: "The record's file set (50 files: 47 files of 119,290,890 bytes, plus this report, the README
     and the manifest). ..."
 35. Table 13, rows. Changed: ledger_gate_stage2_results.md (25,076 bytes and a new hash, for its line 306) and
-    OPTIONAL_FILES.md (1,757 bytes and a new hash, rewritten); added: LICENSE (1,073 bytes). The last three rows now
+    OPTIONAL_FILES.md (1,948 bytes and a new hash, rewritten); added: LICENSE (1,073 bytes). The last three rows now
     read: the report "Ferrum_RelicTek_ledger_gate_joint_report.pdf", "this report", "in README.md and the manifest";
-    "README.md", "in the manifest", "in MANIFEST_SHA256.txt"; "MANIFEST_SHA256.txt", "written last", "lists the other
+    "README.md", "not printed", "in MANIFEST_SHA256.txt"; "MANIFEST_SHA256.txt", "written last", "lists the other
     49". The other 44 rows are unchanged.
 
 ## Section 10, roles and ownership

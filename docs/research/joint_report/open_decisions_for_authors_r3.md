@@ -10,7 +10,7 @@ Kulshrestha's decisions of 11 December 2026).
 - Both authors' approval of the final text and of the final file list (plan, line 173). RelicTek approved the
   second draft's text with the verifier sentence updated and the file list with `LICENSE` added (11 December 2026);
   it has not seen the final text. Both.
-- Pushing `records/stage2` together with publication, at local head `998815f` (README brought in line with the
+- Pushing `records/stage2` together with publication, at local head `b9359fd` (README brought in line with the
   final set on 12 December 2026). Vyom Kulshrestha.
 
 ## Settled
@@ -19,7 +19,7 @@ Kulshrestha's decisions of 11 December 2026).
 |---|---|---|---|
 | 1 | E-mail addresses in the sealed `signer/agreements.txt` | Published as sealed, addresses included | RelicTek 10 December 2026 (agreed at 18:31Z, confirmed in one line at 20:54Z, confirmed again 11 December 2026); Vyom Kulshrestha 11 December 2026 |
 | 2 | Local paths of the test machine in logs, reports and the tools snapshots | Accepted as listed in the README | RelicTek 10 December 2026 (fine as documented); Vyom Kulshrestha 11 December 2026 |
-| 3 | Licences | Two licences: MIT for the two tools archives, with a copy of the repository's `LICENSE` as a file of the record; CC BY 4.0 for every other file, RelicTek's signed verdicts, receipts and chain exports included; Background IP clause untouched | RelicTek 10 December 2026 (CC BY 4.0 for its material); Vyom Kulshrestha 11 December 2026 (add the licence file) |
+| 3 | Licences | Two licences: MIT for the two tools archives, except RelicTek's reference data inside them (`userland/ledger-core/vectors/relictek/` in both, `tools/ledger/relictek/` in c56f6f8), which is RelicTek's material under CC BY 4.0; a copy of the repository's `LICENSE` as a file of the record; CC BY 4.0 for every other file except `LICENSE` itself, RelicTek's signed verdicts, receipts and chain exports included; Background IP clause untouched | RelicTek 10 December 2026 (CC BY 4.0 for its material); Vyom Kulshrestha 11 December 2026 (add the licence file) |
 | 4 | Relation to the v1.0.0 baseline (10.5281/zenodo.24786521) | "References" | RelicTek 10 December 2026; Vyom Kulshrestha 11 December 2026 |
 | 5 | Working role names in Ferrum's own documents and the tools snapshots | Left as dated, with the README's statement that they name no separate party | RelicTek 10 December 2026 (fine as documented); Vyom Kulshrestha 11 December 2026 |
 | 6 | The cancelled host session of the first stage-2 counted run | The sentence in Section 6.3 stays as it is | Vyom Kulshrestha 11 December 2026 |
@@ -33,9 +33,9 @@ Kulshrestha's decisions of 11 December 2026).
 | 14 | RelicTek's name, affiliation and ORCID | As printed | RelicTek 10 December 2026 |
 | 15 | Baseline record's title and creators | As the record page shows them (read on 11 December 2026), matching RelicTek's citation | RelicTek 10 December 2026; record page read 11 December 2026 |
 | 16 | Role phrases in dated public documents | Left as dated | RelicTek 10 December 2026 (fine as documented); Vyom Kulshrestha 11 December 2026 |
-| 17 | Pushing `records/stage2` | With publication, at local head `998815f`; the push itself is the open item above | RelicTek 10 December 2026 (after final approval); Vyom Kulshrestha 11 December 2026 |
+| 17 | Pushing `records/stage2` | With publication, at the local head named above; the push itself is the open item above | RelicTek 10 December 2026 (after final approval); Vyom Kulshrestha 11 December 2026 |
 | 18 | After-run stage-1 outputs | Kept as reports a reader can read but not rerun from the record | Vyom Kulshrestha 11 December 2026 |
-| 19 | RelicTek's written statements of 10 December as files of the record | Not added; the report quotes what they establish | Vyom Kulshrestha 11 December 2026 |
+| 19 | RelicTek's written statements of 10 and 11 December as files of the record | Not added; the report states what they establish | Vyom Kulshrestha 11 December 2026 |
 | 20 | The record's DOI | 10.5281/zenodo.25083194, reserved on Zenodo on 11 December 2026 | Vyom Kulshrestha 11 December 2026 |
 | 21 | `OPTIONAL_FILES.md` | Kept, rewritten as a statement of what was decided for each optional group; the set has 50 files | Ferrum, 12 December 2026; RelicTek approved a file list of 49 files or 50 with `LICENSE` (11 December 2026) |
 | 22 | The final file list | 50 files, `LICENSE` included, assembled on 12 December 2026 | RelicTek approved it on 11 December 2026 ("49-file set, or 50 if you include the repository LICENSE file"); Vyom Kulshrestha's approval with the final text |

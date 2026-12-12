@@ -6,8 +6,8 @@ title and text of the second draft on 10 December 2026, and in its message of 11
 with the repository's `LICENSE` file added, and the second draft's text with the sentence on its own verifier run
 updated.
 
-The file set is assembled: 50 files in `release_audit/zenodo_final`, manifest SHA-256
-3898621d8a9b4450f8a90ab0e74c1a270b265dab6df73e251e516303782a22fa.
+The file set is assembled: 50 files in `release_audit/zenodo_final2`, manifest SHA-256
+469973cdc5a81688e369734b3b3b20a6545dfcdd5fec9726e2a3fb577b3e94a5.
 
 ## DOI
 
@@ -76,14 +76,18 @@ English (eng)
 
 The record carries two licences; enter both on the upload form.
 
-- MIT (the repository's `LICENSE`, "Copyright (c) 2026 Vyom Kulshrestha"), for the two tools archives only:
-  `ferrum-ledger-tools-c56f6f8.tar.gz` and `ferrum-ledger-tools-63a3a94.tar.gz`. The record's `LICENSE` file is a
+- MIT (the repository's `LICENSE`, "Copyright (c) 2026 Vyom Kulshrestha"), for the two tools archives,
+  `ferrum-ledger-tools-c56f6f8.tar.gz` and `ferrum-ledger-tools-63a3a94.tar.gz`, except RelicTek's reference data
+  inside them (its signed sample replies, the signed replies of dry run 4, a chain export, its DID document and its
+  service description, under `userland/ledger-core/vectors/relictek/` in both archives and `tools/ledger/relictek/`
+  in the c56f6f8 archive), which is RelicTek's material under CC BY 4.0. The record's `LICENSE` file is a
   byte-for-byte copy of the repository's `LICENSE` (git blob 83b56fd7, the same at c56f6f8, 63a3a94 and `main`;
   1,073 bytes, SHA-256 645f21a62edb2553f77b0d2698b092bd827ffa33d4f6e39ee4de7f76e090d5ed).
-- CC BY 4.0, for every other file: the report, the plan, the amendments, the results documents, the run journals,
-  the run records and verifier reports, and RelicTek's signed verdicts, receipts and chain exports inside the
-  records. RelicTek agreed to CC BY 4.0 for its material on 10 December 2026. The ownership clause of the plan
-  (Background IP, quoted in Section 10 of the report) is untouched by either licence.
+- CC BY 4.0, for every other file except `LICENSE` itself: the report, the plan, the amendments, the results
+  documents, the run journals, the run records and verifier reports, and RelicTek's signed verdicts, receipts and
+  chain exports inside the records. RelicTek agreed on 10 December 2026 to CC BY 4.0 for its signed verdicts,
+  receipts and chain exports in the record. The ownership clause of the plan (Background IP, quoted in Section 10 of
+  the report) is untouched by either licence.
 
 ## Related identifiers
 
@@ -110,7 +114,7 @@ The same sentence as the report's Section 7 and the record's `README.md`:
 
 "In its message of 11 December 2026, RelicTek reports that it ran the record's offline verifier
 (tools/ledger/verify_offline.mjs) on the stage-2 counted record, with Node.js 26.15.0 on Windows x64, with no
-network. It reports that the record's SHA256SUMS check passed 67 of 67. It reports that the verifier exited 5. It
+network. It reports that that record's SHA256SUMS check passed 67 of 67. It reports that the verifier exited 5. It
 reports that its output was byte-identical to the shipped counted-s2-20261207-6e77ac.verify.txt (58,749 of 58,749
 bytes). This is RelicTek's report to Ferrum; Ferrum did not observe that run."
 
@@ -119,7 +123,7 @@ bytes). This is RelicTek's report to Ferrum; Ferrum did not observe that run."
 50 files: 47 data files, the report `Ferrum_RelicTek_ledger_gate_joint_report.pdf`, `README.md` and
 `MANIFEST_SHA256.txt`. Each file's size and SHA-256 is in the record's `README.md` and `MANIFEST_SHA256.txt`, and the
 47 data files are in Table 13 of the report; all figures are computed from the files on disk by the assembly script.
-In all, 119,511,563 bytes; the 47 data files total 119,290,699 bytes.
+In all, 119,512,544 bytes; the 47 data files total 119,290,890 bytes.
 
 - Stage 1 is in the record.
 - The five stage-2 development records are not; the report gives the hash of each record's `SHA256SUMS`.
