@@ -21,12 +21,14 @@ robots never start in avoids that cold start. Robots start at |x|, |y| <= 0.8 an
 runtime units, so neither begins an episode inside the band.
 
 BAND_PX is fixed before registration by the rule in draft protocol v5 (choice among 4, 6 and 8 px on
-the spent runs' logged positions, no hazard labels). This file's default is the candidate value 6.
+the spent runs' logged positions, no hazard labels). The rule chose 4 px on 2026-12-13
+(docs/research/vision_caution_causal_track_check_v1.json); BAND_PX below is that registered value.
 
 Usage:
   python scripts/robotarium/camera_track_causal.py --selftest                 # synthetic frames, no data
   python scripts/robotarium/camera_track_causal.py --check [seed801 ...]      # spent runs vs logged positions
-  python scripts/robotarium/camera_track_causal.py --check --band 4 6 8      # the registered band choice
+  python scripts/robotarium/camera_track_causal.py --check --band 4 6 8      # the registered band choice (default runs:
+                                                                             # protocol v5's 58 spent runs; writes the check file)
 Runs are read from $FERRUM_ROBOTARIUM_RUNS (default target/robotarium/runs).
 """
 from __future__ import annotations
@@ -48,7 +50,7 @@ import camera_track as CT  # noqa: E402  (frozen study C tracker; never edited)
 RUNS = Path(os.environ.get("FERRUM_ROBOTARIUM_RUNS", ROOT / "target/robotarium/runs"))
 OUT = ROOT / "docs/research/vision_caution_causal_track_check_v1.json"
 FENCE_RT = 1.0                       # projected geofence half-width in runtime units (ferrum_experiment FENCE / SCALE)
-BAND_PX = 6                          # candidate; fixed before registration (protocol v5 design_choices_before_registration)
+BAND_PX = 4                          # registered: chosen by the band rule of protocol v5 on the 58 spent runs
 BAND_CHOICES = (4, 6, 8)
 PX_PER_RT = CT.SIZE / (2 * CT.EXTENT_RT)
 
@@ -246,7 +248,13 @@ def main():
         selftest()
         return
     if a.check is not None:
-        names = a.check or sorted(p.name for p in RUNS.glob("seed*") if (p / "frames.npz").exists())
+        # default: the protocol's 58 spent runs (runs.spent_real_seeds), not every folder with frames
+        spent = [f"seed{s}" for s in json.loads((ROOT / "docs/research/vision_caution_robotarium_protocol_v5.json")
+                                                .read_text(encoding="utf-8"))["runs"]["spent_real_seeds"]]
+        missing = [n for n in spent if not (RUNS / n / "frames.npz").exists()]
+        if not a.check and missing:
+            raise SystemExit(f"spent runs without frames.npz: {missing}")
+        names = a.check or spent
         rows, summary, chosen, within = check(names, a.band)
         print("summary:", json.dumps(summary))
         print(f"band by the registered rule: {chosen} px" + ("" if within else " (no band within 0.5 pp of the full-run tracker)"))

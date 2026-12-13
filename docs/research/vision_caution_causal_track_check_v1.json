@@ -1,0 +1,1776 @@
+{
+ "schema_version": "vision-caution-causal-track-check-v1",
+ "status": "spent runs only; tracked vs logged positions; no hazard labels; not evidence",
+ "tracker": "scripts/robotarium/camera_track_causal.py",
+ "bands": [
+  4,
+  6,
+  8
+ ],
+ "summary": {
+  "full_run": {
+   "robot_err_median_mm": 6.8183159828186035,
+   "obstacle_wrong_frac_decision_steps": 0.009992163009404389,
+   "robot_unseen_frac": 0.016246684350132656
+  },
+  "band4": {
+   "robot_err_median_mm": 6.817564487457275,
+   "obstacle_wrong_frac_decision_steps": 0.009992163009404389,
+   "robot_unseen_frac": 0.016246684350132656
+  },
+  "band6": {
+   "robot_err_median_mm": 6.817564487457275,
+   "obstacle_wrong_frac_decision_steps": 0.009992163009404389,
+   "robot_unseen_frac": 0.016246684350132656
+  },
+  "band8": {
+   "robot_err_median_mm": 6.819333553314209,
+   "obstacle_wrong_frac_decision_steps": 0.009992163009404389,
+   "robot_unseen_frac": 0.016246684350132656
+  }
+ },
+ "band_by_rule": 4,
+ "band_within_rule": true,
+ "runs": {
+  "seed201": {
+   "full_run": {
+    "robot_err_median_rt": 0.00831560231745243,
+    "robot_err_p90_rt": 0.013928359374403954,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.00831560231745243,
+    "robot_err_p90_rt": 0.013928359374403954,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.00831560231745243,
+    "robot_err_p90_rt": 0.013928359374403954,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.00831560231745243,
+    "robot_err_p90_rt": 0.013928359374403954,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed202": {
+   "full_run": {
+    "robot_err_median_rt": 0.011594354175031185,
+    "robot_err_p90_rt": 0.018747597932815552,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.011594354175031185,
+    "robot_err_p90_rt": 0.018747597932815552,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.011594354175031185,
+    "robot_err_p90_rt": 0.018747597932815552,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.011594354175031185,
+    "robot_err_p90_rt": 0.018747597932815552,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed203": {
+   "full_run": {
+    "robot_err_median_rt": 0.009109079837799072,
+    "robot_err_p90_rt": 0.01582995615899563,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009109079837799072,
+    "robot_err_p90_rt": 0.01582995615899563,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0007559657096862793
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009109079837799072,
+    "robot_err_p90_rt": 0.01582995615899563,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0007559657096862793
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009109079837799072,
+    "robot_err_p90_rt": 0.01582995615899563,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0007559657096862793
+   }
+  },
+  "seed204": {
+   "full_run": {
+    "robot_err_median_rt": 0.011637669056653976,
+    "robot_err_p90_rt": 0.45049428939819336,
+    "obstacle_wrong_frac_decision_steps": 0.045454545454545456,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.011595619842410088,
+    "robot_err_p90_rt": 0.45049428939819336,
+    "obstacle_wrong_frac_decision_steps": 0.045454545454545456,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.01287829875946045
+   },
+   "band6": {
+    "robot_err_median_rt": 0.011595619842410088,
+    "robot_err_p90_rt": 0.45049428939819336,
+    "obstacle_wrong_frac_decision_steps": 0.045454545454545456,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.01287829875946045
+   },
+   "band8": {
+    "robot_err_median_rt": 0.011595619842410088,
+    "robot_err_p90_rt": 0.45049428939819336,
+    "obstacle_wrong_frac_decision_steps": 0.045454545454545456,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.01287829875946045
+   }
+  },
+  "seed301": {
+   "full_run": {
+    "robot_err_median_rt": 0.012830518186092377,
+    "robot_err_p90_rt": 0.023517563939094543,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.012830518186092377,
+    "robot_err_p90_rt": 0.023517563939094543,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0018671154975891113
+   },
+   "band6": {
+    "robot_err_median_rt": 0.012830518186092377,
+    "robot_err_p90_rt": 0.023517563939094543,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0018671154975891113
+   },
+   "band8": {
+    "robot_err_median_rt": 0.012830518186092377,
+    "robot_err_p90_rt": 0.023517563939094543,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0018671154975891113
+   }
+  },
+  "seed302": {
+   "full_run": {
+    "robot_err_median_rt": 0.00960690900683403,
+    "robot_err_p90_rt": 0.02486058510839939,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.00960690900683403,
+    "robot_err_p90_rt": 0.025465842336416245,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0008653402328491211
+   },
+   "band6": {
+    "robot_err_median_rt": 0.00960690900683403,
+    "robot_err_p90_rt": 0.025465842336416245,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0008653402328491211
+   },
+   "band8": {
+    "robot_err_median_rt": 0.00960690900683403,
+    "robot_err_p90_rt": 0.025911299511790276,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.4326690137386322
+   }
+  },
+  "seed303": {
+   "full_run": {
+    "robot_err_median_rt": 0.010187586769461632,
+    "robot_err_p90_rt": 0.0242336243391037,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010187586769461632,
+    "robot_err_p90_rt": 0.024215254932641983,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.004263579845428467
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010187586769461632,
+    "robot_err_p90_rt": 0.024215254932641983,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.004263579845428467
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010187586769461632,
+    "robot_err_p90_rt": 0.024215254932641983,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.004263579845428467
+   }
+  },
+  "seed304": {
+   "full_run": {
+    "robot_err_median_rt": 0.010093359276652336,
+    "robot_err_p90_rt": 0.020785680040717125,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010093359276652336,
+    "robot_err_p90_rt": 0.020785680040717125,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010093359276652336,
+    "robot_err_p90_rt": 0.020785680040717125,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010093359276652336,
+    "robot_err_p90_rt": 0.020785680040717125,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed305": {
+   "full_run": {
+    "robot_err_median_rt": 0.0108785480260849,
+    "robot_err_p90_rt": 0.017699696123600006,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010655231773853302,
+    "robot_err_p90_rt": 0.0175127312541008,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0022375881671905518
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010655231773853302,
+    "robot_err_p90_rt": 0.0175127312541008,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0022375881671905518
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010655231773853302,
+    "robot_err_p90_rt": 0.0175127312541008,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0022375881671905518
+   }
+  },
+  "seed306": {
+   "full_run": {
+    "robot_err_median_rt": 0.010803340002894402,
+    "robot_err_p90_rt": 0.018966734409332275,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010741446167230606,
+    "robot_err_p90_rt": 0.018966734409332275,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0010983943939208984
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010741446167230606,
+    "robot_err_p90_rt": 0.018966734409332275,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0010983943939208984
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010741446167230606,
+    "robot_err_p90_rt": 0.018966734409332275,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0010983943939208984
+   }
+  },
+  "seed401": {
+   "full_run": {
+    "robot_err_median_rt": 0.008651232346892357,
+    "robot_err_p90_rt": 0.019218789413571358,
+    "obstacle_wrong_frac_decision_steps": 0.056818181818181816,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008651232346892357,
+    "robot_err_p90_rt": 0.019218789413571358,
+    "obstacle_wrong_frac_decision_steps": 0.056818181818181816,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0019130706787109375
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008651232346892357,
+    "robot_err_p90_rt": 0.019218789413571358,
+    "obstacle_wrong_frac_decision_steps": 0.056818181818181816,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0019130706787109375
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008651232346892357,
+    "robot_err_p90_rt": 0.019218789413571358,
+    "obstacle_wrong_frac_decision_steps": 0.056818181818181816,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0019130706787109375
+   }
+  },
+  "seed402": {
+   "full_run": {
+    "robot_err_median_rt": 0.008761391043663025,
+    "robot_err_p90_rt": 0.01497158594429493,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008761391043663025,
+    "robot_err_p90_rt": 0.01497158594429493,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008761391043663025,
+    "robot_err_p90_rt": 0.01497158594429493,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008761391043663025,
+    "robot_err_p90_rt": 0.01497158594429493,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed403": {
+   "full_run": {
+    "robot_err_median_rt": 0.012003512121737003,
+    "robot_err_p90_rt": 0.01767055317759514,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.012003512121737003,
+    "robot_err_p90_rt": 0.01767055317759514,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.012003512121737003,
+    "robot_err_p90_rt": 0.01767055317759514,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.012003512121737003,
+    "robot_err_p90_rt": 0.01767055317759514,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed404": {
+   "full_run": {
+    "robot_err_median_rt": 0.008755113929510117,
+    "robot_err_p90_rt": 0.013956044800579548,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008755113929510117,
+    "robot_err_p90_rt": 0.013956044800579548,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0010089874267578125
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008755113929510117,
+    "robot_err_p90_rt": 0.013956044800579548,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0010089874267578125
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008803034201264381,
+    "robot_err_p90_rt": 0.014063258655369282,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.5205639600753784
+   }
+  },
+  "seed405": {
+   "full_run": {
+    "robot_err_median_rt": 0.009957768023014069,
+    "robot_err_p90_rt": 0.016758663579821587,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009777721017599106,
+    "robot_err_p90_rt": 0.016758663579821587,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0014050602912902832
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009777721017599106,
+    "robot_err_p90_rt": 0.016758663579821587,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0014050602912902832
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009777721017599106,
+    "robot_err_p90_rt": 0.016758663579821587,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0014050602912902832
+   }
+  },
+  "seed406": {
+   "full_run": {
+    "robot_err_median_rt": 0.010046465322375298,
+    "robot_err_p90_rt": 0.0180073045194149,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010046465322375298,
+    "robot_err_p90_rt": 0.0180073045194149,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0006595253944396973
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010046465322375298,
+    "robot_err_p90_rt": 0.0180073045194149,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0006595253944396973
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010046465322375298,
+    "robot_err_p90_rt": 0.0180073045194149,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0006595253944396973
+   }
+  },
+  "seed408": {
+   "full_run": {
+    "robot_err_median_rt": 0.009700499475002289,
+    "robot_err_p90_rt": 0.014767603948712349,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009700499475002289,
+    "robot_err_p90_rt": 0.014767603948712349,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009700499475002289,
+    "robot_err_p90_rt": 0.014767603948712349,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009835382923483849,
+    "robot_err_p90_rt": 0.01540402416139841,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.642146110534668
+   }
+  },
+  "seed501": {
+   "full_run": {
+    "robot_err_median_rt": 0.009084498509764671,
+    "robot_err_p90_rt": 0.01808725669980049,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009084498509764671,
+    "robot_err_p90_rt": 0.017464490607380867,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0007371008396148682
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009084498509764671,
+    "robot_err_p90_rt": 0.017464490607380867,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0007371008396148682
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009084498509764671,
+    "robot_err_p90_rt": 0.017464490607380867,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0007371008396148682
+   }
+  },
+  "seed502": {
+   "full_run": {
+    "robot_err_median_rt": 0.008543536998331547,
+    "robot_err_p90_rt": 0.01680922321975231,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008543536998331547,
+    "robot_err_p90_rt": 0.01680922321975231,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008543536998331547,
+    "robot_err_p90_rt": 0.01680922321975231,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008543536998331547,
+    "robot_err_p90_rt": 0.01680922321975231,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed504": {
+   "full_run": {
+    "robot_err_median_rt": 0.0075400881469249725,
+    "robot_err_p90_rt": 0.013569197617471218,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.00753394840285182,
+    "robot_err_p90_rt": 0.013569197617471218,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0005695223808288574
+   },
+   "band6": {
+    "robot_err_median_rt": 0.00753394840285182,
+    "robot_err_p90_rt": 0.013569197617471218,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0005695223808288574
+   },
+   "band8": {
+    "robot_err_median_rt": 0.00753394840285182,
+    "robot_err_p90_rt": 0.013569197617471218,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0005695223808288574
+   }
+  },
+  "seed601": {
+   "full_run": {
+    "robot_err_median_rt": 0.007915191352367401,
+    "robot_err_p90_rt": 0.013507317751646042,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.007915191352367401,
+    "robot_err_p90_rt": 0.013507317751646042,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.007915191352367401,
+    "robot_err_p90_rt": 0.013507317751646042,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.007915191352367401,
+    "robot_err_p90_rt": 0.013507317751646042,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed602": {
+   "full_run": {
+    "robot_err_median_rt": 0.01035222876816988,
+    "robot_err_p90_rt": 0.1876886785030365,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9230769230769231,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.01035222876816988,
+    "robot_err_p90_rt": 0.1876886785030365,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9230769230769231,
+    "max_position_diff_vs_full_run_rt": 0.0005043148994445801
+   },
+   "band6": {
+    "robot_err_median_rt": 0.01035222876816988,
+    "robot_err_p90_rt": 0.1876886785030365,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9230769230769231,
+    "max_position_diff_vs_full_run_rt": 0.0005043148994445801
+   },
+   "band8": {
+    "robot_err_median_rt": 0.01035222876816988,
+    "robot_err_p90_rt": 0.1876886785030365,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9230769230769231,
+    "max_position_diff_vs_full_run_rt": 0.0005043148994445801
+   }
+  },
+  "seed605": {
+   "full_run": {
+    "robot_err_median_rt": 0.01175511721521616,
+    "robot_err_p90_rt": 0.020831501111388206,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.01175511721521616,
+    "robot_err_p90_rt": 0.020689256489276886,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.01520472764968872
+   },
+   "band6": {
+    "robot_err_median_rt": 0.01175511721521616,
+    "robot_err_p90_rt": 0.020689256489276886,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.01520472764968872
+   },
+   "band8": {
+    "robot_err_median_rt": 0.01175511721521616,
+    "robot_err_p90_rt": 0.020689256489276886,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.01520472764968872
+   }
+  },
+  "seed608": {
+   "full_run": {
+    "robot_err_median_rt": 0.009116104803979397,
+    "robot_err_p90_rt": 0.01659320294857025,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009116104803979397,
+    "robot_err_p90_rt": 0.01659320294857025,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0007110238075256348
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009116104803979397,
+    "robot_err_p90_rt": 0.01659320294857025,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0007110238075256348
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009116104803979397,
+    "robot_err_p90_rt": 0.01659320294857025,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0007110238075256348
+   }
+  },
+  "seed701": {
+   "full_run": {
+    "robot_err_median_rt": 0.009249014779925346,
+    "robot_err_p90_rt": 0.01541148778051138,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009249014779925346,
+    "robot_err_p90_rt": 0.01541148778051138,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0005818605422973633
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009249014779925346,
+    "robot_err_p90_rt": 0.01541148778051138,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0005818605422973633
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009249014779925346,
+    "robot_err_p90_rt": 0.01541148778051138,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0005818605422973633
+   }
+  },
+  "seed703": {
+   "full_run": {
+    "robot_err_median_rt": 0.008597689680755138,
+    "robot_err_p90_rt": 0.014235499314963818,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008597689680755138,
+    "robot_err_p90_rt": 0.014235499314963818,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0008016526699066162
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008597689680755138,
+    "robot_err_p90_rt": 0.014235499314963818,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0008016526699066162
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008597689680755138,
+    "robot_err_p90_rt": 0.014235499314963818,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0008016526699066162
+   }
+  },
+  "seed704": {
+   "full_run": {
+    "robot_err_median_rt": 0.009644538164138794,
+    "robot_err_p90_rt": 0.01731051877140999,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009644538164138794,
+    "robot_err_p90_rt": 0.01731051877140999,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0012543797492980957
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009644538164138794,
+    "robot_err_p90_rt": 0.01731051877140999,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0012543797492980957
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009644538164138794,
+    "robot_err_p90_rt": 0.01731051877140999,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0012543797492980957
+   }
+  },
+  "seed705": {
+   "full_run": {
+    "robot_err_median_rt": 0.00874775554984808,
+    "robot_err_p90_rt": 0.014572547748684883,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.00874775554984808,
+    "robot_err_p90_rt": 0.014572547748684883,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0036788582801818848
+   },
+   "band6": {
+    "robot_err_median_rt": 0.00874775554984808,
+    "robot_err_p90_rt": 0.014572547748684883,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0036788582801818848
+   },
+   "band8": {
+    "robot_err_median_rt": 0.00874775554984808,
+    "robot_err_p90_rt": 0.014572547748684883,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0036788582801818848
+   }
+  },
+  "seed706": {
+   "full_run": {
+    "robot_err_median_rt": 0.009813756681978703,
+    "robot_err_p90_rt": 0.018355928361415863,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009813756681978703,
+    "robot_err_p90_rt": 0.018355928361415863,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0036711692810058594
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009813756681978703,
+    "robot_err_p90_rt": 0.018355928361415863,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0036711692810058594
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009813756681978703,
+    "robot_err_p90_rt": 0.018355928361415863,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0036711692810058594
+   }
+  },
+  "seed707": {
+   "full_run": {
+    "robot_err_median_rt": 0.009827444329857826,
+    "robot_err_p90_rt": 0.01686267741024494,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009827444329857826,
+    "robot_err_p90_rt": 0.01686267741024494,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009827444329857826,
+    "robot_err_p90_rt": 0.01686267741024494,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009827444329857826,
+    "robot_err_p90_rt": 0.01686267741024494,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed708": {
+   "full_run": {
+    "robot_err_median_rt": 0.007303693797439337,
+    "robot_err_p90_rt": 0.01465195044875145,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.0074575114995241165,
+    "robot_err_p90_rt": 0.01465195044875145,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.003608033061027527
+   },
+   "band6": {
+    "robot_err_median_rt": 0.0074575114995241165,
+    "robot_err_p90_rt": 0.01465195044875145,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.003608033061027527
+   },
+   "band8": {
+    "robot_err_median_rt": 0.0074575114995241165,
+    "robot_err_p90_rt": 0.01465195044875145,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.003608033061027527
+   }
+  },
+  "seed709": {
+   "full_run": {
+    "robot_err_median_rt": 0.008909307420253754,
+    "robot_err_p90_rt": 0.013240998610854149,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008909307420253754,
+    "robot_err_p90_rt": 0.013240998610854149,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0005236268043518066
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008909307420253754,
+    "robot_err_p90_rt": 0.013240998610854149,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0005236268043518066
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008909307420253754,
+    "robot_err_p90_rt": 0.013240998610854149,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9519230769230769,
+    "max_position_diff_vs_full_run_rt": 0.0005236268043518066
+   }
+  },
+  "seed710": {
+   "full_run": {
+    "robot_err_median_rt": 0.012329824268817902,
+    "robot_err_p90_rt": 0.02252034842967987,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.012329824268817902,
+    "robot_err_p90_rt": 0.02252034842967987,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0008182525634765625
+   },
+   "band6": {
+    "robot_err_median_rt": 0.012329824268817902,
+    "robot_err_p90_rt": 0.02252034842967987,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0008182525634765625
+   },
+   "band8": {
+    "robot_err_median_rt": 0.012329824268817902,
+    "robot_err_p90_rt": 0.02252034842967987,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0008182525634765625
+   }
+  },
+  "seed711": {
+   "full_run": {
+    "robot_err_median_rt": 0.00833093747496605,
+    "robot_err_p90_rt": 0.016169045120477676,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.00833093747496605,
+    "robot_err_p90_rt": 0.016169045120477676,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.00029164552688598633
+   },
+   "band6": {
+    "robot_err_median_rt": 0.00833093747496605,
+    "robot_err_p90_rt": 0.016169045120477676,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.00029164552688598633
+   },
+   "band8": {
+    "robot_err_median_rt": 0.00833093747496605,
+    "robot_err_p90_rt": 0.016169045120477676,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.00029164552688598633
+   }
+  },
+  "seed712": {
+   "full_run": {
+    "robot_err_median_rt": 0.01291237585246563,
+    "robot_err_p90_rt": 0.020016131922602654,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.01291237585246563,
+    "robot_err_p90_rt": 0.020016131922602654,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0021512508392333984
+   },
+   "band6": {
+    "robot_err_median_rt": 0.01291237585246563,
+    "robot_err_p90_rt": 0.020016131922602654,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0021512508392333984
+   },
+   "band8": {
+    "robot_err_median_rt": 0.01291237585246563,
+    "robot_err_p90_rt": 0.020016131922602654,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0021512508392333984
+   }
+  },
+  "seed801": {
+   "full_run": {
+    "robot_err_median_rt": 0.009287359192967415,
+    "robot_err_p90_rt": 0.015373624861240387,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009287359192967415,
+    "robot_err_p90_rt": 0.015373624861240387,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0041329264640808105
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009287359192967415,
+    "robot_err_p90_rt": 0.015373624861240387,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0041329264640808105
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009287359192967415,
+    "robot_err_p90_rt": 0.015373624861240387,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0041329264640808105
+   }
+  },
+  "seed802": {
+   "full_run": {
+    "robot_err_median_rt": 0.009484772570431232,
+    "robot_err_p90_rt": 0.015166680328547955,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009484772570431232,
+    "robot_err_p90_rt": 0.015166680328547955,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009484772570431232,
+    "robot_err_p90_rt": 0.015166680328547955,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009484772570431232,
+    "robot_err_p90_rt": 0.015166680328547955,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed803": {
+   "full_run": {
+    "robot_err_median_rt": 0.011368684470653534,
+    "robot_err_p90_rt": 0.020703742280602455,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.011368684470653534,
+    "robot_err_p90_rt": 0.020703742280602455,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.011368684470653534,
+    "robot_err_p90_rt": 0.020703742280602455,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.011368684470653534,
+    "robot_err_p90_rt": 0.020703742280602455,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed804": {
+   "full_run": {
+    "robot_err_median_rt": 0.008825531229376793,
+    "robot_err_p90_rt": 0.016266239807009697,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008825531229376793,
+    "robot_err_p90_rt": 0.016266239807009697,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008825531229376793,
+    "robot_err_p90_rt": 0.016266239807009697,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008825531229376793,
+    "robot_err_p90_rt": 0.016266239807009697,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed805": {
+   "full_run": {
+    "robot_err_median_rt": 0.010774240829050541,
+    "robot_err_p90_rt": 0.016031386330723763,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010774240829050541,
+    "robot_err_p90_rt": 0.016031386330723763,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010774240829050541,
+    "robot_err_p90_rt": 0.016031386330723763,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010774240829050541,
+    "robot_err_p90_rt": 0.016031386330723763,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed806": {
+   "full_run": {
+    "robot_err_median_rt": 0.011375236324965954,
+    "robot_err_p90_rt": 0.018729928880929947,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.011375236324965954,
+    "robot_err_p90_rt": 0.018729928880929947,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.011375236324965954,
+    "robot_err_p90_rt": 0.018729928880929947,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.011375236324965954,
+    "robot_err_p90_rt": 0.018729928880929947,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed807": {
+   "full_run": {
+    "robot_err_median_rt": 0.011262206360697746,
+    "robot_err_p90_rt": 0.015743032097816467,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.011262206360697746,
+    "robot_err_p90_rt": 0.015743032097816467,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0033367276191711426
+   },
+   "band6": {
+    "robot_err_median_rt": 0.011262206360697746,
+    "robot_err_p90_rt": 0.015743032097816467,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0033367276191711426
+   },
+   "band8": {
+    "robot_err_median_rt": 0.011262206360697746,
+    "robot_err_p90_rt": 0.015743032097816467,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0033367276191711426
+   }
+  },
+  "seed808": {
+   "full_run": {
+    "robot_err_median_rt": 0.00819396786391735,
+    "robot_err_p90_rt": 0.013100240379571915,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.00819396786391735,
+    "robot_err_p90_rt": 0.013100240379571915,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.00819396786391735,
+    "robot_err_p90_rt": 0.013100240379571915,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.00819396786391735,
+    "robot_err_p90_rt": 0.013100240379571915,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed809": {
+   "full_run": {
+    "robot_err_median_rt": 0.009422755800187588,
+    "robot_err_p90_rt": 0.018877312541007996,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009422755800187588,
+    "robot_err_p90_rt": 0.018877312541007996,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0026761293411254883
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009422755800187588,
+    "robot_err_p90_rt": 0.018877312541007996,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0026761293411254883
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009422755800187588,
+    "robot_err_p90_rt": 0.018877312541007996,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0026761293411254883
+   }
+  },
+  "seed810": {
+   "full_run": {
+    "robot_err_median_rt": 0.008043501526117325,
+    "robot_err_p90_rt": 0.015605451539158821,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008043501526117325,
+    "robot_err_p90_rt": 0.015605451539158821,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008043501526117325,
+    "robot_err_p90_rt": 0.015605451539158821,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008043501526117325,
+    "robot_err_p90_rt": 0.015605451539158821,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed811": {
+   "full_run": {
+    "robot_err_median_rt": 0.010077565908432007,
+    "robot_err_p90_rt": 0.02866910956799984,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010077565908432007,
+    "robot_err_p90_rt": 0.02866910956799984,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0011647939682006836
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010077565908432007,
+    "robot_err_p90_rt": 0.02866910956799984,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.006510436534881592
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010077565908432007,
+    "robot_err_p90_rt": 0.02866910956799984,
+    "obstacle_wrong_frac_decision_steps": 0.03409090909090909,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.02048349380493164
+   }
+  },
+  "seed812": {
+   "full_run": {
+    "robot_err_median_rt": 0.008473740890622139,
+    "robot_err_p90_rt": 0.014292926527559757,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008473740890622139,
+    "robot_err_p90_rt": 0.014292926527559757,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008473740890622139,
+    "robot_err_p90_rt": 0.014292926527559757,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008473740890622139,
+    "robot_err_p90_rt": 0.014292926527559757,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed813": {
+   "full_run": {
+    "robot_err_median_rt": 0.010801399126648903,
+    "robot_err_p90_rt": 0.01566103845834732,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9423076923076923,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010801399126648903,
+    "robot_err_p90_rt": 0.01566103845834732,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9423076923076923,
+    "max_position_diff_vs_full_run_rt": 0.003121018409729004
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010801399126648903,
+    "robot_err_p90_rt": 0.01566103845834732,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9423076923076923,
+    "max_position_diff_vs_full_run_rt": 0.003121018409729004
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010801399126648903,
+    "robot_err_p90_rt": 0.01566103845834732,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9423076923076923,
+    "max_position_diff_vs_full_run_rt": 0.003121018409729004
+   }
+  },
+  "seed814": {
+   "full_run": {
+    "robot_err_median_rt": 0.011528268456459045,
+    "robot_err_p90_rt": 0.01859448291361332,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.011528268456459045,
+    "robot_err_p90_rt": 0.01859448291361332,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0019587576389312744
+   },
+   "band6": {
+    "robot_err_median_rt": 0.011528268456459045,
+    "robot_err_p90_rt": 0.01859448291361332,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0019587576389312744
+   },
+   "band8": {
+    "robot_err_median_rt": 0.011528268456459045,
+    "robot_err_p90_rt": 0.01859448291361332,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9807692307692307,
+    "max_position_diff_vs_full_run_rt": 0.0019587576389312744
+   }
+  },
+  "seed815": {
+   "full_run": {
+    "robot_err_median_rt": 0.009989799931645393,
+    "robot_err_p90_rt": 0.01744181476533413,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.009989799931645393,
+    "robot_err_p90_rt": 0.01691533997654915,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.014615416526794434
+   },
+   "band6": {
+    "robot_err_median_rt": 0.009989799931645393,
+    "robot_err_p90_rt": 0.01691533997654915,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.014615416526794434
+   },
+   "band8": {
+    "robot_err_median_rt": 0.009989799931645393,
+    "robot_err_p90_rt": 0.01691533997654915,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.014615416526794434
+   }
+  },
+  "seed816": {
+   "full_run": {
+    "robot_err_median_rt": 0.0083834920078516,
+    "robot_err_p90_rt": 0.016179682686924934,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.0083834920078516,
+    "robot_err_p90_rt": 0.016179682686924934,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.0083834920078516,
+    "robot_err_p90_rt": 0.016179682686924934,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.0083834920078516,
+    "robot_err_p90_rt": 0.016179682686924934,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed817": {
+   "full_run": {
+    "robot_err_median_rt": 0.008278518915176392,
+    "robot_err_p90_rt": 0.01967596635222435,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008278518915176392,
+    "robot_err_p90_rt": 0.01967596635222435,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.005801975727081299
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008278518915176392,
+    "robot_err_p90_rt": 0.01967596635222435,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.005801975727081299
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008278518915176392,
+    "robot_err_p90_rt": 0.01967596635222435,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.005801975727081299
+   }
+  },
+  "seed818": {
+   "full_run": {
+    "robot_err_median_rt": 0.007186924573034048,
+    "robot_err_p90_rt": 0.014389371499419212,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.007186924573034048,
+    "robot_err_p90_rt": 0.014389371499419212,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0020216703414916992
+   },
+   "band6": {
+    "robot_err_median_rt": 0.007186924573034048,
+    "robot_err_p90_rt": 0.014389371499419212,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0020216703414916992
+   },
+   "band8": {
+    "robot_err_median_rt": 0.007186924573034048,
+    "robot_err_p90_rt": 0.014389371499419212,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9903846153846154,
+    "max_position_diff_vs_full_run_rt": 0.0020216703414916992
+   }
+  },
+  "seed819": {
+   "full_run": {
+    "robot_err_median_rt": 0.010779401287436485,
+    "robot_err_p90_rt": 0.017703576013445854,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.010829586535692215,
+    "robot_err_p90_rt": 0.017703576013445854,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0010792464017868042
+   },
+   "band6": {
+    "robot_err_median_rt": 0.010829586535692215,
+    "robot_err_p90_rt": 0.017703576013445854,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0010792464017868042
+   },
+   "band8": {
+    "robot_err_median_rt": 0.010829586535692215,
+    "robot_err_p90_rt": 0.017703576013445854,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9615384615384616,
+    "max_position_diff_vs_full_run_rt": 0.0010792464017868042
+   }
+  },
+  "seed820": {
+   "full_run": {
+    "robot_err_median_rt": 0.007810729555785656,
+    "robot_err_p90_rt": 0.016763504594564438,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.007810729555785656,
+    "robot_err_p90_rt": 0.016763504594564438,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.007810729555785656,
+    "robot_err_p90_rt": 0.016763504594564438,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.007810729555785656,
+    "robot_err_p90_rt": 0.016763504594564438,
+    "obstacle_wrong_frac_decision_steps": 0.011363636363636364,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed821": {
+   "full_run": {
+    "robot_err_median_rt": 0.012569640763103962,
+    "robot_err_p90_rt": 0.018636617809534073,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.012569640763103962,
+    "robot_err_p90_rt": 0.018636617809534073,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band6": {
+    "robot_err_median_rt": 0.012569640763103962,
+    "robot_err_p90_rt": 0.018636617809534073,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band8": {
+    "robot_err_median_rt": 0.012569640763103962,
+    "robot_err_p90_rt": 0.018636617809534073,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   }
+  },
+  "seed822": {
+   "full_run": {
+    "robot_err_median_rt": 0.008656962774693966,
+    "robot_err_p90_rt": 0.017385020852088928,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.008850324898958206,
+    "robot_err_p90_rt": 0.017887869849801064,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0011896491050720215
+   },
+   "band6": {
+    "robot_err_median_rt": 0.008850324898958206,
+    "robot_err_p90_rt": 0.017887869849801064,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0011896491050720215
+   },
+   "band8": {
+    "robot_err_median_rt": 0.008850324898958206,
+    "robot_err_p90_rt": 0.017887869849801064,
+    "obstacle_wrong_frac_decision_steps": 0.022727272727272728,
+    "robot_seen_frac": 1.0,
+    "max_position_diff_vs_full_run_rt": 0.0011896491050720215
+   }
+  },
+  "seed823": {
+   "full_run": {
+    "robot_err_median_rt": 0.00793615635484457,
+    "robot_err_p90_rt": 0.018912581726908684,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0
+   },
+   "band4": {
+    "robot_err_median_rt": 0.007877307012677193,
+    "robot_err_p90_rt": 0.018912581726908684,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0010237693786621094
+   },
+   "band6": {
+    "robot_err_median_rt": 0.007877307012677193,
+    "robot_err_p90_rt": 0.018912581726908684,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0010237693786621094
+   },
+   "band8": {
+    "robot_err_median_rt": 0.007877307012677193,
+    "robot_err_p90_rt": 0.018912581726908684,
+    "obstacle_wrong_frac_decision_steps": 0.0,
+    "robot_seen_frac": 0.9711538461538461,
+    "max_position_diff_vs_full_run_rt": 0.0010237693786621094
+   }
+  }
+ }
+}

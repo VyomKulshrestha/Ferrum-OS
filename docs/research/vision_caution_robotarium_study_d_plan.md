@@ -1,8 +1,11 @@
-# Study D plan (protocol v5, DRAFT, not registered)
+# Study D plan (protocol v5, registered 2026-12-13)
 
-Branch `research/vision-study-d`. The protocol is `vision_caution_robotarium_protocol_v5.json`. It is
-registered only when the owner says so, by committing it with the DRAFT status removed, before any
-seed is submitted. Nothing has been submitted to the Robotarium.
+Branch `research/vision-study-d`. The protocol is `vision_caution_robotarium_protocol_v5.json`. The
+owner approved registering it after the pre-submission steps, and submitting the 30 runs, on
+2026-12-13. It was registered by committing it with the DRAFT status removed, the causal tracker's
+band width (4 px) and code digest filled in, before any seed was submitted. Amendment 1 records the
+head, its threshold and the digests before the first submission. The text below is the plan as
+drafted; the protocol and amendment 1 are the registered record.
 
 ## Questions
 
