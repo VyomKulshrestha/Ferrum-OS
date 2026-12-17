@@ -777,44 +777,25 @@ fn cmd_notifications(args: &[&str]) {
 fn cmd_syscalls() {
     // Keep the long-standing first-line marker stable for serial tooling;
     // the complete range is reported on the next line.
+    // Printed from the kernel's syscall table, so the listing cannot fall
+    // behind the ABI again.
+    use crate::syscall::SyscallNumber;
+    let all = &SyscallNumber::ALL;
     println!("Syscall ABI:");
-    println!("  range: 0-60");
-    println!("  0  yield");
-    println!("  1  ipc_send");
-    println!("  2  ipc_receive");
-    println!("  3  service_start");
-    println!("  4  service_stop");
-    println!("  5  capability_check");
-    println!("  6  audit_write");
-    println!("  7  socket                 8  bind");
-    println!("  9  listen                10  accept");
-    println!(" 11  recv                  12  send");
-    println!(" 13  wait                  14  connect");
-    println!(" 15  read_file             16  write_file");
-    println!(" 17  read_dir              18  exec");
-    println!(" 19  framebuffer_info      20  read_text_buffer");
-    println!(" 21  create_dir            22  delete_file");
-    println!(" 23  play_audio            24  record_audio");
-    println!(" 25  set_volume            26  inject_key");
-    println!(" 27  inject_mouse          28  poll_input");
-    println!(" 29  system_query          30  exit");
-    println!(" 31  get_pid               32  sleep");
-    println!(" 33  wait_pid              34  write");
-    println!(" 35  close                 36  read_camera_frame");
-    println!(" 37  camera_info           38  kexec");
-    println!(" 39  hud_update            40  hit_test");
-    println!(" 41  mmap                  42  get_random");
-    println!(" 43  get_time              44  create_window");
-    println!(" 45  present_window        46  poll_window_input");
-    println!(" 47  package_list          48  package_install");
-    println!(" 49  package_remove        50  package_rollback");
-    println!(" 51  app_launch            52  package_launch");
-    println!(" 53  clipboard_read        54  clipboard_write");
-    println!(" 55  notification_post     56  notification_list");
-    println!(" 57  notification_dismiss");
-    println!(" 58  process_kill");
-    println!(" 59  launch_context");
-    println!(" 60  desktop_preferences");
+    println!("  range: 0-{} ({} calls)", all.len() - 1, all.len());
+    for pair in all.chunks(2) {
+        match pair {
+            [left, right] => println!(
+                " {:>3}  {:<22} {:>3}  {}",
+                *left as u64,
+                left.name(),
+                *right as u64,
+                right.name()
+            ),
+            [only] => println!(" {:>3}  {}", *only as u64, only.name()),
+            _ => {}
+        }
+    }
     println!("Capability resources:");
     println!("  1  ipc:send:*");
     println!("  2  service:register");

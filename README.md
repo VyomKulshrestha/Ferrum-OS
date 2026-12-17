@@ -724,6 +724,10 @@ exit code for automation. Feature-specific end-to-end verifiers remain
 available as `scripts\verify_*.mjs`. The current baseline is 101/101
 command-sweep cases and 81/81 exhaustive catalog entries, with every command
 returning its expected prompt and no unknown-command or kernel-fault signature.
+`node scripts\verify_shell_syscalls.mjs` boots the image, checks that
+`syscalls` lists every number of the `SyscallNumber` enum in
+`src/syscall/mod.rs` with its name, and that `uname` reports the version in
+`Cargo.toml`.
 
 ## Shell Commands
 
@@ -752,7 +756,7 @@ returning its expected prompt and no unknown-command or kernel-fault signature.
 | `clipboard get\|set\|clear\|status` | Inspect or update the capability-gated shared clipboard |
 | `notify <title> <body>` | Post a desktop notification |
 | `notifications [clear]` | List or clear desktop notification history |
-| `syscalls` | Show the syscall ABI table (the listing stops at 60; 61 to 67 are in the Syscall Table below) |
+| `syscalls` | Show the syscall ABI table, all 68 calls (0 to 67), printed from the kernel's `SyscallNumber::ALL` |
 | `programs` | List userspace program manifests |
 | `users` | List launched userspace processes |
 | `run <program>` | Launch a manifest-backed userspace process |

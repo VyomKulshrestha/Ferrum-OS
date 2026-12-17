@@ -147,6 +147,174 @@ pub enum SyscallNumber {
     FocusTarget = 67,
 }
 
+impl SyscallNumber {
+    /// Every syscall in number order, so `ALL[n] as u64 == n`. The shell's
+    /// `syscalls` command prints this table. The checks below the impl stop
+    /// the build if a variant is added to the enum but not listed here, or
+    /// if the list is out of order.
+    pub const ALL: [SyscallNumber; 68] = [
+        Self::Yield,
+        Self::IpcSend,
+        Self::IpcReceive,
+        Self::ServiceStart,
+        Self::ServiceStop,
+        Self::CapabilityCheck,
+        Self::AuditWrite,
+        Self::Socket,
+        Self::Bind,
+        Self::Listen,
+        Self::Accept,
+        Self::Recv,
+        Self::Send,
+        Self::Wait,
+        Self::Connect,
+        Self::ReadFile,
+        Self::WriteFile,
+        Self::ReadDir,
+        Self::Exec,
+        Self::ReadFramebufferInfo,
+        Self::ReadTextBuffer,
+        Self::CreateDir,
+        Self::DeleteFile,
+        Self::PlayAudio,
+        Self::RecordAudio,
+        Self::SetVolume,
+        Self::InjectKey,
+        Self::InjectMouse,
+        Self::PollInput,
+        Self::SystemQuery,
+        Self::Exit,
+        Self::GetPid,
+        Self::Sleep,
+        Self::WaitPid,
+        Self::Write,
+        Self::Close,
+        Self::ReadCameraFrame,
+        Self::CameraInfo,
+        Self::Kexec,
+        Self::HudUpdate,
+        Self::HitTest,
+        Self::Mmap,
+        Self::GetRandom,
+        Self::GetTime,
+        Self::CreateWindow,
+        Self::PresentWindow,
+        Self::PollWindowInput,
+        Self::PackageList,
+        Self::PackageInstall,
+        Self::PackageRemove,
+        Self::PackageRollback,
+        Self::AppLaunch,
+        Self::PackageLaunch,
+        Self::ClipboardRead,
+        Self::ClipboardWrite,
+        Self::NotificationPost,
+        Self::NotificationList,
+        Self::NotificationDismiss,
+        Self::ProcessKill,
+        Self::LaunchContext,
+        Self::DesktopPreferences,
+        Self::IpcReceiveFrom,
+        Self::FileVersion,
+        Self::WriteFileIfVersion,
+        Self::DeleteFileIfVersion,
+        Self::ExecIfVersion,
+        Self::PointerTarget,
+        Self::FocusTarget,
+    ];
+
+    /// The short name the shell prints. The match is exhaustive, so a new
+    /// variant does not compile until it has a name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Yield => "yield",
+            Self::IpcSend => "ipc_send",
+            Self::IpcReceive => "ipc_receive",
+            Self::ServiceStart => "service_start",
+            Self::ServiceStop => "service_stop",
+            Self::CapabilityCheck => "capability_check",
+            Self::AuditWrite => "audit_write",
+            Self::Socket => "socket",
+            Self::Bind => "bind",
+            Self::Listen => "listen",
+            Self::Accept => "accept",
+            Self::Recv => "recv",
+            Self::Send => "send",
+            Self::Wait => "wait",
+            Self::Connect => "connect",
+            Self::ReadFile => "read_file",
+            Self::WriteFile => "write_file",
+            Self::ReadDir => "read_dir",
+            Self::Exec => "exec",
+            Self::ReadFramebufferInfo => "framebuffer_info",
+            Self::ReadTextBuffer => "read_text_buffer",
+            Self::CreateDir => "create_dir",
+            Self::DeleteFile => "delete_file",
+            Self::PlayAudio => "play_audio",
+            Self::RecordAudio => "record_audio",
+            Self::SetVolume => "set_volume",
+            Self::InjectKey => "inject_key",
+            Self::InjectMouse => "inject_mouse",
+            Self::PollInput => "poll_input",
+            Self::SystemQuery => "system_query",
+            Self::Exit => "exit",
+            Self::GetPid => "get_pid",
+            Self::Sleep => "sleep",
+            Self::WaitPid => "wait_pid",
+            Self::Write => "write",
+            Self::Close => "close",
+            Self::ReadCameraFrame => "read_camera_frame",
+            Self::CameraInfo => "camera_info",
+            Self::Kexec => "kexec",
+            Self::HudUpdate => "hud_update",
+            Self::HitTest => "hit_test",
+            Self::Mmap => "mmap",
+            Self::GetRandom => "get_random",
+            Self::GetTime => "get_time",
+            Self::CreateWindow => "create_window",
+            Self::PresentWindow => "present_window",
+            Self::PollWindowInput => "poll_window_input",
+            Self::PackageList => "package_list",
+            Self::PackageInstall => "package_install",
+            Self::PackageRemove => "package_remove",
+            Self::PackageRollback => "package_rollback",
+            Self::AppLaunch => "app_launch",
+            Self::PackageLaunch => "package_launch",
+            Self::ClipboardRead => "clipboard_read",
+            Self::ClipboardWrite => "clipboard_write",
+            Self::NotificationPost => "notification_post",
+            Self::NotificationList => "notification_list",
+            Self::NotificationDismiss => "notification_dismiss",
+            Self::ProcessKill => "process_kill",
+            Self::LaunchContext => "launch_context",
+            Self::DesktopPreferences => "desktop_preferences",
+            Self::IpcReceiveFrom => "ipc_receive_from",
+            Self::FileVersion => "file_version",
+            Self::WriteFileIfVersion => "write_file_if_version",
+            Self::DeleteFileIfVersion => "delete_file_if_version",
+            Self::ExecIfVersion => "exec_if_version",
+            Self::PointerTarget => "pointer_target",
+            Self::FocusTarget => "focus_target",
+        }
+    }
+}
+
+// `SyscallNumber::ALL` holds every variant exactly once, in number order.
+const _: () = {
+    assert!(
+        SyscallNumber::ALL.len() == core::mem::variant_count::<SyscallNumber>(),
+        "SyscallNumber::ALL must list every SyscallNumber variant"
+    );
+    let mut i = 0;
+    while i < SyscallNumber::ALL.len() {
+        assert!(
+            SyscallNumber::ALL[i] as usize == i,
+            "SyscallNumber::ALL must be in number order, without gaps"
+        );
+        i += 1;
+    }
+};
+
 /// Syscall return status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
