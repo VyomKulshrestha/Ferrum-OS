@@ -7,3 +7,5 @@
 *.ps1 text eol=crlf
 *.lock text eol=lf
 *.pdf binary
+# Signed package metadata is verified byte for byte; never convert its line endings.
+appliance/packages/** -text
