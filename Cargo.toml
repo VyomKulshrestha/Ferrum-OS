@@ -1,14 +1,14 @@
 # ============================================================================
 # FerrumOS - A Rust-based AI-Native Autonomous Operating System
 # ============================================================================
-# Version: 0.1.1
+# Version: 0.2.0
 # Architecture: x86_64 bare-metal
 # Philosophy: Security-first, modular, AI-runtime-ready
 # ============================================================================
 
 [package]
 name = "ferrumos"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 authors = ["FerrumOS Contributors"]
 description = "A bootable Rust research OS with Ring-3 AI agents, capability-gated syscalls, and a JEPA world-model safety preview"

@@ -8,7 +8,7 @@ abstract and the code it rests on, is in [docs/papers](papers/README.md).
 ## Software
 
 Use the repository's [`CITATION.cff`](../CITATION.cff) for FerrumOS software.
-The version in that file is the latest tagged software release, `v0.1.1`.
+The version in that file is the latest tagged software release, `v0.2.0`.
 Current `main` contains later source changes and should be identified by its
 commit when reproducibility depends on post-release behavior.
 

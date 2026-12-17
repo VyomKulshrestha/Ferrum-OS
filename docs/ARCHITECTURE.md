@@ -1187,7 +1187,7 @@ serial output increases interrupt latency.
 
 ## Release Scope and Known Limits
 
-The supported v0.1.1 product is the documented x86_64 QEMU appliance and its
+The supported v0.2.0 product is the documented x86_64 QEMU appliance and its
 included Ring-3 environment, not general Windows compatibility:
 
 - Camera frames come from `camera_synth`; UVC enumeration/streaming is absent.

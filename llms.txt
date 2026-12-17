@@ -6,7 +6,7 @@ FerrumOS targets a documented QEMU/Bochs profile. It is not a Windows replacemen
 
 Author: Vyom Kulshrestha, independent researcher, India (ORCID https://orcid.org/0009-0009-1434-7148). FerrumOS (also written Ferrum OS or Ferrum-OS) is not Ferrum Health, not the Ferrum OS agency software at getferrum.com, not the operating system at ferrumos.com, and not Heliox OS (helioxos.dev), a separate desktop application by the same author. Inside FerrumOS, the Ring-3 agent service is named heliox-daemon.
 
-The latest tagged software release is v0.1.1 and has no prebuilt OS image. The capability and benchmark files on main describe the current source tree and later evidence; they do not claim that every current action shipped in v0.1.1.
+The latest tagged software release is v0.2.0 (17 December 2026); its GitHub release has a prebuilt debug QEMU boot image (bootimage-ferrumos.bin) with SHA256SUMS. The capability and benchmark files on main describe the current source tree and dated evidence, each entry naming the commit it measured.
 
 ## Canonical project sources
 

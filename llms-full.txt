@@ -4,9 +4,9 @@ FerrumOS is a bootable x86_64 Rust research operating system. Its deterministic 
 
 ## Distribution and scope
 
-- Latest tagged software release: `v0.1.1`.
-- Distribution: build from source; the `v0.1.1` release has no prebuilt OS image.
-- Capability catalog scope: current `main` source tree, not a claim about the older `v0.1.1` tag.
+- Latest tagged software release: `v0.2.0` (17 December 2026).
+- Distribution: build from source, or boot the debug QEMU image attached to the `v0.2.0` release (`bootimage-ferrumos.bin`, checked by `SHA256SUMS`).
+- Capability catalog scope: current `main` source tree; it matched the `v0.2.0` tag when the tag was made.
 - Verified device profile: QEMU/Bochs x86_64 configuration documented in the repository.
 - Current camera: deterministic synthetic YUYV frames, not a UVC hardware camera.
 

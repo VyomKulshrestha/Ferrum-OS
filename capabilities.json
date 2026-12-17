@@ -620,14 +620,14 @@
   "canonical_action_count": 41,
   "canonical_url": "https://github.com/VyomKulshrestha/Ferrum-OS/blob/main/capabilities.json",
   "catalog_scope": {
-    "distribution": "Build from source; the v0.1.1 release has no prebuilt OS image.",
-    "latest_tagged_software_release": "v0.1.1",
-    "release_compatibility": "Not asserted: current main contains substantial post-v0.1.1 development.",
+    "distribution": "Build from source, or boot the debug QEMU image attached to the v0.2.0 GitHub release (bootimage-ferrumos.bin, checked by SHA256SUMS).",
+    "latest_tagged_software_release": "v0.2.0",
+    "release_compatibility": "Current main matched the v0.2.0 tag when it was made (17 December 2026); later commits are not part of that release.",
     "source_channel": "current main source tree"
   },
   "claim_boundary": [
     "Catalog membership does not mean each action has an independent semantic postcondition verifier.",
-    "The catalog describes current main source, not the older v0.1.1 tagged source tree.",
+    "The catalog describes current main source; it matched the v0.2.0 tag when the tag was made, and later commits may differ.",
     "Camera input is synthetic in the current release; broad physical-PC compatibility is not claimed.",
     "Neural physical intents remain proposal-only and cannot invoke an actuator adapter."
   ],

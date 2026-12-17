@@ -4,7 +4,7 @@
   "name": "FerrumOS",
   "description": "FerrumOS is an open-source research operating system: a bootable x86_64 Rust kernel with a Ring-3 userland in which an AI agent runs as an ordinary process under kernel-enforced capabilities, with a JEPA world-model safety preview that can add caution but cannot grant authority.",
   "url": "https://ferrum-os.vercel.app",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "codeRepository": "https://github.com/VyomKulshrestha/Ferrum-OS",
   "issueTracker": "https://github.com/VyomKulshrestha/Ferrum-OS/issues",
   "license": "https://spdx.org/licenses/MIT",
@@ -48,5 +48,5 @@
   "developmentStatus": "research",
   "readme": "https://github.com/VyomKulshrestha/Ferrum-OS/blob/main/README.md",
   "dateModified": "2026-12-17",
-  "datePublished": "2026-07-27"
+  "datePublished": "2026-12-17"
 }

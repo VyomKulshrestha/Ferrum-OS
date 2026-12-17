@@ -16,6 +16,12 @@ capability checks, five permission tiers, operator confirmation and
 deterministic policy decide whether it happens. A JEPA world model previews each
 action first; it can add caution but never grant authority.
 
+![FerrumOS v0.2.0 running in QEMU: the desktop with the System Monitor and a terminal snapped to the right half, showing the shell's syscalls listing up to call 67, focus_target](docs/assets/qemu-desktop.png)
+
+*FerrumOS v0.2.0 in QEMU at 1024x768, captured with QEMU's `screendump`. More
+captures: [the Heliox assistant after `ring3 init`](docs/assets/qemu-heliox-assistant.png)
+and [the full `syscalls` listing in the text console](docs/assets/qemu-shell-syscalls.png).*
+
 - **Kernel:** preemptive scheduler, per-process address spaces, ELF loader,
   Ext2 on ATA, TCP/IP over RTL8139, HDA audio, USB HID, and a 68-call syscall
   ABI, with SMEP and SMAP where the CPU has them.
@@ -28,9 +34,10 @@ action first; it can add caution but never grant authority.
   papers with DOIs, listed below; a short page per paper is in
   [docs/papers](docs/papers/README.md).
 
-**Run it:** build from source and boot in QEMU ([Build](#build),
-[QEMU Launch](#qemu-launch)). FerrumOS is tested on a documented QEMU/Bochs
-profile; the latest tagged release is v0.1.1 and `main` is newer.
+**Run it:** boot the image from the
+[v0.2.0 release](https://github.com/VyomKulshrestha/Ferrum-OS/releases/tag/v0.2.0)
+in QEMU, or build from source ([Build](#build), [QEMU Launch](#qemu-launch)).
+FerrumOS is tested on a documented QEMU/Bochs profile.
 
 **Website:** [ferrum-os.vercel.app](https://ferrum-os.vercel.app) ·
 **FAQ:** [What is FerrumOS?](https://ferrum-os.vercel.app/faq) ·
@@ -67,7 +74,7 @@ repository" button) and each paper or dataset with its own DOI; the
 @software{kulshrestha_ferrumos,
   author  = {Kulshrestha, Vyom},
   title   = {FerrumOS},
-  version = {0.1.1},
+  version = {0.2.0},
   year    = {2026},
   url     = {https://github.com/VyomKulshrestha/Ferrum-OS},
   license = {MIT}
@@ -147,7 +154,7 @@ or safety-guarantee claim. The CC BY 4.0 report and MIT dataset are separate,
 reciprocally linked Zenodo records.
 
 > [!IMPORTANT]
-> The latest tagged release is v0.1.1; current-main evidence targets a
+> The latest tagged release is v0.2.0; current-main evidence targets a
 > documented QEMU/Bochs profile. Camera input is synthetic. The runtime-loaded
 > physical JEPA may add caution only in a digest-bound simulation session;
 > a separate external recorded HIL/testbed diagnostic remains advisory and is
@@ -161,11 +168,12 @@ reciprocally linked Zenodo records.
 > physical execution.
 
 > [!NOTE]
-> The latest tagged software release is `v0.1.1`; its GitHub release has source
-> archives but no prebuilt OS image. Build it with the instructions below.
-> `capabilities.json`, `benchmarks.json`, and the research links on `main`
-> describe the current source tree and post-release evidence—they do not claim
-> that every current capability shipped in `v0.1.1`.
+> The latest tagged software release is `v0.2.0` (17 December 2026). Its GitHub
+> release has the source archives and a prebuilt debug boot image,
+> `bootimage-ferrumos.bin`, with `SHA256SUMS`; [QEMU Launch](#qemu-launch)
+> shows how to boot it. `capabilities.json`, `benchmarks.json`, and the research
+> links on `main` describe the current source tree and dated evidence; each
+> evidence entry names the commit it measured.
 
 ## Start here
 
@@ -683,7 +691,7 @@ target\x86_64-unknown-none\debug\bootimage-ferrumos.bin
 ## QEMU Launch
 
 ```bash
-qemu-system-x86_64 \
+qemu-system-x86_64 -m 4096M \
   -drive format=raw,file=target/x86_64-unknown-none/debug/bootimage-ferrumos.bin \
   -serial stdio \
   -vga std \
@@ -698,6 +706,14 @@ Or use the build script:
 ```powershell
 .\build.ps1 run
 ```
+
+To boot the image from a release without building, download
+`bootimage-ferrumos.bin` and `SHA256SUMS` from the
+[releases page](https://github.com/VyomKulshrestha/Ferrum-OS/releases), check the
+hash (`sha256sum -c SHA256SUMS`), and pass the file to `-drive` in the command
+above. Give the guest 4 GiB: with QEMU's default 128 MiB it stalls during
+device bring-up. On Windows, `-accel whpx,kernel-irqchip=off -cpu Haswell`
+speeds up the boot; the image also runs without acceleration, more slowly.
 
 ## Appliance Packaging (Real Local Model)
 
@@ -931,7 +947,7 @@ For the on-device model, set `"provider": "local"` (auto-sizes to your hardware 
 
 ## Release Scope and Known Limits
 
-FerrumOS v0.1.1 is a bootable x86_64 research OS and QEMU appliance, not a
+FerrumOS v0.2.0 is a bootable x86_64 research OS and QEMU appliance, not a
 drop-in Windows replacement. Its release acceptance target is the documented
 QEMU/Bochs device profile and the included Ring-3 desktop/apps, services,
 Heliox paths, and world-model safety gate. Current boundaries are explicit:

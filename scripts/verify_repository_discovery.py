@@ -89,7 +89,7 @@ def main() -> int:
         "llms-full catalogs canonical actions",
     )
     require(
-        "v0.1.1" in llms_full and "no prebuilt OS image" in llms_full,
+        "v0.2.0" in llms_full and "bootimage-ferrumos.bin" in llms_full,
         "llms-full states distribution scope",
     )
     require(
@@ -106,13 +106,13 @@ def main() -> int:
         codemeta["@type"] == "SoftwareSourceCode", "CodeMeta type is SoftwareSourceCode"
     )
     require(codemeta["url"] == WEBSITE_URL, "CodeMeta URL is the canonical website")
-    require(codemeta["version"] == "0.1.1", "CodeMeta version matches release")
+    require(codemeta["version"] == "0.2.0", "CodeMeta version matches release")
     require(
         codemeta["codeRepository"].endswith("/Ferrum-OS"),
         "CodeMeta repository is canonical",
     )
     require("JEPA" in codemeta["keywords"], "CodeMeta exposes JEPA keyword")
-    require('version = "0.1.1"' in cargo, "Cargo version matches CodeMeta")
+    require('version = "0.2.0"' in cargo, "Cargo version matches CodeMeta")
     require(
         'repository = "https://github.com/VyomKulshrestha/Ferrum-OS"' in cargo,
         "Cargo repository metadata is canonical",

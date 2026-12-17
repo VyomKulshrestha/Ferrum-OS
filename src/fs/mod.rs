@@ -150,13 +150,13 @@ impl RamFs {
         
         // Create a welcome file
         children.insert("readme.txt".to_string(), FsNode::file(
-            Vec::from("Welcome to FerrumOS v0.1.1\nAI-Native Autonomous OS Foundation\n".as_bytes()),
+            Vec::from(concat!("Welcome to FerrumOS v", env!("CARGO_PKG_VERSION"), "\nAI-Native Autonomous OS Foundation\n").as_bytes()),
         ));
         
         // Create /etc/motd
         if let Some(FsNode::Directory { children: ref mut etc_children, .. }) = children.get_mut("etc") {
             etc_children.insert("hostname".to_string(), FsNode::file(Vec::from("FerrumOS".as_bytes())));
-            etc_children.insert("version".to_string(), FsNode::file(Vec::from("0.1.1".as_bytes())));
+            etc_children.insert("version".to_string(), FsNode::file(Vec::from(env!("CARGO_PKG_VERSION").as_bytes())));
         }
         
         Self {

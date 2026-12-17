@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/VyomKulshrestha/Ferrum-OS/main/schemas/benchmarks.schema.json",
   "benchmark_scope": {
     "comparability": "Each section has a distinct protocol; cross-section ranking is invalid.",
-    "latest_tagged_software_release": "v0.1.1",
+    "latest_tagged_software_release": "v0.2.0",
     "source_channel": "current main evidence plus frozen research artifacts"
   },
   "canonical_url": "https://github.com/VyomKulshrestha/Ferrum-OS/blob/main/benchmarks.json",
