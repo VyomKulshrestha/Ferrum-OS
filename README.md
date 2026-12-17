@@ -8,11 +8,29 @@
 [![Explore FerrumOS](https://img.shields.io/badge/Explore-FerrumOS-29d9c2)](https://ferrum-os.vercel.app)
 [![Sponsor FerrumOS](https://img.shields.io/badge/Sponsor-FerrumOS-EA4AAA?logo=githubsponsors)](https://github.com/sponsors/VyomKulshrestha)
 
-**FerrumOS is an open-source research operating system: a bootable Rust x86-64
-kernel with a Ring-3 userland in which an AI agent runs as an ordinary process,
-while kernel capability checks, five permission tiers, operator confirmation and
-deterministic policy decide what it may do.** A learned world model can add
-caution; it can never grant authority.
+**FerrumOS** (also written Ferrum OS) is an open-source research operating
+system written in Rust for x86-64. It boots its own kernel and a Ring-3
+userland, and its AI agent, `heliox-daemon`, runs there as an ordinary process.
+Every effect the agent asks for crosses the kernel's syscall interface, where
+capability checks, five permission tiers, operator confirmation and
+deterministic policy decide whether it happens. A JEPA world model previews each
+action first; it can add caution but never grant authority.
+
+- **Kernel:** preemptive scheduler, per-process address spaces, ELF loader,
+  Ext2 on ATA, TCP/IP over RTL8139, HDA audio, USB HID, and a 68-call syscall
+  ABI, with SMEP and SMAP where the CPU has them.
+- **Desktop:** compositor and window manager, Text Editor, File Manager,
+  Browser, Task Manager, notifications, and an App Store for Ed25519-signed
+  packages.
+- **Agent:** a ReAct loop that uses a local Ollama model or a cloud model
+  through a host proxy, with 41 canonical operations behind one predictive gate.
+- **Research:** a simulator-backed cyber-physical tier and five open-access
+  papers with DOIs, listed below; a short page per paper is in
+  [docs/papers](docs/papers/README.md).
+
+**Run it:** build from source and boot in QEMU ([Build](#build),
+[QEMU Launch](#qemu-launch)). FerrumOS is tested on a documented QEMU/Bochs
+profile; the latest tagged release is v0.1.1 and `main` is newer.
 
 **Website:** [ferrum-os.vercel.app](https://ferrum-os.vercel.app) ·
 **FAQ:** [What is FerrumOS?](https://ferrum-os.vercel.app/faq) ·
@@ -20,8 +38,9 @@ caution; it can never grant authority.
 **Author:** Vyom Kulshrestha, independent researcher, India
 ([ORCID 0009-0009-1434-7148](https://orcid.org/0009-0009-1434-7148))
 
-FerrumOS (also written Ferrum OS) is not Ferrum Health, not the Ferrum OS agency
-software at getferrum.com and not the operating system at ferrumos.com.
+FerrumOS is not Ferrum Health, not the Ferrum OS agency software at
+getferrum.com, not the operating system at ferrumos.com, and not related to
+other GitHub repositories that use the name.
 
 ### Papers
 
@@ -310,7 +329,7 @@ Desktop windows support minimize, maximize/restore, taskbar activation, and Wind
 - Hierarchical planner with dependency-ordered task decomposition
 - TF-IDF vector store with cosine similarity for persistent memory
 - `no_std` JSON parser and LLM response decoder supporting OpenAI Chat Completions format
-- 41 canonical executable agent operations backed by the 61-syscall kernel ABI
+- 41 canonical executable agent operations backed by the 68-call kernel syscall ABI
   (37 are advertised directly to the model; local inference, kernel upgrade,
   HUD update, and hit testing remain controlled runtime/bridge actions)
 - Config-driven setup via `/disk/heliox/config.json`
@@ -733,7 +752,7 @@ returning its expected prompt and no unknown-command or kernel-fault signature.
 | `clipboard get\|set\|clear\|status` | Inspect or update the capability-gated shared clipboard |
 | `notify <title> <body>` | Post a desktop notification |
 | `notifications [clear]` | List or clear desktop notification history |
-| `syscalls` | Show the complete syscall ABI table (0–60) |
+| `syscalls` | Show the syscall ABI table (the listing stops at 60; 61 to 67 are in the Syscall Table below) |
 | `programs` | List userspace program manifests |
 | `users` | List launched userspace processes |
 | `run <program>` | Launch a manifest-backed userspace process |
@@ -820,6 +839,13 @@ returning its expected prompt and no unknown-command or kernel-fault signature.
 | 58 | ProcessKill | Terminate a non-critical task through the privileged task broker |
 | 59 | LaunchContext | Read pid-scoped startup metadata such as an associated document path |
 | 60 | DesktopPreferences | Validate and apply desktop theme/accent preferences |
+| 61 | IpcReceiveFrom | Receive an IPC message with the sender's pid and kernel-set sender flags |
+| 62 | FileVersion | Read the change counter of a file or directory |
+| 63 | WriteFileIfVersion | Write a file only if it still has the expected version, in one kernel step |
+| 64 | DeleteFileIfVersion | Delete a file only if it still has the expected version; confirmation-gated like DeleteFile |
+| 65 | ExecIfVersion | Run a program only if its path still has the expected version |
+| 66 | PointerTarget | Report the window, owner pid and position a click would land on now |
+| 67 | FocusTarget | Report the window that keyboard input reaches now |
 
 ## JSON-RPC Methods (WebSocket, port 8785)
 

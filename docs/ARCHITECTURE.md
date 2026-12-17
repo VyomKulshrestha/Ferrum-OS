@@ -8,9 +8,9 @@
    freestanding Ring-3 process with syscall-only access to hardware.
 3. **Every kernel effect crosses a syscall** — the agent cannot bypass the
    kernel. Its internal planning/memory operations remain in Ring 3; hardware,
-   process, filesystem, service, and network effects use the 61-syscall ABI
-   (IDs 0–60). The remaining calls back GUI/app-window, signed packages, audio,
-   and other non-agent userland surfaces.
+   process, filesystem, service, and network effects use the 68-call syscall
+   ABI (IDs 0–67). The remaining calls back GUI/app-window, signed packages,
+   audio, and other non-agent userland surfaces.
 4. **Capability-gated** — default deny. Services receive only the capabilities
    required for their task.
 5. **Hardware claims are scoped** — real drivers and emulator-backed fallbacks
@@ -93,20 +93,27 @@ and can evolve without destabilizing the kernel.
 
 ### Syscall Dispatch
 
-61 syscalls (IDs 0–60) dispatched via `int 0x80`:
+68 syscalls (IDs 0–67) dispatched via `int 0x80`:
 
 - Process: Yield(0), Exec(18), Wait(13), Exit(30), GetPid(31), Sleep(32),
   WaitPid(33), LaunchContext(59). `Wait` is a blocking wait-any compatibility
   alias through the same scheduler lifecycle path as `WaitPid(u64::MAX)`.
 - Task control: ProcessKill(58) — privileged termination of non-critical tasks; self, init, and quota-exempt system agents are protected
-- IPC: Send(1), Receive(2)
+- IPC: Send(1), Receive(2), ReceiveFrom(61): receive plus the sender's pid and kernel-set sender flags
 - Services: Start(3), Stop(4)
 - Security: CapCheck(5), AuditWrite(6), GetRandom(42)
 - Network: Socket(7), Bind(8), Listen(9), Accept(10), Recv(11), Send(12), Connect(14), Close(35)
 - Filesystem: ReadFile(15), WriteFile(16), ReadDir(17), CreateDir(21), DeleteFile(22)
+- File versions: FileVersion(62), WriteFileIfVersion(63), DeleteFileIfVersion(64),
+  ExecIfVersion(65): the version check and the action are one kernel step, so an
+  operator approval binds to the file version it was given for
 - Memory: Mmap(41)
 - Graphics: ReadFbInfo(19), ReadTextBuffer(20), HudUpdate(39), HitTest(40)
 - GUI app windows: CreateWindow(44), PresentWindow(45), PollWindowInput(46) — generic per-process windows, see below
+- Window targets: PointerTarget(66), FocusTarget(67): the window a click or a
+  keystroke would reach now; both need `hud:overlay`
+- Packages: PackageList(47), PackageInstall(48), PackageRemove(49),
+  PackageRollback(50), AppLaunch(51), PackageLaunch(52)
 - Audio: PlayAudio(23), RecordAudio(24), SetVolume(25)
 - Input: InjectKey(26), InjectMouse(27), PollInput(28)
 - Camera: ReadCameraFrame(36), CameraInfo(37)

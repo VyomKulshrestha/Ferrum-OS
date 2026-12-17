@@ -2,7 +2,8 @@
 
 FerrumOS publishes software, two report-dataset pairs, a cross-domain report with its dataset, an operator study, and a joint ledger-gate report, each with a different scope.
 Cite the artifact you actually used rather than treating the repository,
-report, and dataset as interchangeable.
+report, and dataset as interchangeable. A short page per paper, with its
+abstract and the code it rests on, is in [docs/papers](papers/README.md).
 
 ## Software
 
