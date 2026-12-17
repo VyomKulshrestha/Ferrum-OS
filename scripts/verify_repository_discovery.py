@@ -44,7 +44,8 @@ def main() -> int:
     # The opening is everything down to and including the use-case section. The window was 10,000
     # characters until the v1.3 report summary moved that heading to character 10,415; the check then
     # failed without failing CI (see the note on multi-command steps in .github/workflows/ci.yml).
-    opening = readme[:12000].lower()
+    # It became 16,000 when the first screen gained the definition, paper table and citation block.
+    opening = readme[:16000].lower()
     for phrase in (
         "rust ai-native",
         "simulator-backed cyber-physical research os",

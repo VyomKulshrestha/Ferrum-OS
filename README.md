@@ -1,4 +1,4 @@
-# FerrumOS — Rust agentic operating system with a JEPA safety gate
+# FerrumOS: Rust agentic research operating system with a JEPA safety gate
 
 [![CI](https://github.com/VyomKulshrestha/Ferrum-OS/actions/workflows/ci.yml/badge.svg)](https://github.com/VyomKulshrestha/Ferrum-OS/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -7,6 +7,64 @@
 [![Research report DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24189855.svg)](https://doi.org/10.5281/zenodo.24189855)
 [![Explore FerrumOS](https://img.shields.io/badge/Explore-FerrumOS-29d9c2)](https://ferrum-os.vercel.app)
 [![Sponsor FerrumOS](https://img.shields.io/badge/Sponsor-FerrumOS-EA4AAA?logo=githubsponsors)](https://github.com/sponsors/VyomKulshrestha)
+
+**FerrumOS is an open-source research operating system: a bootable Rust x86-64
+kernel with a Ring-3 userland in which an AI agent runs as an ordinary process,
+while kernel capability checks, five permission tiers, operator confirmation and
+deterministic policy decide what it may do.** A learned world model can add
+caution; it can never grant authority.
+
+**Website:** [ferrum-os.vercel.app](https://ferrum-os.vercel.app) ·
+**FAQ:** [What is FerrumOS?](https://ferrum-os.vercel.app/faq) ·
+**Papers:** [research page](https://ferrum-os.vercel.app/research#papers) ·
+**Author:** Vyom Kulshrestha, independent researcher, India
+([ORCID 0009-0009-1434-7148](https://orcid.org/0009-0009-1434-7148))
+
+FerrumOS (also written Ferrum OS) is not Ferrum Health, not the Ferrum OS agency
+software at getferrum.com and not the operating system at ferrumos.com.
+
+### Papers
+
+| Paper | Type, date | DOI |
+| --- | --- | --- |
+| *When Agents Control the Kernel: A JEPA World Model Safety Gate with Empirical False-Negative Decomposition* | Technical report v1.3, 2026-11-13 | [10.5281/zenodo.24189855](https://doi.org/10.5281/zenodo.24189855) |
+| *Learned Caution, Deterministic Authority: A Calibration-First Runtime Boundary for Action-Conditioned Latent World Models in Cyber-Physical Systems* | Technical report v1.1, 2026-08-25 | [10.5281/zenodo.22092356](https://doi.org/10.5281/zenodo.22092356) |
+| *Prediction Is Not Permission: Cross-Domain World Models Under Deterministic Runtime Authority* | Technical report v1.4, 2026-11-13 | [10.5281/zenodo.24189826](https://doi.org/10.5281/zenodo.24189826) |
+| *The Operator in the Loop: LLM Agents Loosen Alarm Settings Under Repeated True Alarms, Attack or Not, and a Deterministic Gate Holds the Ceiling* | Preprint v1.0, 2026-11-21 | [10.5281/zenodo.24405606](https://doi.org/10.5281/zenodo.24405606) |
+| *Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet signing key with external signed verdicts* (with Yohonis R. Borders Sr.) | Report v1.0, 2026-12-12 | [10.5281/zenodo.25083194](https://doi.org/10.5281/zenodo.25083194) |
+
+Datasets: [world-model safety v1.0.0](https://doi.org/10.5281/zenodo.21829193),
+[physical JEPA simulation evidence v1.0.0](https://doi.org/10.5281/zenodo.22092320),
+[incident-dynamics and real-telemetry evidence v1.0.0](https://doi.org/10.5281/zenodo.23473185).
+Papers are CC BY 4.0; code and datasets are MIT.
+
+### Cite
+
+Cite the software with [`CITATION.cff`](CITATION.cff) (GitHub's "Cite this
+repository" button) and each paper or dataset with its own DOI; the
+[citation guide](docs/CITATION.md) covers every record.
+
+```bibtex
+@software{kulshrestha_ferrumos,
+  author  = {Kulshrestha, Vyom},
+  title   = {FerrumOS},
+  version = {0.1.1},
+  year    = {2026},
+  url     = {https://github.com/VyomKulshrestha/Ferrum-OS},
+  license = {MIT}
+}
+
+@techreport{kulshrestha_prediction_2026,
+  author      = {Kulshrestha, Vyom},
+  title       = {Prediction Is Not Permission: Cross-Domain World Models Under Deterministic Runtime Authority},
+  institution = {Zenodo},
+  type        = {Technical Report v1.4},
+  year        = {2026},
+  doi         = {10.5281/zenodo.24189826}
+}
+```
+
+## Overview
 
 FerrumOS is a Rust AI-native and simulator-backed cyber-physical research OS: a
 bootable x86_64 operating system for studying AI agents that act below the

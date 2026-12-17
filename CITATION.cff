@@ -10,8 +10,15 @@ authors:
     affiliation: "Independent Researcher, India"
     orcid: "https://orcid.org/0009-0009-1434-7148"
 repository-code: "https://github.com/VyomKulshrestha/Ferrum-OS"
-url: "https://github.com/VyomKulshrestha/Ferrum-OS"
+url: "https://ferrum-os.vercel.app"
 license: MIT
+abstract: >-
+  FerrumOS is an open-source research operating system: a bootable Rust x86-64
+  kernel with a Ring-3 userland in which an AI agent runs as an ordinary process,
+  while kernel capability checks, five permission tiers, operator confirmation and
+  deterministic policy decide what it may do. A learned JEPA world-model preview
+  can add caution but cannot grant authority. The papers and datasets about
+  FerrumOS are separate Zenodo records; see docs/CITATION.md.
 keywords:
   - agentic operating systems
   - operating-system safety
@@ -21,3 +28,7 @@ keywords:
   - AI agents
   - QEMU
   - FerrumOS
+  - Rust
+  - operating system
+  - capability security
+  - Ring 3

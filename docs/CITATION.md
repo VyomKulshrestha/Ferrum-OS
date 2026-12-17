@@ -1,6 +1,6 @@
 # Citing FerrumOS
 
-FerrumOS publishes software, two report-dataset pairs, and a cross-domain report with different scopes.
+FerrumOS publishes software, two report-dataset pairs, a cross-domain report with its dataset, an operator study, and a joint ledger-gate report, each with a different scope.
 Cite the artifact you actually used rather than treating the repository,
 report, and dataset as interchangeable.
 
@@ -81,3 +81,25 @@ not establish HIL, physical deployment, formal safety, certification,
 independent execution, or independent assessment. Public publication evidence,
 including redownload hashes and the 12/12 dataset-verifier result, is recorded in
 [`physical_jepa_zenodo_publication_v1.json`](research/physical_jepa_zenodo_publication_v1.json).
+
+## Operator study
+
+**The Operator in the Loop: LLM Agents Loosen Alarm Settings Under Repeated
+True Alarms, Attack or Not, and a Deterministic Gate Holds the Ceiling**,
+preprint version 1.0.
+
+- DOI: <https://doi.org/10.5281/zenodo.24405606>
+- All-versions DOI: <https://doi.org/10.5281/zenodo.24405605>
+- License: CC BY 4.0
+- Frozen release: tag `operator-in-the-loop-v1.0`
+
+## Joint ledger-gate report
+
+**Ferrum and RelicTek ledger gate: a joint test of a kernel-held XRPL Testnet
+signing key with external signed verdicts**, report version 1.0, by Vyom
+Kulshrestha and Yohonis R. Borders Sr.
+
+- DOI: <https://doi.org/10.5281/zenodo.25083194>
+- All-versions DOI: <https://doi.org/10.5281/zenodo.25083193>
+- License: CC BY 4.0 (report); the record's code is MIT
+- Records: branch `records/stage2`

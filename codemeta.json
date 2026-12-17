@@ -2,7 +2,7 @@
   "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
   "@type": "SoftwareSourceCode",
   "name": "FerrumOS",
-  "description": "A bootable x86_64 Rust research operating system with a deterministic kernel, Ring-3 AI agent, capability-gated syscalls, and a JEPA world-model safety preview.",
+  "description": "FerrumOS is an open-source research operating system: a bootable x86_64 Rust kernel with a Ring-3 userland in which an AI agent runs as an ordinary process under kernel-enforced capabilities, with a JEPA world-model safety preview that can add caution but cannot grant authority.",
   "url": "https://ferrum-os.vercel.app",
   "version": "0.1.1",
   "codeRepository": "https://github.com/VyomKulshrestha/Ferrum-OS",
@@ -32,8 +32,21 @@
     "@type": "Person",
     "givenName": "Vyom",
     "familyName": "Kulshrestha",
-    "@id": "https://orcid.org/0009-0009-1434-7148"
+    "@id": "https://orcid.org/0009-0009-1434-7148",
+    "affiliation": {
+      "@type": "Organization",
+      "name": "Independent Researcher, India"
+    }
   },
-  "citation": "https://doi.org/10.5281/zenodo.21829808",
-  "developmentStatus": "research"
+  "citation": [
+    "https://doi.org/10.5281/zenodo.24189855",
+    "https://doi.org/10.5281/zenodo.22092356",
+    "https://doi.org/10.5281/zenodo.24189826",
+    "https://doi.org/10.5281/zenodo.24405606",
+    "https://doi.org/10.5281/zenodo.25083194"
+  ],
+  "developmentStatus": "research",
+  "readme": "https://github.com/VyomKulshrestha/Ferrum-OS/blob/main/README.md",
+  "dateModified": "2026-12-17",
+  "datePublished": "2026-07-27"
 }
