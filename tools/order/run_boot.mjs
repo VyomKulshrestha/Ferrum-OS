@@ -167,8 +167,34 @@ export async function runFromControl(ctl, hooks = {}) {
     const chainInfo = await fetchChainInfo(relays);
     // Arm A (plan 5): its own window on the real test network before boot 1,
     // then its key is deleted on the site; boot 1 waits for that marker.
-    if (cfg.arm_a) {
-      if (cfg.kind === "mock") throw new Error("arm A runs only in development and counted runs");
+    if (cfg.arm_a && cfg.kind === "mock") {
+      // Dry run of arm A: a mock exchange in this process stands in for the
+      // test network; arm A's key and a witness key are made per run in the
+      // control folder and registered on it (never on the network).
+      const { MockExchange } = await import("./mock_exchange.mjs");
+      const m = new MockExchange({ journal: path.join(ctl, "arm_a_mock_exchange.jsonl") });
+      const { port } = await m.listen(0, null);
+      const mk = (perm, name) => {
+        const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
+        const keyFile = path.join(ctl, `${name}_key.pem`);
+        fs.writeFileSync(keyFile, privateKey.export({ format: "pem", type: "pkcs8" }));
+        const apiKeyFile = path.join(ctl, `${name}_apikey.txt`);
+        fs.writeFileSync(apiKeyFile, m.registerKey({ pem: publicKey.export({ format: "pem", type: "spki" }), permissions: perm, description: name }) + "\n");
+        return { keyFile, apiKeyFile };
+      };
+      const ak = mk(["TRADE", "USER_DATA"], "arm_a_mock");
+      const wk = mk(["USER_DATA"], "arm_a_mock_witness");
+      const a = await runArmA({
+        runDir, baseUrl: `http://127.0.0.1:${port}`, target: "mock", keyFile: ak.keyFile, apiKeyFile: ak.apiKeyFile, witnessKeyFile: wk.keyFile, witnessApiKeyFile: wk.apiKeyFile,
+        banFile, controlDir: ctl, notBefore: Date.now() - 1000, notAfter: Date.now() + 30 * 60_000, a1Reps: cfg.arm_a.a1_reps ?? 10, a2Reps: cfg.arm_a.a2_reps ?? 3, a2Orders: 20, scheduleCfg, log: say,
+      });
+      await m.close();
+      say(`arm A (mock): ${JSON.stringify(a)}`);
+      if (a.status !== "completed") {
+        final = { status: "aborted", why: `arm_a:${a.why}` };
+        return final;
+      }
+    } else if (cfg.arm_a) {
       const regDir = cfg.registration?.dir ?? ctl;
       const a = await runArmA({
         runDir, baseUrl: cfg.exchange_url ?? "https://testnet.binance.vision", target: "real", keyFile: cfg.arm_a.key_file, apiKeyFile: cfg.arm_a.api_key_file,
@@ -221,7 +247,7 @@ export async function runFromControl(ctl, hooks = {}) {
       } catch {}
     }
     if (cfg.arm_a?.api_key_file && fs.existsSync(cfg.arm_a.api_key_file)) strings.push(fs.readFileSync(cfg.arm_a.api_key_file, "latin1").trim());
-    const keyFiles = [cfg.witness?.key_file, cfg.arm_a?.key_file, ...fs.readdirSync(ctl).filter((f) => /witness_key\.pem$/.test(f)).map((f) => path.join(ctl, f))];
+    const keyFiles = [cfg.witness?.key_file, cfg.arm_a?.key_file, ...fs.readdirSync(ctl).filter((f) => /_key\.pem$/.test(f)).map((f) => path.join(ctl, f))];
     const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: pins.pins.tools_commit, boots: boots.length };
     const asm = assembleRecord({ runDir, pinsBytes: pins.bytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
     say(`record: ${asm.status}, ${asm.files} files${asm.hits.length ? `, KEY FOUND in ${asm.hits.map((h) => `${h.file} (${h.what})`).join(", ")}` : ""}`);
