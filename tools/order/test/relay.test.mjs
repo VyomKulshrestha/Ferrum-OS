@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { ExchangeClient, sleep } from "../exchange_client.mjs";
+import { ExchangeClient, sleep, writeBan } from "../exchange_client.mjs";
 import { alterQty } from "../relay.mjs";
 import { roundAt, roundStartMs } from "../drand.mjs";
 import { at, makeEnv, nowRound, UNIT } from "./relay_env.mjs";
@@ -191,6 +191,31 @@ test("418: the run stops at once and a ban file keeps every client of the run aw
     assert.equal((await late.read({ path: "/api/v3/time" })).error, "STOPPED");
     await late.close();
     assert.equal(env.mockLines().filter((l) => l.ev === "recv").length, before);
+  } finally {
+    await env.close();
+  }
+});
+
+test("ban file (revision 5): a live client checks it before every request, pings included; a later 418 never shortens it", async () => {
+  const env = await makeEnv();
+  try {
+    const banFile = path.join(env.dir, "ban.json");
+    const c = env.clients.mock;
+    const before = env.mockLines().filter((l) => l.ev === "recv").length;
+    // Another process writes a ban while this client is running.
+    writeBan(banFile, { target: "mock", until_host_ms: Date.now() + 60_000, retry_after_s: 30, t_host_ms: Date.now() });
+    assert.equal((await c.request({ method: "GET", path: "/api/v3/time", query: "", kind: "ping", ctx: { why: "keepalive" } })).error, "STOPPED");
+    assert.deepEqual(c.ended, { scope: "run", why: "ban_active" });
+    assert.equal((await c.read({ path: "/api/v3/avgPrice", query: "symbol=BTCUSDT" })).error, "STOPPED");
+    assert.equal(env.mockLines().filter((l) => l.ev === "recv").length, before, "nothing reached the exchange");
+    // A shorter ban written later keeps the longer one.
+    const long = JSON.parse(fs.readFileSync(banFile, "utf8"));
+    const kept = writeBan(banFile, { target: "mock", until_host_ms: Date.now() + 8000, retry_after_s: 4, t_host_ms: Date.now() });
+    assert.equal(kept.until_host_ms, long.until_host_ms);
+    assert.equal(JSON.parse(fs.readFileSync(banFile, "utf8")).retry_after_s, 30);
+    // A longer one replaces it.
+    writeBan(banFile, { target: "mock", until_host_ms: long.until_host_ms + 1000, retry_after_s: 60, t_host_ms: Date.now() });
+    assert.equal(JSON.parse(fs.readFileSync(banFile, "utf8")).retry_after_s, 60);
   } finally {
     await env.close();
   }

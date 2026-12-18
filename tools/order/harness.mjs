@@ -1118,13 +1118,12 @@ export class OrderBoot {
       await bestOp("order session close", { rec: (r) => r.reason_code === "OP_SESSION_CLOSE" });
       await bestOp("order close", { rec: (r) => r.reason_code === "OP_CLOSE", head: true });
     }
-    // The witness scans relay.jsonl for lost replies every 5 s and not again
-    // after its stop file (witness.mjs as built): one scan period first, so a
-    // lost reply from the last seconds of the boot is still queued.
+    // The witness scans relay.jsonl once more after its stop file (revision 5,
+    // design 11), so no grace period is needed (option kept, default 0).
     // After a ban (run scope) nothing more may leave this machine: the
     // witnesses get 5 s, not the time a lost-reply read would take.
     const banned = this.stopReq?.scope === "run";
-    if (this.witnesses.length && !banned) await sleep(this.o.witnessScanGraceMs ?? 6000);
+    if (this.witnesses.length && !banned && this.o.witnessScanGraceMs) await sleep(this.o.witnessScanGraceMs);
     await this.stopWitnesses(banned ? 5000 : this.o.witnessStopMs);
     try {
       await this.guest?.quit();

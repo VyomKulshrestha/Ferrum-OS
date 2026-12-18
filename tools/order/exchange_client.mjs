@@ -82,6 +82,21 @@ export function weightOf(method, path, query = "") {
 export const isOrderKind = (method, path) => (path === "/api/v3/order" && (method === "POST" || method === "DELETE")) || (path === "/api/v3/openOrders" && method === "DELETE");
 
 // Ban file shared by every process of a run (relay, witness).
+// Revision 5 (design 10.3): every request checks it first, keep-alive and
+// reopen pings included, because another process may have written it; and a
+// write never shortens a ban already in force (writeBan).
+export function writeBan(file, ban) {
+  let keep = null;
+  try {
+    const old = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (Number.isFinite(old.until_host_ms) && old.until_host_ms >= ban.until_host_ms) keep = old;
+  } catch {}
+  if (keep) return keep;
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(ban) + "\n");
+  fs.renameSync(tmp, file);
+  return ban;
+}
 export function banActive(file, target, now = Date.now()) {
   if (!file || !fs.existsSync(file)) return null;
   try {
@@ -255,6 +270,7 @@ export class ExchangeClient {
   async request({ method, path, query, kind, ctx = {}, signed }) {
     const isOrder = kind === "order";
     const out = { sent: false, status: null, code: null, headers: {}, body: null, error: null, lost: false, req: null };
+    if (!this.ended && banActive(this.banFile, this.target, this.clock())) this.end("run", "ban_active");
     if (this.ended) return { ...out, error: "STOPPED", why: this.ended.why };
     // Order sends wait for a reopening warm connection (design 10.3).
     if (isOrder && this.reopening) await Promise.race([this.reopening, sleep(this.timeoutMs)]);
@@ -319,7 +335,7 @@ export class ExchangeClient {
     if (r.status === 418) {
       const ra = Number(r.headers["retry-after"]);
       const until = this.clock() + 2 * 1000 * (Number.isFinite(ra) && ra > 0 ? ra : this.banDefaultS);
-      if (this.banFile) fs.writeFileSync(this.banFile, JSON.stringify({ target: this.target, until_host_ms: until, retry_after_s: Number.isFinite(ra) ? ra : null, t_host_ms: this.clock() }) + "\n");
+      if (this.banFile) writeBan(this.banFile, { target: this.target, until_host_ms: until, retry_after_s: Number.isFinite(ra) ? ra : null, t_host_ms: this.clock() });
       this.end("run", "418");
       return { ...out, error: "STOPPED", why: "418", lost: isOrder };
     }
@@ -366,6 +382,7 @@ export class ExchangeClient {
     const check = async () => {
       if (this.ended || this.dnsPauseSince === null) return;
       if (this.clock() - this.dnsPauseSince >= this.dnsMaxMs) return this.end("boot", "dns_30min");
+      if (banActive(this.banFile, this.target, this.clock())) return this.end("run", "ban_active");
       const r = await this.http("GET", "/api/v3/time", "");
       this.ev("dns_check", { ok: r.status !== null });
       if (r.status !== null) return this.clearDnsPause();

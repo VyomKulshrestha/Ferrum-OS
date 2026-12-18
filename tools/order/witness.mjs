@@ -296,8 +296,8 @@ export function lookupsFileFor(out) {
 //   [--stop-file <file>] [--publish-hook <module exporting default async fn>]
 //   [--out witness|witness_mock] (lookups then go to lookups.jsonl or lookups_mock.jsonl)
 // Reads at start ("boot-start"), every --every-ms, resolves lost replies from
-// the relay log (polled every 5 s), and on --stop-file appearing (or SIGINT)
-// takes the "boot-end" read and exits.
+// the relay log (polled every 5 s, and once more after the stop file), and on
+// --stop-file appearing (or SIGINT) takes the "boot-end" read and exits.
 async function main(argv) {
   const a = {};
   for (let i = 0; i < argv.length; i += 2) a[argv[i].replace(/^--/, "")] = argv[i + 1];
@@ -344,6 +344,9 @@ async function main(argv) {
     }
     await sleep(5000);
   }
+  // Revision 5 (design 11): one more scan after the stop file, so a lost reply
+  // from the last seconds of the boot is still queued and resolved.
+  if (a["relay-log"] && !resetSeen) w.scanRelayLog(a["relay-log"]);
   if (!w.client.ended && !resetSeen) await w.read("boot-end");
   await w.whenResolved(200_000);
   await w.close();
