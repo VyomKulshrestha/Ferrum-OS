@@ -148,6 +148,25 @@ test("scripts/verify_order_gate.mjs verify: checks SHA256SUMS, then runs the ver
   assert.match(r.stdout, /SHA256SUMS: FAIL at pins.json/);
 });
 
+test("a beacon in hand more than 3 s after its round start is not used for a time-bound request; the next round is", async () => {
+  const { roundAt } = await import("../drand.mjs");
+  const b = new OrderBoot({ runDir: tmp("fresh"), controlDir: tmp("freshc") });
+  const asked = [];
+  let first = true;
+  b.beaconRound = async (r) => {
+    asked.push(r);
+    if (first) {
+      first = false;
+      return { ok: true, round: roundAt(Date.now()) - 1 }; // started 3 to 6 s ago
+    }
+    return { ok: true, round: roundAt(Date.now()) }; // started 0 to 3 s ago
+  };
+  const got = await b.beaconAtLeast(1);
+  assert.equal(asked.length, 2);
+  assert.ok(Date.now() - (1692803367000 + (got.round - 1) * 3000) <= 3000);
+  assert.ok(b.outcomes.some((o) => o.kind === "beacon_too_old"));
+});
+
 test("an option given as undefined keeps its default (run configs without shim_ports)", () => {
   const b = new OrderBoot({ runDir: tmp("opt"), controlDir: tmp("optc"), shimPorts: undefined, cmdTimeoutMs: undefined });
   assert.deepEqual(b.o.shimPorts, { root: 8090, child: 8091, grandchild: 8092, caution: 8093 });
