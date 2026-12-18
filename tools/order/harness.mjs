@@ -1189,6 +1189,10 @@ export class OrderBoot {
       } else this.outcome("key_delete_marker_missing", "owner_step.json has no after_delete list");
       this.hlog({ ev: "owner_step", phase: "delete", ok: !!m });
     }
+    // 13.1 lists lookups.jsonl in every boot folder; a boot whose attempts all
+    // targeted the mock has no exchange witness, so it gets an empty file.
+    const lk = path.join(this.bootDir, "lookups.jsonl");
+    if (!fs.existsSync(lk)) fs.writeFileSync(lk, "");
     writeOrderChain(this.bootDir);
     for (const w of [this.harness, this.relayW, this.beaconsW, this.serverW, this.receipts]) w?.close();
     this.say(`boot end: ${result.status}${result.why ? ` (${result.why})` : ""}`);
