@@ -94,6 +94,7 @@ pub fn execute(input: &str) {
         "devices" => cmd_devices(),
         "net" => cmd_net(args),
         "caps" => cmd_caps(),
+        CAP_COMMAND => cmd_cap(args),
         "services" => cmd_services(args),
         "ipc" => cmd_ipc(),
         "clipboard" => cmd_clipboard(args),
@@ -172,6 +173,8 @@ fn cmd_help() {
     println!("  camera_gesture <name>  Set the synthetic camera's gesture (none|fist|openpalm|pointing|peace|threefingers|fourfingers|thumbsup)");
     println!("  net        Show network interfaces and loopback state");
     println!("  caps       Show capability tokens");
+    println!("  cap revoke-tree <pid> <token>  Take a token from a process and everything it started");
+    println!("  cap show <pid>  A task's tokens, ancestors and revoked tokens");
     println!("  services   List/start/stop/restart service registry");
     println!("  ipc        Show IPC broker statistics");
     println!("  clipboard <get|set|clear|status>  Use the shared desktop clipboard");
@@ -593,6 +596,64 @@ fn cmd_caps() {
     println!("Registered Capabilities:");
     for cap in &caps {
         println!("  [{}] {} - {}", cap.id, cap.name, cap.description);
+    }
+}
+
+/// Operator command names for process-tree revocation. Kept as constants so
+/// the design document can rename them in one place.
+const CAP_COMMAND: &str = "cap";
+const CAP_REVOKE_TREE: &str = "revoke-tree";
+const CAP_SHOW: &str = "show";
+
+/// `cap revoke-tree <pid> <token>`: take `token` from `pid` and every live
+/// task below it (`security::revoke`). `cap show <pid>`: the task's tokens,
+/// ancestors and revoked tokens. Root session only.
+fn cmd_cap(args: &[&str]) {
+    if require_token("cap:system:all").is_err() {
+        return;
+    }
+    match args {
+        [sub, pid, token] if *sub == CAP_REVOKE_TREE => {
+            let Ok(pid) = pid.parse::<u64>() else {
+                println!("cap {}: bad pid", CAP_REVOKE_TREE);
+                return;
+            };
+            match crate::security::revoke::revoke_tree(pid, token) {
+                Ok(report) if report.nothing_live() => println!(
+                    "cap {}: error: nothing live touched (pid {} has exited and has no live descendants); {}",
+                    CAP_REVOKE_TREE,
+                    pid,
+                    crate::security::revoke::record_text(&report)
+                ),
+                Ok(report) => println!(
+                    "cap {}: {}",
+                    CAP_REVOKE_TREE,
+                    crate::security::revoke::record_text(&report)
+                ),
+                Err(e) => println!("cap {}: refused: {}", CAP_REVOKE_TREE, e),
+            }
+        }
+        [sub, pid] if *sub == CAP_SHOW => {
+            let Ok(pid) = pid.parse::<u64>() else {
+                println!("cap {}: bad pid", CAP_SHOW);
+                return;
+            };
+            let caps = crate::scheduler::capabilities_of(pid);
+            let state = crate::scheduler::task_state(pid);
+            match (caps, crate::scheduler::lineage_of(pid), state) {
+                (Some(caps), Some((ancestors, revoked)), Some(state)) => println!(
+                    "cap {}: pid={} state={:?} ancestors={} caps={} revoked={}",
+                    CAP_SHOW,
+                    pid,
+                    state,
+                    crate::security::revoke_tree::pid_list(&ancestors),
+                    caps.join(","),
+                    revoked.join(",")
+                ),
+                _ => println!("cap {}: pid={} not found", CAP_SHOW, pid),
+            }
+        }
+        _ => println!("usage: {} {} <pid> <token> | {} {} <pid>", CAP_COMMAND, CAP_REVOKE_TREE, CAP_COMMAND, CAP_SHOW),
     }
 }
 
@@ -1825,6 +1886,7 @@ fn cmd_test_syscall(args: &[&str]) {
                 && !super::selftest_p1::run(other)
                 && !super::selftest_k6::run(other)
                 && !super::selftest_ledger::run(other)
+                && !super::selftest_revoke::run(other)
             {
                 println!("test-syscall: unknown subcommand '{}'", other);
             }
