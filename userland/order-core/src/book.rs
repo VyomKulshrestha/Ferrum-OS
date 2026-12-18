@@ -1141,14 +1141,14 @@ impl Book {
             return Decision::new(Reason::ServiceClosed);
         }
         let mut rec = self.base_record(ctx, "tighten");
+        if !holds_exact(held, TOKEN_TIGHTEN) {
+            return self.conclude(ctx, Decision::new(Reason::CapabilityMissing), rec);
+        }
         // Kernel review 1, H2: every call-74 record (APPLIED included) counts
         // against the cap of 5.6a; past it the call is refused (and the
         // refusal is not recorded), so one process cannot flood the chain.
         if self.cap_written(ctx.pid) >= REFUSAL_CAP {
             return self.conclude(ctx, Decision::new(Reason::PolicyMessageRate), rec);
-        }
-        if !holds_exact(held, TOKEN_TIGHTEN) {
-            return self.conclude(ctx, Decision::new(Reason::CapabilityMissing), rec);
         }
         let t = match TightenIn::decode(input) {
             Ok(t) => t,

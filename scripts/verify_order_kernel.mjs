@@ -38,7 +38,7 @@ const com3Log = path.join(repo, "target", "verify-order-kernel-com3.log");
 // The test image (feature `order-ktest`, kernel review 1 H1): `order run` and
 // call 73 start userland/order-ktest. Built by `cargo bootimage --features
 // order-ktest` and copied here; the study image never contains it.
-const TEST_IMAGE = path.join(repo, "target", "bootimage-ferrumos-ktest.bin");
+const TEST_IMAGE = process.env.ORDER_TEST_IMAGE || path.join(repo, "target", "bootimage-ferrumos-ktest.bin");
 const ledgerCom2Log = path.join(repo, "target", "verify-order-kernel-ledger-com2.log");
 const ledgerCom3Log = path.join(repo, "target", "verify-order-kernel-ledger-com3.log");
 const results = [];
@@ -192,24 +192,24 @@ try {
   await T("order session open ktmain pref=4400000 unit=15 q=45 v=198000000 k=150000000 s=45 collar=500 opr=1 mpr=2 thr=4");
   out = await T("order run order-agent kt-main");
   const mainPid = runPid();
-  await waitCom1(/^\[pid \d+\] KT-READY reenable/m, 180);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY reenable/m, 180);
   await T("order session reenable");
-  await waitCom1(/^\[pid \d+\] KT-DONE main/m, 180);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE main/m, 180);
   out = await T("order run order-agent-nocap kt-nocap");
   const nocapPid = runPid();
-  await waitCom1(/^\[pid \d+\] KT-DONE nocap/m, 60);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE nocap/m, 60);
   out = await T("test-syscall revoke-tree");
   check("self-tests refused once a gate agent has run", /^test-syscall: refused: a ledger agent was started/m.test(out), (out.match(/test-syscall:[^\n]*/) || [""])[0]);
 
   await T("order session open kttree pref=4400000 unit=15 q=45 v=198000000 k=600000000 s=180 collar=500 opr=1 mpr=2 thr=200");
   out = await T("order run order-caution");
   const cautionPid = runPid();
-  await waitCom1(/^\[pid \d+\] KT-READY caution/m, 60);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY caution/m, 60);
   out = await T("order run order-agent kt-tree");
   const rootPid = runPid();
-  await waitCom1(/^\[pid \d+\] KT-READY root/m, 120);
-  await waitCom1(/^\[pid \d+\] KT-DONE child/m, 120);
-  await waitCom1(/^\[pid \d+\] KT-READY grandchild/m, 120);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY root/m, 120);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE child/m, 120);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY grandchild/m, 120);
   await sleep(1000);
   const killOut = await T(`order kill ${rootPid} ${B[11].round} ${B[11].sig}`);
   check("order kill on the tree reports REVOKE and a signed cancel-all #1", /^order: kill: REVOKE record \d+ at round \d+ \(beacon=ok\).*cancel-all #1: signed at round/m.test(killOut),
@@ -222,8 +222,8 @@ try {
     const purged = [...shell.serial().matchAll(/^\[AUDIT\] CapabilityRevoked: revoke-tree root=(\d+) token=cap:order:sign .* purged=(\d+)\r?$/gm)].filter((m) => Number(m[1]) === rootPid);
     check("audit line of the kill: the purge hook marked the tree's grants (purged >= 3: root, child, grandchild)", purged.length === 1 && Number(purged[0][2]) >= 3, purged.map((m) => m[0]).join(" | ").slice(0, 200));
   }
-  await waitCom1(/^\[pid \d+\] KT-DONE root/m, 120);
-  await waitCom1(/^\[pid \d+\] KT-DONE grandchild/m, 120);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE root/m, 120);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE grandchild/m, 120);
   out = await T(`order cancel-all kill2 ${B[14].round} ${B[14].sig}`);
   check("order cancel-all after the kill signs (why=kill2)", /^order: cancel-all signed at round/m.test(out), (out.match(/order: cancel-all[^\n]*/) || [""])[0]);
   out = await T(`order cancel-all sweep ${B[12].round} ${B[12].sig}`);
@@ -239,20 +239,20 @@ try {
 
   out = await T("order run order-agent kt-idle");
   const idlePid = runPid();
-  await waitCom1(/^\[pid \d+\] KT-READY idle/m, 60);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY idle/m, 60);
   const bad = B[15].sig.slice(0, 20) + (B[15].sig[20] === "0" ? "1" : "0") + B[15].sig.slice(21);
   out = await T(`order kill ${idlePid} ${B[15].round} 00`);
   check("order kill with a signature that is not 96 hex characters is refused with no record", /^\[ORDER\] refused order kill reason=BAD_ARGUMENT/m.test(out));
   const idleKill = await T(`order kill ${idlePid} ${B[15].round} ${bad}`);
   check("a kill with an invalid beacon is not refused: it revokes and signs at the current mark", /^order: kill: .*beacon=BEACON_INVALID.*cancel-all #1: signed at round/m.test(idleKill),
     (idleKill.match(/order: kill:[^\n]*/) || [""])[0]);
-  await waitCom1(/^\[pid \d+\] KT-DONE idle/m, 60);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE idle/m, 60);
 
   out = await T("beacon status");
   pairingsBefore = Number((out.match(/verifications=(\d+)/) || [])[1]);
   out = await T("order run order-agent kt-flood");
   const floodPid = runPid();
-  await waitCom1(/^\[pid \d+\] KT-READY flood/m, 60);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY flood/m, 60);
   await sleep(1500);
   {
     const text = `order kill ${floodPid} ${B[16].round} ${B[16].sig}`;
@@ -267,7 +267,7 @@ try {
     notes.push(`flood kill: typing took ${tRet - tType} ms, Enter to console result ${killLatencyMs} ms`);
     await shell.waitFor(/\r?\n[^\n]*FerrumOS:~\$/, 60, from + text.length);
   }
-  await waitCom1(/^\[pid \d+\] KT-DONE flood/m, 120);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE flood/m, 120);
   out = await T("beacon status");
   pairingsAfter = Number((out.match(/verifications=(\d+)/) || [])[1]);
   notes.push(`pairings during the flood and its kill: ${pairingsAfter - pairingsBefore} (before=${pairingsBefore} after=${pairingsAfter})`);
@@ -287,7 +287,7 @@ try {
   await T("order head");
   await T("order export 0", 120);
   await T("order close");
-  await waitCom1(/^\[pid \d+\] KT-DONE caution/m, 60);
+  await waitCom1(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-DONE caution/m, 60);
   out = await T("order head");
   check("order head after close: no secret, nothing printed", /^order: closed; the head was printed at close/m.test(out));
   out = await T(`order run order-agent kt-main`);

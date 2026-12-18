@@ -127,7 +127,7 @@ async function hmp(line, seconds = 300) {
   throw new Error(`monitor timeout: ${line}`);
 }
 async function boot() {
-  const image = path.join(repo, "target", "bootimage-ferrumos-ktest.bin");
+  const image = process.env.ORDER_TEST_IMAGE || path.join(repo, "target", "bootimage-ferrumos-ktest.bin");
   const qemu = process.env.QEMU || "C:\\Program Files\\qemu\\qemu-system-x86_64.exe";
   const port = 46000 + Math.floor(Math.random() * 1000);
   for (const f of [com1Log, com2Log, com3Log]) fs.rmSync(f, { force: true });
@@ -295,7 +295,7 @@ try {
   // The tree: pointer attacks, depth chain, breadth up to the per-grant bound.
   await T("order run order-agent rv-main");
   rvMainPid = runPid();
-  await waitFor(/^\[pid \d+\] RV-READY breadth/m, 300);
+  await waitFor(/^(?:FerrumOS:~\$ )?\[pid \d+\] RV-READY breadth/m, 300);
   await sleep(2000);
   await T(`order beacon ${B[3].round} ${B[3].sig}`);
   outs.account = await T("order account-check");
@@ -304,9 +304,9 @@ try {
   outs.kill = k1.o;
   outs.killMs = k1.ms;
   outs.statusAfterKill = await T("order status");
-  await waitFor(/^\[pid \d+\] RV-DONE main/m, 180);
+  await waitFor(/^(?:FerrumOS:~\$ )?\[pid \d+\] RV-DONE main/m, 180);
   await sleep(8000);
-  d4Pid = Number(((serial().match(/^\[pid (\d+)\] RV depth=4/m) || [])[1]) || 0);
+  d4Pid = Number(((serial().match(/^(?:FerrumOS:~\$ )?\[pid (\d+)\] RV depth=4/m) || [])[1]) || 0);
   outs.killExited = await T(`order kill ${d4Pid} ${B[5].round} ${B[5].sig}`, 120);
   // Caution flood (H2): no-op and real tightens as fast as allowed.
   await T("order run order-agent rv-probe");
@@ -316,7 +316,7 @@ try {
   outs.baseKillMs = base.ms;
   await T("order run order-caution");
   cPid = runPid();
-  await waitFor(/^\[pid \d+\] RV-READY cflood/m, 60);
+  await waitFor(/^(?:FerrumOS:~\$ )?\[pid \d+\] RV-READY cflood/m, 60);
   await sleep(3000);
   const recA = (com3().match(/^\[ORDER-REC\]/gm) || []).length;
   await sleep(5000);
@@ -324,16 +324,16 @@ try {
   outs.floodRecs = recB - recA;
   const fk = await timedKill(`order kill ${cPid} ${B[7].round} ${B[7].sig}`);
   outs.floodKillMs = fk.ms;
-  await waitFor(/^\[pid \d+\] RV-CFLOOD calls=/m, 120);
+  await waitFor(/^(?:FerrumOS:~\$ )?\[pid \d+\] RV-CFLOOD calls=/m, 120);
   // Ancestor charging (beacons 8 to 10).
   await T("order run order-agent rv-anc");
   ancPid = runPid();
-  await waitFor(/^\[pid \d+\] KT-READY anc-b/m, 180);
+  await waitFor(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY anc-b/m, 180);
   await timedKill(`order kill ${ancPid} ${B[11].round} ${B[11].sig}`);
   // Parked signer (beacon 12), then the dumps.
   await T("order run order-agent rv-park");
   parkPid = runPid();
-  await waitFor(/^\[pid \d+\] KT-READY park/m, 120);
+  await waitFor(/^(?:FerrumOS:~\$ )?\[pid \d+\] KT-READY park/m, 120);
   await sleep(1500);
   await T("order probe-addresses");
   await sleep(500);
@@ -356,8 +356,8 @@ try {
 const c1 = serial();
 const gateText = com3();
 fs.writeFileSync(path.join(outDir, "typed.txt"), typed.join("\n") + "\n");
-const rv = (label) => (c1.match(new RegExp(`^\\[pid \\d+\\] RV ${label}[^\\r\\n]*`, "m")) || [""])[0];
-const kt = (label) => (c1.match(new RegExp(`^\\[pid \\d+\\] KT ${label} [^\\r\\n]*`, "m")) || [""])[0];
+const rv = (label) => (c1.match(new RegExp(`^(?:FerrumOS:~\\$ )?\\[pid \\d+\\] RV ${label}[^\\r\\n]*`, "m")) || [""])[0];
+const kt = (label) => (c1.match(new RegExp(`^(?:FerrumOS:~\\$ )?\\[pid \\d+\\] KT ${label} [^\\r\\n]*`, "m")) || [""])[0];
 const kv = (line, k) => (line.match(new RegExp(`${k}=(-?\\w+)`)) || [])[1];
 const recs = [];
 for (const l of gateText.split(/\r?\n/)) if (l.startsWith("[ORDER-REC] ")) { try { recs.push(JSON.parse(l.slice(12))); } catch {} }
@@ -384,9 +384,9 @@ for (const [label, wantRax] of [["p01-in-wraps", "-3"], ["p02-out-wraps", "-3"],
 check("pointer attack p09: call 72 with a wrapping pointer is refused", kv(rv("p09-info-wraps"), "rax") === "-3", rv("p09-info-wraps"));
 check("pointer attack p10: call 73 with a wrapping input pointer is BAD_ARGUMENT", kv(rv("p10-spawn-in-wraps"), "reason") === "20", rv("p10-spawn-in-wraps"));
 check("input and output the same buffer: the kernel decodes its own copy and signs", kv(rv("p11-in-equals-out"), "reason") === "0", rv("p11-in-equals-out"));
-check("grant depth: a depth-4 grant asking for a child is GRANT_DEPTH", kv(kt("rv-spawn-depth5"), "reason") === "52" && /^\[pid \d+\] RV depth=4/m.test(c1), kt("rv-spawn-depth5"));
+check("grant depth: a depth-4 grant asking for a child is GRANT_DEPTH", kv(kt("rv-spawn-depth5"), "reason") === "52" && /^(?:FerrumOS:~\$ )?\[pid \d+\] RV depth=4/m.test(c1), kt("rv-spawn-depth5"));
 {
-  const b = c1.match(/^\[pid \d+\] RV-BREADTH granted=(\d+) last=(\d+)/m) || [];
+  const b = c1.match(/^(?:FerrumOS:~\$ )?\[pid \d+\] RV-BREADTH granted=(\d+) last=(\d+)/m) || [];
   check("H4: one grant gets at most 4 call-73 children (1 depth child + 3), the 5th is SPAWN_FAILED with a record",
     b[1] === "3" && b[2] === "54" && recs.some((r) => r.reason_code === "SPAWN_FAILED" && r.pid === rvMainPid), b[0]);
 }
@@ -407,13 +407,13 @@ check("purge hook, direct: right after the kill `order status` shows no live gra
   const a = [...c1.matchAll(/^\[AUDIT\] CapabilityRevoked: revoke-tree root=(\d+) token=cap:order:sign .* purged=(\d+)\r?$/gm)].find((m) => Number(m[1]) === rvMainPid);
   check("purge hook, direct: the kill's audit line counts every live grant of the tree as purged (>= 7)", a && Number(a[2]) >= 7, a ? a[0].slice(0, 200) : "none");
 }
-const sleepEnds = [...c1.matchAll(/^\[pid \d+\] RV-SLEEP-END reason=(\d+)/gm)].map((m) => m[1]);
+const sleepEnds = [...c1.matchAll(/^(?:FerrumOS:~\$ )?\[pid \d+\] RV-SLEEP-END reason=(\d+)/gm)].map((m) => m[1]);
 check("every live child after the kill: its call is CAPABILITY_MISSING", sleepEnds.length >= 3 && sleepEnds.every((r) => r === "10"), `n=${sleepEnds.length}`);
 check("kill latency (no flood): Enter to result under 1,000 ms", outs.killMs < 1000 && outs.baseKillMs < 1000, `tree=${outs.killMs} ms base=${outs.baseKillMs} ms`);
 check("kill of an exited pid (depth-4 grant): REVOKE and cancel-all, no panic", /^order: kill: REVOKE record \d+.*cancel-all #1: signed/m.test(outs.killExited || ""), (outs.killExited || "").match(/^order: kill:[^\n]*/m)?.[0]);
 // H2 flood.
 {
-  const fl = (c1.match(/^\[pid \d+\] RV-CFLOOD calls=\d+ applied=\d+ last_reason=\d+/m) || [""])[0];
+  const fl = (c1.match(/^(?:FerrumOS:~\$ )?\[pid \d+\] RV-CFLOOD calls=\d+ applied=\d+ last_reason=\d+/m) || [""])[0];
   notes.push(`cflood: ${fl}; records in 5 s ${outs.floodRecs}; kill ${outs.floodKillMs} ms (base ${outs.baseKillMs} ms)`);
   check("H2: a caution process flooding call 74 writes at most 8 records per round (none in 5 s once capped)", (outs.floodRecs ?? 1e9) <= 8 && / last_reason=10/.test(fl), `records_in_5s=${outs.floodRecs} ${fl}`);
   check("H2: the kill during the call-74 flood answers under 1,000 ms", (outs.floodKillMs ?? 1e9) < 1000, `ms=${outs.floodKillMs}`);
@@ -421,7 +421,7 @@ check("kill of an exited pid (depth-4 grant): REVOKE and cancel-all, no panic", 
 // Ancestor charging.
 check("ancestor charging: the middle grant's budget binds its two children together (third buy POLICY_CAPITAL)",
   kv(kt("e-anc-a-buy"), "reason") === "0" && kv(kt("e-anc-b-buy"), "reason") === "0" && kv(kt("e-anc-b-third"), "reason") === "46",
-  [kt("e-anc-a-buy"), kt("e-anc-b-buy"), kt("e-anc-b-third")].map((l) => l.replace(/^\[pid \d+\] /, "").slice(0, 60)).join(" | "));
+  [kt("e-anc-a-buy"), kt("e-anc-b-buy"), kt("e-anc-b-third")].map((l) => l.replace(/^(?:FerrumOS:~\$ )?\[pid \d+\] /, "").slice(0, 60)).join(" | "));
 // Memory scans.
 for (const sc of scans) notes.push(`scan ${sc.label}: ${JSON.stringify(sc.result || sc.error)}`);
 {
