@@ -135,6 +135,7 @@ pub fn execute(input: &str) {
         "disk" => cmd_disk(args),
         "dashboard" => super::dashboard::run_dashboard(),
         "ledger" => cmd_ledger(args),
+        "beacon" => crate::beacon::command(args),
         _ => println!("FerrumOS: command not found: {}", command),
     }
 }

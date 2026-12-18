@@ -142,6 +142,10 @@ pub mod logging;
 /// (docs/research/ledger_gate_stage1_design.md)
 pub mod ledger;
 
+/// Order gate time source: drand quicknet beacon verification on a dedicated
+/// guarded stack (docs/research/order_gate_design.md section 7)
+pub mod beacon;
+
 /// Hardware identification and tier classification
 pub mod hardware;
 
