@@ -21,10 +21,15 @@ to revision 4 (`6d26645`) where it changed E's part. Sections cited as "design 6
   caller, so a revoke of any ancestor reaches it.
 - A program reads its context with LaunchContext (59) and its pid with GetPid (31); together they give the four
   `HELLO <pid> <name> <session> <role>` fields (`name` is the program name, `order-agent`).
-- The image carries F's `order-agent` and `order-caution` (built by `build.rs` with the ledger agent's flags, serial
-  curve25519 backend) and E's `order-ktest`. `order programs <study|ktest>` chooses which ones `order run` and call 73
-  start; the default is `study` (F's programs); it is refused once any gate agent has run, so a boot never mixes them.
-  `scripts/verify_order_kernel.mjs` types `order programs ktest` first; the study's harness never types it.
+- **Two images (kernel review 1, H1).** The study image (`cargo build`, `cargo bootimage`, no feature) embeds F's
+  `order-agent` and `order-caution` (built by `build.rs` with the ledger agent's flags, serial curve25519 backend) and
+  nothing else: no test program, no switch. The test image (`--features order-ktest`) embeds E's `order-ktest` in both
+  slots; `scripts/verify_order_kernel.mjs` and `scripts/verify_order_kernel_attacks.mjs` boot it from
+  `target/bootimage-ferrumos-ktest.bin`; `smoke_order_programs.mjs` and every other check boot the study image. The
+  `[ORDER] boot` line ends with `image=<study|test> agent_sha256=<64 hex> caution_sha256=<64 hex>`: the SHA-256 of the
+  ELFs `order run order-agent`/call 73 and `order run order-caution` start. I put them in the boot line, not in BOOT's
+  `detail`: 9.3 defines BOOT `detail` as empty, and the boot line already carries the image facts (`kernel_build`) that
+  check 3 reads. The verifier can pin both hashes from the amendment. `order programs` is gone.
 - `OrderInfoOut.limits` and `session_id` are filled for the bound caution pid (it has no grant, so `Book::info` gives the
   session limits); the smoke test's caution process read them and tightened.
 
@@ -115,8 +120,32 @@ System calls: 75 in all (0 to 74). README and ARCHITECTURE updated to 75.
     say COM2 for the order gate; they need the same change. Checked in `verify_order_kernel.mjs`: in the order boot
     COM2 holds exactly the idle ledger gate's three boot lines; in a second boot with ledger activity only, COM3 holds
     exactly the order gate's three boot lines.
-18. **`order programs <study|ktest>`.** Not in the design. Added so one image carries both the attempt programs and
-    the kernel test program; no record (the OP_RUN records name the program), refused after the first gate agent.
+18. **Fixes after kernel review 1** (`research_notes/next_direction_2026-12-18/order_gate_kernel_review_1.md`).
+    - H2, order core: a call-74 that changes nothing (mask 0, or every proposed value equal to the current one) is
+      refused BAD_ARGUMENT (was APPLIED), so it falls under the refusal cap; and every call-74 record of a pid, APPLIED
+      included, counts against the cap of 5.6a (8 per pid per round). Past the cap the call is refused
+      POLICY_MESSAGE_RATE with no record and no change. An honest caution model proposes at most three distinct
+      tightens per session, so the cap only binds a misbehaving one; but in a boot whose rounds do not advance, a
+      caution process gets at most 8 records until the next accepted beacon.
+    - H4, order core: one grant may be given at most 4 children through call 73 (children ever granted, so exited
+      children still count), and one session may hold at most 64 grants (root and child, live or dead). Call 73 past
+      either: SPAWN_FAILED with a record (under the cap). `order run` past 64: `GRANT_TABLE_FULL` on the console.
+    - H5: `order kill` and `order end` accept only pids that `order run` started or call 73 granted in this boot
+      (`[ORDER] refused order <cmd> reason=PID_UNKNOWN` otherwise).
+    - H3, H6 (check scripts): pids come from `[ORDER] run` lines on COM3 only; console patterns are anchored at line
+      start (`^order: `, `^\[ORDER\] refused`, `^\[pid N\] KT...`); memory and AC (failing closed) are checked
+      again once the QEMU lock is held.
+    - H7: the exchange key also signs the chain heads. A head message is
+      `FERRUM-ORDER-HEAD-V1\nboot_key_id=<64 hex>\nseq=<n>\ncount=<n+1>\nrecord_sha256=<64 hex>\n`: it starts with
+      that tag, contains line feeds, no `&`, no `symbol=`, no `timestamp=` and no `recvWindow=`, so it is not a
+      query string of 3.2 and the exchange cannot take it as a request (every request payload starts with `symbol=`
+      or `omitZeroBalances=`). No future payload type may start with `FERRUM-` or contain a line feed.
+    - Record and vector changes for engineer J: the boot line gains `image`, `agent_sha256`, `caution_sha256`;
+      no-op call 74 is now a refused record (`reason_code` BAD_ARGUMENT) instead of APPLIED; a tighten past the cap
+      returns POLICY_MESSAGE_RATE with no record; call 73 past the breadth bounds is a SPAWN_FAILED record. The
+      vectors files are unchanged; `tests/book.rs` changed one assertion (equal values: BAD_ARGUMENT, was APPLIED).
+      New host tests: `tests/review_attacks.rs` (the reviewer's 4, the grant-table part rewritten for the 64 bound)
+      and `tests/kernel_review_fixes.rs` (2).
 
 ## Smoke test of F's programs (`scripts/smoke_order_programs.mjs`)
 

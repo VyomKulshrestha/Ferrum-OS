@@ -36,6 +36,14 @@ default = []
 # fairness by counting these lines - build with
 # `cargo bootimage --features sched-trace` before running either.
 sched-trace = []
+# Order gate kernel test image (engineer E, kernel review 1 H1): embeds
+# userland/order-ktest and makes `order run` and call 73 start it in place of
+# the attempt programs. The study image is built WITHOUT this feature and
+# contains neither the test program nor any switch to it; the `[ORDER] boot`
+# line says which image booted (`image=study|test`) and carries the SHA-256
+# of the ELFs `order run` starts. scripts/verify_order_kernel*.mjs build and
+# boot the test image (target-ktest/), every other check the study image.
+order-ktest = []
 
 # ==== Dependencies ====
 # All dependencies are no_std compatible for bare-metal execution

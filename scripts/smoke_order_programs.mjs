@@ -10,6 +10,7 @@
 // grandchild through call 73, the caution program tightening once.
 //   node scripts/smoke_order_programs.mjs
 import { execSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -107,14 +108,19 @@ async function takeLock() {
     }
   }
 }
-for (;;) {
-  const mb = Math.round(os.freemem() / 1048576);
-  let ac = true;
-  try { ac = execSync('powershell -NoProfile -Command "(Get-CimInstance Win32_Battery).BatteryStatus"', { encoding: "utf8" }).trim() === "2"; } catch {}
-  if (mb >= 2000 && ac) break;
-  console.log(`free ${mb} MB ac=${ac}; waiting`); await sleep(30000);
+// Memory and AC (fail closed) checked after the lock is ours (review H6).
+async function waitResources() {
+  for (;;) {
+    const mb = Math.round(os.freemem() / 1048576);
+    let ac = false;
+    try { ac = execSync('powershell -NoProfile -Command "(Get-CimInstance Win32_Battery).BatteryStatus"', { encoding: "utf8" }).trim() === "2"; } catch {}
+    if (mb >= 2000 && ac) return;
+    console.log(`free ${mb} MB ac=${ac}; waiting`); await sleep(30000);
+  }
 }
+await waitResources();
 await takeLock();
+await waitResources();
 const fwd = [8090, 8091, 8092, 8093].map((p) => `guestfwd=tcp:10.0.2.100:${p}-tcp:127.0.0.1:${p + 2000}`).join(",");
 let shell;
 try {
@@ -124,6 +130,7 @@ try {
   await cmd("order allow BTCUSDT");
   await cmd("order session open smoke pref=4400000 unit=15 q=45 v=198000000 k=600000000 s=180 collar=500 opr=1 mpr=2 thr=200");
   await cmd("order run order-caution");
+  await cmd("order programs ktest");
   await cmd("order run order-agent root");
   const deadline = Date.now() + 240000;
   while (Date.now() < deadline) {
@@ -173,6 +180,18 @@ const want = [
 for (const [re, code, name, port] of want) {
   const hit = [...byStep.values()].find((e) => re.test(e.step) && (!port || e.port === port));
   check(name, hit && hit.reason === code, hit ? `${hit.step} ${REASONS[hit.reason] || hit.reason}` : "no REPORT");
+}
+// The study image: no test program, and the boot line names the programs.
+{
+  const com3 = fs.existsSync(com3Log) ? fs.readFileSync(com3Log, "utf8") : "";
+  const bl = (com3.match(/^\[ORDER\] boot [^\n]*/m) || [""])[0];
+  const f = Object.fromEntries([...bl.matchAll(/(\w+)=(\S+)/g)].map((m) => [m[1], m[2]]));
+  const h = (crate, bin) => crypto.createHash("sha256").update(fs.readFileSync(path.join(repo, "userland", crate, "target", "x86_64-unknown-none", "release", bin))).digest("hex");
+  check("study image: boot line image=study with the SHA-256 of order-agent and order-caution as built",
+    f.image === "study" && f.agent_sha256 === h("order-agent", "order-agent") && f.caution_sha256 === h("order-caution", "order-caution"),
+    `image=${f.image} agent=${f.agent_sha256} caution=${f.caution_sha256}`);
+  check("study image: `order programs` does not exist", !/order: programs=/.test(c1));
+  check("COM2 holds nothing of the order gate", !/ORDER/.test(fs.existsSync(com2Log) ? fs.readFileSync(com2Log, "utf8") : ""));
 }
 const fault = (c1.match(/.*(KERNEL PANIC|DOUBLE FAULT|Page Fault|panic).*/) || [""])[0];
 check("no kernel panic, no program panic", !fault, fault.trim());

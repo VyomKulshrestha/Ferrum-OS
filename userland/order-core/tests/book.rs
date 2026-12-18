@@ -1216,7 +1216,8 @@ fn tighten_rules_c2() {
         reason(&mut b, &mut c, 10, &new_raw(BUY, IOC, 15, P_REF, 11)),
         Reason::Signed
     );
-    // Equal values: APPLIED, no change; mask 0 too.
+    // Equal values change nothing: refused BAD_ARGUMENT since kernel review
+    // 1 (H2; was APPLIED with no change), and the limits stay as they were.
     let t = TightenIn {
         mask: 1,
         session_id: sid,
@@ -1226,7 +1227,7 @@ fn tighten_rules_c2() {
         },
     };
     let d = b.tighten_call(&ctx(30), &tighten_caps(), &t.encode(), false);
-    assert_eq!(d.reason, Reason::Applied);
+    assert_eq!(d.reason, Reason::BadArgument);
     assert!(!d.policy_changed);
     // Wrong session, unbound pid, no token, bad mask.
     let t = TightenIn {

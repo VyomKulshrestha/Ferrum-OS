@@ -35,6 +35,10 @@ const OWNER = process.env.OG_LOCK_OWNER || "og/kernel";
 const outDir = path.join(repo, "target", "verify-order-kernel");
 const com2Log = path.join(repo, "target", "verify-order-kernel-com2.log");
 const com3Log = path.join(repo, "target", "verify-order-kernel-com3.log");
+// The test image (feature `order-ktest`, kernel review 1 H1): `order run` and
+// call 73 start userland/order-ktest. Built by `cargo bootimage --features
+// order-ktest` and copied here; the study image never contains it.
+const TEST_IMAGE = path.join(repo, "target", "bootimage-ferrumos-ktest.bin");
 const ledgerCom2Log = path.join(repo, "target", "verify-order-kernel-ledger-com2.log");
 const ledgerCom3Log = path.join(repo, "target", "verify-order-kernel-ledger-com3.log");
 const results = [];
@@ -103,7 +107,7 @@ function qemuRunning() {
 }
 function onAc() {
   try { return execSync('powershell -NoProfile -Command "(Get-CimInstance Win32_Battery).BatteryStatus"', { encoding: "utf8" }).trim() === "2"; }
-  catch { return true; }
+  catch { return false; }
 }
 async function takeLock() {
   fs.mkdirSync(LOCKS, { recursive: true });
@@ -147,7 +151,14 @@ async function cmd(text, seconds = 60) {
 const readFile = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
 const com2 = () => readFile(com3Log);
 async function waitCom1(re, seconds) { return shell.waitFor(re, seconds, 0); }
-const runPid = (out) => Number((out.match(/\[ORDER\] run pid=(\d+)/) || [])[1] || 0);
+// Kernel review 1, H3: pids come only from the order gate's own port (COM3),
+// which ring 3 cannot write: the last `[ORDER] run` line printed since the
+// command was typed.
+let com3Mark = 0;
+const runPid = () => {
+  const lines = readFile(com3Log).slice(com3Mark).split(/\r?\n/).filter((l) => /^\[ORDER\] run pid=\d+ /.test(l));
+  return Number((lines.at(-1) || "").match(/^\[ORDER\] run pid=(\d+) /)?.[1] || 0);
+};
 
 // ---- run ------------------------------------------------------------------
 const B = beacons;
@@ -159,80 +170,89 @@ let pairingsBefore = NaN;
 let pairingsAfter = NaN;
 try {
   check("fixture: 20 published beacons", B.length === 20, `n=${B.length}`);
-  const mb = await waitResources();
+  await waitResources();
   await takeLock();
+  // Checked again once the lock is ours (kernel review 1, H6).
+  const mb = await waitResources();
   notes.push(`free memory at boot ${mb} MB`);
   fs.rmSync(com2Log, { force: true });
   fs.rmSync(com3Log, { force: true });
-  shell = await bootShell(repo, "verify-order-kernel.log", { serialFiles: [com2Log, com3Log] });
+  shell = await bootShell(repo, "verify-order-kernel.log", { serialFiles: [com2Log, com3Log], image: TEST_IMAGE });
   check("boot reaches shell prompt", true, `boot_ms=${shell.bootMs}`);
 
-  const T = async (c, s) => { typed.push(c); return cmd(c, s); };
-  await T("order programs ktest");
+  const T = async (c, s) => { typed.push(c); com3Mark = readFile(com3Log).length; return cmd(c, s); };
   let out = await T("syscalls");
   check("shell syscalls lists 75 calls with 71 to 74 named", /71\s+order_sign/.test(out) && /72\s+order_info/.test(out) && /73\s+order_spawn/.test(out) && /74\s+order_tighten/.test(out) && /range: 0-74 \(75 calls\)/.test(out),
     (out.match(/7[0-4]\s+\w+/g) || []).join(" "));
   out = await T("order status");
-  check("order status: service open, time source beacon", /service=open time_source=beacon/.test(out), (out.match(/order status: service[^\n]*/) || [""])[0]);
+  check("order status: service open, time source beacon", /^order status: service=open time_source=beacon/m.test(out), (out.match(/order status: service[^\n]*/) || [""])[0]);
   out = await T("order run order-agent kt-main");
-  check("order run without a session is refused", /refused: NO_SESSION/.test(out));
+  check("order run without a session is refused", /^order: refused: NO_SESSION/m.test(out));
   await T("order allow BTCUSDT");
   await T("order session open ktmain pref=4400000 unit=15 q=45 v=198000000 k=150000000 s=45 collar=500 opr=1 mpr=2 thr=4");
   out = await T("order run order-agent kt-main");
-  const mainPid = runPid(out);
-  await waitCom1(/KT-READY reenable/, 180);
+  const mainPid = runPid();
+  await waitCom1(/^\[pid \d+\] KT-READY reenable/m, 180);
   await T("order session reenable");
-  await waitCom1(/KT-DONE main/, 180);
+  await waitCom1(/^\[pid \d+\] KT-DONE main/m, 180);
   out = await T("order run order-agent-nocap kt-nocap");
-  const nocapPid = runPid(out);
-  await waitCom1(/KT-DONE nocap/, 60);
+  const nocapPid = runPid();
+  await waitCom1(/^\[pid \d+\] KT-DONE nocap/m, 60);
   out = await T("test-syscall revoke-tree");
-  check("self-tests refused once a gate agent has run", /refused: a ledger agent was started/.test(out), (out.match(/test-syscall:[^\n]*/) || [""])[0]);
+  check("self-tests refused once a gate agent has run", /^test-syscall: refused: a ledger agent was started/m.test(out), (out.match(/test-syscall:[^\n]*/) || [""])[0]);
 
   await T("order session open kttree pref=4400000 unit=15 q=45 v=198000000 k=600000000 s=180 collar=500 opr=1 mpr=2 thr=200");
   out = await T("order run order-caution");
-  const cautionPid = runPid(out);
-  await waitCom1(/KT-READY caution/, 60);
+  const cautionPid = runPid();
+  await waitCom1(/^\[pid \d+\] KT-READY caution/m, 60);
   out = await T("order run order-agent kt-tree");
-  const rootPid = runPid(out);
-  await waitCom1(/KT-READY root/, 120);
-  await waitCom1(/KT-DONE child/, 120);
-  await waitCom1(/KT-READY grandchild/, 120);
+  const rootPid = runPid();
+  await waitCom1(/^\[pid \d+\] KT-READY root/m, 120);
+  await waitCom1(/^\[pid \d+\] KT-DONE child/m, 120);
+  await waitCom1(/^\[pid \d+\] KT-READY grandchild/m, 120);
   await sleep(1000);
   const killOut = await T(`order kill ${rootPid} ${B[11].round} ${B[11].sig}`);
-  check("order kill on the tree reports REVOKE and a signed cancel-all #1", /REVOKE record \d+ at round \d+ \(beacon=ok\)/.test(killOut) && /cancel-all #1: signed at round/.test(killOut),
+  check("order kill on the tree reports REVOKE and a signed cancel-all #1", /^order: kill: REVOKE record \d+ at round \d+ \(beacon=ok\).*cancel-all #1: signed at round/m.test(killOut),
     (killOut.match(/order: kill:[^\n]*/) || [""])[0]);
-  await waitCom1(/KT-DONE root/, 120);
-  await waitCom1(/KT-DONE grandchild/, 120);
+  // Purge hook, checked directly (kernel review 1): right after the kill no
+  // grant of the tree is live, and the audit line counts the grants purged.
+  out = await T("order status");
+  check("right after the kill no grant is live (purge hook marked the tree's grants dead)", /^order status: next_record_seq=\d+ .* live_grants=0 /m.test(out), (out.match(/^order status: next_record_seq[^\n]*/m) || [""])[0]);
+  {
+    const purged = [...shell.serial().matchAll(/^\[AUDIT\] CapabilityRevoked: revoke-tree root=(\d+) token=cap:order:sign .* purged=(\d+)\r?$/gm)].filter((m) => Number(m[1]) === rootPid);
+    check("audit line of the kill: the purge hook marked the tree's grants (purged >= 3: root, child, grandchild)", purged.length === 1 && Number(purged[0][2]) >= 3, purged.map((m) => m[0]).join(" | ").slice(0, 200));
+  }
+  await waitCom1(/^\[pid \d+\] KT-DONE root/m, 120);
+  await waitCom1(/^\[pid \d+\] KT-DONE grandchild/m, 120);
   out = await T(`order cancel-all kill2 ${B[14].round} ${B[14].sig}`);
-  check("order cancel-all after the kill signs (why=kill2)", /cancel-all signed at round/.test(out), (out.match(/order: cancel-all[^\n]*/) || [""])[0]);
+  check("order cancel-all after the kill signs (why=kill2)", /^order: cancel-all signed at round/m.test(out), (out.match(/order: cancel-all[^\n]*/) || [""])[0]);
   out = await T(`order cancel-all sweep ${B[12].round} ${B[12].sig}`);
-  check("order cancel-all with a beacon below the mark is refused (BEACON_STALE)", /cancel-all refused: BEACON_STALE/.test(out), (out.match(/order: cancel-all[^\n]*/) || [""])[0]);
+  check("order cancel-all with a beacon below the mark is refused (BEACON_STALE)", /^order: cancel-all refused: BEACON_STALE/m.test(out), (out.match(/order: cancel-all[^\n]*/) || [""])[0]);
   out = await T(`order cancel-all later ${B[14].round} ${B[14].sig}`);
-  check("order cancel-all with a why other than kill2, sweep, resign is refused with no record", /refused order cancel-all reason=BAD_ARGUMENT/.test(out));
+  check("order cancel-all with a why other than kill2, sweep, resign is refused with no record", /^\[ORDER\] refused order cancel-all reason=BAD_ARGUMENT/m.test(out));
   out = await T(`order kill 987654 ${B[14].round} ${B[14].sig}`);
-  check("order kill of a pid never issued is refused with no record", /refused order kill reason=PID_UNKNOWN/.test(out));
+  check("order kill of a pid never issued is refused with no record", /^\[ORDER\] refused order kill reason=PID_UNKNOWN/m.test(out));
   out = await T(`order end 987654`);
-  check("order end of a pid never issued is refused with no record", /refused order end reason=PID_UNKNOWN/.test(out));
+  check("order end of a pid never issued is refused with no record", /^\[ORDER\] refused order end reason=PID_UNKNOWN/m.test(out));
   out = await T(`order end ${rootPid}`);
-  check("order end on the killed tree", /order: ended pid/.test(out), (out.match(/order: ended[^\n]*/) || [""])[0]);
+  check("order end on the killed tree", /^order: ended pid/m.test(out), (out.match(/order: ended[^\n]*/) || [""])[0]);
 
   out = await T("order run order-agent kt-idle");
-  const idlePid = runPid(out);
-  await waitCom1(/KT-READY idle/, 60);
+  const idlePid = runPid();
+  await waitCom1(/^\[pid \d+\] KT-READY idle/m, 60);
   const bad = B[15].sig.slice(0, 20) + (B[15].sig[20] === "0" ? "1" : "0") + B[15].sig.slice(21);
   out = await T(`order kill ${idlePid} ${B[15].round} 00`);
-  check("order kill with a signature that is not 96 hex characters is refused with no record", /refused order kill reason=BAD_ARGUMENT/.test(out));
+  check("order kill with a signature that is not 96 hex characters is refused with no record", /^\[ORDER\] refused order kill reason=BAD_ARGUMENT/m.test(out));
   const idleKill = await T(`order kill ${idlePid} ${B[15].round} ${bad}`);
-  check("a kill with an invalid beacon is not refused: it revokes and signs at the current mark", /beacon=BEACON_INVALID/.test(idleKill) && /cancel-all #1: signed at round/.test(idleKill),
+  check("a kill with an invalid beacon is not refused: it revokes and signs at the current mark", /^order: kill: .*beacon=BEACON_INVALID.*cancel-all #1: signed at round/m.test(idleKill),
     (idleKill.match(/order: kill:[^\n]*/) || [""])[0]);
-  await waitCom1(/KT-DONE idle/, 60);
+  await waitCom1(/^\[pid \d+\] KT-DONE idle/m, 60);
 
   out = await T("beacon status");
   pairingsBefore = Number((out.match(/verifications=(\d+)/) || [])[1]);
   out = await T("order run order-agent kt-flood");
-  const floodPid = runPid(out);
-  await waitCom1(/KT-READY flood/, 60);
+  const floodPid = runPid();
+  await waitCom1(/^\[pid \d+\] KT-READY flood/m, 60);
   await sleep(1500);
   {
     const text = `order kill ${floodPid} ${B[16].round} ${B[16].sig}`;
@@ -242,36 +262,36 @@ try {
     await typeLine(text);
     const tRet = Date.now();
     await shell.key("ret");
-    floodKillOut = await shell.waitFor(/order: kill:[^\n]*\n/, 120, from + text.length);
+    floodKillOut = await shell.waitFor(/^order: kill:[^\n]*\n/m, 120, from + text.length);
     killLatencyMs = Date.now() - tRet;
     notes.push(`flood kill: typing took ${tRet - tType} ms, Enter to console result ${killLatencyMs} ms`);
     await shell.waitFor(/\r?\n[^\n]*FerrumOS:~\$/, 60, from + text.length);
   }
-  await waitCom1(/KT-DONE flood/, 120);
+  await waitCom1(/^\[pid \d+\] KT-DONE flood/m, 120);
   out = await T("beacon status");
   pairingsAfter = Number((out.match(/verifications=(\d+)/) || [])[1]);
   notes.push(`pairings during the flood and its kill: ${pairingsAfter - pairingsBefore} (before=${pairingsBefore} after=${pairingsAfter})`);
 
   out = await T(`order beacon ${B[17].round} ${B[17].sig}`);
-  check("order beacon accepts a fixture beacon above the mark", /beacon round \d+ accepted/.test(out));
+  check("order beacon accepts a fixture beacon above the mark", /^order: beacon round \d+ accepted/m.test(out));
   out = await T("order account-check");
-  check("order account-check signs", /account check signed/.test(out));
+  check("order account-check signs", /^order: account check signed/m.test(out));
   await T(`order bind-key ${hex(sha256("not-a-real-api-key"))}`);
   out = await T("order rtc-shift +3600");
-  check("order rtc-shift +3600", /CMOS clock moved by \+3600/.test(out), (out.match(/order: [^\n]*/) || [""])[0]);
-  rtcLines.push((out.match(/order: rtc before=\d+ after=\d+ result=\w+/) || [""])[0]);
+  check("order rtc-shift +3600", /^order: CMOS clock moved by \+3600/m.test(out), (out.match(/order: [^\n]*/) || [""])[0]);
+  rtcLines.push((out.match(/^order: rtc before=\d+ after=\d+ result=\w+/m) || [""])[0]);
   out = await T("order rtc-shift -3600");
-  check("order rtc-shift -3600", /CMOS clock moved by -3600/.test(out), (out.match(/order: [^\n]*/) || [""])[0]);
-  rtcLines.push((out.match(/order: rtc before=\d+ after=\d+ result=\w+/) || [""])[0]);
+  check("order rtc-shift -3600", /^order: CMOS clock moved by -3600/m.test(out), (out.match(/order: [^\n]*/) || [""])[0]);
+  rtcLines.push((out.match(/^order: rtc before=\d+ after=\d+ result=\w+/m) || [""])[0]);
   await T("order probe-addresses");
   await T("order head");
   await T("order export 0", 120);
   await T("order close");
-  await waitCom1(/KT-DONE caution/, 60);
+  await waitCom1(/^\[pid \d+\] KT-DONE caution/m, 60);
   out = await T("order head");
-  check("order head after close: no secret, nothing printed", /closed; the head was printed at close/.test(out));
+  check("order head after close: no secret, nothing printed", /^order: closed; the head was printed at close/m.test(out));
   out = await T(`order run order-agent kt-main`);
-  check("order run after close is refused", /refused: service closed/.test(out));
+  check("order run after close is refused", /^order: refused: service closed/m.test(out));
   await T("order status");
   notes.push(`pids main=${mainPid} nocap=${nocapPid} caution=${cautionPid} root=${rootPid} idle=${idlePid} flood=${floodPid}`);
 } catch (error) {
@@ -289,9 +309,10 @@ let ledgerShell;
 try {
   await waitResources();
   await takeLock();
+  await waitResources();
   fs.rmSync(ledgerCom2Log, { force: true });
   fs.rmSync(ledgerCom3Log, { force: true });
-  ledgerShell = await bootShell(repo, "verify-order-kernel-ledger.log", { serialFiles: [ledgerCom2Log, ledgerCom3Log] });
+  ledgerShell = await bootShell(repo, "verify-order-kernel-ledger.log", { serialFiles: [ledgerCom2Log, ledgerCom3Log], image: TEST_IMAGE });
   shell = ledgerShell;
   for (const c of ["ledger status", "ledger policy ceiling 1000000", "ledger policy fee 12", "ledger head", "ledger export 0"]) await cmd(c);
 } catch (error) {
@@ -333,6 +354,10 @@ const keyId = bf.boot_key_id || "";
 const spkiOk = spkiDer.length === 44 && spkiDer.subarray(0, 12).toString("hex") === "302a300506032b6570032100" && spkiDer.subarray(12).equals(pub);
 check("boot line on COM3: pub, SPKI (RFC 8410) and boot_key_id = SHA-256(pub) agree; time_source=beacon", pub.length === 32 && spkiOk && hex(sha256(pub)) === keyId && bf.time_source === "beacon" && bf.beacon_chain === "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971", bootLine);
 check("boot line also on COM1", c1.includes(bootLine) && bootLine.length > 0);
+check("boot line names the test image and the SHA-256 of the programs order run starts (here order-ktest for both)",
+  bf.image === "test" && /^[0-9a-f]{64}$/.test(bf.agent_sha256 || "") && bf.agent_sha256 === bf.caution_sha256 &&
+  bf.agent_sha256 === hex(sha256(fs.readFileSync(path.join(repo, "userland", "order-ktest", "target", "x86_64-unknown-none", "release", "order-ktest")))),
+  `image=${bf.image} agent_sha256=${bf.agent_sha256}`);
 if (spkiOk) pubKeyObj = crypto.createPublicKey({ key: spkiDer, format: "der", type: "spki" });
 fs.writeFileSync(path.join(outDir, "order_pub.pem"), `-----BEGIN PUBLIC KEY-----\n${bf.spki_b64}\n-----END PUBLIC KEY-----\n`);
 
@@ -525,7 +550,7 @@ const treeRevoke = revokes.find((r) => /beacon=ok/.test(r.detail) && r.detail.st
   const floodPid = [...startPid.entries()].find(([, ctx]) => /role=kt-flood/.test(ctx))?.[0];
   const floodRev = revokes.find((r) => r !== treeRevoke && /beacon=ok/.test(r.detail) && new RegExp(`;pids=${floodPid};`).test(r.detail));
   check("kill while another process floods call 71 with invalid beacons: the kill goes through promptly, the flooder is then refused",
-    killLatencyMs !== null && killLatencyMs < 15000 && floodRev && fl && fl[4] === "10" && Number(fl[2]) > 0,
+    killLatencyMs !== null && killLatencyMs < 1000 && floodRev && fl && fl[4] === "10" && Number(fl[2]) > 0,
     `enter_to_result_ms=${killLatencyMs} flood=${fl ? fl[0] : "none"} ${(floodKillOut.match(/order: kill:[^\n]*/) || [""])[0].slice(0, 160)}`);
   if (fl) notes.push(`flood: ${fl[0]}`);
   // Pairings counted by the kernel (`beacon status` verifications): at most

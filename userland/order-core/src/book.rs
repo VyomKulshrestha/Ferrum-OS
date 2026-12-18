@@ -42,6 +42,12 @@ pub const MAX_GRANT_DEPTH: u32 = 4;
 pub const REFUSAL_CAP: u32 = 8;
 /// Longest session name (design 5.5).
 pub const MAX_SESSION_NAME: usize = 32;
+/// Children one grant may ever be given through call 73 (kernel review 1,
+/// H4); further calls are SPAWN_FAILED.
+pub const MAX_CHILDREN_PER_GRANT: usize = 4;
+/// Grants (root and child, live or dead) one session may hold (kernel review
+/// 1, H4); further `order run` and call 73 are refused.
+pub const MAX_GRANTS_PER_SESSION: usize = 64;
 
 /// A verified time input (design 7.1 `Accepted`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,6 +598,28 @@ impl Book {
         true
     }
 
+    /// Records already written for `pid` in the current round under the cap
+    /// of 5.6a.
+    fn cap_written(&self, pid: u64) -> u32 {
+        let round = self.rounds.round;
+        self.caps
+            .iter()
+            .find(|c| c.pid == pid && c.round == round)
+            .map_or(0, |c| c.written)
+    }
+
+    /// Count a call-74 APPLIED record against the cap (kernel review 1, H2).
+    fn cap_count_success(&mut self, pid: u64) {
+        let round = self.rounds.round;
+        if let Some(c) = self.caps.iter_mut().find(|c| c.pid == pid) {
+            if c.round != round {
+                c.round = round;
+                c.written = 0;
+            }
+            c.written = c.written.saturating_add(1);
+        }
+    }
+
     fn conclude(&mut self, ctx: &RecordCtx, mut d: Decision, mut r: OrderRecord) -> Decision {
         let refused = !d.reason.is_success();
         r.decision = String::from(match d.reason {
@@ -1039,6 +1067,15 @@ impl Book {
         if self.grants.len().saturating_add(self.reserved_grants) >= GRANT_TABLE_CAP {
             return Err((Reason::SpawnFailed, l));
         }
+        // Kernel review 1, H4: bounded breadth per grant and per session
+        // (children ever granted, live or dead, so churn cannot refill).
+        let children = self.grants.iter().filter(|g| g.parent_pid == pid).count();
+        let in_session = self.grants.iter().filter(|g| g.session == s.id).count();
+        if children >= MAX_CHILDREN_PER_GRANT
+            || in_session.saturating_add(self.reserved_grants) >= MAX_GRANTS_PER_SESSION
+        {
+            return Err((Reason::SpawnFailed, l));
+        }
         Ok(SpawnPlan {
             parent_pid: pid,
             session: s.id,
@@ -1104,6 +1141,12 @@ impl Book {
             return Decision::new(Reason::ServiceClosed);
         }
         let mut rec = self.base_record(ctx, "tighten");
+        // Kernel review 1, H2: every call-74 record (APPLIED included) counts
+        // against the cap of 5.6a; past it the call is refused (and the
+        // refusal is not recorded), so one process cannot flood the chain.
+        if self.cap_written(ctx.pid) >= REFUSAL_CAP {
+            return self.conclude(ctx, Decision::new(Reason::PolicyMessageRate), rec);
+        }
         if !holds_exact(held, TOKEN_TIGHTEN) {
             return self.conclude(ctx, Decision::new(Reason::CapabilityMissing), rec);
         }
@@ -1131,8 +1174,16 @@ impl Book {
                 next.take_field(i, &t.limits);
             }
         }
+        // A tighten that changes nothing (mask 0, or every proposed value
+        // equal to the current one) is not an event: BAD_ARGUMENT, under the
+        // refusal cap (kernel review 1, H2).
+        if next == s.limits {
+            return self.conclude(ctx, Decision::new(Reason::BadArgument), rec);
+        }
         s.limits = next;
-        self.conclude(ctx, Decision::new(Reason::Applied), rec)
+        let d = self.conclude(ctx, Decision::new(Reason::Applied), rec);
+        self.cap_count_success(ctx.pid);
+        d
     }
 
     /// Bind a caution process to the open session (`order run
@@ -1162,7 +1213,9 @@ impl Book {
         if pid == 0 || self.grant_index(pid).is_some() {
             return Err(OpError::DuplicateGrant);
         }
-        if self.grants.len().saturating_add(self.reserved_grants) >= GRANT_TABLE_CAP {
+        if self.grants.len().saturating_add(self.reserved_grants) >= GRANT_TABLE_CAP
+            || self.grants.iter().filter(|g| g.session == sid).count() >= MAX_GRANTS_PER_SESSION
+        {
             return Err(OpError::GrantTableFull);
         }
         let depth = if parent_pid == 0 {
