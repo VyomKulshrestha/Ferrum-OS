@@ -4,6 +4,11 @@
 //! hit skips the pairing; a miss verifies. Only verified pairs are inserted,
 //! so the cache cannot make an invalid beacon pass: a changed signature or a
 //! signature presented for another round has another key.
+//!
+//! A second, negative cache (review 1 T1) keeps the last 16 pairs that
+//! failed, with the failure, so a repeated invalid beacon is refused without
+//! another pairing. Verification is deterministic, so a remembered failure
+//! can never hide a valid beacon.
 
 use sha2::{Digest, Sha256};
 use spin::Mutex;
@@ -22,6 +27,31 @@ struct Cache {
 }
 
 static CACHE: Mutex<Cache> = Mutex::new(Cache { slots: [None; ENTRIES], next: 0 });
+
+pub const NEG_ENTRIES: usize = 16;
+
+struct NegCache {
+    slots: [Option<(Key, super::Error)>; NEG_ENTRIES],
+    next: usize,
+}
+
+static NEG: Mutex<NegCache> = Mutex::new(NegCache { slots: [None; NEG_ENTRIES], next: 0 });
+
+/// The remembered failure for `k`, if it failed recently.
+pub fn failed(k: &Key) -> Option<super::Error> {
+    NEG.lock().slots.iter().flatten().find(|(key, _)| key == k).map(|(_, e)| *e)
+}
+
+/// Remember a failed pair, replacing the oldest entry.
+pub fn insert_failed(k: Key, e: super::Error) {
+    let mut c = NEG.lock();
+    if c.slots.iter().flatten().any(|(key, _)| *key == k) {
+        return;
+    }
+    let i = c.next;
+    c.slots[i] = Some((k, e));
+    c.next = (i + 1) % NEG_ENTRIES;
+}
 
 pub fn key(round: u64, sig: &[u8; 48]) -> Key {
     let mut sig_hash = [0u8; 32];
@@ -46,11 +76,14 @@ pub fn insert(k: Key) {
     c.next = (i + 1) % ENTRIES;
 }
 
-/// Empty the cache (self-tests).
+/// Empty both caches (self-tests).
 pub fn clear() {
     x86_64::instructions::interrupts::without_interrupts(|| {
         let mut c = CACHE.lock();
         c.slots = [None; ENTRIES];
         c.next = 0;
+        let mut n = NEG.lock();
+        n.slots = [None; NEG_ENTRIES];
+        n.next = 0;
     });
 }

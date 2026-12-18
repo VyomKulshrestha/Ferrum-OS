@@ -32,7 +32,8 @@ use bls12_381::hash_to_curve::{ExpandMsgXmd, HashToCurve};
 use bls12_381::{multi_miller_loop, G1Affine, G1Projective, G2Affine, G2Prepared};
 use group::Group;
 use sha2::{Digest, Sha256};
-use time_source::{BeaconSource, BeaconVerifier, TimeError};
+use spin::Mutex;
+use time_source::{Accepted, BeaconSource, BeaconVerifier, KernelNow, TimeError, TimeInput, TimeSource};
 
 use crate::println;
 
@@ -93,9 +94,9 @@ impl BeaconError {
     }
 }
 
-/// Unix second at which `round` starts (0 for round 0 or on overflow).
-pub fn round_start(round: u64) -> u64 {
-    time_source::round_start_ms(round).map(|ms| ms / 1000).unwrap_or(0)
+/// Unix second at which `round` starts; `None` for round 0 or on overflow.
+pub fn round_start(round: u64) -> Option<u64> {
+    time_source::round_start_ms(round).map(|ms| ms / 1000)
 }
 
 pub(crate) fn hex_decode(s: &str) -> Result<Vec<u8>, Error> {
@@ -163,6 +164,8 @@ static IN_USE: AtomicBool = AtomicBool::new(false);
 static VERIFICATIONS: AtomicU64 = AtomicU64::new(0);
 static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 static REFUSED_RESOURCE_LOW: AtomicU64 = AtomicU64::new(0);
+static NEG_HITS: AtomicU64 = AtomicU64::new(0);
+
 static LAST_TSC: AtomicU64 = AtomicU64::new(0);
 static MAX_TSC: AtomicU64 = AtomicU64::new(0);
 static HEAP_PEAK_DELTA: AtomicU64 = AtomicU64::new(0);
@@ -179,6 +182,10 @@ pub struct Status {
     pub verifications: u64,
     pub cache_hits: u64,
     pub refused_resource_low: u64,
+    /// Repeated invalid beacons answered from the negative cache.
+    pub negative_hits: u64,
+    /// The boot's high-water mark.
+    pub high_water: u64,
     pub last_tsc: u64,
     pub max_tsc: u64,
     /// Largest heap growth seen inside one verification (bytes).
@@ -195,6 +202,8 @@ pub fn status() -> Status {
         verifications: VERIFICATIONS.load(Ordering::SeqCst),
         cache_hits: CACHE_HITS.load(Ordering::SeqCst),
         refused_resource_low: REFUSED_RESOURCE_LOW.load(Ordering::SeqCst),
+        negative_hits: NEG_HITS.load(Ordering::SeqCst),
+        high_water: high_water(),
         last_tsc: LAST_TSC.load(Ordering::SeqCst),
         max_tsc: MAX_TSC.load(Ordering::SeqCst),
         heap_peak_delta: HEAP_PEAK_DELTA.load(Ordering::SeqCst),
@@ -207,7 +216,7 @@ pub fn status() -> Status {
 pub fn print_status() {
     let s = status();
     println!(
-        "BEACON STATUS ready={} guard={} stack_bytes={} deepest={} margin={} verifications={} cache_hits={} resource_low={} last_tsc={} max_tsc={} heap_peak_delta={} heap_free={}",
+        "BEACON STATUS ready={} guard={} stack_bytes={} deepest={} margin={} verifications={} cache_hits={} resource_low={} last_tsc={} max_tsc={} heap_peak_delta={} heap_free={} negative_hits={} mark={}",
         s.ready,
         if s.guard_unmapped { "unmapped" } else { "MAPPED" },
         s.stack_bytes,
@@ -219,7 +228,9 @@ pub fn print_status() {
         s.last_tsc,
         s.max_tsc,
         s.heap_peak_delta,
-        s.heap_free
+        s.heap_free,
+        s.negative_hits,
+        s.high_water
     );
 }
 
@@ -324,12 +335,13 @@ fn run_on_stack(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError> {
     job.result.map_err(BeaconError::Invalid)
 }
 
-/// The order gate's only entry point (design 7.3): verify `sig` for `round`
-/// on the verification stack. A pair already in the cache of the last 4
-/// verified beacons returns at once; otherwise the heap is checked and the
-/// pairing runs. Safe to call with interrupts on or off, from the shell task
-/// or a system call; interrupts are off for the whole check and restored to
-/// the caller's state afterwards.
+/// The order gate's verification (design 7.3): verify `sig` for `round` on
+/// the verification stack. A pair in the cache of the last 4 verified
+/// beacons returns Ok at once; a pair in the negative cache of the last 16
+/// failed ones returns its Invalid at once (review 1 T1); otherwise the heap
+/// is checked and the pairing runs. Safe to call with interrupts on or off,
+/// from the shell task or a system call; interrupts are off for the whole
+/// check and restored to the caller's state afterwards.
 pub fn verify_on_stack(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError> {
     x86_64::instructions::interrupts::without_interrupts(|| {
         let key = cache::key(round, sig);
@@ -337,10 +349,53 @@ pub fn verify_on_stack(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError> {
             CACHE_HITS.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
-        run_on_stack(round, sig)?;
-        cache::insert(key);
-        Ok(())
+        if let Some(e) = cache::failed(&key) {
+            NEG_HITS.fetch_add(1, Ordering::SeqCst);
+            return Err(BeaconError::Invalid(e));
+        }
+        match run_on_stack(round, sig) {
+            Ok(()) => {
+                cache::insert(key);
+                Ok(())
+            }
+            Err(BeaconError::Invalid(e)) => {
+                cache::insert_failed(key, e);
+                Err(BeaconError::Invalid(e))
+            }
+            Err(other) => Err(other),
+        }
     })
+}
+
+/// What the two caches know about a beacon, without verifying it. E's
+/// allowance of failed pairings per pid per round (design 7.3 (b)) refuses an
+/// `Unknown` beacon from a pid that has used its allowance; `Verified` and
+/// `Failed` cost no pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cached {
+    Verified,
+    Failed,
+    Unknown,
+}
+
+pub fn lookup(round: u64, sig: &[u8; 48]) -> Cached {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let key = cache::key(round, sig);
+        if cache::contains(&key) {
+            Cached::Verified
+        } else if cache::failed(&key).is_some() {
+            Cached::Failed
+        } else {
+            Cached::Unknown
+        }
+    })
+}
+
+/// Pairings run since boot (each uncached verification that reached the
+/// pairing stage). E can compare it before and after `accept` to count a
+/// failed pairing against a pid.
+pub fn pairings() -> u64 {
+    VERIFICATIONS.load(Ordering::SeqCst)
 }
 
 /// [`verify_on_stack`] for input of any length (operator text, fixture
@@ -359,8 +414,13 @@ pub(crate) fn verify_uncached(round: u64, sig: &[u8; 48]) -> Result<(), BeaconEr
 // The TimeSource
 // ---------------------------------------------------------------------------
 
-/// The BLS verifier on the verification stack, for `time_source`.
-pub struct KernelVerifier;
+/// The BLS verifier on the verification stack, for `time_source`. Its field
+/// is private, so no code outside this module can build one, and so no
+/// second `QuicknetBeacon` with its own mark can exist (design 7.2, review 1
+/// T2).
+pub struct KernelVerifier {
+    _private: (),
+}
 
 impl BeaconVerifier for KernelVerifier {
     fn verify(&mut self, round: u64, sig: &[u8; 48]) -> Result<(), TimeError> {
@@ -369,12 +429,22 @@ impl BeaconVerifier for KernelVerifier {
 }
 
 /// The beacon time source (design 7.1 to 7.3): the high-water mark from the
-/// `time-source` crate over the kernel's BLS check. The order gate keeps one
-/// per boot.
+/// `time-source` crate over the kernel's BLS check.
 pub type QuicknetBeacon = BeaconSource<KernelVerifier>;
 
-pub const fn quicknet() -> QuicknetBeacon {
-    BeaconSource::new(KernelVerifier)
+/// The boot's only time source, so its only high-water mark (7.2): created
+/// once, never reset, never copied.
+static TIME: Mutex<QuicknetBeacon> = Mutex::new(BeaconSource::new(KernelVerifier { _private: () }));
+
+/// Offer a beacon to the boot's one time source (call 71, `order beacon`,
+/// `order kill`, `order cancel-all`, `order account-check`).
+pub fn accept(input: &TimeInput, now: &KernelNow) -> Result<Accepted, TimeError> {
+    x86_64::instructions::interrupts::without_interrupts(|| TIME.lock().accept(input, now))
+}
+
+/// The boot's high-water mark (0 before the first accepted round).
+pub fn high_water() -> u64 {
+    x86_64::instructions::interrupts::without_interrupts(|| TIME.lock().high_water())
 }
 
 /// `beacon` shell command.

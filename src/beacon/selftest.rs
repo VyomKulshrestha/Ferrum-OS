@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use time_source::{KernelNow, TimeError, TimeInput, TimeSource};
+use time_source::{KernelNow, TimeError, TimeInput};
 
 use super::{cache, stack, BeaconError};
 use crate::println;
@@ -14,6 +14,9 @@ use crate::println;
 /// The committed fixture (design 13.3a): 20 published rounds and 80
 /// negatives. Format documented at its top.
 pub const FIXTURE: &str = include_str!("fixture.txt");
+/// Cases and published (valid) cases in the fixture.
+pub const FIXTURE_CASES: usize = 138;
+pub const FIXTURE_VALID: usize = 20;
 
 pub struct Case<'a> {
     pub id: &'a str,
@@ -159,7 +162,7 @@ fn fixture() {
             verdict(ok)
         );
     }
-    let all = n == 100 && pass == n && malformed == 0;
+    let all = n == FIXTURE_CASES && valid == FIXTURE_VALID && pass == n && malformed == 0;
     println!(
         "BEACON FIXTURE cases={} pass={} fail={} malformed={} got_valid={} got_invalid={} max_tsc={} deepest={} {}",
         n,
@@ -412,8 +415,23 @@ fn irqoff_test() {
     );
 }
 
-/// The kernel's `QuicknetBeacon` (time-source crate over the stack verifier).
+/// A stand-in time source over the real stack verifier, for tests that need
+/// a fresh mark (design 7.2: never the kernel instance). It cannot be a
+/// `QuicknetBeacon`: `KernelVerifier` has a private field.
+struct StandIn;
+
+impl time_source::BeaconVerifier for StandIn {
+    fn verify(&mut self, round: u64, sig: &[u8; 48]) -> Result<(), TimeError> {
+        super::verify_on_stack(round, sig).map_err(BeaconError::time_error)
+    }
+}
+
+/// The accept rules on a stand-in with a fresh mark, then the boot's one mark
+/// through `beacon::accept`: rounds below it stay refused, and only verified
+/// rounds move it. The second part moves the boot's mark to at most the
+/// newest fixture round (a past round), as `order beacon` would; root only.
 fn accept_test() {
+    use time_source::TimeSource;
     cache::clear();
     let mut p = published();
     p.sort_by_key(|x| x.0);
@@ -422,31 +440,100 @@ fn accept_test() {
         return;
     }
     let now = KernelNow::default();
-    let mut src = super::quicknet();
+    let (r0, s0) = p[0];
     let (r1, s1) = p[p.len() - 2];
     let (r2, s2) = p[p.len() - 1];
+    let mut bad = s2;
+    bad[20] ^= 0x01;
+
+    // Fresh mark (stand-in).
+    let mut src = time_source::BeaconSource::new(StandIn);
     let a1 = src.accept(&TimeInput { round: r1, sig: s1 }, &now);
     let first = matches!(a1, Ok(a) if a.advanced && a.round == r1) && src.high_water() == r1;
     let same = matches!(src.accept(&TimeInput { round: r1, sig: s1 }, &now), Ok(a) if !a.advanced);
-    let (r0, s0) = p[0];
     let stale = src.accept(&TimeInput { round: r0, sig: s0 }, &now) == Err(TimeError::Stale);
-    let mut bad = s2;
-    bad[20] ^= 0x01;
-    let invalid = src.accept(&TimeInput { round: r2, sig: bad }, &now) == Err(TimeError::Invalid)
-        && src.high_water() == r1;
-    let next = matches!(src.accept(&TimeInput { round: r2, sig: s2 }, &now), Ok(a) if a.advanced)
-        && src.high_water() == r2;
-    let start_ok = matches!(a1, Ok(a) if a.round_start_ms == time_source::round_start_ms(r1).unwrap_or(0));
-    let ok = first && same && stale && invalid && next && start_ok;
+    let invalid = src.accept(&TimeInput { round: r2, sig: bad }, &now) == Err(TimeError::Invalid) && src.high_water() == r1;
+    let next = matches!(src.accept(&TimeInput { round: r2, sig: s2 }, &now), Ok(a) if a.advanced) && src.high_water() == r2;
+    let start_ok = matches!(a1, Ok(a) if Some(a.round_start_ms) == time_source::round_start_ms(r1));
+
+    // The boot's one mark.
+    let m0 = super::high_water();
+    let top = super::accept(&TimeInput { round: r2, sig: s2 }, &now);
+    let m1 = super::high_water();
+    let boot_top = if r2 >= m0 { top.is_ok() && m1 == r2 } else { top == Err(TimeError::Stale) && m1 == m0 };
+    let boot_low = super::accept(&TimeInput { round: r0, sig: s0 }, &now) == Err(TimeError::Stale)
+        && super::accept(&TimeInput { round: r1, sig: s1 }, &now) == Err(TimeError::Stale);
+    let boot_bad = super::accept(&TimeInput { round: m1.max(1) + 5, sig: bad }, &now) == Err(TimeError::Invalid);
+    let boot_kept = super::high_water() == m1 && super::status().high_water == m1 && m1 >= m0;
+
+    let ok = first && same && stale && invalid && next && start_ok && boot_top && boot_low && boot_bad && boot_kept;
     println!(
-        "BEACON ACCEPT first_advances={} equal_kept={} below_stale={} invalid_keeps_mark={} next_advances={} round_start_ms={} mark={} {}",
-        first,
-        same,
-        stale,
-        invalid,
-        next,
-        start_ok,
-        src.high_water(),
+        "BEACON ACCEPT standin: first_advances={} equal_kept={} below_stale={} invalid_keeps_mark={} next_advances={} round_start_ms={} | boot mark {}->{}: top={} lower_stale={} invalid_refused={} kept={} {}",
+        first, same, stale, invalid, next, start_ok, m0, m1, boot_top, boot_low, boot_bad, boot_kept, verdict(ok)
+    );
+}
+
+/// Repeated invalid beacons stop costing pairings (design 7.3 (a), review 1
+/// T1): the negative cache answers a repeat with no pairing, holds 16 pairs,
+/// never hides a valid beacon, and `lookup` reports what it holds.
+fn negcache_test() {
+    let p = published();
+    if p.len() < 20 {
+        println!("BEACON NEGCACHE fixture too small FAIL");
+        return;
+    }
+    cache::clear();
+    let pairs = super::pairings;
+    let neg = || super::NEG_HITS.load(Ordering::SeqCst);
+    let (r, s) = p[5];
+    let junk = |i: u64| (r + 1 + i, s); // a real signature under rounds it does not sign
+
+    let unknown = super::lookup(junk(0).0, &junk(0).1) == super::Cached::Unknown;
+    let v0 = pairs();
+    let n0 = neg();
+    let mut all_invalid = true;
+    let mut worst_repeat = 0u64;
+    for k in 0..10 {
+        let t = crate::ledger::rdtsc();
+        all_invalid &= matches!(super::verify_on_stack(junk(0).0, &junk(0).1), Err(BeaconError::Invalid(_)));
+        if k > 0 {
+            worst_repeat = worst_repeat.max(crate::ledger::rdtsc().wrapping_sub(t));
+        }
+    }
+    let repeat_pairings = pairs() - v0;
+    let repeat_hits = neg() - n0;
+    let repeat_ok = all_invalid && repeat_pairings == 1 && repeat_hits == 9;
+    let failed = super::lookup(junk(0).0, &junk(0).1) == super::Cached::Failed;
+
+    // 16 entries: 16 more distinct failures push junk(0) out.
+    for i in 1..=16 {
+        let _ = super::verify_on_stack(junk(i).0, &junk(i).1);
+    }
+    let v1 = pairs();
+    let evicted = matches!(super::verify_on_stack(junk(0).0, &junk(0).1), Err(BeaconError::Invalid(_))) && pairs() == v1 + 1;
+    // The newest 15 still answer without a pairing.
+    let v2 = pairs();
+    for i in 2..=16 {
+        let _ = super::verify_on_stack(junk(i).0, &junk(i).1);
+    }
+    let recent = pairs() == v2;
+    // A failure never hides a valid beacon: the true signature of round r
+    // verifies after its corrupted forms failed.
+    let mut c = s;
+    c[30] ^= 0x10;
+    let _ = super::verify_on_stack(r, &c);
+    let valid = super::verify_on_stack(r, &s).is_ok() && super::lookup(r, &s) == super::Cached::Verified;
+
+    let ok = unknown && repeat_ok && failed && evicted && recent && valid;
+    println!(
+        "BEACON NEGCACHE same_invalid_10x: pairings={} negative_hits={} repeat_worst_tsc={} lookup_failed={} evicted_after_16={} recent_15_no_pairing={} valid_not_hidden={} {}",
+        repeat_pairings,
+        repeat_hits,
+        worst_repeat,
+        failed,
+        evicted,
+        recent,
+        valid,
         verdict(ok)
     );
 }
@@ -516,7 +603,7 @@ fn verify_cmd(round: &str, hex: &str) {
         "BEACON VERIFY round={} result={} start_unix={} code={} deepest={}",
         r,
         show(res),
-        super::round_start(r),
+        super::round_start(r).map_or(alloc::string::String::from("refused"), |u| alloc::format!("{}", u)),
         match res {
             Ok(()) => 0,
             Err(e) => e.reason_code(),
@@ -530,7 +617,10 @@ pub fn command(args: &[&str]) {
         ["status"] => super::print_status(),
         ["verify", round, sig] => verify_cmd(round, sig),
         ["start", round] => match round.parse::<u64>() {
-            Ok(r) => println!("BEACON START round={} unix={}", r, super::round_start(r)),
+            Ok(r) => match super::round_start(r) {
+                Some(u) => println!("BEACON START round={} unix={}", r, u),
+                None => println!("BEACON START round={} refused: no start time (round 0 or overflow)", r),
+            },
             Err(_) => println!("beacon: bad round"),
         },
         ["fixture"] => fixture(),
@@ -538,10 +628,11 @@ pub fn command(args: &[&str]) {
         ["heap"] => heap_test(),
         ["irqoff"] => irqoff_test(),
         ["accept"] => accept_test(),
+        ["negcache"] => negcache_test(),
         ["bench", n] => bench(n.parse().unwrap_or(10)),
         ["guard-test"] => guard_test(),
         _ => println!(
-            "usage: beacon status | verify <round> <hex sig> | start <round> | fixture | cache | heap | irqoff | accept | bench <n> | guard-test  (chain {})",
+            "usage: beacon status | verify <round> <hex sig> | start <round> | fixture | cache | heap | irqoff | accept | negcache | bench <n> | guard-test  (chain {})",
             &super::CHAIN_HASH[..16]
         ),
     }

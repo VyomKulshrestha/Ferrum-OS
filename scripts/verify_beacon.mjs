@@ -22,6 +22,8 @@ const LOCKS = "C:/Users/marcu/Videos/og-locks";
 const LOCK = `${LOCKS}/qemu.lock`;
 const OWNER = "og/time-source";
 const results = [];
+// Cases in src/beacon/fixture.txt (also FIXTURE_CASES in src/beacon/selftest.rs).
+const FIXTURE_CASES = fs.readFileSync(path.join(repo, "src", "beacon", "fixture.txt"), "utf8").split(/\r?\n/).filter((l) => l.startsWith("case ")).length;
 const notes = [];
 const check = (name, ok, detail = "") => results.push(`${ok ? "PASS" : "FAIL"}\t${name}${detail ? "\t" + detail : ""}`);
 const field = (text, name) => (text.match(new RegExp(`${name}=([^\\s]+)`)) || [])[1];
@@ -100,7 +102,7 @@ try {
   const casePass = (out.match(/BEACON CASE [^\n]* PASS/g) || []).length;
   const caseFail = (out.match(/BEACON CASE [^\n]* FAIL/g) || []);
   check("fixture header matches the kernel's pinned key, chain, genesis and period", / PASS$/.test(hdr), hdr);
-  check("fixture: 100 cases, 20 published valid, 80 negatives invalid", / PASS$/.test(fx) && casePass === 100 && field(fx, "got_valid") === "20", fx);
+  check(`fixture: ${FIXTURE_CASES} cases, 20 published valid, ${FIXTURE_CASES - 20} negatives invalid`, / PASS$/.test(fx) && casePass === FIXTURE_CASES && field(fx, "cases") === String(FIXTURE_CASES) && field(fx, "got_valid") === "20", fx);
   for (const f of caseFail) check("fixture case", false, f.trim());
   const kinds = {};
   for (const m of out.matchAll(/BEACON CASE id=\S+ round=\S+ kind=([a-z_]+)\S* expect=\S+ got=(\S+) tsc=\S+ (PASS|FAIL)/g)) {
@@ -121,9 +123,36 @@ try {
   const iq = line(out, /BEACON IRQOFF[^\n]*/);
   check("verify_on_stack from the shell task inside an interrupts-off section", / PASS$/.test(iq), iq);
 
+  // The operator path: a published round and its torsioned signature typed at the shell.
+  const fixLines = fs.readFileSync(path.join(repo, "src", "beacon", "fixture.txt"), "utf8").split(/\r?\n/);
+  const pubCase = fixLines.find((l) => / 100 \S+ valid published /.test(l)).split(" ");
+  const torCase = fixLines.find((l) => / 100 \S+ invalid sig_plus_torsion:3 /.test(l)).split(" ");
+  out = await shell.command(`beacon verify 100 ${pubCase[3]}`, 60);
+  const vOk = line(out, /BEACON VERIFY[^\n]*/);
+  out = await shell.command(`beacon verify 100 ${torCase[3]}`, 60);
+  const vTor = line(out, /BEACON VERIFY[^\n]*/);
+  out = await shell.command("beacon start 0");
+  const st0 = line(out, /BEACON START[^\n]*/);
+  check("operator path `beacon verify`: published round valid (code 0); signature plus order-3 torsion invalid (code 30); round 0 has no start time",
+    field(vOk, "result") === "valid" && field(vOk, "code") === "0" && /result=invalid\(NotOnCurve\)/.test(vTor) && field(vTor, "code") === "30" && /refused/.test(st0), `${vOk} | ${vTor} | ${st0}`);
+
+  // Root only, except status (review 1 T3).
+  await shell.command("session guest");
+  const gStatus = line(await shell.command("beacon status"), /BEACON STATUS[^\n]*|permission denied[^\n]*/);
+  const gBench = await shell.command("beacon bench 5");
+  const gGuard = await shell.command("beacon guard-test");
+  await shell.command("session root");
+  check("a guest session may read `beacon status` but not run bench or guard-test",
+    /BEACON STATUS/.test(gStatus) && /permission denied: cap:system:all/.test(gBench) && !/BENCH START/.test(gBench) &&
+    /permission denied: cap:system:all/.test(gGuard) && !/GUARD-TEST/.test(gGuard), `${gStatus.slice(0, 40)} | bench: ${line(gBench, /permission[^\n]*/)} | guard: ${line(gGuard, /permission[^\n]*/)}`);
+
   out = await shell.command("beacon accept", 60);
   const ac = line(out, /BEACON ACCEPT[^\n]*/);
-  check("QuicknetBeacon: mark advances, equal kept, lower stale, invalid keeps mark", / PASS$/.test(ac), ac);
+  check("QuicknetBeacon: one mark per boot; advances, equal kept, lower stale, invalid keeps mark", / PASS$/.test(ac), ac);
+
+  out = await shell.command("beacon negcache", 90);
+  const th = line(out, /BEACON NEGCACHE[^\n]*/);
+  check("repeated invalid beacons stop costing pairings (negative cache of 16; a failure never hides a valid beacon)", / PASS$/.test(th), th);
 
   const from = shell.serial().length;
   await shell.type(`beacon bench ${benchN}`);
@@ -155,8 +184,10 @@ try {
 }
 
 // ---- boot 2: guard page ---------------------------------------------------
+// BEACON_SKIP_GUARD=1 skips this boot (mutation runs that only need boot 1).
 let shell2;
-try {
+if (process.env.BEACON_SKIP_GUARD === "1") notes.push("boot 2 (guard test) skipped: BEACON_SKIP_GUARD=1");
+else try {
   shell2 = await boot("verify-beacon-2.log");
   const from = shell2.serial().length;
   await shell2.type("beacon guard-test");
