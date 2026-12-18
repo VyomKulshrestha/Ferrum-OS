@@ -76,6 +76,7 @@ try {
     ["hooklock", "a purge hook may take its own lock and the scheduler's; duplicate and ninth hook refused"],
     ["auditbusy", "with the audit ring busy, the revoke record is deferred, not lost"],
     ["depth", "ancestor lists stop at 32; a deeper spawn is refused; a revoke of the top reaches the bottom"],
+    ["narrow", "deny entries match by name (design 6.1): after revoking cap:system:all, a separately held cap:system:observe works and both checks agree"],
   ];
   for (const [name, text] of extraCases) {
     const l = caseLine(name);

@@ -52,6 +52,7 @@ pub fn run_all() {
         hooklock(),
         auditbusy(),
         depth(),
+        narrow(),
     ];
     println!("selftest revoke-extra: pass={}", results.iter().all(|ok| *ok));
 }
@@ -445,6 +446,59 @@ fn auditbusy() -> bool {
     kill_and_reap(pid);
     let ok = rep.is_ok() && in_ring;
     line("auditbusy", alloc::format!("pid={} revoked={} record_in_ring={}", pid, rep.is_ok(), in_ring), ok)
+}
+
+// ---- narrow token after a wildcard revoke (review 2, N1; design rev. 4, 6.1) ----
+
+fn narrow() -> bool {
+    use crate::security::{has_capability, holds_capability_token};
+    let pid = match start("rvx-narrow", &exit_after_code(10_000), &caps(&["cap:system:all", "cap:system:observe", TOKEN]), 0) {
+        Ok(pid) => pid,
+        Err(e) => return line("narrow", alloc::format!("start_error={}", e.replace(' ', "_")), false),
+    };
+    // Revoke the wildcard: the separately held cap:system:observe stays usable
+    // in both checks; what only the wildcard gave (fs:read) goes in both.
+    let rep1 = revoke::revoke_tree(pid, "cap:system:all");
+    let held = crate::scheduler::capabilities_of(pid).unwrap_or_default();
+    let observe_res = has_capability(&held, "system:observe");
+    let observe_tok = holds_capability_token(&held, "cap:system:observe");
+    let fs_res = has_capability(&held, "fs:read:/x");
+    let fs_tok = holds_capability_token(&held, "cap:fs:read");
+    // Then revoke a narrow token the task holds: refused in both, by name.
+    let rep2 = revoke::revoke_tree(pid, TOKEN);
+    let held2 = crate::scheduler::capabilities_of(pid).unwrap_or_default();
+    let rng_res = has_capability(&held2, "crypto:rng");
+    let rng_tok = holds_capability_token(&held2, TOKEN);
+    let observe_res2 = has_capability(&held2, "system:observe");
+    let observe_tok2 = holds_capability_token(&held2, "cap:system:observe");
+    // A wildcard holder that lost a narrow token: the wildcard cannot stand in.
+    let wild = caps(&["cap:system:all", "!cap:crypto:rng"]);
+    let wild_res = has_capability(&wild, "crypto:rng");
+    let wild_tok = holds_capability_token(&wild, TOKEN);
+    let wild_other = has_capability(&wild, "fs:read:/x") && holds_capability_token(&wild, "cap:fs:read");
+    kill_and_reap(pid);
+    let agree = observe_res == observe_tok
+        && fs_res == fs_tok
+        && rng_res == rng_tok
+        && observe_res2 == observe_tok2
+        && wild_res == wild_tok;
+    let ok = rep1.is_ok()
+        && rep2.is_ok()
+        && agree
+        && observe_res
+        && !fs_res
+        && !rng_res
+        && observe_res2
+        && !wild_res
+        && wild_other;
+    line(
+        "narrow",
+        alloc::format!(
+            "pid={} after_sysall_revoke: observe={}/{} fs_read={}/{} after_rng_revoke: rng={}/{} observe={}/{} sysall_minus_rng: rng={}/{} other={} agree={}",
+            pid, observe_res, observe_tok, fs_res, fs_tok, rng_res, rng_tok, observe_res2, observe_tok2, wild_res, wild_tok, wild_other, agree
+        ),
+        ok,
+    )
 }
 
 // ---- depth bound (H7) --------------------------------------------------------------------
