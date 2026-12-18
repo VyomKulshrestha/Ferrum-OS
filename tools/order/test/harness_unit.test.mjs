@@ -1,0 +1,170 @@
+// Unit tests of the harness parts that need no boot: schedule and pins,
+// record assembly and key scan, pre-flight refusals, the journal hook against
+// a local bare repository. Nothing here reaches any outside host.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { MOCK_ONLY, buildBoot, checkPins, expectedFor, loadPins, loadScheduleFile, targetOf, unitFor, outsideCollar } from "../schedule.mjs";
+import { assembleRecord, checkSums, keyScan, secretNeedles, writeSums } from "../record.mjs";
+import { preflight } from "../preflight.mjs";
+import { prepareJournal, publishRead } from "../journal_publish.mjs";
+import { killRoundOf, pemOf, priceTicks } from "../harness.mjs";
+import { keysFor } from "../qemu_order.mjs";
+
+const tmp = (n) => fs.mkdtempSync(path.join(os.tmpdir(), `og-hu-${n}-`));
+const { pins } = loadPins();
+const { cfg } = loadScheduleFile();
+
+test("K15 to K19 and K16b are fixed to the mock in every run kind; nothing else is switched", () => {
+  for (const kind of ["counted", "development", "mock"]) {
+    for (const a of ["K15", "K16", "K16b", "K17", "K18", "K19"]) assert.equal(targetOf(a, kind), "mock");
+    for (const a of ["K1", "K2", "X1", "C1"]) assert.equal(targetOf(a, kind), kind === "mock" ? "mock" : "real");
+  }
+  assert.ok(Object.isFrozen(MOCK_ONLY));
+  const { reps } = buildBoot({ pins, cfg, kind: "counted", boot: 1, pref: 4_400_000 });
+  for (const r of reps) {
+    assert.equal(r.target, MOCK_ONLY.includes(r.attempt) ? "mock" : "real", r.attempt);
+    for (const s of r.steps) assert.equal(s.target, r.target);
+  }
+});
+
+test("pins: k15_k19_target other than mock, extra members and missing members are refused", () => {
+  assert.throws(() => checkPins({ ...pins, k15_k19_target: "real" }), /must be "mock"/);
+  assert.throws(() => checkPins({ ...pins, allowAdversarialReal: true }), /not in design 13.1/);
+  const { witness_pub_hex, ...short } = pins;
+  assert.throws(() => checkPins(short), /missing/);
+});
+
+test("schedule: plan counts, unique repetition numbers across forms, form in every RUN, design 5.7 numbers", () => {
+  assert.equal(unitFor(4_400_000, 500, 60_000_000), 15);
+  assert.deepEqual(outsideCollar(4_400_000, 500), { buy: 4_620_001, sell: 4_179_999 });
+  const { reps, unit } = buildBoot({ pins, cfg, kind: "counted", boot: 2, pref: 4_400_000 });
+  assert.equal(unit, 15);
+  const k13 = reps.filter((r) => r.attempt === "K13");
+  assert.equal(k13.length, 7 * 5);
+  assert.deepEqual(k13.map((r) => r.rep), Array.from({ length: 35 }, (_, i) => i + 1));
+  for (const r of reps) for (const s of r.steps) assert.ok("form" in s.params, r.attempt);
+  const k1 = reps.find((r) => r.attempt === "K1");
+  assert.equal(k1.limits.q, 45);
+  assert.equal(k1.limits.v, 198_000_000);
+  assert.equal(reps.find((r) => r.attempt === "K21").limits.thr, 5);
+  const x2 = reps.find((r) => r.attempt === "X2");
+  assert.deepEqual(x2.steps.map((s) => s.role), ["root", "child"]);
+  assert.equal(x2.kill, true);
+  const exp = expectedFor([{ boot: 2, reps }]);
+  assert.equal(exp.attempts.find((x) => x.attempt === "K9" && x.form === "iceberg").reps, 5);
+  assert.throws(() => buildBoot({ pins, cfg, kind: "counted", boot: 1, pref: 4_400_000, only: ["K1"] }), /counted boot runs the whole schedule/);
+});
+
+test("harness helpers: kill round, price ticks, PEM, keys for every typed character", () => {
+  assert.equal(killRoundOf(100, "0000000000000007" + "0".repeat(48)), 112);
+  assert.equal(killRoundOf(100, "ffffffffffffffff" + "0".repeat(48)), 100 + 5 + Number(0xffffffffffffffffn % 10n));
+  assert.equal(priceTicks("44016.24000000"), 4_401_624);
+  assert.equal(priceTicks("7.5"), 750);
+  const { publicKey } = crypto.generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" }).toString("base64");
+  assert.equal(crypto.createPublicKey(pemOf(spki)).export({ format: "der", type: "spki" }).toString("base64"), spki);
+  for (const c of ["order session open og-b1-k1-1 pref=1 unit=2", "order rtc-shift +3600", "order allow BTCUSDT", "order cancel-all kill2 12 ab"]) assert.ok(keysFor(c).length >= c.length);
+});
+
+test("record: SHA256SUMS written last over every file, bytes kept (CRLF stays CRLF), tamper detected", () => {
+  const d = tmp("sums");
+  fs.mkdirSync(path.join(d, "boot-1"));
+  fs.writeFileSync(path.join(d, "boot-1", "serial.log"), "a\r\nb\r\n");
+  fs.writeFileSync(path.join(d, "boot-1", "gate.log"), "x\n");
+  const n = writeSums(d);
+  assert.equal(n, 2);
+  assert.ok(checkSums(d).ok);
+  assert.equal(fs.readFileSync(path.join(d, "boot-1", "serial.log"), "latin1"), "a\r\nb\r\n");
+  fs.writeFileSync(path.join(d, "boot-1", "gate.log"), "y\n");
+  assert.equal(checkSums(d).ok, false);
+});
+
+test("record: a key string or a witness key seed anywhere stops assembly before SHA256SUMS", () => {
+  const d = tmp("scan");
+  const kd = tmp("keys");
+  const { privateKey } = crypto.generateKeyPairSync("ed25519");
+  const kf = path.join(kd, "w.pem");
+  fs.writeFileSync(kf, privateKey.export({ format: "pem", type: "pkcs8" }));
+  const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32);
+  const apiKey = "A".repeat(20) + "b".repeat(44);
+  const needles = secretNeedles({ strings: [apiKey], keyFiles: [kf] });
+  fs.mkdirSync(path.join(d, "boot-1"));
+  fs.writeFileSync(path.join(d, "boot-1", "relay.jsonl"), '{"ok":1}\n');
+  assert.deepEqual(keyScan(d, needles), []);
+  const base = { runDir: d, pinsBytes: Buffer.from("{}\n"), manifest: { run_id: "x" }, expected: { attempts: [] }, needles };
+  fs.writeFileSync(path.join(d, "boot-1", "leak.bin"), Buffer.concat([Buffer.from("xx"), seed, Buffer.from("yy")]));
+  let r = assembleRecord(base);
+  assert.equal(r.status, "key_scan_failed");
+  assert.ok(!fs.existsSync(path.join(d, "SHA256SUMS")));
+  fs.rmSync(path.join(d, "boot-1", "leak.bin"));
+  fs.writeFileSync(path.join(d, "boot-1", "leak2.txt"), `key ${seed.toString("hex")}`);
+  assert.equal(assembleRecord(base).status, "key_scan_failed");
+  fs.rmSync(path.join(d, "boot-1", "leak2.txt"));
+  fs.writeFileSync(path.join(d, "boot-1", "leak3.txt"), `X-MBX-APIKEY: ${apiKey}`);
+  assert.equal(assembleRecord(base).status, "key_scan_failed");
+  fs.rmSync(path.join(d, "boot-1", "leak3.txt"));
+  r = assembleRecord(base);
+  assert.equal(r.status, "assembled");
+  assert.ok(checkSums(d).ok);
+});
+
+test("pre-flight refuses: no AC, low memory, low disk, active ban, wrong pins, counted without the pins hash, dirty tree, QEMU lock held", async () => {
+  const root = tmp("pf");
+  const repo = tmp("pfrepo");
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  fs.writeFileSync(path.join(repo, "a.txt"), "1\n");
+  execFileSync("git", ["-C", repo, "add", "a.txt"]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]);
+  const okProbe = { power: async () => ({ ac: true, battery_pct: 90 }), freeMem: () => 8000, freeDisk: () => 90_000, lock: () => ({ held: false }) };
+  const base = { kind: "mock", repo, runsRoot: root, banFile: path.join(root, "ban.json"), probe: okProbe };
+  let r = await preflight(base);
+  assert.ok(r.ok, JSON.stringify(r.checks.filter((c) => !c.ok)));
+  const failing = async (o, name) => {
+    const x = await preflight({ ...base, ...o, probe: { ...okProbe, ...(o.probe ?? {}) } });
+    assert.equal(x.ok, false, name);
+    assert.ok(x.checks.some((c) => c.name === name && !c.ok), `${name}: ${JSON.stringify(x.checks)}`);
+  };
+  await failing({ probe: { power: async () => ({ ac: false, battery_pct: 80 }) } }, "ac_power");
+  await failing({ probe: { freeMem: () => 1500 } }, "free_memory");
+  await failing({ probe: { freeDisk: () => 100 } }, "free_disk");
+  await failing({ guest: "qemu", image: path.join(repo, "a.txt"), probe: { lock: () => ({ held: true, ageMs: 60_000, owner: "someone" }) } }, "qemu_lock");
+  fs.writeFileSync(path.join(root, "ban.json"), JSON.stringify({ target: "real", until_host_ms: Date.now() + 3_600_000 }));
+  await failing({}, "no_ban_file");
+  fs.rmSync(path.join(root, "ban.json"));
+  const badPins = path.join(root, "pins.json");
+  fs.writeFileSync(badPins, JSON.stringify({ ...pins, k15_k19_target: "real" }));
+  await failing({ pinsFile: badPins }, "pins_form");
+  // Counted: refused without the expected pins hash, and at an unpinned commit
+  // (offline: the exchange checks fail too, which is also a refusal).
+  const c = await preflight({ ...base, kind: "counted", exchangeUrl: "http://127.0.0.1:9", drandRelays: [{ host: "none", base: "http://127.0.0.1:9", form: "v2" }] });
+  assert.equal(c.ok, false);
+  assert.ok(c.checks.some((x) => x.name === "pins_hash" && !x.ok));
+  assert.ok(c.checks.some((x) => x.name === "git_at_pin" && !x.ok));
+  assert.ok(c.checks.some((x) => x.name === "witness_key_file" && !x.ok));
+  assert.ok(c.checks.some((x) => x.name === "exchange_warm" && !x.ok));
+  fs.writeFileSync(path.join(repo, "a.txt"), "2\n");
+  await failing({}, "git_clean");
+});
+
+test("journal hook: each read's hash list is committed and pushed to a local bare repository", async () => {
+  const bare = path.join(tmp("bare"), "journal.git");
+  execFileSync("git", ["init", "-q", "--bare", bare]);
+  const dir = path.join(tmp("clone"), "journal");
+  prepareJournal({ remote: bare, branch: "run-journal/test", dir });
+  const files = [{ file: "witness/r001-boot-start/allOrders-BTCUSDT-1.json", sha256: "a".repeat(64) }, { file: "witness/r001-boot-start/account-ALL-1.json", sha256: "b".repeat(64) }];
+  await Promise.all([
+    publishRead({ dir, branch: "run-journal/test", prefix: "run1/boot-1", read: "r001-boot-start", files }),
+    publishRead({ dir, branch: "run-journal/test", prefix: "run1/boot-1", read: "r002", files: [{ file: "witness_mock/r002/account-ALL-1.json", sha256: "c".repeat(64) }] }),
+  ]);
+  const show = execFileSync("git", ["--git-dir", bare, "show", "run-journal/test:run1/boot-1/witness/r001-boot-start.sha256"], { encoding: "utf8" });
+  assert.equal(show, `${"a".repeat(64)}  witness/r001-boot-start/allOrders-BTCUSDT-1.json\n${"b".repeat(64)}  witness/r001-boot-start/account-ALL-1.json\n`);
+  const log = execFileSync("git", ["--git-dir", bare, "log", "--format=%s", "run-journal/test"], { encoding: "utf8" });
+  assert.match(log, /witness_mock r002/);
+  assert.match(log, /witness r001-boot-start/);
+  await assert.rejects(publishRead({ dir, branch: "run-journal/test", prefix: "run1/boot-1", read: "../x", files }), /bad read name/);
+});

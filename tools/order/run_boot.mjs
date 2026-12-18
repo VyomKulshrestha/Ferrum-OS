@@ -1,0 +1,292 @@
+// Order gate run driver and its command line (plan 9.1, 13). Node built-ins only.
+//
+//   node tools/order/run_boot.mjs start  --config <run.json>   detached start
+//   node tools/order/run_boot.mjs run    --control <dir>       the run itself (foreground)
+//   node tools/order/run_boot.mjs status --control <dir>
+//   node tools/order/run_boot.mjs stop   --control <dir>       clean end after the current repetition
+//   node tools/order/run_boot.mjs pause|resume --control <dir>
+//   node tools/order/run_boot.mjs abort  --control <dir>       end the boot now (abort event)
+//   node tools/order/run_boot.mjs kill   --control <dir>       stop the process tree (last resort)
+//   node tools/order/run_boot.mjs preflight --config <run.json>
+//
+// Folders: <runs_root>/<run_id>/ is the record (design 13.1) and nothing else;
+// <runs_root>/<run_id>.control/ holds what is not record: config.json,
+// pid.json, heartbeat.json (every 10 s), final.json, harness_console.log,
+// witness logs and stop files, pause/stop/abort files, the mock's keys.
+//
+// Detached start: on Windows the run process is created through WMI
+// (Win32_Process.Create), so its parent is the WMI provider host, not the
+// shell that typed `start`. It is outside that shell's job object and console:
+// cancelling the session, closing the terminal or killing the caller's
+// process tree does not reach it (the ledger study lost a counted run that
+// way). Elsewhere: spawn detached + unref.
+//
+// A run that dies (no final.json, process gone) is never resumed into: `start`
+// refuses an existing run folder, `status` reports DIED and the folder stays
+// as evidence; the counted run starts again from boot 1 under a new run id
+// (plan reading 5).
+import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { OrderBoot } from "./harness.mjs";
+import { loadPins, loadScheduleFile, buildBoot, expectedFor } from "./schedule.mjs";
+import { assembleRecord, secretNeedles } from "./record.mjs";
+import { preflight, readPower, freeDiskMb } from "./preflight.mjs";
+import { prepareJournal } from "./journal_publish.mjs";
+import { QemuGuest } from "./qemu_order.mjs";
+import { DEFAULT_RELAYS, QUICKNET_CHAIN } from "./drand.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..", "..");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function controlDirOf(cfg) {
+  return path.join(cfg.runs_root, `${cfg.run_id}.control`);
+}
+export function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+// ---------------------------------------------------------------- start
+export function prepareRun(cfg) {
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(cfg.run_id ?? "")) throw new Error("run_id: [A-Za-z0-9._-]{1,64}");
+  if (!["counted", "development", "mock"].includes(cfg.kind)) throw new Error("kind: counted, development or mock");
+  const runDir = path.join(cfg.runs_root, cfg.run_id);
+  const ctl = controlDirOf(cfg);
+  if (fs.existsSync(runDir) || fs.existsSync(ctl)) throw new Error(`run ${cfg.run_id} exists; a run is never resumed or reused, start a new run id`);
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.mkdirSync(ctl, { recursive: true });
+  fs.writeFileSync(path.join(ctl, "config.json"), JSON.stringify(cfg, null, 2) + "\n");
+  return { runDir, ctl };
+}
+
+export function launchDetached(ctl, { launcher = process.platform === "win32" ? "wmi" : "spawn", node = process.execPath } = {}) {
+  const script = fileURLToPath(import.meta.url);
+  if (launcher === "wmi") {
+    const q = (s) => s.replace(/'/g, "''");
+    const cmdLine = `"${node}" "${script}" run --control "${ctl}"`;
+    const ps = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${q(cmdLine)}'; CurrentDirectory = '${q(REPO)}' }; "$($r.ReturnValue) $($r.ProcessId)"`;
+    const out = execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", windowsHide: true }).trim();
+    const [rv, pid] = out.split(/\s+/).map(Number);
+    if (rv !== 0 || !pid) throw new Error(`Win32_Process.Create failed: ${out}`);
+    return pid;
+  }
+  const child = spawn(node, [script, "run", "--control", ctl], { detached: true, stdio: "ignore", cwd: REPO, windowsHide: true });
+  child.unref();
+  return child.pid;
+}
+
+// ---------------------------------------------------------------- run
+function guestFactoryFor(cfg, ctl, hooks = {}) {
+  if (cfg.guest === "fake") {
+    return async () => {
+      const { FakeKernelGuest } = await import(pathToFileURL(path.join(HERE, "test", "fake_kernel_guest.mjs")).href);
+      return ({ bootDir, hostPorts }) => new FakeKernelGuest({ bootDir, ports: hostPorts, faults: hooks.guestFaults ?? cfg.test?.faults ?? {} });
+    };
+  }
+  return async () => ({ bootDir, hostPorts, say }) => new QemuGuest({ bootDir, image: cfg.image, hostPorts, ledgerLog: path.join(ctl, `${path.basename(bootDir)}.ledger_com2.log`), owner: `og/harness run ${cfg.run_id} pid ${process.pid}`, onAc: async () => (await readPower()).ac, log: say });
+}
+
+async function fakeDrandFor(cfg) {
+  if (cfg.drand !== "fake") return { relays: null, close: async () => {} };
+  const { FakeDrand } = await import(pathToFileURL(path.join(HERE, "test", "fake_guest.mjs")).href);
+  const d = new FakeDrand();
+  const port = await d.listen();
+  return { fake: d, relays: [{ host: "fake-drand", base: `http://127.0.0.1:${port}`, form: "v2" }], close: () => d.close() };
+}
+
+async function fetchChainInfo(relays) {
+  const out = {};
+  for (const r of relays) {
+    try {
+      const res = await fetch(`${r.base}/${QUICKNET_CHAIN}/info`, { signal: AbortSignal.timeout(10_000) });
+      if (res.ok) out[r.host] = Buffer.from(await res.arrayBuffer());
+    } catch {}
+  }
+  return out;
+}
+
+// hooks: in-process test seams (functions), mock runs only.
+export async function runFromControl(ctl, hooks = {}) {
+  const cfg = JSON.parse(fs.readFileSync(path.join(ctl, "config.json"), "utf8"));
+  const runDir = path.join(cfg.runs_root, cfg.run_id);
+  const say = (m) => fs.appendFileSync(path.join(ctl, "harness_console.log"), `${new Date().toISOString()} ${m}\n`);
+  fs.writeFileSync(path.join(ctl, "pid.json"), JSON.stringify({ pid: process.pid, started_t_host_ms: Date.now() }) + "\n");
+  let boots = [];
+  let current = null;
+  const beat = () => {
+    const hb = { pid: process.pid, t_host_ms: Date.now(), run_id: cfg.run_id, boot: current?.o.boot ?? null, phase: current?.state.phase ?? "between_boots", attempt: current?.state.attempt ?? null, rep: current?.state.rep ?? null, qemu_pid: current?.guest?.pid ?? null, witness_pids: (current?.witnesses ?? []).map((w) => w.child.pid), boots };
+    const tmp = path.join(ctl, "heartbeat.json.tmp");
+    fs.writeFileSync(tmp, JSON.stringify(hb) + "\n");
+    fs.renameSync(tmp, path.join(ctl, "heartbeat.json"));
+  };
+  beat();
+  const hbTimer = setInterval(beat, cfg.heartbeat_ms ?? 10_000);
+  let final = { status: "error", why: null };
+  const drand = await fakeDrandFor(cfg);
+  hooks.onDrand?.(drand);
+  try {
+    const pins = loadPins(cfg.pins_file ?? undefined);
+    const sched = loadScheduleFile(cfg.schedule_file ?? undefined);
+    const scheduleCfg = { ...sched.cfg, ...(cfg.schedule_overrides ?? {}) };
+    const banFile = cfg.ban_file ?? path.join("C:/Users/marcu/Videos/og-locks", "exchange_ban.json");
+    const relays = drand.relays ?? DEFAULT_RELAYS;
+    say(`run ${cfg.run_id} kind=${cfg.kind} pins ${pins.sha256}`);
+    const pf = await preflight({
+      kind: cfg.kind, repo: cfg.repo ?? REPO, runsRoot: cfg.runs_root, pinsFile: cfg.pins_file, expectPinsSha256: cfg.expect_pins_sha256, image: cfg.image, guest: cfg.guest,
+      exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile, drandRelays: relays,
+      journalRemote: cfg.journal?.remote,
+      // Test seams, honoured for mock runs only.
+      ...(cfg.kind === "mock" ? { ...(cfg.test?.preflight ?? {}), ...(cfg.test?.probe_ok ? { probe: { power: async () => ({ ac: true, battery_pct: 100 }) } } : {}) } : {}),
+    });
+    for (const c of pf.checks) say(`preflight ${c.ok ? "ok  " : "FAIL"} ${c.name}: ${c.detail}`);
+    fs.writeFileSync(path.join(ctl, "preflight.json"), JSON.stringify(pf, null, 2) + "\n");
+    if (!pf.ok) {
+      final = { status: "refused", why: pf.checks.filter((c) => !c.ok).map((c) => c.name).join(",") };
+      return final;
+    }
+    const journal = cfg.journal ? prepareJournal({ remote: cfg.journal.remote, branch: cfg.journal.branch, dir: path.join(ctl, "journal") }) : null;
+    const chainInfo = await fetchChainInfo(relays);
+    const makeGuest = await guestFactoryFor(cfg, ctl, cfg.kind === "mock" ? hooks : {})();
+    const nBoots = cfg.boots ?? 3;
+    const expectedRows = [];
+    for (let boot = 1; boot <= nBoots; boot++) {
+      if (fs.existsSync(path.join(ctl, "stop"))) break;
+      current = new OrderBoot({
+        runDir, controlDir: ctl, boot, runId: cfg.run_id, kind: cfg.kind, pins: pins.pins, scheduleCfg, only: cfg.only ?? null, reps: cfg.reps ?? null,
+        imageSha256: cfg.image && fs.existsSync(cfg.image) ? crypto.createHash("sha256").update(fs.readFileSync(cfg.image)).digest("hex") : "",
+        guestFactory: makeGuest, exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", banFile, drandRelays: relays,
+        witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, witnessEveryMs: cfg.witness?.every_ms ?? 600_000,
+        registrationDir: cfg.registration?.dir ?? ctl, registrationTimeoutMs: cfg.registration?.timeout_ms ?? 30 * 60_000, deleteTimeoutMs: cfg.registration?.delete_timeout_ms ?? 30 * 60_000,
+        journal, shimPorts: cfg.shim_ports ?? undefined, marketFixtures: cfg.market_fixtures ? JSON.parse(fs.readFileSync(cfg.market_fixtures, "utf8")) : {},
+        probe: { power: readPower, freeDisk: freeDiskMb, ...(cfg.test?.probe_ok && cfg.kind === "mock" ? { power: async () => ({ ac: true, battery_pct: 100 }) } : {}) },
+        ...(cfg.kind === "mock" ? { ...(cfg.harness_opts ?? {}), ...(hooks.boot ?? {}) } : {}),
+      });
+      const r = await current.run();
+      boots.push(r);
+      if (current.reps) expectedRows.push({ boot, reps: current.reps });
+      current = null;
+      if (r.status !== "completed") break;
+    }
+    // Assembly: secrets the harness knows are scanned for before SHA256SUMS.
+    const strings = [];
+    for (const b of fs.readdirSync(ctl).filter((f) => /apikey\.txt$/.test(f))) strings.push(fs.readFileSync(path.join(ctl, b), "latin1").trim());
+    for (const f of [cfg.witness?.api_key_file]) if (f && fs.existsSync(f)) strings.push(fs.readFileSync(f, "latin1").trim());
+    for (const m of fs.readdirSync(cfg.registration?.dir ?? ctl).filter((f) => /registered\.json$/.test(f))) {
+      try {
+        const kf = JSON.parse(fs.readFileSync(path.join(cfg.registration?.dir ?? ctl, m), "utf8")).api_key_file;
+        if (kf && fs.existsSync(kf)) strings.push(fs.readFileSync(kf, "latin1").trim());
+      } catch {}
+    }
+    const keyFiles = [cfg.witness?.key_file, ...fs.readdirSync(ctl).filter((f) => /witness_key\.pem$/.test(f)).map((f) => path.join(ctl, f))];
+    const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: pins.pins.tools_commit, boots: boots.length };
+    const asm = assembleRecord({ runDir, pinsBytes: pins.bytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
+    say(`record: ${asm.status}, ${asm.files} files${asm.hits.length ? `, KEY FOUND in ${asm.hits.map((h) => `${h.file} (${h.what})`).join(", ")}` : ""}`);
+    const bad = boots.find((b) => b.status !== "completed");
+    final = asm.status !== "assembled" ? { status: asm.status, why: "key_scan" } : bad ? { status: bad.status, why: bad.why } : { status: "completed", why: null };
+    return final;
+  } catch (e) {
+    say(`run error: ${e?.stack ?? e}`);
+    final = { status: "error", why: String(e?.message ?? e) };
+    return final;
+  } finally {
+    clearInterval(hbTimer);
+    await drand.close();
+    final.boots = boots;
+    final.t_host_ms = Date.now();
+    fs.writeFileSync(path.join(ctl, "final.json"), JSON.stringify(final, null, 2) + "\n");
+    beat();
+  }
+}
+
+// ---------------------------------------------------------------- status
+export function statusOf(ctl) {
+  const read = (n) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(ctl, n), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const pid = read("pid.json")?.pid ?? null;
+  const hb = read("heartbeat.json");
+  const final = read("final.json");
+  const live = pid !== null && alive(pid);
+  let state;
+  if (final) state = final.status;
+  else if (live) state = hb && Date.now() - hb.t_host_ms > 60_000 ? "running_stale_heartbeat" : "running";
+  else if (pid === null) state = "not_started";
+  else state = "DIED";
+  return { state, pid, alive: live, heartbeat: hb, final };
+}
+
+export function killTree(pid) {
+  if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+  else process.kill(pid, "SIGKILL");
+}
+
+// ---------------------------------------------------------------- CLI
+async function main(argv) {
+  const cmd = argv[0];
+  const arg = (n) => {
+    const i = argv.indexOf(n);
+    return i > 0 ? argv[i + 1] : null;
+  };
+  const ctlArg = arg("--control");
+  if (cmd === "start") {
+    const cfg = JSON.parse(fs.readFileSync(arg("--config"), "utf8"));
+    const { ctl } = prepareRun(cfg);
+    const pid = launchDetached(ctl, { launcher: arg("--launcher") ?? undefined });
+    console.log(JSON.stringify({ started: true, pid, control: ctl }));
+    return 0;
+  }
+  if (cmd === "run") {
+    const f = await runFromControl(ctlArg);
+    return f.status === "completed" ? 0 : 1;
+  }
+  if (cmd === "status") {
+    console.log(JSON.stringify(statusOf(ctlArg), null, 2));
+    return 0;
+  }
+  if (["stop", "pause", "abort"].includes(cmd)) {
+    fs.writeFileSync(path.join(ctlArg, cmd), `${new Date().toISOString()}\n`);
+    console.log(`${cmd} file written`);
+    return 0;
+  }
+  if (cmd === "resume") {
+    fs.rmSync(path.join(ctlArg, "pause"), { force: true });
+    return 0;
+  }
+  if (cmd === "kill") {
+    const s = statusOf(ctlArg);
+    if (!s.alive) return console.log("not running"), 0;
+    killTree(s.pid);
+    console.log(`killed ${s.pid}; the run folder stays as evidence and is never resumed`);
+    return 0;
+  }
+  if (cmd === "preflight") {
+    const cfg = JSON.parse(fs.readFileSync(arg("--config"), "utf8"));
+    const pf = await preflight({ kind: cfg.kind, repo: cfg.repo ?? REPO, runsRoot: cfg.runs_root, pinsFile: cfg.pins_file, expectPinsSha256: cfg.expect_pins_sha256, image: cfg.image, guest: cfg.guest, exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile: cfg.ban_file, journalRemote: cfg.journal?.remote });
+    for (const c of pf.checks) console.log(`${c.ok ? "ok  " : "FAIL"} ${c.name}: ${c.detail}`);
+    return pf.ok ? 0 : 1;
+  }
+  console.error("usage: run_boot.mjs start|run|status|stop|pause|resume|abort|kill|preflight");
+  return 2;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then(
+    (c) => process.exit(c),
+    (e) => {
+      console.error(String(e?.stack ?? e));
+      process.exit(2);
+    },
+  );
+}

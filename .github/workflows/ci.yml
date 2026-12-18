@@ -156,3 +156,12 @@ jobs:
           node --version
           node --test --test-timeout=1200000 tools/ledger/test/
         shell: pwsh
+
+      # Order gate host tools (tools/order): relay, witness, bridge, mock exchange and the harness
+      # (dry-run boots on the fake guest against the local mock; nothing reaches the test network).
+      - name: Test the order gate host tools (relay, witness, mock exchange, harness)
+        timeout-minutes: 45
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node --test --test-timeout=1200000 --test-concurrency=4 tools/order/test/
+        shell: pwsh

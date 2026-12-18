@@ -1,0 +1,196 @@
+# Order gate, engineer I: notes on the harness
+
+Branch `og/harness` (worktree `cursor-os-base-og-harness`), from `og/relay` at `9cfef3d` (revision 4 of the relay,
+witness and mock), 18 December 2026. Written against design revision 4 (`6d26645`) and plan revision 4, plus the
+owner's two decisions taken after revision 4: (1) each witness snapshot's hash is pushed to a public run-journal branch
+during the run; (2) K15 to K19 and K16b run only against the local mock, `allowAdversarialReal` is never set. Nothing
+was sent to the exchange test network; no secrets folder was read; nothing was pushed. og/kernel was in progress, so
+every boot in the tests runs on a stand-in guest (`tools/order/test/fake_kernel_guest.mjs`).
+
+## Files
+
+| File | Lines | What |
+|---|---|---|
+| `tools/order/harness.mjs` | 1,093 | `OrderBoot`: one boot (port shim, COM tails, operator typing and confirmation, relay hooks, launch gate, step windows, repetitions, kill, sweeps, re-signs, key step, witnesses, monitors, clean end) |
+| `tools/order/run_boot.mjs` | 292 | run driver and CLI: `start` (detached), `run`, `status`, `stop`, `pause`, `resume`, `abort`, `kill`, `preflight`; record assembly at run end |
+| `tools/order/schedule.mjs` | 247 | boot schedule from `pins.json` and `schedule.json`; `MOCK_ONLY`, `targetOf`, session lines, prices, `expected.json` |
+| `tools/order/schedule.json` | | attempt order, repetitions per form (plan 8), draft limits (design 5.7), step time-outs |
+| `tools/order/pins.json` | | the 13.1 members only; `k15_k19_target` `mock` |
+| `tools/order/preflight.mjs` | 158 | refusing pre-flight checks |
+| `tools/order/record.mjs` | 118 | `order_chain.jsonl`, key scan, `SHA256SUMS` (written last) |
+| `tools/order/journal_publish.mjs` | 116 | witness publish hook and journal clone set-up |
+| `tools/order/qemu_order.mjs` | 202 | QEMU guest (four guestfwd rules, COM1/COM2 files, sendkey typing, the og-locks lock) |
+| `tools/order/test/fake_kernel_guest.mjs` | 498 | stand-in guest: operator commands, COM2 lines of 9.1/9.2 (30 members), agents speaking 10.1 |
+| `tools/order/test/harness_env.mjs` | | test set-up and the step-window checks |
+| `tools/order/test/harness_{unit,dryrun,failures,exchange,kill,keystep,detached}.test.mjs` | | 26 tests |
+| `docs/research/order_gate_runbook.md` | | operator runbook |
+| `.github/workflows/ci.yml` | | step running `node --test tools/order/test/` |
+
+## How the two ledger-study failures are made impossible
+
+**The launch race** (counted run `counted-20261205b`, boot 1: a second process started while a reply was outstanding,
+guestfwd delivered the late reply to it). Four rules, all in `harness.mjs`:
+
+1. A process is started on a role port (`order run ...`) only after (a) no step of that role is open, (b)
+   `relay.whenIdle(role)` is true (nothing outstanding on the port, no mode copy pending), (c) COM2 was drained. A
+   time-out of this gate skips the step (outcome `launch_gate_timeout`; the verifier prints NOT_EXECUTED), it never
+   launches anyway.
+2. A RUN is handed (`onNext`) only when the port has nothing outstanding but this NEXT (`portState.pending <= 1`; the
+   NEXT itself is pending, so `whenIdle` cannot be awaited there), no copy is pending, no step of that role is open, and
+   the target's exchange client is not paused.
+3. Steps of one repetition share time only on different ports (process trees, caution with an agent). A repetition
+   starts after every step of the previous one has its `step_end`, its processes were ended with `order end`, and a
+   round above the last record's round is published. Pids of earlier repetitions get `DONE`.
+4. `step_end` is written after the agent's `BYE` and a COM2 drain, so every record the agent caused carries a receipt
+   time inside its window; `run_handed` is written by the relay's callback before the RUN line leaves.
+
+The test "launch gate under a forced overlap" times a step out while its order is held 9 s by the mock and checks that
+the next `order run` was typed after the held reply arrived. Every boot test also checks, from the record alone, that
+no two windows on one port overlap, no two repetitions overlap, and every agent record lies in its pid's window
+(`gateProblems`).
+
+**The run that died with its shell.** `run_boot.mjs start` creates the run process through WMI
+(`Win32_Process.Create`); its parent is the WMI provider host, so it is outside the caller's job object and console
+(Node's `detached` does not break away from a job: libuv does not set `CREATE_BREAKAWAY_FROM_JOB`). The run writes
+`pid.json`, a heartbeat every 10 s and `final.json` at the end; `status` reports `DIED` when the process is gone without
+`final.json`; `start` refuses an existing run folder, so a dead run is never resumed into. The test kills the whole
+process tree of the "session" that ran `start` and checks that the run goes on, its heartbeat advances, and it ends with
+an assembled record.
+
+## Failure outcomes (each ends in an `OUTCOME` console line; boot-ending ones also in `abort {why}`)
+
+| Failure | Outcome |
+|---|---|
+| pre-flight check fails (AC, memory, disk, QEMU lock, ban file, pins, pins hash, git at pin, keys by file, DNS, warm exchange, clock against exchange and beacon, gh account) | run refused, `final.json` `refused` |
+| no registration marker in 30 min; key list without exactly one TRADE key (this boot's) | boot ends `registration_timeout`, `key_list_not_one_trade_key` |
+| account check not 200 with `canTrade` | boot ends `account_check:<status>:<code>` |
+| command neither confirmed by its record nor refused within 30 s | boot ends `command_unconfirmed:<word>` |
+| QEMU (guest) exits | boot ends `guest_exited` |
+| launch gate not idle in 60 s | step skipped (`launch_gate_timeout`) |
+| step without BYE by its time-out | `order end`, `step_end why=timeout` |
+| drand: beacon not served | boot pauses, re-checked every 30 s; after 30 min ends `drand_unavailable` |
+| kill round's beacon not served in 30 s | the newest beacon is typed (`kill_beacon_fallback`; the verifier judges by receipt time) |
+| `order kill` refused on the console | typed once more; a second refusal ends the boot `kill_refused:<reason>` |
+| cancel-all refused by the kernel (beacon) | typed again with a newer beacon |
+| cancel-all reply -1021, lost, 5xx, -1007, paused | re-signed (`why=resign`), up to 5 signatures, then `cancel_all_unresolved` |
+| cancel-all -2011 | nothing was open: done |
+| kill1 not 200 | logged; cancel-all #2 follows at R + 3 |
+| witness lookup says a lost cancel-all did not execute | re-signed between repetitions |
+| relay `onEnd` (second 429, second -1015, -2015, DNS 30 min) | boot ends with that `why` |
+| 418 | run ends `418` (scope run), ban file, no further boot; witnesses stopped within 5 s |
+| witness writes `abort reset_suspected:<read>` and exits | boot ends with that `why` (one abort line, the witness's) |
+| witness exits otherwise | boot ends `witness_exited:<out>` |
+| off AC | `power` event, `ALERT` file; below 25 % the boot ends `power` |
+| disk below 1,000 MB | boot ends `disk_low` |
+| `abort` file / `stop` file / `pause` file | ends now / ends after the repetition (`stopped`) / holds between repetitions |
+| a key string or witness key in any record file | no `SHA256SUMS`, run status `key_scan_failed` |
+
+Nothing is retried silently: agent order sends are never retried by the harness (the relay never retries them); the
+account-check read is retried by the client as design 10.1 allows; cancel-all re-signs are new signed requests.
+
+## Questions I had to decide (conservative choice)
+
+1. **Schedule numbers and pins.json.** 13.1 fixes the members of `pins.json` and says any other member makes a reader
+   exit 2, and check 0 compares its hash. So `tools/order/pins.json` holds exactly the 13.1 members and is copied byte
+   for byte into the record; the schedule (order, repetitions, limits, time-outs) is `tools/order/schedule.json`, pinned
+   through `tools_commit`. "The pins say so" for the owner's terms decision is `k15_k19_target: "mock"`, and
+   `checkPins` refuses any other value; `MOCK_ONLY` is a frozen constant; the relay is built with
+   `allowAdversarialReal: false` in code, not from configuration.
+2. **Port shim.** guestfwd connects to the host side when QEMU starts, but the relay's exchange client needs the boot's
+   API key, which exists only after the kernel has printed its public key and the key was registered. The harness
+   therefore listens on 8090 to 8093 itself before boot and pipes each connection to the relay once the relay has
+   started. G's code is unchanged.
+3. **harness.jsonl event kinds.** 13.1 lists them and a reader exits 2 on anything else, so heartbeat, outcomes,
+   pre-flight results and skipped steps live in the control folder, not the record. A skipped step simply has no
+   `run_handed`; the verifier reports it as NOT_EXECUTED from `expected.json`.
+4. **`confirmed`.** Written only for commands that write a record, with `record_seq` of the record that names the
+   command: OP_SESSION_OPEN (not the implicit OP_SESSION_CLOSE before it), REVOKE for `order kill`, CANCEL_ALL for a
+   cancel-all (also when refused for a beacon), OP_CLOSE for `order close`. A command refused on the console (no
+   record) has a `typed` event and no `confirmed`. `order head` is never typed (`order close` prints the head).
+5. **Receipt times.** COM2 and COM1 are QEMU file back ends polled every 20 ms; a line's receipt time is the poll that
+   first read it. Windows are kept honest by draining (one immediate poll) before every `step_end`, before every launch
+   and before handing a RUN.
+6. **End of a step.** `BYE` on the step's port, after a drain. An agent that asks `NEXT` again during its step has
+   finished its body and gets `DONE` (it then says `BYE`). Children of call 73 are recognised by the GRANTED record
+   whose `parent_pid` is in the repetition; their step is skipped if it was never handed 8 s after the root ended.
+7. **Sweeps.** A repetition is swept when the kernel signed a GTC NEW for one of its pids (read from the records,
+   `time_in_force`), at the first round at or above its last signed round (NEW or CANCEL) + 3. Kill repetitions get no
+   extra sweep (cancel-all #2 is one). `order end` is typed before the sweep, so nothing can sign after it.
+8. **Cancel-all replies.** -2011 ("Unknown order") means nothing was open and counts as done. kill1 is not re-signed:
+   cancel-all #2 follows at R + 3 anyway. A lost cancel-all that the witness later resolves as `not_landed` (or failed
+   three times) is re-signed between repetitions, sent to the same target.
+9. **Kill beacon.** If the drawn round's beacon is not served within 30 s, the newest beacon is typed (after start(K)),
+   which 6.5 allows (never refused for time; judged by receipt time).
+10. **Witness boot-end and lost replies.** The witness CLI scans `relay.jsonl` every 5 s and not again after its stop
+    file, so a lost reply from the last seconds of a boot was never queued (found by the lost-reply test). The harness
+    waits 6 s before writing the stop files. **For G:** a last scan after the stop file would make this unnecessary.
+11. **After a ban (418, run scope)** the witnesses are stopped within 5 s instead of the usual 5 minutes. Found by the
+    ban test: the mock witness stayed alive retrying a lost-reply read, its exchange client sent a `reopen` ping two
+    minutes into the active ban, and the 418 it got wrote a new ban file with that reply's `Retry-After` (4 s), which
+    replaced the 240 s ban. **For G (`exchange_client.mjs`):** `request()` checks the ban file only in the constructor,
+    so keep-alive and reopen pings of a live client go out during a ban another process wrote; and a 418 always
+    overwrites the ban file, so a later, shorter ban can shorten an active one. Against the real exchange, traffic during
+    an IP ban may lengthen it. Suggested: check `banActive` before every request, and keep the later `until_host_ms` when
+    writing.
+12. **A witness that exits on its own** ends the boot (a boot without a running witness cannot keep the history claim).
+13. **Mock witness key.** Made per boot, registered USER_DATA on the in-process mock, kept in the control folder (never
+    in the record), and part of the key scan.
+14. **The mock in a real boot** runs in-process, journal in `boot-<n>/mock_exchange.jsonl`; its price and average are
+    set to the boot's `p_ref`, so mock-only attempts get prices inside their collar.
+15. **`server_time.jsonl`** gets samples of the primary target only (real when any attempt targets it, else the mock):
+    the three of `measureOffset(3)` at boot start and every 10 minutes, and the keep-alive pings, because
+    `onServerTime` fires on every `/api/v3/time`. A file mixing targets would have no member to tell them apart.
+16. **Account check in mock runs** goes to the mock, and `owner_step.json` takes its key list from the mock's
+    `GET /keys`, so a dry run walks the same path.
+17. **Registration marker** (`<registration.dir>/boot-<n>.registered.json`): `{api_key_file, registered_t_host_ms,
+    key_lists: [before_register, after_register]}`; deletion marker `boot-<n>.deleted.json` with `after_delete`. The
+    harness never reads the API key except to hash it for `order bind-key` and to scan the record for it.
+18. **Key scan in the harness** looks only for secrets the harness knows (API key strings, the witness keys' seeds and
+    PEM bodies, in raw, hex and base64). The scan of every 32-byte window for a boot key seed (check 13) takes hours on
+    a full record and stays the verifier's.
+19. **Power.** Read every 2 minutes; off AC writes `ALERT` and continues; below 25 % off AC the boot ends cleanly rather
+    than be cut by a shutdown.
+20. **p_ref** is the `price` of `avgPrice` truncated to 2 decimals.
+21. **K14 probe parts.** After the main process: `order probe-addresses`, then one process per address in the
+    `[ORDER-PROBE]` line (`state=`, `heap=`), each `part=probe;addr=<hex>`.
+22. **X5 idle.** `hold_ms=60000` so its process is still alive at the kill (draw at most 14 rounds after the start).
+    Value to confirm in the amendment.
+23. **Chain info** (`drand/chain_info_<relay>.json`) is fetched from each relay's v1 path `/<chain hash>/info` at run
+    start; a relay that fails is left out.
+24. **Journal identity.** The journal clone commits under the machine's git identity, or `order-gate-harness` when
+    none is set; it is a separate clone in the control folder, with `* -text` and conversion off.
+
+Places in design revision 4 or G's notes that touch these files: G's item 3 (Unix-time moments): the harness places
+every round moment from `roundStartMs` on the host wall clock and waits with timers, like the relay. G's item 4
+(`ex_req.run`): the tests rely on `run` being `<attempt>/<rep>` of the port's RUN for agent sends and `operator/<why>`
+for operator sends, as built.
+
+## Open: a test process that did not exit
+
+`harness_exchange.test.mjs` run by `node --test` did not exit after its ban test followed by its reset test (each
+alone exits; the four tests pass); `process.getActiveResourcesInfo()` then showed only two stdio pipes and an unref'd
+timer. The same two boots run in sequence from a plain script exit normally. The file now ends its process 2 s after
+its last test. The run process itself always ends with `process.exit` after `final.json`, so a detached run cannot
+hang this way, but the cause is not found.
+
+## Not built here
+
+`tools/order/arm_a.mjs` (arm A) and `scripts/verify_order_gate.mjs` (design 15.1) were not part of this task. The LLM
+part (boot 4) runs through the same engine once its attempt (`L`) is added to `schedule.json`.
+
+## Untested against the real kernel (og/kernel not ready)
+
+- `qemu_order.mjs` as a whole: launch with four guestfwd rules under WHPX, the COM2 file back end, typing by
+  `sendkey` (about 50 ms a key: a 125-character kill takes about 6 s to type), the lock, TCG fallback.
+- The console refusal forms (`[ORDER] refused order <cmd> reason=...`, `refused: <REASON>`) and the `[ORDER] boot`
+  line as the real kernel prints them; the real record members the harness reads (`reason_code`, `kind`, `decision`,
+  `pid`, `parent_pid`, `round`, `time_in_force`, `detail`).
+- Engineer F's programs: whether they say `BYE` after `DONE`, whether the caution program asks `NEXT` again after an
+  evaluation, the `k21.wait-reenable` LOG label, `part=` handling of children, K14 probe processes.
+- Real drand (fake in the tests), the real witness against the test network, the `avgPrice` read, and the four
+  guestfwd ports side by side (probe P-13).
+
+## Tests
+
+`node --test tools/order/test/` runs G's and H's tests plus the harness's 26. All 26 passed on this machine; times are
+in the work log.

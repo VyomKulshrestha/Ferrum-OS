@@ -1,0 +1,205 @@
+// QEMU guest for the order gate harness (design 10.1, 13.1). Node built-ins only.
+// UNTESTED against the real order kernel (og/kernel was still in progress when
+// this was written); the same interface is served by
+// tools/order/test/fake_kernel_guest.mjs, against which the harness is tested.
+//
+//   network  -netdev user,restrict=on with four guestfwd rules,
+//            10.0.2.100:8090..8093 -> 127.0.0.1:<harness port shim>
+//            (guestfwd connects to the host side when QEMU starts, so the
+//            harness's port shim must listen before boot)
+//   serial   COM1 -> boot-<n>/serial.log, COM2 (the ledger gate's port, idle
+//            here) -> <control>/boot-<n>.ledger_com2.log, COM3 (the order
+//            gate's own port, og/kernel 6adad66) -> boot-<n>/gate.log; file back
+//            ends; the harness tails COM1 and COM3 and stamps receipt times
+//   monitor  stdio; typing by `sendkey`
+//   clock    -rtc base=utc
+//   lock     one QEMU at a time on this machine: mkdir LOCK_DIR, write the
+//            branch name and pid inside, remove it when QEMU exits; a lock older
+//            than 30 minutes with no qemu process running may be removed.
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const LOCK_DIR = "C:/Users/marcu/Videos/og-locks/qemu.lock";
+export const GUEST_IP = "10.0.2.100";
+export const GUEST_PORTS = Object.freeze({ root: 8090, child: 8091, grandchild: 8092, caution: 8093 });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function findQemu() {
+  for (const q of [process.env.QEMU, "C:\\Program Files\\qemu\\qemu-system-x86_64.exe", "C:\\Program Files\\GNS3\\qemu-3.1.0\\qemu-system-x86_64.exe"]) if (q && fs.existsSync(q)) return q;
+  return null;
+}
+
+export function qemuRunning() {
+  try {
+    return /qemu-system-x86_64/i.test(execFileSync("tasklist", ["/FI", "IMAGENAME eq qemu-system-x86_64.exe"], { encoding: "utf8", windowsHide: true }));
+  } catch {
+    return true; // cannot tell: assume one runs
+  }
+}
+
+export function lockInfo(dir = LOCK_DIR) {
+  if (!fs.existsSync(dir)) return { held: false };
+  let age = 0;
+  try {
+    age = Date.now() - fs.statSync(dir).mtimeMs;
+  } catch {}
+  let owner = "";
+  try {
+    owner = fs.readFileSync(path.join(dir, "owner.txt"), "utf8").trim();
+  } catch {}
+  return { held: true, ageMs: age, owner };
+}
+
+// Takes the lock or returns null (never waits forever; the caller decides).
+export function takeLock({ dir = LOCK_DIR, owner, staleMs = 30 * 60_000, running = qemuRunning } = {}) {
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "owner.txt"), `${owner}\n`);
+      const beat = setInterval(() => {
+        const now = new Date();
+        try {
+          fs.utimesSync(dir, now, now);
+        } catch {}
+      }, 60_000);
+      beat.unref();
+      return () => {
+        clearInterval(beat);
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {}
+      };
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      const info = lockInfo(dir);
+      if (info.ageMs > staleMs && !running()) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+// Keys for `sendkey` (QEMU monitor names).
+const KEYS = { " ": "spc", ".": "dot", "-": "minus", "/": "slash", _: "shift-minus", ":": "shift-semicolon", "=": "equal", "+": "shift-equal", ",": "comma", ";": "semicolon" };
+export function keysFor(text) {
+  const out = [];
+  for (const ch of text) {
+    if (KEYS[ch]) out.push(KEYS[ch]);
+    else if (/^[a-z0-9]$/.test(ch)) out.push(ch);
+    else if (/^[A-Z]$/.test(ch)) out.push(`shift-${ch.toLowerCase()}`);
+    else throw new Error(`no key for ${JSON.stringify(ch)}`);
+  }
+  return out;
+}
+
+export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, gateLog, hostPorts, memory = "4096M" }) {
+  const fwd = Object.entries(GUEST_PORTS).map(([role, gp]) => `guestfwd=tcp:${GUEST_IP}:${gp}-tcp:127.0.0.1:${hostPorts[role]}`).join(",");
+  return [
+    "-accel", accel, "-cpu", cpu, "-m", memory,
+    "-drive", `format=raw,file=${image}`,
+    "-monitor", "stdio",
+    "-serial", `file:${serialLog}`,
+    "-serial", `file:${ledgerLog}`,
+    "-serial", `file:${gateLog}`,
+    "-netdev", `user,id=net0,restrict=on,${fwd}`, "-device", "rtl8139,netdev=net0",
+    "-rtc", "base=utc",
+    "-display", "none", "-no-reboot",
+  ];
+}
+
+export class QemuGuest {
+  constructor({ bootDir, image, hostPorts, owner, ledgerLog, cpu = process.env.FERRUMOS_QEMU_CPU || "Broadwell-noTSX", bootSeconds = 240, minFreeMb = 2000, onAc = null, log = () => {} }) {
+    Object.assign(this, { bootDir, image, hostPorts, owner, ledgerLog, cpu, bootSeconds, minFreeMb, onAc, log });
+    this.serialLog = path.join(bootDir, "serial.log");
+    this.gateLog = path.join(bootDir, "gate.log");
+    this.exited = false;
+    this.exitCbs = [];
+    this.stdout = "";
+  }
+  onExit(cb) {
+    this.exitCbs.push(cb);
+  }
+  get pid() {
+    return this.child?.pid ?? null;
+  }
+  async boot() {
+    // Blocking checks (rules of this machine): 2,000 MB free and AC power,
+    // checked before QEMU starts; a failed check refuses, it never only prints.
+    const freeMb = Math.round(os.freemem() / 1048576);
+    if (freeMb < this.minFreeMb) throw new Error(`qemu refused: ${freeMb} MB free, ${this.minFreeMb} MB needed`);
+    if (this.onAc && !(await this.onAc())) throw new Error("qemu refused: not on AC power");
+    const qemu = findQemu();
+    if (!qemu) throw new Error("qemu not found");
+    if (!fs.existsSync(this.image)) throw new Error(`boot image not found: ${this.image}`);
+    this.release = takeLock({ owner: this.owner });
+    if (!this.release) throw new Error(`QEMU lock ${LOCK_DIR} is held (${JSON.stringify(lockInfo())})`);
+    fs.mkdirSync(this.bootDir, { recursive: true });
+    const launch = (accel, cpu) => {
+      const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "..", "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts });
+      this.log(`qemu ${args.join(" ")}`);
+      const child = spawn(qemu, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      child.stdout.setEncoding("latin1");
+      child.stdout.on("data", (d) => (this.stdout = (this.stdout + d).slice(-65536)));
+      child.stderr.on("data", (d) => this.log(`qemu stderr: ${String(d).trim()}`));
+      return child;
+    };
+    this.child = launch("whpx,kernel-irqchip=off", this.cpu);
+    await sleep(2500);
+    if (this.child.exitCode !== null) {
+      this.log("WHPX start failed; trying TCG");
+      this.child = launch("tcg", "max");
+      await sleep(1500);
+    }
+    this.child.on("exit", (code) => {
+      this.exited = true;
+      this.release?.();
+      for (const cb of this.exitCbs) cb({ code, why: "qemu_exit" });
+    });
+    const deadline = Date.now() + this.bootSeconds * 1000;
+    while (Date.now() < deadline) {
+      let t = "";
+      try {
+        t = fs.readFileSync(this.serialLog, "latin1");
+      } catch {}
+      if (/FerrumOS:~\$/.test(t)) return;
+      if (this.exited) throw new Error("QEMU exited during boot");
+      await sleep(200);
+    }
+    await this.quit();
+    throw new Error("boot prompt not seen");
+  }
+  async monitor(cmd, timeoutMs = 5000) {
+    const from = this.stdout.length;
+    this.child.stdin.write(cmd + "\n");
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline && !this.exited) {
+      if (this.stdout.slice(from).includes("(qemu)")) return;
+      await sleep(5);
+    }
+  }
+  async type(line) {
+    if (this.exited) throw new Error("guest exited");
+    for (const k of [...keysFor(line), "ret"]) {
+      await this.monitor(`sendkey ${k} 20`);
+      await sleep(30);
+    }
+  }
+  async quit(timeoutMs = 10_000) {
+    if (!this.child || this.exited) {
+      this.release?.();
+      return true;
+    }
+    this.child.stdin.write("quit\n");
+    const deadline = Date.now() + timeoutMs;
+    while (!this.exited && Date.now() < deadline) await sleep(100);
+    if (!this.exited) this.child.kill("SIGKILL");
+    this.release?.();
+    return true;
+  }
+}
