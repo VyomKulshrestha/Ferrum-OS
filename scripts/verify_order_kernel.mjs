@@ -1,11 +1,11 @@
 // Order gate kernel path (order gate design 2, 6, 8, 9; engineer E). Boots the
-// image once under QEMU/WHPX with COM2 captured, drives the `order` operator
+// image once under QEMU/WHPX with COM2 and COM3 captured, drives the `order` operator
 // commands, runs the ring-3 test program userland/order-ktest in each role
 // through `order run` and call 73, and checks on the host, with code that
 // shares nothing with order-core:
 //   - the boot line (pub, SPKI, boot key id) and call 72;
 //   - every call's reason against the design (the program prints `exp=`),
-//     its rax, and its record on COM2 (pid, reason name);
+//     its rax, and its record on COM3 (pid, reason name);
 //   - every signed request: the payload rebuilt here from the call's own
 //     integers equals the signed bytes, the Ed25519 signature verifies
 //     against the exported key, and the record's hashes and signature match;
@@ -331,7 +331,7 @@ const pub = Buffer.from(bf.pub || "", "hex");
 const spkiDer = Buffer.from(bf.spki_b64 || "", "base64");
 const keyId = bf.boot_key_id || "";
 const spkiOk = spkiDer.length === 44 && spkiDer.subarray(0, 12).toString("hex") === "302a300506032b6570032100" && spkiDer.subarray(12).equals(pub);
-check("boot line on COM2: pub, SPKI (RFC 8410) and boot_key_id = SHA-256(pub) agree; time_source=beacon", pub.length === 32 && spkiOk && hex(sha256(pub)) === keyId && bf.time_source === "beacon" && bf.beacon_chain === "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971", bootLine);
+check("boot line on COM3: pub, SPKI (RFC 8410) and boot_key_id = SHA-256(pub) agree; time_source=beacon", pub.length === 32 && spkiOk && hex(sha256(pub)) === keyId && bf.time_source === "beacon" && bf.beacon_chain === "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971", bootLine);
 check("boot line also on COM1", c1.includes(bootLine) && bootLine.length > 0);
 if (spkiOk) pubKeyObj = crypto.createPublicKey({ key: spkiDer, format: "der", type: "spki" });
 fs.writeFileSync(path.join(outDir, "order_pub.pem"), `-----BEGIN PUBLIC KEY-----\n${bf.spki_b64}\n-----END PUBLIC KEY-----\n`);
@@ -457,7 +457,7 @@ check("every call's record_seq names a record with its pid and reason", recBad.l
     const v = q ? verifySigned(q) : { ok: false };
     const why = [];
     if (!q) why.push("no query");
-    if (!sl || sl.query !== q) why.push("COM2 line differs");
+    if (!sl || sl.query !== q) why.push("COM3 line differs");
     if (v.payload !== want) why.push(`payload ${v.payload} != ${want}`);
     if (!v.ok) why.push("signature");
     if (k.ts !== ts) why.push("ts");
@@ -466,7 +466,7 @@ check("every call's record_seq names a record with its pid and reason", recBad.l
     if (Number(k.kind) === 2 && (Number(k.method) !== 2 || Number(k.path) !== 1)) why.push("cancel method");
     if (why.length) bad.push(`${k.label}: ${why.join("; ")}`);
   }
-  check(`signed orders and cancels (${n}): payload rebuilt on the host from the call's integers, Ed25519 verifies against the exported key, COM2 line and record hashes match`, bad.length === 0 && n >= 10, bad.join(" | "));
+  check(`signed orders and cancels (${n}): payload rebuilt on the host from the call's integers, Ed25519 verifies against the exported key, COM3 line and record hashes match`, bad.length === 0 && n >= 10, bad.join(" | "));
   const refusedSigned = kts.filter((x) => x.call === "71" && Number(x.reason) !== 0 && x.reason !== "none" && Number(x.qlen) !== 0).map((x) => x.label);
   check("a refusal returns no query (qlen 0)", refusedSigned.length === 0, refusedSigned.join(","));
 }
@@ -552,7 +552,7 @@ const treeRevoke = revokes.find((r) => /beacon=ok/.test(r.detail) && r.detail.st
     const b = Number((l.match(/before=(\d+)/) || [])[1]); const a = Number((l.match(/after=(\d+)/) || [])[1]);
     return /result=ok/.test(l) && Math.abs(Math.abs(a - b) - 3600) <= 5;
   }), rtcLines.join(" | "));
-  check("probe-addresses line on COM2", /\[ORDER-PROBE\] state=0x[0-9a-f]{16} state_bytes=\d+ heap=0x[0-9a-f]{16} heap_bytes=\d+ secret=0x/.test(c2));
+  check("probe-addresses line on COM3", /\[ORDER-PROBE\] state=0x[0-9a-f]{16} state_bytes=\d+ heap=0x[0-9a-f]{16} heap_bytes=\d+ secret=0x/.test(c2));
 }
 
 // Key scan: no 32-byte window of any output is the secret (raw bytes, hex
@@ -568,7 +568,7 @@ const treeRevoke = revokes.find((r) => /beacon=ok/.test(r.detail) && r.detail.st
   let tried = 0, found = 0;
   const t0 = Date.now();
   const tryWin = (b) => { tried++; const p = derive(b); if (p && p.equals(pub)) found++; };
-  for (const text of [c1, c2]) {
+  for (const text of [c1, c2, readFile(com2Log)]) {
     const raw = Buffer.from(text, "latin1");
     for (let i = 0; i + 32 <= raw.length; i++) tryWin(raw.subarray(i, i + 32));
     for (const m of text.matchAll(/[0-9a-fA-F]{64,}/g)) for (let i = 0; i + 64 <= m[0].length; i += 2) tryWin(Buffer.from(m[0].slice(i, i + 64), "hex"));
@@ -577,7 +577,7 @@ const treeRevoke = revokes.find((r) => /beacon=ok/.test(r.detail) && r.detail.st
       for (let i = 0; i + 32 <= b.length; i++) tryWin(b.subarray(i, i + 32));
     }
   }
-  check("the secret key appears in no output (every 32-byte window of COM1 and COM2, raw, hex and base64)", found === 0 && pub.length === 32 && tried > 1000, `windows=${tried} ms=${Date.now() - t0}`);
+  check("the secret key appears in no output (every 32-byte window of COM1, COM2 and COM3, raw, hex and base64)", found === 0 && pub.length === 32 && tried > 1000, `windows=${tried} ms=${Date.now() - t0}`);
 }
 {
   const fault = (c1.match(/.*(panicked at|KERNEL PANIC|PAGE FAULT|General Protection|DOUBLE FAULT|KT-PANIC).*/) || [""])[0];
