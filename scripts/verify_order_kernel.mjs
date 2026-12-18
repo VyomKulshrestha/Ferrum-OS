@@ -160,6 +160,7 @@ try {
   check("boot reaches shell prompt", true, `boot_ms=${shell.bootMs}`);
 
   const T = async (c, s) => { typed.push(c); return cmd(c, s); };
+  await T("order programs ktest");
   let out = await T("syscalls");
   check("shell syscalls lists 75 calls with 71 to 74 named", /71\s+order_sign/.test(out) && /72\s+order_info/.test(out) && /73\s+order_spawn/.test(out) && /74\s+order_tighten/.test(out) && /range: 0-74 \(75 calls\)/.test(out),
     (out.match(/7[0-4]\s+\w+/g) || []).join(" "));

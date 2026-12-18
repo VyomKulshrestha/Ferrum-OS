@@ -14,7 +14,7 @@ const KEYS = new Map(Object.entries({
 
 // The WHPX CPU model: `cpu` option, else FERRUMOS_QEMU_CPU, else Haswell
 // (SMEP, no SMAP). Broadwell-noTSX adds SMAP under WHPX on this host.
-export async function bootShell(repo, logName, { bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), extraArgs = [], cpu = process.env.FERRUMOS_QEMU_CPU || "Haswell" } = {}) {
+export async function bootShell(repo, logName, { bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), extraArgs = [], cpu = process.env.FERRUMOS_QEMU_CPU || "Haswell", netdev = "user,id=net0" } = {}) {
   const image = path.join(repo, "target", "x86_64-unknown-none", "debug", "bootimage-ferrumos.bin");
   const serialLog = path.join(repo, "target", logName);
   let qemu = process.env.QEMU || "C:\\Program Files\\qemu\\qemu-system-x86_64.exe";
@@ -29,7 +29,7 @@ export async function bootShell(repo, logName, { bootSeconds = Number(process.en
     "-drive", `format=raw,file=${image}`,
     "-monitor", `tcp:127.0.0.1:${port},server,nowait`,
     "-serial", `file:${serialLog}`,
-    "-netdev", "user,id=net0", "-device", "rtl8139,netdev=net0",
+    "-netdev", netdev, "-device", "rtl8139,netdev=net0",
     "-device", "intel-hda", "-device", "hda-duplex",
     "-display", "none", "-no-reboot",
     ...extraArgs,

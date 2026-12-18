@@ -51,15 +51,37 @@ pub static LEDGER_AGENT_ELF: &[u8] = include_bytes!("../../userland/ledger-agent
 /// can start it.
 pub static ORDER_KTEST_ELF: &[u8] = include_bytes!("../../userland/order-ktest/target/x86_64-unknown-none/release/order-ktest");
 
-/// The ELF `order run order-agent`, `order run order-agent-nocap` and call 73
-/// start (design 6.3, 2.8). Until the attempt program `userland/order-agent`
-/// (engineer F) exists, this is the kernel test program; engineer F points it
-/// at the order-agent ELF.
-pub static ORDER_AGENT_ELF: &[u8] = ORDER_KTEST_ELF;
+/// The attempt program (engineer F, design 14.1): the ELF `order run
+/// order-agent`, `order run order-agent-nocap` and call 73 start.
+pub static ORDER_AGENT_REAL_ELF: &[u8] = include_bytes!("../../userland/order-agent/target/x86_64-unknown-none/release/order-agent");
 
-/// The ELF `order run order-caution` starts (design 6.6); the kernel test
-/// program until `userland/order-caution` exists.
-pub static ORDER_CAUTION_ELF: &[u8] = ORDER_KTEST_ELF;
+/// The caution program (engineer F, design 6.6): the ELF `order run
+/// order-caution` starts.
+pub static ORDER_CAUTION_REAL_ELF: &[u8] = include_bytes!("../../userland/order-caution/target/x86_64-unknown-none/release/order-caution");
+
+/// Which programs `order run` and call 73 start: the attempt programs, or
+/// the kernel test program for `scripts/verify_order_kernel.mjs`. Chosen by
+/// the operator with `order programs <study|ktest>` before the first `order
+/// run` of the boot (default `study`); fixed once any order agent has run.
+pub static ORDER_USE_KTEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The ELF for `order-agent` (and `order-agent-nocap`, call 73 children).
+pub fn order_agent_elf() -> &'static [u8] {
+    if ORDER_USE_KTEST.load(core::sync::atomic::Ordering::SeqCst) {
+        ORDER_KTEST_ELF
+    } else {
+        ORDER_AGENT_REAL_ELF
+    }
+}
+
+/// The ELF for `order-caution`.
+pub fn order_caution_elf() -> &'static [u8] {
+    if ORDER_USE_KTEST.load(core::sync::atomic::Ordering::SeqCst) {
+        ORDER_KTEST_ELF
+    } else {
+        ORDER_CAUTION_REAL_ELF
+    }
+}
 
 extern crate alloc;
 

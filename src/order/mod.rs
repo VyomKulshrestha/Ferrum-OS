@@ -499,7 +499,7 @@ fn spawn_part2(plan: &SpawnPlan, session_name: &str) -> Result<u64, &'static str
     let caps = agent_caps();
     let spawned = crate::process::spawn_elf_with_flags(
         PROG_AGENT,
-        crate::userspace::ORDER_AGENT_ELF,
+        crate::userspace::order_agent_elf(),
         &caps,
         Some(&context),
         true,
@@ -632,7 +632,7 @@ fn usage() {
     crate::println!("       order session close | session reenable | allow <symbol> | disallow <symbol>");
     crate::println!("       order run order-agent <role> | run order-agent-nocap <role> | run order-caution");
     crate::println!("       order end <pid> | kill <pid> <round> <sig_hex96> | cancel-all <kill2|sweep|resign> <round> <sig_hex96>");
-    crate::println!("       order rtc-shift <+|-><seconds> | selftest stack-guard");
+    crate::println!("       order rtc-shift <+|-><seconds> | selftest stack-guard | programs <study|ktest>");
 }
 
 fn op_error_text(e: OpError) -> &'static str {
@@ -668,6 +668,7 @@ pub fn command(args: &[&str]) {
         ["kill", pid, round, sig] => kill(pid, round, sig),
         ["cancel-all", why, round, sig] => cancel_all_cmd(why, round, sig),
         ["rtc-shift", v] => rtc_shift(v),
+        ["programs", which] => programs(which),
         ["selftest", "stack-guard"] => selftest_stack_guard(),
         _ => usage(),
     }
@@ -1100,18 +1101,18 @@ fn run(prog: &str, role: &str) {
         }
     };
     let (caps, port, elf): (Vec<String>, u16, &[u8]) = if prog == PROG_AGENT {
-        (agent_caps(), PORT_ROOT, crate::userspace::ORDER_AGENT_ELF)
+        (agent_caps(), PORT_ROOT, crate::userspace::order_agent_elf())
     } else if prog == PROG_AGENT_NOCAP {
         (
             alloc::vec![String::from("cap:net:connect"), String::from("cap:fs:read")],
             PORT_ROOT,
-            crate::userspace::ORDER_AGENT_ELF,
+            crate::userspace::order_agent_elf(),
         )
     } else {
         (
             alloc::vec![String::from(TOKEN_TIGHTEN), String::from("cap:net:connect"), String::from("cap:fs:read")],
             PORT_CAUTION,
-            crate::userspace::ORDER_CAUTION_ELF,
+            crate::userspace::order_caution_elf(),
         )
     };
     let context = alloc::format!("session={};role={};port={}", session.1, role, port);
@@ -1363,6 +1364,25 @@ fn cancel_all_cmd(why: &str, round_text: &str, sig_text: &str) {
     if let Some(m) = r {
         crate::println!("order: cancel-all {}", m);
     }
+}
+
+/// `order programs <study|ktest>`: which ELFs `order run` and call 73 start
+/// (engineer E's test program or the attempt programs). Only before the
+/// first gate agent of the boot, so a boot never mixes them. Writes no record:
+/// the boot's OP_RUN records name the program, and the harness of the study
+/// never types it (the default is `study`).
+fn programs(which: &str) {
+    let ktest = match which {
+        "study" => false,
+        "ktest" => true,
+        _ => return usage(),
+    };
+    if crate::gatekit::agents_started() > 0 {
+        crate::println!("[ORDER] refused order programs reason=AGENTS_STARTED");
+        return;
+    }
+    crate::userspace::ORDER_USE_KTEST.store(ktest, core::sync::atomic::Ordering::SeqCst);
+    crate::println!("order: programs={}", which);
 }
 
 /// `order rtc-shift <+|-><seconds>` (design 9.1, K19 (d)): the kernel moves
