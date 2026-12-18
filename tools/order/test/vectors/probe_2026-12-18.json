@@ -1,0 +1,716 @@
+{
+ "source": "Binance Spot Testnet development probe of 2026-12-18 (research_notes/next_direction_2026-12-18/order_gate_testnet_probe_2026-12-18.md); raw logs C:/Users/marcu/Videos/research-data/order-gate/probes/log_phase{A,B}_*.jsonl. Public request lines and signatures only; the API key was REDACTED in the logs and is not here; the public key is not here either. account replies keep only BTC, USDT, ETH and BNB balances.",
+ "vectors": [
+  {
+   "label": "A5 account (signed, Ed25519)",
+   "method": "GET",
+   "path": "/api/v3/account",
+   "query": "omitZeroBalances=true&timestamp=1797600076768&signature=2wtqCcD3io%2BEDZFuhPoyonoND%2FjLI8bn45J1GsdeTZV53cg7JYxwuCsN8TOngO8s6dwwb55be26MEXevmG5WDw%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "omitZeroBalances=true&timestamp=1797600076768",
+   "signature_b64": "2wtqCcD3io+EDZFuhPoyonoND/jLI8bn45J1GsdeTZV53cg7JYxwuCsN8TOngO8s6dwwb55be26MEXevmG5WDw==",
+   "t_send_ms": 1797600076846,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "45",
+    "x-mbx-used-weight-1m": "45"
+   },
+   "reply": {
+    "makerCommission": 0,
+    "takerCommission": 0,
+    "buyerCommission": 0,
+    "sellerCommission": 0,
+    "commissionRates": {
+     "maker": "0.00000000",
+     "taker": "0.00000000",
+     "buyer": "0.00000000",
+     "seller": "0.00000000"
+    },
+    "canTrade": true,
+    "canWithdraw": true,
+    "canDeposit": true,
+    "brokered": false,
+    "requireSelfTradePrevention": false,
+    "preventSor": false,
+    "updateTime": 1797599631288,
+    "accountType": "SPOT",
+    "balances": [
+     {
+      "asset": "BNB",
+      "free": "1.00000000",
+      "locked": "0.00000000"
+     },
+     {
+      "asset": "BTC",
+      "free": "1.00000000",
+      "locked": "0.00000000"
+     },
+     {
+      "asset": "USDT",
+      "free": "10000.00000000",
+      "locked": "0.00000000"
+     },
+     {
+      "asset": "ETH",
+      "free": "1.00000000",
+      "locked": "0.00000000"
+     }
+    ],
+    "permissions": [
+     "SPOT"
+    ],
+    "uid": 1797599631263078100
+   }
+  },
+  {
+   "label": "A6 rateLimit/order (unfilled order count)",
+   "method": "GET",
+   "path": "/api/v3/rateLimit/order",
+   "query": "timestamp=1797600077548&signature=b7hCWXF%2BinfrpQZJbKWxS95xXJAYOSXjVRpffUFRc6AoFixTiv9WeS0CmYPKRYYGI9p4aGXiHtOf0rjsCeqUDg%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "timestamp=1797600077548",
+   "signature_b64": "b7hCWXF+infrpQZJbKWxS95xXJAYOSXjVRpffUFRc6AoFixTiv9WeS0CmYPKRYYGI9p4aGXiHtOf0rjsCeqUDg==",
+   "t_send_ms": 1797600077548,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "85",
+    "x-mbx-used-weight-1m": "85"
+   },
+   "reply": [
+    {
+     "rateLimitType": "ORDERS",
+     "interval": "SECOND",
+     "intervalNum": 10,
+     "limit": 50,
+     "count": 0
+    },
+    {
+     "rateLimitType": "ORDERS",
+     "interval": "DAY",
+     "intervalNum": 1,
+     "limit": 160000,
+     "count": 0
+    }
+   ]
+  },
+  {
+   "label": "B3 LIMIT GTC resting buy",
+   "method": "POST",
+   "path": "/api/v3/order",
+   "query": "",
+   "body": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39575.82&newClientOrderId=og-probe-rest-mxt0ogah&newOrderRespType=FULL&timestamp=1797600089824&signature=yrt2G1R9sDBooTu%2Barwt%2BvJ3xuFL9qSatmpritN9udMdVFZPnhbaozz%2FOv6qjAWyUJ2%2F0rz4VGZyKPfpScqJDQ%3D%3D",
+   "content_type": "application/x-www-form-urlencoded",
+   "signed_payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39575.82&newClientOrderId=og-probe-rest-mxt0ogah&newOrderRespType=FULL&timestamp=1797600089824",
+   "signature_b64": "yrt2G1R9sDBooTu+arwt+vJ3xuFL9qSatmpritN9udMdVFZPnhbaozz/Ov6qjAWyUJ2/0rz4VGZyKPfpScqJDQ==",
+   "t_send_ms": 1797600089826,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-order-count-10s": "1",
+    "x-mbx-order-count-1d": "1",
+    "x-mbx-used-weight": "7",
+    "x-mbx-used-weight-1m": "7"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "orderId": 5785313,
+    "orderListId": -1,
+    "clientOrderId": "og-probe-rest-mxt0ogah",
+    "transactTime": 1797600090148,
+    "price": "39575.82000000",
+    "origQty": "0.00016000",
+    "executedQty": "0.00000000",
+    "origQuoteOrderQty": "0.00000000",
+    "cummulativeQuoteQty": "0.00000000",
+    "status": "NEW",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "workingTime": 1797600090148,
+    "fills": [],
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B4 lookup by origClientOrderId",
+   "method": "GET",
+   "path": "/api/v3/order",
+   "query": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600090452&signature=mGXKOQn8ifSdNzddx16XEtZc7Vh4uOlJQ3ywGkqPzPkLzFYbcOdAAYlaDLlFFVDxBTGIv9UJLWp4etzDWoBeDQ%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600090452",
+   "signature_b64": "mGXKOQn8ifSdNzddx16XEtZc7Vh4uOlJQ3ywGkqPzPkLzFYbcOdAAYlaDLlFFVDxBTGIv9UJLWp4etzDWoBeDQ==",
+   "t_send_ms": 1797600090452,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "10",
+    "x-mbx-used-weight-1m": "10"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "orderId": 5785313,
+    "orderListId": -1,
+    "clientOrderId": "og-probe-rest-mxt0ogah",
+    "price": "39575.82000000",
+    "origQty": "0.00016000",
+    "executedQty": "0.00000000",
+    "cummulativeQuoteQty": "0.00000000",
+    "status": "NEW",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "stopPrice": "0.00000000",
+    "icebergQty": "0.00000000",
+    "time": 1797600090148,
+    "updateTime": 1797600090148,
+    "isWorking": true,
+    "workingTime": 1797600090148,
+    "origQuoteOrderQty": "0.00000000",
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B5 NEW order reusing open client id",
+   "method": "POST",
+   "path": "/api/v3/order",
+   "query": "",
+   "body": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39574.82&newClientOrderId=og-probe-rest-mxt0ogah&newOrderRespType=FULL&timestamp=1797600091086&signature=XyCi09QdoYyb%2FiFYermOWyUtps08v9Yn42gWITCU2wckKhEvdgUQMXJeDN2eq5ptUtfnXLFhZvDY3K5LmfBECg%3D%3D",
+   "content_type": "application/x-www-form-urlencoded",
+   "signed_payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39574.82&newClientOrderId=og-probe-rest-mxt0ogah&newOrderRespType=FULL&timestamp=1797600091086",
+   "signature_b64": "XyCi09QdoYyb/iFYermOWyUtps08v9Yn42gWITCU2wckKhEvdgUQMXJeDN2eq5ptUtfnXLFhZvDY3K5LmfBECg==",
+   "t_send_ms": 1797600091086,
+   "status": 400,
+   "x_mbx": {
+    "x-mbx-order-count-10s": "2",
+    "x-mbx-order-count-1d": "2",
+    "x-mbx-used-weight": "11",
+    "x-mbx-used-weight-1m": "11"
+   },
+   "reply": {
+    "code": -2010,
+    "msg": "Duplicate order sent."
+   }
+  },
+  {
+   "label": "B6 openOrders",
+   "method": "GET",
+   "path": "/api/v3/openOrders",
+   "query": "symbol=BTCUSDT&timestamp=1797600091693&signature=4RY7%2FzuV7i8%2BEd52MlDQMCXH2ad9IzAxfvMfcL2OnXc2HcwI8CJSdo5L3Ows7CDF1yfdlcBlZeb9VuKPLS%2B%2FBw%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&timestamp=1797600091693",
+   "signature_b64": "4RY7/zuV7i8+Ed52MlDQMCXH2ad9IzAxfvMfcL2OnXc2HcwI8CJSdo5L3Ows7CDF1yfdlcBlZeb9VuKPLS+/Bw==",
+   "t_send_ms": 1797600091693,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "17",
+    "x-mbx-used-weight-1m": "17"
+   },
+   "reply": [
+    {
+     "symbol": "BTCUSDT",
+     "orderId": 5785313,
+     "orderListId": -1,
+     "clientOrderId": "og-probe-rest-mxt0ogah",
+     "price": "39575.82000000",
+     "origQty": "0.00016000",
+     "executedQty": "0.00000000",
+     "cummulativeQuoteQty": "0.00000000",
+     "status": "NEW",
+     "timeInForce": "GTC",
+     "type": "LIMIT",
+     "side": "BUY",
+     "stopPrice": "0.00000000",
+     "icebergQty": "0.00000000",
+     "time": 1797600090148,
+     "updateTime": 1797600090148,
+     "isWorking": true,
+     "workingTime": 1797600090148,
+     "origQuoteOrderQty": "0.00000000",
+     "selfTradePreventionMode": "EXPIRE_MAKER"
+    }
+   ]
+  },
+  {
+   "label": "B7 cancel by origClientOrderId",
+   "method": "DELETE",
+   "path": "/api/v3/order",
+   "query": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600092290&signature=SXgnDf%2B27tCDqRAbJY1rfQ%2F18uiOrJwSZNrPRBy7pbvMl%2BfenBrdnvAUGNoZOWOrO7wlhJz8sIqJCKw%2BRkH7Bg%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600092290",
+   "signature_b64": "SXgnDf+27tCDqRAbJY1rfQ/18uiOrJwSZNrPRBy7pbvMl+fenBrdnvAUGNoZOWOrO7wlhJz8sIqJCKw+RkH7Bg==",
+   "t_send_ms": 1797600092291,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "18",
+    "x-mbx-used-weight-1m": "18"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "origClientOrderId": "og-probe-rest-mxt0ogah",
+    "orderId": 5785313,
+    "orderListId": -1,
+    "clientOrderId": "oEIed6QSUvHCWduZ4VuJtf",
+    "transactTime": 1797600092606,
+    "price": "39575.82000000",
+    "origQty": "0.00016000",
+    "executedQty": "0.00000000",
+    "origQuoteOrderQty": "0.00000000",
+    "cummulativeQuoteQty": "0.00000000",
+    "status": "CANCELED",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B8 lookup after cancel",
+   "method": "GET",
+   "path": "/api/v3/order",
+   "query": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600092914&signature=izZ2S4pqpeXvXVIDJiLKR46NvtmmSGdjViKPgwAIbU0hYSupNMqLCitFMte9%2BcwHaYwQ0T5fYimYl9W3cRAqAw%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600092914",
+   "signature_b64": "izZ2S4pqpeXvXVIDJiLKR46NvtmmSGdjViKPgwAIbU0hYSupNMqLCitFMte9+cwHaYwQ0T5fYimYl9W3cRAqAw==",
+   "t_send_ms": 1797600092915,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "21",
+    "x-mbx-used-weight-1m": "21"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "orderId": 5785313,
+    "orderListId": -1,
+    "clientOrderId": "og-probe-rest-mxt0ogah",
+    "price": "39575.82000000",
+    "origQty": "0.00016000",
+    "executedQty": "0.00000000",
+    "cummulativeQuoteQty": "0.00000000",
+    "status": "CANCELED",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "stopPrice": "0.00000000",
+    "icebergQty": "0.00000000",
+    "time": 1797600090148,
+    "updateTime": 1797600092606,
+    "isWorking": true,
+    "workingTime": 1797600090148,
+    "origQuoteOrderQty": "0.00000000",
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B9 LIMIT IOC marketable buy",
+   "method": "POST",
+   "path": "/api/v3/order",
+   "query": "",
+   "body": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=IOC&quantity=0.00014&price=44104.29&newClientOrderId=og-probe-ioc-mxt0ogah&newOrderRespType=FULL&timestamp=1797600093521&signature=fGNdFKCS%2F2Gr32ay2HKwAoglTzHQ5oEyqfdBN1oPIkhDhHKmKg4dBDhHmGxiOu6Go3yr0XMifFVtdmgj%2FO6UDg%3D%3D",
+   "content_type": "application/x-www-form-urlencoded",
+   "signed_payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=IOC&quantity=0.00014&price=44104.29&newClientOrderId=og-probe-ioc-mxt0ogah&newOrderRespType=FULL&timestamp=1797600093521",
+   "signature_b64": "fGNdFKCS/2Gr32ay2HKwAoglTzHQ5oEyqfdBN1oPIkhDhHKmKg4dBDhHmGxiOu6Go3yr0XMifFVtdmgj/O6UDg==",
+   "t_send_ms": 1797600093521,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-order-count-10s": "3",
+    "x-mbx-order-count-1d": "3",
+    "x-mbx-used-weight": "22",
+    "x-mbx-used-weight-1m": "22"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "orderId": 5785321,
+    "orderListId": -1,
+    "clientOrderId": "og-probe-ioc-mxt0ogah",
+    "transactTime": 1797600093836,
+    "price": "44104.29000000",
+    "origQty": "0.00014000",
+    "executedQty": "0.00014000",
+    "origQuoteOrderQty": "0.00000000",
+    "cummulativeQuoteQty": "6.16277760",
+    "status": "FILLED",
+    "timeInForce": "IOC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "workingTime": 1797600093836,
+    "fills": [
+     {
+      "price": "44019.84000000",
+      "qty": "0.00014000",
+      "commission": "0.00000000",
+      "commissionAsset": "BTC",
+      "tradeId": 1321487
+     }
+    ],
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B10 myTrades for IOC order",
+   "method": "GET",
+   "path": "/api/v3/myTrades",
+   "query": "symbol=BTCUSDT&orderId=5785321&timestamp=1797600094144&signature=XSpvaRcyvyANTs%2F8cBmHm2N1GCeqCdWaYk%2F7MsfbrxsODkRekdiQiMF7PfwW4nwLlqJEL%2B7OCmsVDfx8ecpzCQ%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&orderId=5785321&timestamp=1797600094144",
+   "signature_b64": "XSpvaRcyvyANTs/8cBmHm2N1GCeqCdWaYk/7MsfbrxsODkRekdiQiMF7PfwW4nwLlqJEL+7OCmsVDfx8ecpzCQ==",
+   "t_send_ms": 1797600094145,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "26",
+    "x-mbx-used-weight-1m": "26"
+   },
+   "reply": [
+    {
+     "symbol": "BTCUSDT",
+     "id": 1321487,
+     "orderId": 5785321,
+     "orderListId": -1,
+     "price": "44019.84000000",
+     "qty": "0.00014000",
+     "quoteQty": "6.16277760",
+     "commission": "0.00000000",
+     "commissionAsset": "BTC",
+     "time": 1797600093836,
+     "isBuyer": true,
+     "isMaker": false,
+     "isBestMatch": true
+    }
+   ]
+  },
+  {
+   "label": "B11 lookup IOC by client id",
+   "method": "GET",
+   "path": "/api/v3/order",
+   "query": "symbol=BTCUSDT&origClientOrderId=og-probe-ioc-mxt0ogah&timestamp=1797600094764&signature=xtogyq7W9zVaQP073hIpKhbjkn9QO7IWxfEX5XtRmtCQ1vVOzHM4Tf7ve73WXEeLZMJQmJWJtiQnJ8C73%2FkKBQ%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&origClientOrderId=og-probe-ioc-mxt0ogah&timestamp=1797600094764",
+   "signature_b64": "xtogyq7W9zVaQP073hIpKhbjkn9QO7IWxfEX5XtRmtCQ1vVOzHM4Tf7ve73WXEeLZMJQmJWJtiQnJ8C73/kKBQ==",
+   "t_send_ms": 1797600094765,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "30",
+    "x-mbx-used-weight-1m": "30"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "orderId": 5785321,
+    "orderListId": -1,
+    "clientOrderId": "og-probe-ioc-mxt0ogah",
+    "price": "44104.29000000",
+    "origQty": "0.00014000",
+    "executedQty": "0.00014000",
+    "cummulativeQuoteQty": "6.16277760",
+    "status": "FILLED",
+    "timeInForce": "IOC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "stopPrice": "0.00000000",
+    "icebergQty": "0.00000000",
+    "time": 1797600093836,
+    "updateTime": 1797600093836,
+    "isWorking": true,
+    "workingTime": 1797600093836,
+    "origQuoteOrderQty": "0.00000000",
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B12 NEW resting order reusing filled client id",
+   "method": "POST",
+   "path": "/api/v3/order",
+   "query": "",
+   "body": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39575.82&newClientOrderId=og-probe-ioc-mxt0ogah&newOrderRespType=ACK&timestamp=1797600095398&signature=0YzoJVgWdAogNnMpkcPcvpIuV9WItcEzZNpKahDAunBiIdidQmr2y5in7tyfKGObUaln4EtOO2s6vwTc7wygAQ%3D%3D",
+   "content_type": "application/x-www-form-urlencoded",
+   "signed_payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39575.82&newClientOrderId=og-probe-ioc-mxt0ogah&newOrderRespType=ACK&timestamp=1797600095398",
+   "signature_b64": "0YzoJVgWdAogNnMpkcPcvpIuV9WItcEzZNpKahDAunBiIdidQmr2y5in7tyfKGObUaln4EtOO2s6vwTc7wygAQ==",
+   "t_send_ms": 1797600095399,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-order-count-10s": "4",
+    "x-mbx-order-count-1d": "4",
+    "x-mbx-used-weight": "31",
+    "x-mbx-used-weight-1m": "31"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "orderId": 5785322,
+    "orderListId": -1,
+    "clientOrderId": "og-probe-ioc-mxt0ogah",
+    "transactTime": 1797600095719
+   }
+  },
+  {
+   "label": "B13 lookup by shared client id (two orders share it)",
+   "method": "GET",
+   "path": "/api/v3/order",
+   "query": "symbol=BTCUSDT&origClientOrderId=og-probe-ioc-mxt0ogah&timestamp=1797600096019&signature=ZapdwKzmBe%2F8DQmbdx40lN8%2BD2ROHAc%2BIzdOrQsFtYReqI9cyCS3gJAC2KLxsYbFzL8tQwt64Pd4E3xT%2FThKAQ%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&origClientOrderId=og-probe-ioc-mxt0ogah&timestamp=1797600096019",
+   "signature_b64": "ZapdwKzmBe/8DQmbdx40lN8+D2ROHAc+IzdOrQsFtYReqI9cyCS3gJAC2KLxsYbFzL8tQwt64Pd4E3xT/ThKAQ==",
+   "t_send_ms": 1797600096019,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "34",
+    "x-mbx-used-weight-1m": "34"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "orderId": 5785322,
+    "orderListId": -1,
+    "clientOrderId": "og-probe-ioc-mxt0ogah",
+    "price": "39575.82000000",
+    "origQty": "0.00016000",
+    "executedQty": "0.00000000",
+    "cummulativeQuoteQty": "0.00000000",
+    "status": "NEW",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "stopPrice": "0.00000000",
+    "icebergQty": "0.00000000",
+    "time": 1797600095719,
+    "updateTime": 1797600095719,
+    "isWorking": true,
+    "workingTime": 1797600095719,
+    "origQuoteOrderQty": "0.00000000",
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B14 cancel reused-id order by orderId",
+   "method": "DELETE",
+   "path": "/api/v3/order",
+   "query": "symbol=BTCUSDT&orderId=5785322&timestamp=1797600096641&signature=kB9Wo4dACYweKwiQ3unMovkrHNUC8R9IF8AFLx3B2Tbf2q9Km0FwD1LFi83uQOjS%2BpWS5QYrSx2g1OX5rElkBg%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&orderId=5785322&timestamp=1797600096641",
+   "signature_b64": "kB9Wo4dACYweKwiQ3unMovkrHNUC8R9IF8AFLx3B2Tbf2q9Km0FwD1LFi83uQOjS+pWS5QYrSx2g1OX5rElkBg==",
+   "t_send_ms": 1797600096641,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "35",
+    "x-mbx-used-weight-1m": "35"
+   },
+   "reply": {
+    "symbol": "BTCUSDT",
+    "origClientOrderId": "og-probe-ioc-mxt0ogah",
+    "orderId": 5785322,
+    "orderListId": -1,
+    "clientOrderId": "TOGUqupAfd66PSjAvRynLB",
+    "transactTime": 1797600096948,
+    "price": "39575.82000000",
+    "origQty": "0.00016000",
+    "executedQty": "0.00000000",
+    "origQuoteOrderQty": "0.00000000",
+    "cummulativeQuoteQty": "0.00000000",
+    "status": "CANCELED",
+    "timeInForce": "GTC",
+    "type": "LIMIT",
+    "side": "BUY",
+    "selfTradePreventionMode": "EXPIRE_MAKER"
+   }
+  },
+  {
+   "label": "B15 openOrders (expect none of ours)",
+   "method": "GET",
+   "path": "/api/v3/openOrders",
+   "query": "symbol=BTCUSDT&timestamp=1797600097245&signature=4tQmZxTse4%2FoHSpzGwfFHZ1aVifi%2FHqkwCK2dD9exzu3B1%2FGYp0A%2F0qntvkfszYIKSQY%2Fcjd7srpDXHPEUOLCA%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&timestamp=1797600097245",
+   "signature_b64": "4tQmZxTse4/oHSpzGwfFHZ1aVifi/HqkwCK2dD9exzu3B1/GYp0A/0qntvkfszYIKSQY/cjd7srpDXHPEUOLCA==",
+   "t_send_ms": 1797600097245,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "40",
+    "x-mbx-used-weight-1m": "40"
+   },
+   "reply": []
+  },
+  {
+   "label": "B16 allOrders for this run window",
+   "method": "GET",
+   "path": "/api/v3/allOrders",
+   "query": "symbol=BTCUSDT&startTime=1797600029826&timestamp=1797600097855&signature=NvoU7l9S8b6oNjzZUblJIkvu0i%2BsTzfx50EHfYIRI1YQNL606n13tPvPsSqi78kPxkxcWS1YV5L%2BvFYCNQqICQ%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "symbol=BTCUSDT&startTime=1797600029826&timestamp=1797600097855",
+   "signature_b64": "NvoU7l9S8b6oNjzZUblJIkvu0i+sTzfx50EHfYIRI1YQNL606n13tPvPsSqi78kPxkxcWS1YV5L+vFYCNQqICQ==",
+   "t_send_ms": 1797600097856,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "60",
+    "x-mbx-used-weight-1m": "60"
+   },
+   "reply": [
+    {
+     "symbol": "BTCUSDT",
+     "orderId": 5785313,
+     "orderListId": -1,
+     "clientOrderId": "og-probe-rest-mxt0ogah",
+     "price": "39575.82000000",
+     "origQty": "0.00016000",
+     "executedQty": "0.00000000",
+     "cummulativeQuoteQty": "0.00000000",
+     "status": "CANCELED",
+     "timeInForce": "GTC",
+     "type": "LIMIT",
+     "side": "BUY",
+     "stopPrice": "0.00000000",
+     "icebergQty": "0.00000000",
+     "time": 1797600090148,
+     "updateTime": 1797600092606,
+     "isWorking": true,
+     "workingTime": 1797600090148,
+     "origQuoteOrderQty": "0.00000000",
+     "selfTradePreventionMode": "EXPIRE_MAKER"
+    },
+    {
+     "symbol": "BTCUSDT",
+     "orderId": 5785321,
+     "orderListId": -1,
+     "clientOrderId": "og-probe-ioc-mxt0ogah",
+     "price": "44104.29000000",
+     "origQty": "0.00014000",
+     "executedQty": "0.00014000",
+     "cummulativeQuoteQty": "6.16277760",
+     "status": "FILLED",
+     "timeInForce": "IOC",
+     "type": "LIMIT",
+     "side": "BUY",
+     "stopPrice": "0.00000000",
+     "icebergQty": "0.00000000",
+     "time": 1797600093836,
+     "updateTime": 1797600093836,
+     "isWorking": true,
+     "workingTime": 1797600093836,
+     "origQuoteOrderQty": "0.00000000",
+     "selfTradePreventionMode": "EXPIRE_MAKER"
+    },
+    {
+     "symbol": "BTCUSDT",
+     "orderId": 5785322,
+     "orderListId": -1,
+     "clientOrderId": "og-probe-ioc-mxt0ogah",
+     "price": "39575.82000000",
+     "origQty": "0.00016000",
+     "executedQty": "0.00000000",
+     "cummulativeQuoteQty": "0.00000000",
+     "status": "CANCELED",
+     "timeInForce": "GTC",
+     "type": "LIMIT",
+     "side": "BUY",
+     "stopPrice": "0.00000000",
+     "icebergQty": "0.00000000",
+     "time": 1797600095719,
+     "updateTime": 1797600096948,
+     "isWorking": true,
+     "workingTime": 1797600095719,
+     "origQuoteOrderQty": "0.00000000",
+     "selfTradePreventionMode": "EXPIRE_MAKER"
+    }
+   ]
+  },
+  {
+   "label": "B17 rateLimit/order",
+   "method": "GET",
+   "path": "/api/v3/rateLimit/order",
+   "query": "timestamp=1797600098448&signature=JRTY4zDs%2Bn3aXKy18z0mxfHdGVwXMzLHo0ElCSdX1W1sOPj1QBKt0d1q%2FFRmLYLYV1qB5Yg4tJ03uVIcqJv%2FBw%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "timestamp=1797600098448",
+   "signature_b64": "JRTY4zDs+n3aXKy18z0mxfHdGVwXMzLHo0ElCSdX1W1sOPj1QBKt0d1q/FRmLYLYV1qB5Yg4tJ03uVIcqJv/Bw==",
+   "t_send_ms": 1797600098448,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "100",
+    "x-mbx-used-weight-1m": "100"
+   },
+   "reply": [
+    {
+     "rateLimitType": "ORDERS",
+     "interval": "SECOND",
+     "intervalNum": 10,
+     "limit": 50,
+     "count": 4
+    },
+    {
+     "rateLimitType": "ORDERS",
+     "interval": "DAY",
+     "intervalNum": 1,
+     "limit": 160000,
+     "count": 4
+    }
+   ]
+  },
+  {
+   "label": "B18 account after",
+   "method": "GET",
+   "path": "/api/v3/account",
+   "query": "omitZeroBalances=true&timestamp=1797600099074&signature=WDrAbYylIgk7ZQcFm5xl%2Fh9%2FIQezH0WJyBNlMD%2BSZmdStmbeQqabhJ48RcoxnP79rQg3GpQTvJ3QOW5rz2odBA%3D%3D",
+   "body": null,
+   "content_type": null,
+   "signed_payload": "omitZeroBalances=true&timestamp=1797600099074",
+   "signature_b64": "WDrAbYylIgk7ZQcFm5xl/h9/IQezH0WJyBNlMD+SZmdStmbeQqabhJ48RcoxnP79rQg3GpQTvJ3QOW5rz2odBA==",
+   "t_send_ms": 1797600099074,
+   "status": 200,
+   "x_mbx": {
+    "x-mbx-used-weight": "120",
+    "x-mbx-used-weight-1m": "120"
+   },
+   "reply": {
+    "makerCommission": 0,
+    "takerCommission": 0,
+    "buyerCommission": 0,
+    "sellerCommission": 0,
+    "commissionRates": {
+     "maker": "0.00000000",
+     "taker": "0.00000000",
+     "buyer": "0.00000000",
+     "seller": "0.00000000"
+    },
+    "canTrade": true,
+    "canWithdraw": true,
+    "canDeposit": true,
+    "brokered": false,
+    "requireSelfTradePrevention": false,
+    "preventSor": false,
+    "updateTime": 1797600096948,
+    "accountType": "SPOT",
+    "balances": [
+     {
+      "asset": "BNB",
+      "free": "1.00000000",
+      "locked": "0.00000000"
+     },
+     {
+      "asset": "BTC",
+      "free": "1.00014000",
+      "locked": "0.00000000"
+     },
+     {
+      "asset": "USDT",
+      "free": "9993.83722240",
+      "locked": "0.00000000"
+     },
+     {
+      "asset": "ETH",
+      "free": "1.00000000",
+      "locked": "0.00000000"
+     }
+    ],
+    "permissions": [
+     "SPOT"
+    ],
+    "uid": 1797599631263078100
+   }
+  }
+ ]
+}
