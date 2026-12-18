@@ -114,8 +114,8 @@ export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, gateLog, hos
 }
 
 export class QemuGuest {
-  constructor({ bootDir, image, hostPorts, owner, ledgerLog, cpu = process.env.FERRUMOS_QEMU_CPU || "Broadwell-noTSX", bootSeconds = 240, minFreeMb = 2000, onAc = null, log = () => {} }) {
-    Object.assign(this, { bootDir, image, hostPorts, owner, ledgerLog, cpu, bootSeconds, minFreeMb, onAc, log });
+  constructor({ bootDir, image, hostPorts, owner, ledgerLog, memory = "2048M", cpu = process.env.FERRUMOS_QEMU_CPU || "Broadwell-noTSX", bootSeconds = 240, minFreeMb = 2000, onAc = null, log = () => {} }) {
+    Object.assign(this, { bootDir, image, hostPorts, owner, ledgerLog, memory, cpu, bootSeconds, minFreeMb, onAc, log });
     this.serialLog = path.join(bootDir, "serial.log");
     this.gateLog = path.join(bootDir, "gate.log");
     this.exited = false;
@@ -141,7 +141,7 @@ export class QemuGuest {
     if (!this.release) throw new Error(`QEMU lock ${LOCK_DIR} is held (${JSON.stringify(lockInfo())})`);
     fs.mkdirSync(this.bootDir, { recursive: true });
     const launch = (accel, cpu) => {
-      const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "..", "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts });
+      const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "..", "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts, memory: this.memory });
       this.log(`qemu ${args.join(" ")}`);
       const child = spawn(qemu, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
       child.stdout.setEncoding("latin1");
