@@ -201,6 +201,36 @@ Harness defects found on the real kernel and fixed (each with a test where a tes
    start). K19 (c)'s 12 s hold then took over 3 minutes and the step timed out before its call. The harness measures
    the rate from records and scales these holds (`3f0e04a`, outcome `hold_scaled`).
 
+Runs (kind, result, time): `cover1` mock, aborted by me at K14 to add the crash ending; `cover2` mock, completed, 26
+min; `cover3` development, refused at boot (post-lock memory check, 1,935 MB); `cover4` development against
+`test/standin_exchange.mjs`, completed, 25 min; `cover5` development, completed, 24 min, every one of the 48
+repetitions (every attempt and every form once, A1 and A2 too) with all steps ending `bye` or `crash`; `full1`
+development, the whole schedule at the plan's counts (378 repetitions, arm A 10 + 3).
+
+Time budgets (ms of the 5,000 ms window left when the exchange received the request; cover5, local stand-in, so
+network time is near zero; `budgets.mjs`): agent NEW median 4,159 (min 3,401 to 3,604 across runs, K19 (c)'s
+deliberately old request excluded); agent CANCEL 4,164; operator cancel-alls over COM4: sweep 3,527, kill1 3,469,
+kill2 3,595; account check 3,130. The typed sweep of dry4 had 915. Relay copies: replay_after_cancel copy 1,173;
+replay_filled copies +2,998 to -2,006 (the last two late by design, `-1021`); hold -26,396 (`-1021` by design).
+
+## Part 3: the offline verifier (og/verifier 2a31c5e1) on the dry-run records, as a black box
+
+Output files beside each record: `<run>.verify.txt` (the record as made) and `<run>.verify-diagnostic-copy.txt` (a
+scratch copy with `manifest.boots` rewritten as a list and, for mock-kind runs, an empty `lookups.jsonl` added, then
+new checksums; labelled, never used as evidence). Classification: (a) harness or relay differs from 13.1, (b) kernel
+or attempt program, (c) the verifier seems to misread the design, (d) the design is unclear.
+
+| Complaint (exact text) | Records | Class | Note |
+|---|---|---|---|
+| `could not run: internal: TypeError: manifest.boots.filter is not a function` | all | (d) | 13.1 lists `boots` with no type; the harness writes the count, the verifier expects a list. Nothing else is judged until this is settled |
+| `input: missing boot-1/lookups.jsonl` | cover1 | (a), fixed `75fae38` | 13.1 lists it in every boot |
+| `input: boot-1/witness: no reads` | cover2 (mock kind) | (d) | a mock-kind boot has no exchange witness by construction; 13.1 does not say whether `witness/` is required then |
+| `check 0: pins agent_sha256 is not 64 hex` (and caution, image hash, kernel_build, check 3 hashes) | all | expected | pins are empty before the amendment |
+| `check 0: expected.json: unknown form K6/` and `K6\|\|1 reps 1 not allowed by the schedule` | all | (c), second line maybe (d) | 14.1: K6 runs both sides unless `form` is buy or sell, so `form` "" is K6's one form; whether a development record may use 1 repetition ("a subset of the schedule") is not said |
+| `check 5: boot-1: 182 [OPERATOR] echoes on COM1 with no command the harness sent on the operator line` (with `MEASURED keyboard_commands 182`) | cover4, cover5 | (d) | 9.4 says `typed` then means sent on the operator line and adds no member; the record cannot tell the channel, and the verifier seems to expect it can |
+| `check 14: ... target real carries x-ferrumos-mock` | cover4, cover5 | artefact | the "real" target there is the local stand-in, which marks every reply |
+| `NOT_EXECUTED K19 boot=1 rep=3 step=39 cause=timeout` | cover4 | harness, fixed `3f0e04a` | the guest-clock hold; cover5 has no such line |
+
 ## Open: a test process that did not exit
 
 `harness_exchange.test.mjs` run by `node --test` did not exit after its ban test followed by its reset test (each
