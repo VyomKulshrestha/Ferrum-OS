@@ -496,9 +496,20 @@ export class OrderBoot {
   }
   // A fresh beacon of a round >= r: never the round already under way (it can
   // be almost 3 s old, and a signed request has 5 s from its round start).
-  async beaconAtLeast(r) {
-    const want = Math.max(r, roundAt(Date.now()) + 1);
-    return this.beaconRound(want);
+  // A beacon that reaches the harness more than freshMs after its round start
+  // (drand relays took up to 4.8 s in full1) leaves too little of the 5 s
+  // window for the command and the send: the next round is taken instead.
+  async beaconAtLeast(r, freshMs = this.o.freshBeaconMs ?? 3000) {
+    let want = Math.max(r, roundAt(Date.now()) + 1);
+    for (let t = 0; t < 5; t++) {
+      const b = await this.beaconRound(want);
+      if (!b) return null;
+      const age = Date.now() - roundStartMs(b.round);
+      if (age <= freshMs) return b;
+      this.outcome("beacon_too_old", `round ${b.round} in hand ${age} ms after its start; next round`);
+      want = Math.max(b.round + 1, roundAt(Date.now()) + 1);
+    }
+    return null;
   }
   async sleepG(ms) {
     const end = Date.now() + Math.max(0, ms);
