@@ -729,6 +729,8 @@ function indexRelay(B, R, tag) {
       const c = pendingReq.get(k);
       if (!c) { fail(R, 11, `${tag}: relay.jsonl:${x._line} exchange reply with no request`); continue; }
       pendingReq.delete(k);
+      // 13.1: an ex_resp repeats its ex_req's members (same req and query).
+      for (const m of ["target", "method", "url_path", "query", "mode", "copy", "port", "run"]) if (JSON.stringify(c.req[m]) !== JSON.stringify(x[m])) fail(R, 11, `${tag}: relay.jsonl:${x._line} reply's ${m} differs from its request's`);
       c.resp = x;
       const body = typeof x.body === "string" ? safeJson(x.body) : x.body;
       c.status = x.status;
