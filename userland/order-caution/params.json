@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "status": "placeholder",
+  "note": "NOT FITTED. Development values only; tools/order/fit_caution.mjs replaces this file with the fit over 30 days of public test-network 1-minute klines ending at least 7 days before the first counted boot, and the amendment pins its SHA-256.",
+  "window": 15,
+  "t1": 30,
+  "t2": 60,
+  "t3": 120
+}
