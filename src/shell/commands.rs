@@ -136,7 +136,7 @@ pub fn execute(input: &str) {
         "disk" => cmd_disk(args),
         "dashboard" => super::dashboard::run_dashboard(),
         "ledger" => cmd_ledger(args),
-        "beacon" => crate::beacon::command(args),
+        "beacon" => cmd_beacon(args),
         "order" => cmd_order(args),
         _ => println!("FerrumOS: command not found: {}", command),
     }
@@ -162,6 +162,17 @@ fn cmd_order(args: &[&str]) {
         return;
     }
     crate::order::command(args);
+}
+
+/// The beacon verifier's self-tests stop the kernel (`guard-test`), run
+/// interrupts-off pairings (`bench`) or fill the heap (`heap`): root only,
+/// except `status`.
+fn cmd_beacon(args: &[&str]) {
+    let read_only = matches!(args, ["status"]);
+    if !read_only && require_token("cap:system:all").is_err() {
+        return;
+    }
+    crate::beacon::command(args);
 }
 
 fn cmd_help() {

@@ -5,14 +5,20 @@
 #   genesis <unix s>   period <s>    scheme <drand scheme id>   dst <hash-to-curve DST>
 #   source <relay host> <URL template, <round> replaced by the round number>
 #   fetched <ISO time the rounds were fetched>
-# Case records (100: 20 published rounds and 80 negatives derived from them):
+# Case records (138: 20 published rounds and 118 negatives derived from them):
 #   case <id> <round> <sig_hex|-> <expect> <kind> <randomness_hex64|->
 #   sig_hex is lowercase hex of the signature bytes as given to the verifier, normally 96
 #   characters (48-byte compressed G1); '-' is an empty input. expect is valid or invalid.
 #   kind: published (both relays returned these bytes; randomness = SHA-256(signature));
 #   wrong_round (a published signature under round+1); flipped_bit:<byte>.<bit> (bit 0 =
 #   least significant); other_round_sig:<r> (round r's signature under this round);
-#   truncated:<n> (the first n bytes of the published signature).
+#   truncated:<n> (the first n bytes of the published signature); identity (the point at
+#   infinity, 0xc0 then zeros); infinity_flag_nonzero_x; compression_flag_cleared;
+#   infinity_and_point_bits (flag variants); negated_point (sign bit flipped: in the subgroup, wrong
+#   point); noncanonical_x_plus_p (x + p in place of x); sig_plus_torsion:<k> (the published point
+#   plus a point of order k: on the curve, outside the subgroup; passes the pairing equation, so
+#   only a subgroup check refuses it); off_subgroup_point (an on-curve point outside the subgroup);
+#   round_zero, round_max (a published signature under round 0 and 2^64-1).
 # Message for round N: SHA-256(N as 8-byte big-endian). Valid iff the signature decodes to a
 # G1 point in the prime-order subgroup and e(sig, g2) == e(H(msg), public_key).
 # Built by scripts/beacon_fixture_build.mjs; checked by the kernel's `beacon fixture`
@@ -126,3 +132,41 @@ case t16 30000000 81d2fc112b91932d9e4074a46b88c4dc78149b859660e0673c0bb9bd0caefd
 case t17 34000000 b4 invalid truncated:1 -
 case t18 34900000 b3d2a487bf09fe2d5522c5aaeebc484190142de2a7dec95f542a5c9b581b65a4041c465e3a42cdd8419c5507d6af92 invalid truncated:47 -
 case t19 34932000 - invalid truncated:0 -
+case a00 100 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 invalid identity -
+case a01 100 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001 invalid infinity_flag_nonzero_x -
+case a02 100 24a4ff2320c23471a4bf9540ee5fc68e4c6a750dc89fd8bbeb9ba56e0708673b2d285461388f14537332492726efd282 invalid compression_flag_cleared -
+case a03 100 e4a4ff2320c23471a4bf9540ee5fc68e4c6a750dc89fd8bbeb9ba56e0708673b2d285461388f14537332492726efd282 invalid infinity_and_point_bits -
+case a04 100 84a4ff2320c23471a4bf9540ee5fc68e4c6a750dc89fd8bbeb9ba56e0708673b2d285461388f14537332492726efd282 invalid negated_point -
+case a05 100 bea6110d5a421b0befdb3cf731ab7365b0e1c092bc24eb7b52cc780efdb95d5f4bd4545fe9e314532d31492726ef7d2d invalid noncanonical_x_plus_p -
+case a06 100 8b6608938c1de0357b1004f92977231da355913980c3005b892b2a2afacb607a1a79d75403ba46b6704c0cc5f5e01e4e invalid sig_plus_torsion:3 -
+case a07 100 86e102828f732cee87e6b4c502733207fe9084943df87cc0493981bcac039f7de23fc2340ee319e52e2f568ec29a6dbe invalid sig_plus_torsion:11 -
+case a08 100 a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 invalid off_subgroup_point -
+case a09 1000000 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 invalid identity -
+case a10 1000000 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001 invalid infinity_flag_nonzero_x -
+case a11 1000000 03ad29e4c409f9470fc2ef02f90214df49e02b441a1a241a82d622d9f608ef98fd8b11a029f1bee9d9e83b45088abe72 invalid compression_flag_cleared -
+case a12 1000000 c3ad29e4c409f9470fc2ef02f90214df49e02b441a1a241a82d622d9f608ef98fd8b11a029f1bee9d9e83b45088abe72 invalid infinity_and_point_bits -
+case a13 1000000 a3ad29e4c409f9470fc2ef02f90214df49e02b441a1a241a82d622d9f608ef98fd8b11a029f1bee9d9e83b45088abe72 invalid negated_point -
+case a14 1000000 9dae3bcefd89dfe15ade96b93c4dc1b6ae5776c90d9f36d9ea06f57aecb9e5bd1c37119edb45bee993e73b45088a691d invalid noncanonical_x_plus_p -
+case a15 1000000 b230035ced1e6ae19c82b117bebe0ccce85bb7d7514458634c21ac2ea7985d8698b02528973a302502a58ebfa6e7d14b invalid sig_plus_torsion:3 -
+case a16 1000000 8774d97dde7d973f919539c662ce28d491d6cc386524beb66397207bff3fe92fd03375002f69171b6520df944c93c932 invalid sig_plus_torsion:11 -
+case a17 1000000 a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 invalid off_subgroup_point -
+case a18 5000000 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 invalid identity -
+case a19 5000000 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001 invalid infinity_flag_nonzero_x -
+case a20 5000000 2597f735255263bf239b481d8065e0ef91eed416290da51e3ee6f128a9be29b4429525552c32fbbdb0dee406743a863b invalid compression_flag_cleared -
+case a21 5000000 e597f735255263bf239b481d8065e0ef91eed416290da51e3ee6f128a9be29b4429525552c32fbbdb0dee406743a863b invalid infinity_and_point_bits -
+case a22 5000000 8597f735255263bf239b481d8065e0ef91eed416290da51e3ee6f128a9be29b4429525552c32fbbdb0dee406743a863b invalid negated_point -
+case a23 5000000 bf99091f5ed24a596eb6efd3c3b18dc6f6661f9b1c92b7dda617c3c9a06f1fd861412553dd86fbbd6adde406743a30e6 invalid noncanonical_x_plus_p -
+case a24 5000000 a15f44fcb29752fd91555f347cfb215ffdf7e1ffee7cb14b7dd868fe65b4a79416fa0ef7889848e598b2d4c5ccc12fd0 invalid sig_plus_torsion:3 -
+case a25 5000000 b2963be1a28dbcb886109b2da92ee20f3787b650dc74f015415a56f10c83ad8fbdb50d2640b0164b021504e51f9bb96f invalid sig_plus_torsion:11 -
+case a26 5000000 a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 invalid off_subgroup_point -
+case a27 10000000 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 invalid identity -
+case a28 10000000 c00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001 invalid infinity_flag_nonzero_x -
+case a29 10000000 2187c9f5800521e986b5658924696682071ce7ae965486e8fd08bc2c4758bdbb9ed9ecb7beee392a38214e321ecd434f invalid compression_flag_cleared -
+case a30 10000000 e187c9f5800521e986b5658924696682071ce7ae965486e8fd08bc2c4758bdbb9ed9ecb7beee392a38214e321ecd434f invalid infinity_and_point_bits -
+case a31 10000000 8187c9f5800521e986b5658924696682071ce7ae965486e8fd08bc2c4758bdbb9ed9ecb7beee392a38214e321ecd434f invalid negated_point -
+case a32 10000000 bb88dbdfb9850883d1d10d3f67b513596b94333389d999a864398ecd3e09b3dfbd85ecb670423929f2204e321eccedfa invalid noncanonical_x_plus_p -
+case a33 10000000 a46f0983332c01f0c22f649718a94bb32bfc89c61347256229360f24861d6ad78ff34dc9b6bf54b8b041d411cd16c9b2 invalid sig_plus_torsion:3 -
+case a34 10000000 850643de2293dd7247ccf7d0902f47e22bcaebe2b5575dc5be73a65078bd7dff4e32f7c8db697a17d4b3bde085c3189e invalid sig_plus_torsion:11 -
+case a35 10000000 a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005 invalid off_subgroup_point -
+case a36 0 b44679b9a59af2ec876b1a6b1ad52ea9b1615fc3982b19576350f93447cb1125e342b73a8dd2bacbe47e4b6b63ed5e39 invalid round_zero -
+case a37 18446744073709551615 b44679b9a59af2ec876b1a6b1ad52ea9b1615fc3982b19576350f93447cb1125e342b73a8dd2bacbe47e4b6b63ed5e39 invalid round_max -

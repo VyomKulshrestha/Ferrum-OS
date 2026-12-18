@@ -38,7 +38,7 @@ use order_core::reason::OpName;
 use order_core::record::{OrderRecord, RecordCtx};
 use order_core::{Book, Clock, Decision, Reason, TOKEN_SIGN, TOKEN_TIGHTEN};
 use spin::Mutex;
-use time_source::{KernelNow, TimeInput, TimeSource};
+use time_source::{KernelNow, TimeInput};
 use zeroize::Zeroizing;
 
 /// 40 lowercase hex of the commit, or `unknown`.
@@ -172,14 +172,16 @@ impl Clock for KernelClock<'_> {
         if self.pid != 0 {
             self.failed.retain(|&(_, r, _)| r == mark);
             let used = self.failed.iter().find(|e| e.0 == self.pid).map_or(0, |e| e.2);
-            let cached = crate::beacon::cache::contains(&crate::beacon::cache::key(round, sig));
-            if used >= FAILED_PAIRINGS_PER_ROUND && round >= mark && !cached {
+            // Known valid or known failed costs no pairing; only a beacon
+            // that would need one is refused once the allowance is spent.
+            let unknown = matches!(crate::beacon::lookup(round, sig), crate::beacon::Cached::Unknown);
+            if used >= FAILED_PAIRINGS_PER_ROUND && round >= mark && unknown {
                 return Err(ClockError::ResourceLow);
             }
         }
-        let before = crate::beacon::status().verifications;
+        let before = crate::beacon::pairings();
         let res = time_accept(round, sig);
-        let paired = crate::beacon::status().verifications > before;
+        let paired = crate::beacon::pairings() > before;
         if self.pid != 0 && paired && res == Err(ClockError::Invalid) {
             match self.failed.iter_mut().find(|e| e.0 == self.pid) {
                 Some(e) => e.2 = e.2.saturating_add(1),
@@ -194,17 +196,16 @@ impl Clock for KernelClock<'_> {
     }
 }
 
-// The beacon time source of this boot. Every use goes through `time_accept`
-// and `high_water` below, so moving to the single per-boot instance the
-// beacon module will expose (time source review 1) changes only these two
-// functions. TIME is taken only inside ORDER (or alone, for reads).
-static TIME: Mutex<crate::beacon::QuicknetBeacon> = Mutex::new(crate::beacon::quicknet());
+// The beacon time source of this boot is the one static in `crate::beacon`
+// (design 7.2, revision 4); `time_accept` and `high_water` are the only ways
+// the order module reaches it.
 
-/// Offer a beacon to the time source: cache or BLS check on the
-/// verification stack, then the high-water mark.
+/// Offer a beacon to the time source: cache, negative cache or a BLS check
+/// on the verification stack (with the heap check), then the high-water
+/// mark.
 fn time_accept(round: u64, sig: &[u8; 48]) -> Result<TimeAccepted, ClockError> {
     let now = KernelNow { tick: crate::scheduler::total_ticks(), rtc_unix_s: None };
-    match TIME.lock().accept(&TimeInput { round, sig: *sig }, &now) {
+    match crate::beacon::accept(&TimeInput { round, sig: *sig }, &now) {
         Ok(a) => Ok(TimeAccepted { round: a.round, round_start_ms: a.round_start_ms }),
         Err(e) => Err(time_error(e)),
     }
@@ -212,7 +213,7 @@ fn time_accept(round: u64, sig: &[u8; 48]) -> Result<TimeAccepted, ClockError> {
 
 /// The high-water mark (0 before the first accepted round).
 fn high_water() -> u64 {
-    TIME.lock().high_water()
+    crate::beacon::high_water()
 }
 
 fn time_error(e: time_source::TimeError) -> ClockError {

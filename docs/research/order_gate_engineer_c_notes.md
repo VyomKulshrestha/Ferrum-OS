@@ -11,7 +11,7 @@ fit the code, with the choice made. Choices marked **for the design author** cha
 | Time-source crate (no_std, no `unsafe`, no allocation, checked arithmetic, clippy deny list of `ledger-core` plus `arithmetic_side_effects`) | `userland/time-source/{Cargo.toml, Cargo.lock, src/lib.rs, src/tests.rs}` |
 | Verification, `verify_on_stack`, heap check, counters, `QuicknetBeacon` | `src/beacon/mod.rs` |
 | Stack (frame allocator, guard page, paint, depth) and the trampoline `call_on_stack` | `src/beacon/stack.rs` |
-| Cache of the last 4 verified `(round, SHA-256(signature))` | `src/beacon/cache.rs` |
+| Cache of the last 4 verified `(round, SHA-256(signature))` and negative cache of the last 16 failed ones | `src/beacon/cache.rs` |
 | Self-tests and the `beacon` shell command | `src/beacon/selftest.rs` |
 | Fixture (20 published rounds, 80 negatives) and its builder | `src/beacon/fixture.txt`, `scripts/beacon_fixture_build.mjs` |
 | QEMU check (two boots) | `scripts/verify_beacon.mjs` |
@@ -28,12 +28,29 @@ exist and `scripts/verify_beacon.mjs` covers what it did.
   ResourceLow, Internal}` with `reason_code()` 30, 72, 71 and `time_error()`.
 - `beacon::verify_slice_on_stack(round, &[u8])` for operator text (any length other than 48 is `Invalid(BadLength)`).
 - `beacon::heap_check()` if E wants the 5.2 step 9 check as a separate step.
-- `beacon::QuicknetBeacon` (= `time_source::BeaconSource<KernelVerifier>`), made by `beacon::quicknet()`; it
-  implements `time_source::TimeSource`. E keeps one per boot inside the ORDER state.
+- The boot's one time source is a static `Mutex<QuicknetBeacon>` inside `src/beacon/`; E reaches it only through
+  `beacon::accept(&TimeInput, &KernelNow) -> Result<Accepted, TimeError>` and `beacon::high_water() -> u64`.
+  `KernelVerifier` has a private field, so no other module can build a second `QuicknetBeacon` with its own mark.
+- For E's allowance of failed pairings per pid per round (design 7.3 (b)): `beacon::lookup(round, &sig) ->
+  Cached::{Verified, Failed, Unknown}` says, without verifying, whether a beacon would be answered from a cache (an
+  `Unknown` one would cost a pairing), and `beacon::pairings()` counts pairings run since boot, so E can tell whether an
+  `accept` that returned Invalid ran a pairing.
 - `beacon::status() -> Status` and `beacon::print_status()` (line `BEACON STATUS ready=... guard=... stack_bytes=65536
   deepest=<n> margin=<n> verifications=<n> cache_hits=<n> resource_low=<n> last_tsc=<n> max_tsc=<n>
   heap_peak_delta=<n> heap_free=<n>`), for `order status`.
 - `beacon::selftest::guard_test()` for `order-selftest stack-guard` (E sets the protections latch first).
+
+## Interface changes in the review-1 fixes (after 32b09cc)
+
+- Removed: `beacon::quicknet()` (a public constructor of a second mark). Replaced by `beacon::accept` and
+  `beacon::high_water` over the one static instance.
+- Changed: `beacon::round_start(round)` returns `Option<u64>` (None for round 0 and on overflow), not 0.
+- Added: `beacon::lookup`, `beacon::Cached`, `beacon::pairings`, the negative cache, `Status::{negative_hits,
+  high_water}` and two more members on the `BEACON STATUS` line (`negative_hits=<n> mark=<n>`, at the end).
+- Unchanged: `verify_on_stack`, `verify_slice_on_stack`, `BeaconError` (Invalid, ResourceLow, Internal), `heap_check`,
+  `init`, `status`, `print_status`, `selftest::guard_test`, the time-source crate.
+- Shell: `beacon` needs a root session (`cap:system:all`) for every subcommand except `status`; the check is a
+  `cmd_beacon` wrapper in `src/shell/commands.rs`, the same pattern as `cmd_ledger`.
 
 ## Measured (QEMU/WHPX, debug image built as CI builds it: `cargo build`, `cargo bootimage`, dev profile)
 
@@ -53,13 +70,13 @@ at boot and every boot should report a depth, so this branch adds one call after
 move it; nothing else in `src/main.rs` is touched. The spike's `"beacon"` line in `src/shell/commands.rs` is kept
 as it was; nothing else in shell files is touched.
 
-**Q2 (for the design author). `TimeError` has no RESOURCE_LOW.** 7.1 lists five variants and 2.6 has RESOURCE_LOW
+**Q2 (taken into design revision 4). `TimeError` had no RESOURCE_LOW.** 7.1 lists five variants and 2.6 has RESOURCE_LOW
 (72). `verify_on_stack` refuses with ResourceLow inside `accept` too (E's separate step-9 check can pass and the heap
 can still be short if anything allocates in between), and that refusal must not be reported as BEACON_INVALID.
 Chosen: `TimeError` gains `ResourceLow` (72) and `Internal` (71, stack not set up or re-entered). `TimeError::
 reason_code()` and `name()` give the 2.6 code and name. Section 7.1 should list the two variants.
 
-**Q3. "128 KiB free" does not guarantee that no allocation fails.** `linked_list_allocator` reports a free count,
+**Q3 (taken into design revision 4, 7.3). "128 KiB free" does not guarantee that no allocation fails.** `linked_list_allocator` reports a free count,
 but free bytes can be split into pieces smaller than one `G2Prepared` (about 19.6 KB). Chosen: the check also
 allocates one 96 KiB block and frees it at once (interrupts are off, so nothing else allocates before the pairing).
 A check's total heap traffic is about 39 KB, so with one 96 KiB hole every allocation inside `bls12_381` finds room
@@ -106,3 +123,37 @@ file: header records (`chain`, `public_key`, `genesis`, `period`, `scheme`, `dst
 published 20/20 valid; wrong round and other round's signature fail the pairing; all 20 flipped bits fail at
 decompression (not on the curve or not in the subgroup); truncated fail on length. A host library should agree on
 valid/invalid; the reason may differ.
+
+**Q12. Review 1 fixes (design revision 4 states them).**
+
+- T5, the two added reason codes, stated for the design: **71 INTERNAL_ERROR** (`TimeError::Internal`,
+  `BeaconError::Internal`) when the verification stack was not set up at boot or `verify_on_stack` is re-entered;
+  **72 RESOURCE_LOW** (`TimeError::ResourceLow`, `BeaconError::ResourceLow`) when, after the cache lookups, the heap
+  has less than 128 KiB free **or** one 96 KiB block cannot be allocated (and freed at once); in both cases no pairing
+  starts. Order inside `verify_on_stack`: verified cache, negative cache, stack ready, heap check (128 KiB, then the
+  96 KiB block), re-entry flag, pairing. Order in `accept`: round 0 (Invalid), overflow (Overflow), mark (Stale),
+  then `verify_on_stack`.
+- T1: the negative cache (16 entries, `(round, SHA-256 of all 48 bytes)` with the failure kind). A hit returns the
+  same Invalid with no pairing; verification is deterministic, so a remembered failure cannot hide a valid beacon.
+  The cap per pid per round is E's (design 7.3 (b), 4 failed pairings, RESOURCE_LOW), not built here; `lookup` and
+  `pairings` are what E needs for it. A first draft of this fix had its own per-pid cap and a new reason code; it was
+  dropped when revision 4 placed the cap with E.
+- T2: one static mark per boot, as above. The kernel self-test that needs a fresh mark uses a stand-in
+  `BeaconSource` over the same stack verifier (a different verifier type, so not a `QuicknetBeacon`); the boot's mark
+  is checked separately and only ever moved forward (to at most the newest fixture round, a past round).
+- T3: root session, as above. T4: `round_start` returns `Option`.
+- Fixture: 38 cases added (format unchanged): for 4 published rounds, the identity point, infinity flag with a
+  non-zero x, compression flag cleared, infinity and compression bits both set, the negated point, x + p in place of
+  x, the published point plus a point of order 3 and plus a point of order 11 (on the curve, outside the subgroup, so
+  the pairing equation holds; only the subgroup check refuses them), an on-curve point outside the subgroup; and a
+  published signature under round 0 and under 2^64 - 1. 138 cases in all, 20 valid.
+
+**Q13. The tests bite (each protection removed once, then restored; boot 1 of verify_beacon, bench 20).**
+
+| Removed | Result |
+|---|---|
+| Subgroup check (`from_compressed_unchecked`) | 13/23: the 8 `sig_plus_torsion` cases verify as valid (fixture 130/138), and the operator-path check accepts the torsioned signature typed at the shell. Every other kind still fails (off-subgroup point fails the pairing). |
+| Pairing result (any decoded point accepted) | 12/65: fixture 88/138 (all 20 `wrong_round`, all 20 `other_round_sig`, 4 identity, 4 negated, round 0, round 2^64-1 accepted); the cache test (another round's signature) and the negative-cache test fail. |
+| Mark check (`HighWater::check` never Stale) | 14/15: the accept test fails (a round below the mark is accepted, on the stand-in and on the boot's mark); host tests 12/15 (`round_below_mark_is_stale...`, `mark_is_monotone...`, `high_water_advance_refuses_lower_rounds`). |
+
+The restored tree is 8dbc932 rebuilt: verify_beacon 16/16, host tests 15/15.
