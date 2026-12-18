@@ -210,7 +210,8 @@ export class OrderBoot {
       clientOpts: {},
       marketFixtures: {},
       childGraceMs: 8_000,
-      ...o,
+      // An option given as undefined (a config without it) keeps the default.
+      ...Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)),
     };
     const { runDir, boot } = this.o;
     this.bootDir = path.join(runDir, `boot-${boot}`);

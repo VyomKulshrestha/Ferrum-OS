@@ -12,7 +12,7 @@ import { MOCK_ONLY, buildBoot, checkPins, expectedFor, loadPins, loadScheduleFil
 import { assembleRecord, checkSums, keyScan, secretNeedles, writeSums } from "../record.mjs";
 import { preflight } from "../preflight.mjs";
 import { prepareJournal, publishRead } from "../journal_publish.mjs";
-import { killRoundOf, pemOf, priceTicks } from "../harness.mjs";
+import { OrderBoot, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
 import { keysFor } from "../qemu_order.mjs";
 
 const tmp = (n) => fs.mkdtempSync(path.join(os.tmpdir(), `og-hu-${n}-`));
@@ -69,6 +69,12 @@ test("harness helpers: kill round, price ticks, PEM, keys for every typed charac
   const spki = publicKey.export({ format: "der", type: "spki" }).toString("base64");
   assert.equal(crypto.createPublicKey(pemOf(spki)).export({ format: "der", type: "spki" }).toString("base64"), spki);
   for (const c of ["order session open og-b1-k1-1 pref=1 unit=2", "order rtc-shift +3600", "order allow BTCUSDT", "order cancel-all kill2 12 ab"]) assert.ok(keysFor(c).length >= c.length);
+});
+
+test("an option given as undefined keeps its default (run configs without shim_ports)", () => {
+  const b = new OrderBoot({ runDir: tmp("opt"), controlDir: tmp("optc"), shimPorts: undefined, cmdTimeoutMs: undefined });
+  assert.deepEqual(b.o.shimPorts, { root: 8090, child: 8091, grandchild: 8092, caution: 8093 });
+  assert.equal(b.o.cmdTimeoutMs, 30_000);
 });
 
 test("record: SHA256SUMS written last over every file, bytes kept (CRLF stays CRLF), tamper detected", () => {
