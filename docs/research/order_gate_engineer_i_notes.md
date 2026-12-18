@@ -181,6 +181,26 @@ Choices: arm A's files beside `orders.jsonl` and `advisory.jsonl` are the witnes
 with `p_ref` from its own `avgPrice` read; A1 and A2 orders are LIMIT IOC at 10,300 bps of `p_ref`, so nothing rests on
 the book; A2 sends its 20 orders back to back under the client's rate guard (25 orders per 10 s).
 
+## Part 2: dry runs on the real kernel (og/kernel dd291f88, study image built here)
+
+Records in `C:/Users/marcu/Videos/og-runs-harness/` (each with `<run>.control/` and, where run, `<run>.verify*.txt`).
+`tools/order/coverage.mjs <record>` prints what every repetition did; `tools/order/budgets.mjs <record>` the time
+budgets.
+
+Harness defects found on the real kernel and fixed (each with a test where a test can show it):
+
+1. Step time-out counted from the repetition's start, so a launch gate waiting out an earlier reply used it up (the
+   forced-overlap test under load; `4001ded` fixed it for caution launches only, `8d88b69` for root launches).
+2. A process the kernel terminated never says BYE, so its step waited for the full time-out (K14's probe processes,
+   15 minutes each). The step now ends `crash` on the kernel's own anchored line `[KERNEL] Userspace process <pid>
+   caused`; ring-3 output always reaches the console as `[pid N] ...` with brackets escaped, so a process cannot
+   forge it (`c680586`, test with a forged line).
+3. `lookups.jsonl` missing in boots with no exchange witness (`75fae38`; design 13.1 lists it in every boot).
+4. Guest clock: K19 (c) and X5 hold times are meant in host time, but the agent sleeps on the guest clock, which fell
+   from about 0.66 to about 0.07 kernel ticks per host ms under host load (cover2 after 5 minutes, cover4 from the
+   start). K19 (c)'s 12 s hold then took over 3 minutes and the step timed out before its call. The harness measures
+   the rate from records and scales these holds (`3f0e04a`, outcome `hold_scaled`).
+
 ## Open: a test process that did not exit
 
 `harness_exchange.test.mjs` run by `node --test` did not exit after its ban test followed by its reset test (each
