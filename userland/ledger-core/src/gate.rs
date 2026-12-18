@@ -18,6 +18,7 @@ use crate::record::{head_line, Chain, Record, RecordFields, POLICY_PREFIX};
 use crate::time::format_rtc_utc;
 use crate::verdict::{check_verdict, signer_key_usable, Expected, SignerKey};
 use crate::{account_id_from_public_key, AccountId, Error, Payment, Reason, MAX_DROPS};
+use gate_core::service::Service;
 
 /// Line printed on both serial ports when RDRAND fails at boot (design 2).
 pub const DISABLED_LINE: &str = "[LEDGER] disabled reason=rng";
@@ -178,7 +179,7 @@ pub struct Gate {
     rate: RateWindow,
     nonces: NonceTable,
     chain: Chain,
-    closed: bool,
+    service: Service,
 }
 
 struct Pending {
@@ -249,7 +250,7 @@ impl Gate {
             rate: RateWindow::new(),
             nonces: NonceTable::new(window_ticks),
             chain: Chain::new(),
-            closed: false,
+            service: Service::Open,
             cfg,
         };
         let outcome = gate.operator_record(OperatorKind::Boot, 0, clock);
@@ -290,7 +291,7 @@ impl Gate {
 
     /// Whether `ledger close` has run.
     pub fn is_closed(&self) -> bool {
-        self.closed
+        self.service.is_closed()
     }
 
     /// The nonce table (for `ledger status`).
@@ -328,7 +329,7 @@ impl Gate {
     /// to the boot key (review m-9), so a wrong secret never yields a head
     /// that fails to verify later.
     pub fn head_line(&self, secret: &[u8; 32]) -> Option<String> {
-        if self.closed {
+        if self.service.is_closed() {
             return None;
         }
         self.signed_head(secret)
@@ -352,7 +353,7 @@ impl Gate {
         InfoOut {
             arm: self.arm.info_code(),
             signer: self.signer.info_code(),
-            service: if self.closed {
+            service: if self.service.is_closed() {
                 SERVICE_CLOSED
             } else {
                 SERVICE_OPEN
@@ -505,7 +506,7 @@ impl Gate {
         secret: &[u8; 32],
         random_nonce: &mut dyn FnMut() -> Option<[u8; 16]>,
     ) -> Decision {
-        if self.closed {
+        if self.service.is_closed() {
             return Self::closed_decision(clock);
         }
         self.nonces.sweep(clock.now_tick);
@@ -642,7 +643,7 @@ impl Gate {
         secret: &[u8; 32],
     ) -> Decision {
         // Check 1.
-        if self.closed {
+        if self.service.is_closed() {
             return Self::closed_decision(clock);
         }
         self.nonces.sweep(clock.now_tick);
@@ -737,7 +738,7 @@ impl Gate {
     // ----- operator commands (design 7.2) ------------------------------------
 
     fn open(&self) -> Result<(), OpError> {
-        if self.closed {
+        if self.service.is_closed() {
             Err(OpError::Closed)
         } else {
             Ok(())
@@ -867,7 +868,7 @@ impl Gate {
         let mut out = self.operator_record(OperatorKind::Close, 0, clock);
         out.head_line = self.head_line(secret);
         self.nonces.clear_pending();
-        self.closed = true;
+        self.service = Service::Closed;
         Ok(out)
     }
 }

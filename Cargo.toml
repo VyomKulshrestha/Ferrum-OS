@@ -92,6 +92,9 @@ opt-level = 0
 [profile.dev.package.ferrum-ledger-core]
 opt-level = 3
 
+[profile.dev.package.ferrum-gate-core]
+opt-level = 3
+
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
 

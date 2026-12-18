@@ -222,52 +222,9 @@ pub fn snapshot(arm: Arm, signer: SignerChoice, policy: &Policy) -> String {
 }
 
 /// The sliding rate window (design 7.1): the decision ticks of accepted
-/// (`SIGNED` or `ISSUED`) requests, at most 256.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RateWindow {
-    ticks: Vec<u64>,
-}
+/// (`SIGNED` or `ISSUED`) requests, at most 256 ([`MAX_RATE`]). The logic is
+/// `gate-core`'s `TickWindow`.
+pub type RateWindow = gate_core::rate::TickWindow;
 
-impl RateWindow {
-    /// An empty window.
-    pub fn new() -> RateWindow {
-        RateWindow { ticks: Vec::new() }
-    }
-
-    /// Forget every tick (`ledger policy rate` clears the ring).
-    pub fn clear(&mut self) {
-        self.ticks.clear();
-    }
-
-    fn in_window(now: u64, t: u64, window_ticks: u64) -> bool {
-        // A tick exactly `window_ticks` old still counts, and a tick from
-        // the future (never produced by a monotonic clock) counts too: both
-        // readings refuse more.
-        now.saturating_sub(t) <= window_ticks
-    }
-
-    /// Number of accepted requests within `window_ticks` of `now`.
-    pub fn count(&self, now: u64, window_ticks: u64) -> usize {
-        self.ticks
-            .iter()
-            .filter(|&&t| Self::in_window(now, t, window_ticks))
-            .count()
-    }
-
-    /// Whether one more request may be accepted: refuses when the count
-    /// already equals `rate` (and always when `rate` is 0).
-    pub fn allows(&self, now: u64, window_ticks: u64, rate: u32) -> bool {
-        self.count(now, window_ticks) < rate as usize
-    }
-
-    /// Remember an accepted request. Ticks outside the window are dropped
-    /// first; the ring never holds more than 256.
-    pub fn record(&mut self, now: u64, window_ticks: u64) {
-        self.ticks
-            .retain(|&t| Self::in_window(now, t, window_ticks));
-        if self.ticks.len() >= MAX_RATE as usize {
-            self.ticks.remove(0);
-        }
-        self.ticks.push(now);
-    }
-}
+// The window holds as many ticks as the largest allowed rate.
+const _: () = assert!(gate_core::rate::MAX_TICKS == MAX_RATE as usize);

@@ -2,14 +2,12 @@
 //! order, the exact hashed bytes, `record_sha256`, the exported line, the
 //! chain, and the head message the boot key signs.
 
-use alloc::collections::VecDeque;
 use alloc::string::String;
-use alloc::vec::Vec;
 
-use ed25519_dalek::{Signer, SigningKey};
-use sha2::{Digest, Sha256};
+use gate_core::chain::{RecordBody, Sealed};
 
-use crate::hex::encode_hex_lower;
+pub use gate_core::chain::{RECORD_RING, ZERO_HASH_HEX};
+
 use crate::json::push_u64;
 
 /// Prefix of an exported record line.
@@ -18,10 +16,8 @@ pub const REC_PREFIX: &str = "[LEDGER-REC] ";
 pub const POLICY_PREFIX: &str = "[LEDGER-POLICY] ";
 /// Prefix of a head line.
 pub const HEAD_PREFIX: &str = "[LEDGER-HEAD] ";
-/// Records kept for `ledger export`.
-pub const RECORD_RING: usize = 1024;
-/// 64 zeros: `prev_sha256` of seq 0.
-pub const ZERO_HASH_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// First line of the signed head message (design 8.4).
+pub const HEAD_TAG: &str = "FERRUM-LEDGER-HEAD-V1";
 
 /// The 14 hashed members of one record (design 8.2), before
 /// `record_sha256`.
@@ -59,14 +55,12 @@ pub struct RecordFields {
     pub kernel_tick: u64,
 }
 
-/// A record with its hash.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Record {
-    /// The hashed members.
-    pub fields: RecordFields,
-    /// SHA-256 of [`RecordFields::body`].
-    pub record_sha256: [u8; 32],
-}
+/// A record with its hash: `fields` and `record_sha256` (SHA-256 of
+/// [`RecordFields::body`]), with `sha256_hex()`, `json()` and `line()`.
+pub type Record = Sealed<RecordFields>;
+
+/// The chain state: next seq, last hash, and the last 1024 records.
+pub type Chain = gate_core::chain::Chain<RecordFields>;
 
 fn push_str_member(out: &mut String, name: &str, value: &str) {
     out.push('"');
@@ -156,38 +150,24 @@ impl RecordFields {
 
     /// Hash the body and return the finished record.
     pub fn seal(self) -> Record {
-        let digest = Sha256::digest(self.body().as_bytes());
-        let mut h = [0u8; 32];
-        h.copy_from_slice(&digest);
-        Record {
-            fields: self,
-            record_sha256: h,
-        }
+        Sealed::seal(self)
     }
 }
 
-impl Record {
-    /// `record_sha256` as 64 lowercase hex.
-    pub fn sha256_hex(&self) -> String {
-        encode_hex_lower(&self.record_sha256)
+impl RecordBody for RecordFields {
+    const REC_PREFIX: &'static str = REC_PREFIX;
+
+    fn set_link(&mut self, seq: u64, prev_sha256_hex: &str) {
+        self.seq = seq;
+        self.prev_sha256 = String::from(prev_sha256_hex);
     }
 
-    /// The record as exported, without the prefix: the body with its final
-    /// `}` replaced by `,"record_sha256":"<hex>"}`.
-    pub fn json(&self) -> String {
-        let mut body = self.fields.body();
-        body.pop();
-        body.push_str(",\"record_sha256\":\"");
-        body.push_str(&self.sha256_hex());
-        body.push_str("\"}");
-        body
+    fn seq(&self) -> u64 {
+        self.seq
     }
 
-    /// `[LEDGER-REC] <record>` without the line end.
-    pub fn line(&self) -> String {
-        let mut s = String::from(REC_PREFIX);
-        s.push_str(&self.json());
-        s
+    fn body(&self) -> String {
+        RecordFields::body(self)
     }
 }
 
@@ -196,114 +176,25 @@ impl Record {
 /// 84 characters, append `}`, hash, and compare with the hex in the removed
 /// part. Returns the recomputed hash when it matches.
 pub fn check_record_line(line: &str) -> Option<[u8; 32]> {
-    let line = line.strip_suffix('\n').unwrap_or(line);
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let rest = line.strip_prefix(REC_PREFIX)?;
-    let cut = rest.len().checked_sub(84)?;
-    let (body_part, tail) = (rest.get(..cut)?, rest.get(cut..)?);
-    let hex = tail
-        .strip_prefix(",\"record_sha256\":\"")?
-        .strip_suffix("\"}")?;
-    let mut body = String::from(body_part);
-    body.push('}');
-    let digest = Sha256::digest(body.as_bytes());
-    let mut h = [0u8; 32];
-    h.copy_from_slice(&digest);
-    (encode_hex_lower(&h) == hex).then_some(h)
+    gate_core::chain::check_line(REC_PREFIX, line)
 }
 
 /// The head message (design 8.4) the boot key signs:
 /// `FERRUM-LEDGER-HEAD-V1\nboot_key_id=<hex>\nseq=<n>\ncount=<n+1>\nrecord_sha256=<hex>\n`.
 pub fn head_message(boot_key_id_hex: &str, seq: u64, record_sha256_hex: &str) -> String {
-    let mut s = String::from("FERRUM-LEDGER-HEAD-V1\nboot_key_id=");
-    s.push_str(boot_key_id_hex);
-    s.push_str("\nseq=");
-    push_u64(seq, &mut s);
-    s.push_str("\ncount=");
-    push_u64(seq.saturating_add(1), &mut s);
-    s.push_str("\nrecord_sha256=");
-    s.push_str(record_sha256_hex);
-    s.push('\n');
-    s
+    gate_core::head::message(HEAD_TAG, boot_key_id_hex, seq, record_sha256_hex)
 }
 
 /// `[LEDGER-HEAD] seq=<n> count=<n+1> record_sha256=<hex> sig=<128 hex>`
 /// for the last record, signed with the boot secret through `ed25519-dalek`
 /// directly (never through `Payment::sign`).
 pub fn head_line(secret: &[u8; 32], boot_key_id_hex: &str, last: &Record) -> String {
-    let seq = last.fields.seq;
-    let hash = last.sha256_hex();
-    let msg = head_message(boot_key_id_hex, seq, &hash);
-    let key = SigningKey::from_bytes(secret);
-    let sig = key.sign(msg.as_bytes()).to_bytes();
-    let mut s = String::from(HEAD_PREFIX);
-    s.push_str("seq=");
-    push_u64(seq, &mut s);
-    s.push_str(" count=");
-    push_u64(seq.saturating_add(1), &mut s);
-    s.push_str(" record_sha256=");
-    s.push_str(&hash);
-    s.push_str(" sig=");
-    s.push_str(&encode_hex_lower(&sig));
-    s
-}
-
-/// The chain state: next seq, last hash, and the last 1024 records.
-#[derive(Clone, Debug, Default)]
-pub struct Chain {
-    next_seq: u64,
-    last: Option<[u8; 32]>,
-    ring: VecDeque<Record>,
-}
-
-impl Chain {
-    /// An empty chain; the first record appended gets seq 0.
-    pub fn new() -> Chain {
-        Chain {
-            next_seq: 0,
-            last: None,
-            ring: VecDeque::new(),
-        }
-    }
-
-    /// Seq the next record will get.
-    pub fn next_seq(&self) -> u64 {
-        self.next_seq
-    }
-
-    /// `prev_sha256` for the next record.
-    pub fn prev_hex(&self) -> String {
-        match &self.last {
-            Some(h) => encode_hex_lower(h),
-            None => String::from(ZERO_HASH_HEX),
-        }
-    }
-
-    /// Fill in `seq` and `prev_sha256`, seal the record, append it, and
-    /// return a copy.
-    pub fn append(&mut self, mut fields: RecordFields) -> Record {
-        fields.seq = self.next_seq;
-        fields.prev_sha256 = self.prev_hex();
-        let rec = fields.seal();
-        self.last = Some(rec.record_sha256);
-        self.next_seq = self.next_seq.saturating_add(1);
-        if self.ring.len() >= RECORD_RING {
-            self.ring.pop_front();
-        }
-        self.ring.push_back(rec.clone());
-        rec
-    }
-
-    /// The last record, if any.
-    pub fn last(&self) -> Option<&Record> {
-        self.ring.back()
-    }
-
-    /// Records still held with `seq >= from_seq` (`ledger export`).
-    pub fn export_from(&self, from_seq: u64) -> Vec<&Record> {
-        self.ring
-            .iter()
-            .filter(|r| r.fields.seq >= from_seq)
-            .collect()
-    }
+    gate_core::head::line(
+        HEAD_PREFIX,
+        HEAD_TAG,
+        secret,
+        boot_key_id_hex,
+        last.fields.seq,
+        &last.sha256_hex(),
+    )
 }
