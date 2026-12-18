@@ -62,8 +62,8 @@ No conflict was found with the ledger gate code: every XRPL structure, record by
 ### 1.1 Why not one `Gate<T>`
 
 The XRPL gate's public API, its record bytes (`record.rs:119`, 14 members with `payment_sha256`) and its system
-calls 68 to 70 are pinned by a published record (10.5281/zenodo.25083194) and by 113 tests in
-`userland/ledger-core/tests`. The XRPL gate also has a two-step path (request, then present a verdict) that the
+calls 68 to 70 are pinned by a published record (10.5281/zenodo.25083194) and by the host tests in
+`userland/ledger-core/tests` (115 pass on `order-gate`). The XRPL gate also has a two-step path (request, then present a verdict) that the
 order gate does not have. Forcing both through one state machine would change XRPL bytes. **Decided:** the shared
 parts move into a new crate, `userland/gate-core`; `ledger-core` keeps its public paths by re-exporting them;
 `order-core` is a second user of `gate-core`. Each action type keeps its own key slot, chain, record schema and
