@@ -65,6 +65,8 @@ pub enum ClockError {
     Unavailable,
     /// ARITH_OVERFLOW.
     Overflow,
+    /// INTERNAL_ERROR (engineer C's `TimeError::Internal`).
+    Internal,
 }
 
 impl ClockError {
@@ -77,6 +79,7 @@ impl ClockError {
             ClockError::Inconsistent => Reason::ClockInconsistent,
             ClockError::Unavailable => Reason::ClockUnavailable,
             ClockError::Overflow => Reason::ArithOverflow,
+            ClockError::Internal => Reason::InternalError,
         }
     }
 }
@@ -536,6 +539,7 @@ impl Book {
     fn finish_record(&mut self, ctx: &RecordCtx, r: &mut OrderRecord) -> (String, bool) {
         let snap = self.snapshot(&ctx.time_source);
         r.limits_sha256 = snapshot_sha256_hex(&snap);
+        r.policy = snap.clone();
         r.exposure = self.exposure();
         r.session = self.session.as_ref().map_or(0, |s| s.id);
         let changed = snap != self.last_snapshot;

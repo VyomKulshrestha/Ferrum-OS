@@ -372,6 +372,7 @@ fn time_errors_map_to_reasons() {
         (ClockError::Unavailable, Reason::ClockUnavailable),
         (ClockError::Overflow, Reason::ArithOverflow),
         (ClockError::ResourceLow, Reason::ResourceLow),
+        (ClockError::Internal, Reason::InternalError),
     ] {
         let mut c = TestClock {
             fail: Some(e),
@@ -1382,6 +1383,14 @@ fn session_open_closes_the_previous_and_keeps_rounds_and_ids() {
     assert_eq!(recs[0].session, 1);
     assert_eq!(recs[0].detail, "id=1;b=66000000;s=0;n=1;r=1;m=1");
     assert_eq!(recs[1].reason_code, "OP_SESSION_OPEN");
+    // Each record carries the snapshot it hashes (not part of the body).
+    assert!(recs[0].policy.starts_with("session=0:;"));
+    assert_eq!(
+        recs[0].limits_sha256,
+        order_core::record::snapshot_sha256_hex(&recs[0].policy)
+    );
+    assert_eq!(recs[1].policy, snap);
+    assert!(!gate_core::chain::RecordBody::body(&recs[1]).contains("session=2:"));
     assert_eq!(recs[1].session, 2);
     assert!(snap.starts_with("session=2:two;pref=4400000;unit=15;q=45;"));
     let s = b.session().unwrap();

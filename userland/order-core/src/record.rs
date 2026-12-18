@@ -99,6 +99,10 @@ pub struct OrderRecord {
     pub detail: String,
     pub rtc_utc: String,
     pub kernel_tick: u64,
+    /// Not hashed and not exported: the policy snapshot whose SHA-256 is
+    /// `limits_sha256`. The kernel prints `[ORDER-POLICY] <policy>` before
+    /// the record line whenever it differs from the last snapshot printed.
+    pub policy: String,
 }
 
 fn str_member(s: &mut String, name: &str, v: &str) {
