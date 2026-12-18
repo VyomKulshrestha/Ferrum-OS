@@ -199,6 +199,16 @@ fn main() {
         "{userland_rustflags}\u{1f}--cfg\u{1f}curve25519_dalek_backend=\"serial\""
     );
     build_userland_crate(&cargo, &manifest_dir, "ledger-agent", &ledger_agent_rustflags);
+    // Order gate kernel test program (engineer E): no crypto, plain flags.
+    build_userland_crate(&cargo, &manifest_dir, "order-ktest", &userland_rustflags);
+    // Order gate attempt programs (engineer F). Both link ed25519-dalek
+    // through order-core, so they take the ledger agent's flags (serial
+    // curve25519 backend).
+    build_userland_crate(&cargo, &manifest_dir, "order-agent", &ledger_agent_rustflags);
+    build_userland_crate(&cargo, &manifest_dir, "order-caution", &ledger_agent_rustflags);
+    println!("cargo:rerun-if-changed=userland/order-core/Cargo.toml");
+    println!("cargo:rerun-if-changed=userland/order-core/src");
+    println!("cargo:rerun-if-changed=src/beacon/fixture.txt");
     println!("cargo:rerun-if-changed=userland/ledger-core/Cargo.toml");
     println!("cargo:rerun-if-changed=userland/ledger-core/src");
     // Deliberately NOT embedded into the kernel binary via include_bytes!

@@ -132,14 +132,26 @@ pub const ALL_REASONS: [Reason; 40] = [
     Reason::InternalError,
 ];
 
-/// System-call status values (design 4.1), returned in `rax`.
-pub const STATUS_OK: i64 = 0;
-/// `PermissionDenied`.
-pub const STATUS_PERMISSION_DENIED: i64 = -2;
-/// `InvalidArgument`.
-pub const STATUS_INVALID_ARGUMENT: i64 = -3;
-/// `Refused`, the new status of design 4.1.
-pub const STATUS_REFUSED: i64 = -8;
+/// System-call status values (design 4.1), returned in `rax`, shared with
+/// every gate through `gate-core`: `STATUS_OK` 0, `STATUS_PERMISSION_DENIED`
+/// -2, `STATUS_INVALID_ARGUMENT` -3, `STATUS_REFUSED` -8.
+pub use gate_core::status::{
+    STATUS_INVALID_ARGUMENT, STATUS_OK, STATUS_PERMISSION_DENIED, STATUS_REFUSED,
+};
+
+impl gate_core::ReasonCode for Reason {
+    fn code(self) -> u32 {
+        Reason::code(self)
+    }
+
+    fn name(self) -> &'static str {
+        Reason::name(self)
+    }
+
+    fn status(self) -> i64 {
+        Reason::status(self)
+    }
+}
 
 impl Reason {
     /// The number written into `Out.reason`.

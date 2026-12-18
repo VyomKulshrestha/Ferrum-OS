@@ -56,6 +56,11 @@ unsafe impl core::alloc::GlobalAlloc for IrqSafeHeap {
 #[global_allocator]
 static ALLOCATOR: IrqSafeHeap = IrqSafeHeap(LockedHeap::empty());
 
+/// Bytes of the kernel heap currently allocated.
+pub fn heap_used() -> usize {
+    x86_64::instructions::interrupts::without_interrupts(|| ALLOCATOR.0.lock().used())
+}
+
 /// Initialize the kernel heap
 /// 
 /// Maps virtual pages for the heap and initializes the allocator.

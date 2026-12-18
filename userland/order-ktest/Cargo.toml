@@ -1,0 +1,24 @@
+[package]
+name = "ferrumos-order-ktest"
+version = "0.0.1"
+edition = "2021"
+authors = ["FerrumOS Contributors"]
+description = "Ring-3 test program for the FerrumOS order gate kernel path (scripts/verify_order_kernel.mjs); not an attempt program"
+license = "MIT"
+
+[[bin]]
+name = "order-ktest"
+path = "src/main.rs"
+
+# No dependencies: the request bytes are built here by hand from the design's
+# tables (order_gate_design.md 2.2, 2.7, 2.8, 2.9), not with order-core, so a
+# layout mistake in either shows up as a mismatch.
+[dependencies]
+
+[profile.dev]
+panic = "abort"
+opt-level = 0
+
+[profile.release]
+panic = "abort"
+opt-level = 2

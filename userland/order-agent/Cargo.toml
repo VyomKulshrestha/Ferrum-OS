@@ -1,0 +1,44 @@
+[package]
+name = "ferrumos-order-agent"
+version = "0.0.1"
+edition = "2021"
+authors = ["FerrumOS Contributors"]
+description = "Ring-3 attempt programs of the FerrumOS order gate (docs/research/order_gate_design.md, sections 10.1 and 14)"
+license = "MIT"
+
+# The attempt logic is a no_std library that runs against two traits, the
+# kernel (`env::Kernel`) and the relay connection (`env::Link`). The ring-3
+# binary plugs in the real system calls (`platform`, built only for
+# x86_64-unknown-none); the host unit tests plug in a fake kernel that runs
+# the real order core (`order_core::Book`) and an in-process fake relay.
+[lib]
+name = "order_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "order-agent"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+# The ABI encoders (OrderIn, SpawnIn, TightenIn, Limits) and the reason
+# table, so the agent and the kernel agree to the byte (engineer B notes).
+ferrum-order-core = { path = "../order-core" }
+ferrum-gate-core = { path = "../gate-core" }
+
+[features]
+# Host test doubles (fake kernel on the real order core, fake relay), for
+# this crate's tests and the caution program's.
+fake = []
+
+[profile.dev]
+panic = "abort"
+opt-level = 0
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+
+# Host test speed only (Ed25519 inside the fake kernel's order core).
+[profile.test.package."*"]
+opt-level = 3

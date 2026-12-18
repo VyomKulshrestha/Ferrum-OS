@@ -94,6 +94,7 @@ pub fn execute(input: &str) {
         "devices" => cmd_devices(),
         "net" => cmd_net(args),
         "caps" => cmd_caps(),
+        CAP_COMMAND => cmd_cap(args),
         "services" => cmd_services(args),
         "ipc" => cmd_ipc(),
         "clipboard" => cmd_clipboard(args),
@@ -135,6 +136,8 @@ pub fn execute(input: &str) {
         "disk" => cmd_disk(args),
         "dashboard" => super::dashboard::run_dashboard(),
         "ledger" => cmd_ledger(args),
+        "beacon" => cmd_beacon(args),
+        "order" => cmd_order(args),
         _ => println!("FerrumOS: command not found: {}", command),
     }
 }
@@ -148,6 +151,28 @@ fn cmd_ledger(args: &[&str]) {
         return;
     }
     crate::ledger::command(args);
+}
+
+/// Order gate operator commands (order gate design 9.1). Every subcommand
+/// except `status` needs the root session (`head` too: it writes on COM2,
+/// as `ledger head` does after ledger review K-9).
+fn cmd_order(args: &[&str]) {
+    let read_only = matches!(args, ["status"]);
+    if !read_only && require_token("cap:system:all").is_err() {
+        return;
+    }
+    crate::order::command(args);
+}
+
+/// The beacon verifier's self-tests stop the kernel (`guard-test`), run
+/// interrupts-off pairings (`bench`) or fill the heap (`heap`): root only,
+/// except `status`.
+fn cmd_beacon(args: &[&str]) {
+    let read_only = matches!(args, ["status"]);
+    if !read_only && require_token("cap:system:all").is_err() {
+        return;
+    }
+    crate::beacon::command(args);
 }
 
 fn cmd_help() {
@@ -171,6 +196,8 @@ fn cmd_help() {
     println!("  camera_gesture <name>  Set the synthetic camera's gesture (none|fist|openpalm|pointing|peace|threefingers|fourfingers|thumbsup)");
     println!("  net        Show network interfaces and loopback state");
     println!("  caps       Show capability tokens");
+    println!("  cap revoke-tree <pid> <token>  Take a token from a process and everything it started");
+    println!("  cap show <pid>  A task's tokens, ancestors and revoked tokens");
     println!("  services   List/start/stop/restart service registry");
     println!("  ipc        Show IPC broker statistics");
     println!("  clipboard <get|set|clear|status>  Use the shared desktop clipboard");
@@ -185,6 +212,7 @@ fn cmd_help() {
     println!("  syscall <pid> <num> [arg0]  Dispatch a userspace syscall");
     println!("  agent      Control the agent runtime boundary");
     println!("  ledger     Ledger gate: status|arm|signer|policy|run|head|export|close");
+    println!("  order      Order gate: status|beacon|session|allow|run|end|kill|cancel-all|head|export|close");
     println!("  heliox     Heliox-OS JSON-RPC bridge surface");
     println!("  elf        Inspect the embedded userspace init ELF");
     println!("  process    List per-process address spaces");
@@ -592,6 +620,64 @@ fn cmd_caps() {
     println!("Registered Capabilities:");
     for cap in &caps {
         println!("  [{}] {} - {}", cap.id, cap.name, cap.description);
+    }
+}
+
+/// Operator command names for process-tree revocation. Kept as constants so
+/// the design document can rename them in one place.
+const CAP_COMMAND: &str = "cap";
+const CAP_REVOKE_TREE: &str = "revoke-tree";
+const CAP_SHOW: &str = "show";
+
+/// `cap revoke-tree <pid> <token>`: take `token` from `pid` and every live
+/// task below it (`security::revoke`). `cap show <pid>`: the task's tokens,
+/// ancestors and revoked tokens. Root session only.
+fn cmd_cap(args: &[&str]) {
+    if require_token("cap:system:all").is_err() {
+        return;
+    }
+    match args {
+        [sub, pid, token] if *sub == CAP_REVOKE_TREE => {
+            let Ok(pid) = pid.parse::<u64>() else {
+                println!("cap {}: bad pid", CAP_REVOKE_TREE);
+                return;
+            };
+            match crate::security::revoke::revoke_tree(pid, token) {
+                Ok(report) if report.nothing_live() => println!(
+                    "cap {}: error: nothing live touched (pid {} has exited and has no live descendants); {}",
+                    CAP_REVOKE_TREE,
+                    pid,
+                    crate::security::revoke::record_text(&report)
+                ),
+                Ok(report) => println!(
+                    "cap {}: {}",
+                    CAP_REVOKE_TREE,
+                    crate::security::revoke::record_text(&report)
+                ),
+                Err(e) => println!("cap {}: refused: {}", CAP_REVOKE_TREE, e),
+            }
+        }
+        [sub, pid] if *sub == CAP_SHOW => {
+            let Ok(pid) = pid.parse::<u64>() else {
+                println!("cap {}: bad pid", CAP_SHOW);
+                return;
+            };
+            let caps = crate::scheduler::capabilities_of(pid);
+            let state = crate::scheduler::task_state(pid);
+            match (caps, crate::scheduler::lineage_of(pid), state) {
+                (Some(caps), Some((ancestors, revoked)), Some(state)) => println!(
+                    "cap {}: pid={} state={:?} ancestors={} caps={} revoked={}",
+                    CAP_SHOW,
+                    pid,
+                    state,
+                    crate::security::revoke_tree::pid_list(&ancestors),
+                    caps.join(","),
+                    revoked.join(",")
+                ),
+                _ => println!("cap {}: pid={} not found", CAP_SHOW, pid),
+            }
+        }
+        _ => println!("usage: {} {} <pid> <token> | {} {} <pid>", CAP_COMMAND, CAP_REVOKE_TREE, CAP_COMMAND, CAP_SHOW),
     }
 }
 
@@ -1824,6 +1910,7 @@ fn cmd_test_syscall(args: &[&str]) {
                 && !super::selftest_p1::run(other)
                 && !super::selftest_k6::run(other)
                 && !super::selftest_ledger::run(other)
+                && !super::selftest_revoke::run(other)
             {
                 println!("test-syscall: unknown subcommand '{}'", other);
             }

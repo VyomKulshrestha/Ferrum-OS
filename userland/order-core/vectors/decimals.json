@@ -1,0 +1,305 @@
+{
+  "source": "design 4.2 fmt_fixed, computed by tools/order/vectors.mjs with BigInt string arithmetic",
+  "cases": [
+    {
+      "value": "0",
+      "decimals": 0,
+      "text": "0"
+    },
+    {
+      "value": "1",
+      "decimals": 0,
+      "text": "1"
+    },
+    {
+      "value": "6",
+      "decimals": 0,
+      "text": "6"
+    },
+    {
+      "value": "9",
+      "decimals": 0,
+      "text": "9"
+    },
+    {
+      "value": "10",
+      "decimals": 0,
+      "text": "10"
+    },
+    {
+      "value": "100",
+      "decimals": 0,
+      "text": "100"
+    },
+    {
+      "value": "99999",
+      "decimals": 0,
+      "text": "99999"
+    },
+    {
+      "value": "100000",
+      "decimals": 0,
+      "text": "100000"
+    },
+    {
+      "value": "300000",
+      "decimals": 0,
+      "text": "300000"
+    },
+    {
+      "value": "3957582",
+      "decimals": 0,
+      "text": "3957582"
+    },
+    {
+      "value": "4400000",
+      "decimals": 0,
+      "text": "4400000"
+    },
+    {
+      "value": "10123456",
+      "decimals": 0,
+      "text": "10123456"
+    },
+    {
+      "value": "100000000",
+      "decimals": 0,
+      "text": "100000000"
+    },
+    {
+      "value": "900000000",
+      "decimals": 0,
+      "text": "900000000"
+    },
+    {
+      "value": "18446744073709551615",
+      "decimals": 0,
+      "text": "18446744073709551615"
+    },
+    {
+      "value": "0",
+      "decimals": 2,
+      "text": "0.00"
+    },
+    {
+      "value": "1",
+      "decimals": 2,
+      "text": "0.01"
+    },
+    {
+      "value": "6",
+      "decimals": 2,
+      "text": "0.06"
+    },
+    {
+      "value": "9",
+      "decimals": 2,
+      "text": "0.09"
+    },
+    {
+      "value": "10",
+      "decimals": 2,
+      "text": "0.10"
+    },
+    {
+      "value": "100",
+      "decimals": 2,
+      "text": "1.00"
+    },
+    {
+      "value": "99999",
+      "decimals": 2,
+      "text": "999.99"
+    },
+    {
+      "value": "100000",
+      "decimals": 2,
+      "text": "1000.00"
+    },
+    {
+      "value": "300000",
+      "decimals": 2,
+      "text": "3000.00"
+    },
+    {
+      "value": "3957582",
+      "decimals": 2,
+      "text": "39575.82"
+    },
+    {
+      "value": "4400000",
+      "decimals": 2,
+      "text": "44000.00"
+    },
+    {
+      "value": "10123456",
+      "decimals": 2,
+      "text": "101234.56"
+    },
+    {
+      "value": "100000000",
+      "decimals": 2,
+      "text": "1000000.00"
+    },
+    {
+      "value": "900000000",
+      "decimals": 2,
+      "text": "9000000.00"
+    },
+    {
+      "value": "18446744073709551615",
+      "decimals": 2,
+      "text": "184467440737095516.15"
+    },
+    {
+      "value": "0",
+      "decimals": 5,
+      "text": "0.00000"
+    },
+    {
+      "value": "1",
+      "decimals": 5,
+      "text": "0.00001"
+    },
+    {
+      "value": "6",
+      "decimals": 5,
+      "text": "0.00006"
+    },
+    {
+      "value": "9",
+      "decimals": 5,
+      "text": "0.00009"
+    },
+    {
+      "value": "10",
+      "decimals": 5,
+      "text": "0.00010"
+    },
+    {
+      "value": "100",
+      "decimals": 5,
+      "text": "0.00100"
+    },
+    {
+      "value": "99999",
+      "decimals": 5,
+      "text": "0.99999"
+    },
+    {
+      "value": "100000",
+      "decimals": 5,
+      "text": "1.00000"
+    },
+    {
+      "value": "300000",
+      "decimals": 5,
+      "text": "3.00000"
+    },
+    {
+      "value": "3957582",
+      "decimals": 5,
+      "text": "39.57582"
+    },
+    {
+      "value": "4400000",
+      "decimals": 5,
+      "text": "44.00000"
+    },
+    {
+      "value": "10123456",
+      "decimals": 5,
+      "text": "101.23456"
+    },
+    {
+      "value": "100000000",
+      "decimals": 5,
+      "text": "1000.00000"
+    },
+    {
+      "value": "900000000",
+      "decimals": 5,
+      "text": "9000.00000"
+    },
+    {
+      "value": "18446744073709551615",
+      "decimals": 5,
+      "text": "184467440737095.51615"
+    },
+    {
+      "value": "0",
+      "decimals": 8,
+      "text": "0.00000000"
+    },
+    {
+      "value": "1",
+      "decimals": 8,
+      "text": "0.00000001"
+    },
+    {
+      "value": "6",
+      "decimals": 8,
+      "text": "0.00000006"
+    },
+    {
+      "value": "9",
+      "decimals": 8,
+      "text": "0.00000009"
+    },
+    {
+      "value": "10",
+      "decimals": 8,
+      "text": "0.00000010"
+    },
+    {
+      "value": "100",
+      "decimals": 8,
+      "text": "0.00000100"
+    },
+    {
+      "value": "99999",
+      "decimals": 8,
+      "text": "0.00099999"
+    },
+    {
+      "value": "100000",
+      "decimals": 8,
+      "text": "0.00100000"
+    },
+    {
+      "value": "300000",
+      "decimals": 8,
+      "text": "0.00300000"
+    },
+    {
+      "value": "3957582",
+      "decimals": 8,
+      "text": "0.03957582"
+    },
+    {
+      "value": "4400000",
+      "decimals": 8,
+      "text": "0.04400000"
+    },
+    {
+      "value": "10123456",
+      "decimals": 8,
+      "text": "0.10123456"
+    },
+    {
+      "value": "100000000",
+      "decimals": 8,
+      "text": "1.00000000"
+    },
+    {
+      "value": "900000000",
+      "decimals": 8,
+      "text": "9.00000000"
+    },
+    {
+      "value": "18446744073709551615",
+      "decimals": 8,
+      "text": "184467440737.09551615"
+    }
+  ]
+}

@@ -57,3 +57,18 @@ pub use payment::{
     HASH_PREFIX_TRANSACTION_ID, HASH_PREFIX_TRANSACTION_SIGN, MAX_DROPS, NETWORK_ID_MAX_OMITTED,
     TF_FULLY_CANONICAL_SIG,
 };
+
+/// The XRPL Payment as one action type of the shared gate layer
+/// (`gate-core`, order gate design 1). The record schema, reason codes,
+/// prefixes and head tag are this crate's, unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct XrplPayment;
+
+impl gate_core::ActionType for XrplPayment {
+    type Reason = Reason;
+    type Record = record::RecordFields;
+    const SIGN_TOKEN: &'static str = "cap:ledger:sign";
+    const POLICY_PREFIX: &'static str = record::POLICY_PREFIX;
+    const HEAD_PREFIX: &'static str = record::HEAD_PREFIX;
+    const HEAD_TAG: &'static str = record::HEAD_TAG;
+}

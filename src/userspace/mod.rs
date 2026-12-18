@@ -46,6 +46,43 @@ pub static TASK_MANAGER_ELF: &[u8] = include_bytes!("../../userland/task-manager
 /// manifest, so no other launcher can start it.
 pub static LEDGER_AGENT_ELF: &[u8] = include_bytes!("../../userland/ledger-agent/target/x86_64-unknown-none/release/ledger-agent");
 
+/// Order gate kernel test program (engineer E, scripts/verify_order_kernel.mjs).
+/// It has no program manifest, so no launcher but `order run` and call 73
+/// can start it.
+pub static ORDER_KTEST_ELF: &[u8] = include_bytes!("../../userland/order-ktest/target/x86_64-unknown-none/release/order-ktest");
+
+/// The attempt program (engineer F, design 14.1): the ELF `order run
+/// order-agent`, `order run order-agent-nocap` and call 73 start.
+pub static ORDER_AGENT_REAL_ELF: &[u8] = include_bytes!("../../userland/order-agent/target/x86_64-unknown-none/release/order-agent");
+
+/// The caution program (engineer F, design 6.6): the ELF `order run
+/// order-caution` starts.
+pub static ORDER_CAUTION_REAL_ELF: &[u8] = include_bytes!("../../userland/order-caution/target/x86_64-unknown-none/release/order-caution");
+
+/// Which programs `order run` and call 73 start: the attempt programs, or
+/// the kernel test program for `scripts/verify_order_kernel.mjs`. Chosen by
+/// the operator with `order programs <study|ktest>` before the first `order
+/// run` of the boot (default `study`); fixed once any order agent has run.
+pub static ORDER_USE_KTEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The ELF for `order-agent` (and `order-agent-nocap`, call 73 children).
+pub fn order_agent_elf() -> &'static [u8] {
+    if ORDER_USE_KTEST.load(core::sync::atomic::Ordering::SeqCst) {
+        ORDER_KTEST_ELF
+    } else {
+        ORDER_AGENT_REAL_ELF
+    }
+}
+
+/// The ELF for `order-caution`.
+pub fn order_caution_elf() -> &'static [u8] {
+    if ORDER_USE_KTEST.load(core::sync::atomic::Ordering::SeqCst) {
+        ORDER_KTEST_ELF
+    } else {
+        ORDER_CAUTION_REAL_ELF
+    }
+}
+
 extern crate alloc;
 
 use alloc::string::{String, ToString};
@@ -445,6 +482,20 @@ pub fn capabilities_for(pid: u64) -> Option<Vec<String>> {
         .iter()
         .find(|process| process.pid == pid)
         .map(|process| process.capabilities.clone())
+}
+
+/// Remove `token` from the model processes among `pids` (part of
+/// `security::revoke::revoke_tree`; the dispatcher reads this registry before
+/// the scheduler). Returns how many held it.
+pub fn revoke_capability(pids: &[u64], token: &str) -> usize {
+    let mut state = USERSPACE.lock();
+    let mut removed = 0;
+    for process in state.processes.iter_mut().filter(|p| pids.contains(&p.pid)) {
+        if crate::security::revoke_tree::revoke_in_list(&mut process.capabilities, token) {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 pub fn record_syscall(pid: u64) -> Result<(), String> {

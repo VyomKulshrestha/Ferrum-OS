@@ -8,6 +8,8 @@
 extern crate alloc;
 
 pub mod rand;
+pub mod revoke;
+pub mod revoke_tree;
 pub mod time;
 
 use alloc::string::{String, ToString};
@@ -207,6 +209,22 @@ pub fn init() {
             "ledger:sign",
             false,
         ),
+        // Order gate (design 6.1): neither is delegatable, so no generic
+        // spawn path (Exec, PackageLaunch) passes them on; calls 71, 73 and
+        // 74 check them as exact tokens, so `cap:system:all` grants neither.
+        // Only `order run` and call 73 give them to a process.
+        (
+            "cap:order:sign",
+            "Exchange Order Signing (Binance Spot Testnet)",
+            "order:sign",
+            false,
+        ),
+        (
+            "cap:order:tighten",
+            "Exchange Order Limits: Tighten Only",
+            "order:tighten",
+            false,
+        ),
     ];
 
     for (name, desc, resource, delegatable) in &default_caps {
@@ -268,21 +286,45 @@ pub fn check_capability(resource: &str) -> bool {
 }
 
 /// Check whether a caller's held capability tokens grant access to a resource.
+///
+/// Deny entries (`revoke_tree::DENY_PREFIX` + token, written by a revoke and
+/// inherited by children) follow design rev. 4 section 6.1, the same rule as
+/// `holds_capability_token`: a deny entry refuses the revoked token by name.
+/// A denied token grants nothing, and `cap:system:all` cannot stand in for it
+/// (no resource the revoked token covers is granted through the wildcard).
+/// A token the caller holds on its own and that was not revoked keeps
+/// granting its own pattern, even where the revoked token's pattern covers
+/// it (`cap:system:observe` after a revoke of `cap:system:all`).
 pub fn has_capability(held_capabilities: &[String], resource: &str) -> bool {
-    if held_capabilities
+    let state = SECURITY.lock();
+    let denied_names: Vec<&str> = held_capabilities
         .iter()
-        .any(|held| held == "cap:system:all")
-    {
+        .filter_map(|held| held.strip_prefix(revoke_tree::DENY_PREFIX))
+        .collect();
+    let is_denied = |name: &str| denied_names.iter().any(|d| *d == name);
+
+    // A held, not revoked token whose own pattern covers the resource.
+    let direct = held_capabilities.iter().any(|held| {
+        !held.starts_with(revoke_tree::DENY_PREFIX)
+            && held != "cap:system:all"
+            && !is_denied(held)
+            && state.capabilities.iter().any(|registered| {
+                registered.name == *held && resource_grant_covers(&registered.resource, resource)
+            })
+    });
+    if direct {
         return true;
     }
-
-    let state = SECURITY.lock();
-
-    held_capabilities.iter().any(|held| {
-        state.capabilities.iter().any(|registered| {
-            registered.name == *held && resource_grant_covers(&registered.resource, resource)
-        })
-    })
+    // The wildcard, unless it is revoked itself or the resource belongs to a
+    // revoked token.
+    let wildcard = held_capabilities.iter().any(|held| held == "cap:system:all") && !is_denied("cap:system:all");
+    let covered_by_denied = denied_names.iter().any(|token| {
+        state
+            .capabilities
+            .iter()
+            .any(|registered| registered.name == *token && resource_grant_covers(&registered.resource, resource))
+    });
+    wildcard && !covered_by_denied
 }
 
 /// Check whether a caller directly holds a named capability token.
@@ -291,6 +333,10 @@ pub fn has_capability(held_capabilities: &[String], resource: &str) -> bool {
 /// capabilities required to control a service. Resource checks should continue
 /// to use `has_capability`.
 pub fn holds_capability_token(held_capabilities: &[String], capability_name: &str) -> bool {
+    // A revoked token is refused even to a `cap:system:all` holder.
+    if revoke_tree::is_denied(held_capabilities, capability_name) {
+        return false;
+    }
     if held_capabilities
         .iter()
         .any(|held| held == "cap:system:all")
@@ -315,6 +361,15 @@ pub fn can_delegate(capability_name: &str) -> bool {
         .find(|cap| cap.name == capability_name)
         .map(|cap| cap.delegatable)
         .unwrap_or(false)
+}
+
+/// Whether `capability_name` is a registered capability token.
+pub fn is_registered(capability_name: &str) -> bool {
+    SECURITY
+        .lock()
+        .capabilities
+        .iter()
+        .any(|cap| cap.name == capability_name)
 }
 
 /// Register a new capability

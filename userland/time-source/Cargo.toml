@@ -1,0 +1,16 @@
+[package]
+name = "ferrum-time-source"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "no_std time-source interface for the FerrumOS order gate: drand quicknet round arithmetic and the high-water mark of accepted rounds"
+publish = false
+
+[lib]
+name = "time_source"
+path = "src/lib.rs"
+doctest = false
+
+# No dependencies. The BLS verification lives in the kernel (src/beacon), which
+# plugs it in through the `BeaconVerifier` trait.
+[dependencies]

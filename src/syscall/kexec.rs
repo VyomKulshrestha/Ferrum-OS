@@ -46,7 +46,9 @@ pub fn sys_kexec(args: [u64; 6]) -> SyscallResult {
         None => alloc::vec![],
     };
 
-    if !held_capabilities.iter().any(|c| c == "cap:system:kexec" || c == "cap:system:all") {
+    // Through the token check, so a revoked cap:system:kexec (deny entry) is
+    // not restored by cap:system:all.
+    if !crate::security::holds_capability_token(&held_capabilities, "cap:system:kexec") {
         return SyscallResult::err(SyscallStatus::PermissionDenied);
     }
 

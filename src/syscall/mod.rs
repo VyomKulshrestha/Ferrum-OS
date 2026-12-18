@@ -160,6 +160,28 @@ pub enum SyscallNumber {
     /// pointer to the 256-byte `InfoOut`, args[1] = its length (at least
     /// 256). Needs no capability and writes no record.
     LedgerInfo = 70,
+    /// Order gate (order gate design 2): ask the kernel to sign one exchange
+    /// order request (NEW or CANCEL). args[0] = pointer to the 176-byte
+    /// `OrderIn`, args[1] = its length (176), args[2] = pointer to the
+    /// 2,048-byte `OrderOut`, args[3] = its length (at least 2,048). Needs the
+    /// exact token `cap:order:sign` (`cap:system:all` does not grant it).
+    /// Returns 0 (SIGNED), PermissionDenied, InvalidArgument or Refused;
+    /// `OrderOut` names the reason.
+    OrderSign = 71,
+    /// Order gate state that is public or the caller's own: args[0] =
+    /// pointer to the 512-byte `OrderInfoOut`, args[1] = its length (at least
+    /// 512). Needs no capability and writes no record.
+    OrderInfo = 72,
+    /// Order gate delegation: spawn an `order-agent` child with narrower
+    /// limits. args[0] = pointer to the 96-byte `SpawnIn`, args[1] = 96,
+    /// args[2] = pointer to the 64-byte `SpawnOut`, args[3] >= 64. Needs the
+    /// exact token `cap:order:sign`. The child pid is in `SpawnOut`.
+    OrderSpawn = 73,
+    /// Order gate tighten-only interface: lower session limits. args[0] =
+    /// pointer to the 80-byte `TightenIn`, args[1] = 80, args[2] = pointer to
+    /// the 128-byte `TightenOut`, args[3] >= 128. Needs the exact token
+    /// `cap:order:tighten`.
+    OrderTighten = 74,
 }
 
 impl SyscallNumber {
@@ -167,7 +189,7 @@ impl SyscallNumber {
     /// `syscalls` command prints this table. The checks below the impl stop
     /// the build if a variant is added to the enum but not listed here, or
     /// if the list is out of order.
-    pub const ALL: [SyscallNumber; 71] = [
+    pub const ALL: [SyscallNumber; 75] = [
         Self::Yield,
         Self::IpcSend,
         Self::IpcReceive,
@@ -239,6 +261,10 @@ impl SyscallNumber {
         Self::LedgerRequest,
         Self::LedgerPresent,
         Self::LedgerInfo,
+        Self::OrderSign,
+        Self::OrderInfo,
+        Self::OrderSpawn,
+        Self::OrderTighten,
     ];
 
     /// The short name the shell prints. The match is exhaustive, so a new
@@ -316,6 +342,10 @@ impl SyscallNumber {
             Self::LedgerRequest => "ledger_request",
             Self::LedgerPresent => "ledger_present",
             Self::LedgerInfo => "ledger_info",
+            Self::OrderSign => "order_sign",
+            Self::OrderInfo => "order_info",
+            Self::OrderSpawn => "order_spawn",
+            Self::OrderTighten => "order_tighten",
         }
     }
 }
@@ -392,6 +422,7 @@ pub mod hud;
 pub mod input;
 pub mod kexec;
 pub mod ledger;
+pub mod order;
 pub mod mmap;
 pub mod notification;
 pub mod pkg;
@@ -480,6 +511,10 @@ fn dispatch_gated(pid: u64, number: u64, args: [u64; 6], caller: Caller) -> Sysc
             None => return SyscallResult::err(SyscallStatus::InvalidArgument),
         },
     };
+    // The tokens this call runs with are fixed above. A revoke that lands
+    // from here on (`security::revoke`) applies from the task's next call;
+    // the self-test seam runs one exactly here to show it.
+    crate::security::revoke::selftest_mid_call(pid);
 
     // PackageInstall with args[2] = 1 says "the operator confirmed the
     // privileged capabilities". The caller set that bit itself: the App
@@ -1193,6 +1228,19 @@ fn dispatch_with_context(
             ledger::sys_ledger_present(args, held_capabilities, caller_pid)
         }
         x if x == SyscallNumber::LedgerInfo as u64 => ledger::sys_ledger_info(args, caller_pid),
+        // The order calls check `cap:order:sign` / `cap:order:tighten` as
+        // exact tokens inside the gate (order gate design 2.1), for the same
+        // reason: `has_capability` would let `cap:system:all` through.
+        x if x == SyscallNumber::OrderSign as u64 => {
+            order::sys_order_sign(args, held_capabilities, caller_pid)
+        }
+        x if x == SyscallNumber::OrderInfo as u64 => order::sys_order_info(args, caller_pid),
+        x if x == SyscallNumber::OrderSpawn as u64 => {
+            order::sys_order_spawn(args, held_capabilities, caller_pid)
+        }
+        x if x == SyscallNumber::OrderTighten as u64 => {
+            order::sys_order_tighten(args, held_capabilities, caller_pid)
+        }
         x if x == SyscallNumber::DesktopPreferences as u64 => {
             if !crate::security::has_capability(held_capabilities, "desktop:configure") {
                 return SyscallResult::err(SyscallStatus::PermissionDenied);
