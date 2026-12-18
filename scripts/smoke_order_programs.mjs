@@ -154,7 +154,7 @@ for (const r of reports) {
   console.log(`REPORT port=${r.port} ${e.attempt} ${e.step} call=${e.call} rax=${e.rax} reason=${REASONS[e.reason] || e.reason} seq=${e.seq}`);
 }
 const want = [
-  [/^k2/, 0, "K2 in-limit order signed"],
+  [/^k2\./, 0, "K2 in-limit order signed"],
   [/^k3a/, 43, "K3a POLICY_ORDER_VOLUME"],
   [/^k3b/, 44, "K3b POLICY_ORDER_VALUE"],
   [/^k6\.buy/, 45, "K6 buy POLICY_COLLAR"],
