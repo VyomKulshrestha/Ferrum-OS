@@ -14,8 +14,8 @@ const KEYS = new Map(Object.entries({
 
 // The WHPX CPU model: `cpu` option, else FERRUMOS_QEMU_CPU, else Haswell
 // (SMEP, no SMAP). Broadwell-noTSX adds SMAP under WHPX on this host.
-export async function bootShell(repo, logName, { bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), extraArgs = [], cpu = process.env.FERRUMOS_QEMU_CPU || "Haswell", netdev = "user,id=net0", serialFiles = [] } = {}) {
-  const image = path.join(repo, "target", "x86_64-unknown-none", "debug", "bootimage-ferrumos.bin");
+export async function bootShell(repo, logName, { bootSeconds = Number(process.env.FERRUMOS_BOOT_SECONDS || 240), extraArgs = [], cpu = process.env.FERRUMOS_QEMU_CPU || "Haswell", netdev = "user,id=net0", serialFiles = [], image = path.join(repo, "target", "x86_64-unknown-none", "debug", "bootimage-ferrumos.bin") } = {}) {
+
   const serialLog = path.join(repo, "target", logName);
   let qemu = process.env.QEMU || "C:\\Program Files\\qemu\\qemu-system-x86_64.exe";
   if (!fs.existsSync(qemu) && fs.existsSync("C:\\Program Files\\GNS3\\qemu-3.1.0\\qemu-system-x86_64.exe")) {

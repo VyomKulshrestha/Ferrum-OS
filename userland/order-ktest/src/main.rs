@@ -627,7 +627,9 @@ fn role_caution() {
 
 /// Wait for the grant to be revoked (depth 0), then show the calls refused.
 fn after_kill(prefix: &str, b: Beacon) {
-    if !wait_for("kill", 900, |i| i.depth == 0) {
+    // The purge hook marks the grant dead in the same interrupts-off kill;
+    // 60 s is ample (it was 900 s; kernel review 1 asked for a direct check).
+    if !wait_for("kill", 60, |i| i.depth == 0) {
         exit(3);
     }
     info(prefix);
@@ -749,6 +751,236 @@ fn role_flood() {
     say("KT-DONE flood");
 }
 
+// ---------------------------------------------------------------- review 1
+// Roles added by the adversarial kernel review (order_gate_kernel_review_1).
+// Driven by scripts/review_order_kernel.mjs. Beacons are taken in ascending
+// round order (`sorted_beacon`), since the fixture is not sorted.
+
+const GRANT_DEPTH: u32 = 52;
+
+fn sorted_beacon(k: usize) -> Beacon {
+    let mut idx = [0usize; NB];
+    for (i, slot) in idx.iter_mut().enumerate() {
+        *slot = i;
+    }
+    for i in 0..NB {
+        for j in i + 1..NB {
+            if beacon(idx[j]).round < beacon(idx[i]).round {
+                idx.swap(i, j);
+            }
+        }
+    }
+    beacon(idx[k.min(NB - 1)])
+}
+
+fn rv_limits() -> Limits {
+    Limits { q: 15, v: 66_000_000, k: 66_000_000, s: 15, collar: 500, opr: 1, mpr: 2, thr: 1 }
+}
+
+/// Raw call 71 with arbitrary pointer and lengths; prints rax and whether
+/// the output buffer changed.
+fn raw71(label: &str, inp: u64, inlen: u64, outp: u64, outlen: u64) {
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
+    out.fill(0xEE);
+    let rax = syscall4(SYS_ORDER_SIGN, inp, inlen, outp, outlen);
+    let touched = out.iter().any(|&b| b != 0xEE);
+    let mut l = Line::new();
+    let _ = write!(l, "RV {} call=71 rax={} reason={} touched={}", label, rax, u32_at(out, 4), touched);
+    l.send();
+}
+
+fn role_rv_main() {
+    info("rv-main-start");
+    let req = encode(&new_order(BUY, GTC, 15, P_REF, sorted_beacon(0)));
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
+    let outp = out.as_mut_ptr() as u64;
+    // Pointer and length attacks: wrapping, straddling the user/kernel
+    // boundary, null page, huge lengths.
+    raw71("p01-in-wraps", 0xFFFF_FFFF_FFFF_FF80, 176, outp, 2048);
+    raw71("p02-out-wraps", req.as_ptr() as u64, 176, 0xFFFF_FFFF_FFFF_FF00, 2048);
+    raw71("p03-in-straddles-top", 0x0000_7FFF_FFFF_FFB0, 176, outp, 2048);
+    raw71("p04-out-null-page", req.as_ptr() as u64, 176, 0x1000, 2048);
+    raw71("p05-len-max", req.as_ptr() as u64, u64::MAX, outp, 2048);
+    raw71("p06-outlen-2047", req.as_ptr() as u64, 176, outp, 2047);
+    raw71("p07-out-straddles-top", req.as_ptr() as u64, 176, 0x0000_7FFF_FFFF_FC00, 2048);
+    raw71("p08-out-kernel-half", req.as_ptr() as u64, 176, 0xFFFF_8000_0000_1000, u64::MAX);
+    let rax = syscall4(SYS_ORDER_INFO, 0xFFFF_FFFF_FFFF_FF00, 512, 0, 0);
+    let mut l = Line::new();
+    let _ = write!(l, "RV p09-info-wraps rax={}", rax);
+    l.send();
+    let mut sout = [0u8; 64];
+    let rax = syscall4(SYS_ORDER_SPAWN, 0xFFFF_FFFF_FFFF_FFF0, 96, sout.as_mut_ptr() as u64, 64);
+    let mut l = Line::new();
+    let _ = write!(l, "RV p10-spawn-in-wraps rax={} reason={}", rax, u32_at(&sout, 4));
+    l.send();
+    // Input and output the same buffer: the kernel must decode its own copy.
+    out[..176].copy_from_slice(&req[..176]);
+    let rax = syscall4(SYS_ORDER_SIGN, outp, 176, outp, 2048);
+    let mut l = Line::new();
+    let _ = write!(l, "RV p11-in-equals-out rax={} reason={}", rax, u32_at(out, 4));
+    l.send();
+    let (_, cseq) = (0u32, u64_at(out, 88));
+    if u32_at(out, 4) == SIGNED {
+        let qlen = (u32_at(out, 96) as usize).min(1536);
+        let mut q = Line::new();
+        let _ = write!(q, "KTQ rv-p11 ");
+        if let Ok(s) = core::str::from_utf8(&out[104..104 + qlen]) {
+            let _ = q.write_str(s);
+        }
+        q.send();
+    }
+    sign("rv-cancel-signed", SIGNED, &cancel(cseq, sorted_beacon(0)));
+    // Depth chain: d2 -> d3 -> d4, and d4's spawn is refused GRANT_DEPTH.
+    spawn("rv-spawn-d2", GRANTED, &rv_limits(), "rv-d2");
+    sleep_ms(4000);
+    // Breadth: children that stay alive, until the kernel refuses.
+    let mut granted = 0u32;
+    let mut last = GRANTED;
+    let mut l0 = rv_limits();
+    l0.thr = 0;
+    while granted < 200 {
+        let mut inb = [0u8; 96];
+        put(&mut inb, 0, &1u32.to_le_bytes());
+        put(&mut inb, 8, &1u32.to_le_bytes());
+        put(&mut inb, 16, &limits_bytes(&l0));
+        put(&mut inb, 80, b"rv-sleep");
+        let mut o = [0u8; 64];
+        let _ = syscall4(SYS_ORDER_SPAWN, inb.as_ptr() as u64, 96, o.as_mut_ptr() as u64, 64);
+        last = u32_at(&o, 4);
+        if last != GRANTED {
+            break;
+        }
+        granted += 1;
+    }
+    let mut l = Line::new();
+    let _ = write!(l, "RV-BREADTH granted={} last={}", granted, last);
+    l.send();
+    info("rv-main-after-breadth");
+    say("RV-READY breadth");
+    after_kill("rv-main", sorted_beacon(6));
+    say("RV-DONE main");
+}
+
+fn role_rv_depth(next: &str, sign_round: usize) {
+    let i = info("rv-depth-start");
+    let mut l = Line::new();
+    let _ = write!(l, "RV depth={}", i.depth);
+    l.send();
+    if !next.is_empty() {
+        let mut lim = rv_limits();
+        lim.q = 15;
+        spawn("rv-spawn-next", GRANTED, &lim, next);
+    } else {
+        spawn("rv-spawn-depth5", GRANT_DEPTH, &rv_limits(), "rv-d5");
+    }
+    if sign_round > 0 {
+        sign("rv-d2-sell", SIGNED, &new_order(SELL, IOC, 15, P_REF, sorted_beacon(sign_round)));
+    }
+}
+
+/// A call-73 child that stays alive until its grant is revoked, then shows
+/// one refused call and exits.
+fn role_rv_sleep() {
+    loop {
+        sleep_ms(1000);
+        let i = info("");
+        if i.depth == 0 {
+            let hb = beacon_at_or_above(i.hwm);
+            let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
+            let req = encode(&new_order(BUY, GTC, 1, P_REF, hb));
+            let _ = syscall4(SYS_ORDER_SIGN, req.as_ptr() as u64, 176, out.as_mut_ptr() as u64, 2048);
+            let mut l = Line::new();
+            let _ = write!(l, "RV-SLEEP-END reason={}", u32_at(out, 4));
+            l.send();
+            return;
+        }
+    }
+}
+
+/// The caution process of session `rvflood`: call 74 with mask 0 as fast as
+/// the syscall quota allows, until its token is revoked (review H2).
+fn role_rv_cflood() {
+    let i = info("rv-cflood-start");
+    say("RV-READY cflood");
+    let l = session_limits();
+    let mut n: u64 = 0;
+    let mut applied: u64 = 0;
+    let mut last = 0u32;
+    while n < 200_000 {
+        if n > 0 && n % 350 == 0 {
+            sleep_ms(1000);
+        }
+        let mut inb = [0u8; 80];
+        put(&mut inb, 0, &1u32.to_le_bytes());
+        put(&mut inb, 8, &i.session.to_le_bytes());
+        put(&mut inb, 16, &limits_bytes(&l));
+        let mut out = [0u8; 128];
+        let _ = syscall4(SYS_ORDER_TIGHTEN, inb.as_ptr() as u64, 80, out.as_mut_ptr() as u64, 128);
+        last = u32_at(&out, 4);
+        n += 1;
+        // Engineer E: since the H2 fix a no-op is BAD_ARGUMENT and the 9th
+        // call-74 record of a round is refused (POLICY_MESSAGE_RATE); keep
+        // flooding until the token is gone.
+        if last == APPLIED {
+            applied += 1;
+        } else if last == CAPABILITY_MISSING {
+            break;
+        }
+    }
+    let mut l = Line::new();
+    let _ = write!(l, "RV-CFLOOD calls={} applied={} last_reason={}", n, applied, last);
+    l.send();
+}
+
+
+// ---------------------------------------------------------------- E, review 1 fixes
+// Roles added by engineer E for the checks the review asked for.
+
+/// Ancestor charging: the root grants a middle child `k` of two unit buys;
+/// the middle child grants two children that same `k`; together they may not
+/// pass the middle child's budget (design 5.2 step 15 at every level).
+fn anc_limits() -> Limits {
+    Limits { q: 15, v: 66_000_000, k: 132_000_000, s: 15, collar: 500, opr: 1, mpr: 2, thr: 200 }
+}
+
+fn role_anc_root() {
+    info("anc-root-start");
+    spawn("e-anc-mid", GRANTED, &anc_limits(), "rv-anc-m");
+    say("KT-READY anc-root");
+    after_kill("e-anc-root", sorted_beacon(11));
+}
+
+fn role_anc_mid() {
+    spawn("e-anc-a", GRANTED, &anc_limits(), "rv-anc-a");
+    spawn("e-anc-b", GRANTED, &anc_limits(), "rv-anc-b");
+    say("KT-READY anc-mid");
+    after_kill("e-anc-mid", sorted_beacon(11));
+}
+
+fn role_anc_a() {
+    sign("e-anc-a-buy", SIGNED, &new_order(BUY, IOC, 15, P_REF, sorted_beacon(8)));
+    after_kill("e-anc-a", sorted_beacon(11));
+}
+
+fn role_anc_b() {
+    wait_for("anc-a-signed", 120, |i| i.hwm >= sorted_beacon(8).round);
+    sign("e-anc-b-buy", SIGNED, &new_order(BUY, IOC, 15, P_REF, sorted_beacon(9)));
+    // Its own grant has room (66,000,000 of 132,000,000); the middle
+    // child's level is full: POLICY_CAPITAL.
+    sign("e-anc-b-third", POLICY_CAPITAL, &new_order(BUY, IOC, 15, P_REF, sorted_beacon(10)));
+    say("KT-READY anc-b");
+    after_kill("e-anc-b", sorted_beacon(11));
+}
+
+/// Signs one order, then stays parked in the kernel's sleep so a memory dump
+/// sees its kernel stack right after call 71 (the stack wipe check).
+fn role_park() {
+    sign("e-park-buy", SIGNED, &new_order(BUY, IOC, 15, P_REF, sorted_beacon(12)));
+    say("KT-READY park");
+    sleep_ms(240_000);
+    say("KT-DONE park");
+}
+
 fn role_of(ctx: &str) -> &str {
     for part in ctx.split(';') {
         if let Some(r) = part.strip_prefix("role=") {
@@ -774,12 +1006,26 @@ pub extern "C" fn _start() -> ! {
     match role_of(ctx) {
         "kt-main" => role_main(),
         "kt-nocap" => role_nocap(),
+        "caution" if ctx.contains("session=rvflood") => role_rv_cflood(),
         "caution" => role_caution(),
         "kt-tree" => role_tree_root(),
         "child" => role_child(),
         "grandchild" => role_grandchild(),
         "kt-idle" => role_idle(),
         "kt-flood" => role_flood(),
+        "rv-main" => role_rv_main(),
+        "rv-d2" => role_rv_depth("rv-d3", 1),
+        "rv-d3" => role_rv_depth("rv-d4", 0),
+        "rv-d4" => role_rv_depth("", 0),
+        "rv-sleep" => role_rv_sleep(),
+        "rv-probe" => {
+            info("rv-probe");
+        }
+        "rv-anc" => role_anc_root(),
+        "rv-anc-m" => role_anc_mid(),
+        "rv-anc-a" => role_anc_a(),
+        "rv-anc-b" => role_anc_b(),
+        "rv-park" => role_park(),
         _ => say("KT-UNKNOWN-ROLE"),
     }
     exit(0);

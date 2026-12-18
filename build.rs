@@ -199,8 +199,12 @@ fn main() {
         "{userland_rustflags}\u{1f}--cfg\u{1f}curve25519_dalek_backend=\"serial\""
     );
     build_userland_crate(&cargo, &manifest_dir, "ledger-agent", &ledger_agent_rustflags);
-    // Order gate kernel test program (engineer E): no crypto, plain flags.
-    build_userland_crate(&cargo, &manifest_dir, "order-ktest", &userland_rustflags);
+    // Order gate kernel test program (engineer E): only in the test image
+    // (feature `order-ktest`, kernel review 1 H1); no crypto, plain flags.
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_ORDER_KTEST");
+    if env::var_os("CARGO_FEATURE_ORDER_KTEST").is_some() {
+        build_userland_crate(&cargo, &manifest_dir, "order-ktest", &userland_rustflags);
+    }
     // Order gate attempt programs (engineer F). Both link ed25519-dalek
     // through order-core, so they take the ledger agent's flags (serial
     // curve25519 backend).

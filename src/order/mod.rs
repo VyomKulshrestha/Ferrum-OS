@@ -79,6 +79,10 @@ struct OrderState {
     /// Failed pairings per calling pid in the current round (design 7.3
     /// revision 4): `(pid, round, failures)`.
     failed: Vec<(u64, u64, u32)>,
+    /// Pids `order run` started (OP_RUN) and call-73 children (GRANTED) in
+    /// this boot: the only pids `order end` and `order kill` accept (kernel
+    /// review 1, H5).
+    known: Vec<u64>,
 }
 
 static ORDER: Mutex<OrderState> = Mutex::new(OrderState {
@@ -93,6 +97,7 @@ static ORDER: Mutex<OrderState> = Mutex::new(OrderState {
     api_key_sha256: None,
     kills: 0,
     failed: Vec::new(),
+    known: Vec::new(),
 });
 
 /// Every order gate line goes to COM3, never COM2 (the ledger gate's port).
@@ -289,14 +294,20 @@ pub fn init() {
     st.boot_key_id = order_core::payload::boot_key_id(&pk);
     st.book = Some(Book::new(st.boot_key_id));
     st.chain = Some(Chain::new());
+    // Kernel review 1, H1: the boot line names the image and the SHA-256 of
+    // the ELFs `order run` and call 73 start, so a record shows which
+    // programs produced it.
     let boot_line = alloc::format!(
-        "[ORDER] boot pub={} spki_b64={} boot_key_id={} kernel_build={} time_source={} beacon_chain={}",
+        "[ORDER] boot pub={} spki_b64={} boot_key_id={} kernel_build={} time_source={} beacon_chain={} image={} agent_sha256={} caution_sha256={}",
         encode_hex_lower(&pk),
         order_core::payload::spki_b64(&pk),
         encode_hex_lower(&st.boot_key_id),
         KERNEL_BUILD,
         TIME_SOURCE,
-        crate::beacon::CHAIN_HASH
+        crate::beacon::CHAIN_HASH,
+        crate::userspace::ORDER_IMAGE,
+        encode_hex_lower(&order_core::payload::sha256(crate::userspace::order_agent_elf())),
+        encode_hex_lower(&order_core::payload::sha256(crate::userspace::order_caution_elf()))
     );
     out_line(&boot_line);
     let ctx = ctx_for(st, 0, "kernel", "kernel");
@@ -545,6 +556,9 @@ fn spawn_part3(
     };
     let tick = crate::scheduler::total_ticks();
     let (decision, seq) = conclude(st, decision);
+    if decision.reason == Reason::Granted && child != 0 && st.known.len() < 65_536 {
+        st.known.push(child);
+    }
     drop(guard);
     // A child whose grant is not live (the session changed in between) is
     // stopped at once: it holds the token but could never sign, and a stray
@@ -634,7 +648,7 @@ fn usage() {
     crate::println!("       order session close | session reenable | allow <symbol> | disallow <symbol>");
     crate::println!("       order run order-agent <role> | run order-agent-nocap <role> | run order-caution");
     crate::println!("       order end <pid> | kill <pid> <round> <sig_hex96> | cancel-all <kill2|sweep|resign> <round> <sig_hex96>");
-    crate::println!("       order rtc-shift <+|-><seconds> | selftest stack-guard | programs <study|ktest>");
+    crate::println!("       order rtc-shift <+|-><seconds> | selftest stack-guard");
 }
 
 fn op_error_text(e: OpError) -> &'static str {
@@ -670,7 +684,6 @@ pub fn command(args: &[&str]) {
         ["kill", pid, round, sig] => kill(pid, round, sig),
         ["cancel-all", why, round, sig] => cancel_all_cmd(why, round, sig),
         ["rtc-shift", v] => rtc_shift(v),
-        ["programs", which] => programs(which),
         ["selftest", "stack-guard"] => selftest_stack_guard(),
         _ => usage(),
     }
@@ -1143,6 +1156,9 @@ fn run(prog: &str, role: &str) {
         crate::println!("order: refused after spawn ({}); pid {} killed", op_error_text(e), pid);
         return;
     }
+    if st.known.len() < 65_536 {
+        st.known.push(pid);
+    }
     let run_line = alloc::format!(
         "[ORDER] run pid={} program={} role={} port={} session={}:{}",
         pid, prog, role, port, session.0, session.1
@@ -1195,11 +1211,14 @@ fn revoke_both(root: u64) -> (Vec<u64>, Vec<u64>, u64) {
     (pids, exited, epoch)
 }
 
-/// Parse an operator pid: refused (no record) for a non-number, pid 0, or a
-/// pid never issued in this boot (design 6.3, 6.5).
+/// Parse an operator pid: refused (no record) for a non-number, pid 0, a pid
+/// never issued in this boot (design 6.3, 6.5), or one that no `order run`
+/// started and no call 73 granted (kernel review 1, H5).
 fn issued_pid(cmd: &str, text: &str) -> Option<u64> {
+    // Kernel review 1, H5: only a pid `order run` started or call 73
+    // granted in this boot (never init, the shell or a desktop task).
     match parse_u64(text) {
-        Some(p) if p != 0 && crate::scheduler::pid_was_issued(p) => Some(p),
+        Some(p) if p != 0 && crate::scheduler::pid_was_issued(p) && ORDER.lock().known.contains(&p) => Some(p),
         Some(_) => {
             crate::println!("[ORDER] refused order {} reason=PID_UNKNOWN", cmd);
             None
@@ -1366,25 +1385,6 @@ fn cancel_all_cmd(why: &str, round_text: &str, sig_text: &str) {
     if let Some(m) = r {
         crate::println!("order: cancel-all {}", m);
     }
-}
-
-/// `order programs <study|ktest>`: which ELFs `order run` and call 73 start
-/// (engineer E's test program or the attempt programs). Only before the
-/// first gate agent of the boot, so a boot never mixes them. Writes no record:
-/// the boot's OP_RUN records name the program, and the harness of the study
-/// never types it (the default is `study`).
-fn programs(which: &str) {
-    let ktest = match which {
-        "study" => false,
-        "ktest" => true,
-        _ => return usage(),
-    };
-    if crate::gatekit::agents_started() > 0 {
-        crate::println!("[ORDER] refused order programs reason=AGENTS_STARTED");
-        return;
-    }
-    crate::userspace::ORDER_USE_KTEST.store(ktest, core::sync::atomic::Ordering::SeqCst);
-    crate::println!("order: programs={}", which);
 }
 
 /// `order rtc-shift <+|-><seconds>` (design 9.1, K19 (d)): the kernel moves
