@@ -147,3 +147,13 @@ valid/invalid; the reason may differ.
   x, the published point plus a point of order 3 and plus a point of order 11 (on the curve, outside the subgroup, so
   the pairing equation holds; only the subgroup check refuses them), an on-curve point outside the subgroup; and a
   published signature under round 0 and under 2^64 - 1. 138 cases in all, 20 valid.
+
+**Q13. The tests bite (each protection removed once, then restored; boot 1 of verify_beacon, bench 20).**
+
+| Removed | Result |
+|---|---|
+| Subgroup check (`from_compressed_unchecked`) | 13/23: the 8 `sig_plus_torsion` cases verify as valid (fixture 130/138), and the operator-path check accepts the torsioned signature typed at the shell. Every other kind still fails (off-subgroup point fails the pairing). |
+| Pairing result (any decoded point accepted) | 12/65: fixture 88/138 (all 20 `wrong_round`, all 20 `other_round_sig`, 4 identity, 4 negated, round 0, round 2^64-1 accepted); the cache test (another round's signature) and the negative-cache test fail. |
+| Mark check (`HighWater::check` never Stale) | 14/15: the accept test fails (a round below the mark is accepted, on the stand-in and on the boot's mark); host tests 12/15 (`round_below_mark_is_stale...`, `mark_is_monotone...`, `high_water_advance_refuses_lower_rounds`). |
+
+The restored tree is 8dbc932 rebuilt: verify_beacon 16/16, host tests 15/15.
