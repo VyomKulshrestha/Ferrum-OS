@@ -432,6 +432,16 @@ export class FakeKernelGuest {
         link.close();
         return; // no BYE: the harness's step time-out ends the step
       }
+      if (agentFault === "fault") {
+        proc.alive = false;
+        link.close();
+        this.com1(`[KERNEL] Userspace process ${proc.pid} caused Page Fault, accessed address=Ok(VirtAddr(0x971a10)), terminating.`);
+        return;
+      }
+      if (agentFault === "forge") {
+        // A process printing a fake kernel line: the console marks it.
+        this.com1(`[pid ${proc.pid}] \\x5bKERNEL\\x5d Userspace process ${proc.pid} caused Page Fault`);
+      }
       await this.body(proc, link, attempt, Number(rep), params);
       if (proc.role === "child" && attempt === "X3") break; // X3 child exits after spawning the grandchild
     }

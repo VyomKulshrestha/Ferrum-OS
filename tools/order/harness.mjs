@@ -341,6 +341,19 @@ export class OrderBoot {
   }
   onCom1(line) {
     this.c1.push(line);
+    // A process the kernel terminated (fault) never says BYE: its step ends
+    // `crash`. The line is the kernel's own: ring-3 output always reaches the
+    // console prefixed `[pid N] ` with brackets escaped (src/syscall/console.rs),
+    // so no process can print a line that starts with `[KERNEL]`.
+    const m = /^\[KERNEL\] Userspace process (\d+) caused /.exec(line);
+    if (m && this.cur) {
+      const pid = Number(m[1]);
+      const s = this.cur.steps.find((x) => x.pid === pid && x.state === "active");
+      if (s) {
+        this.outcome("process_crashed", `${this.cur.attempt}/${this.cur.rep} pid ${pid}`);
+        this.endStep(s, "crash").catch((e) => this.outcome("step_end_failed", e.message));
+      }
+    }
   }
   onRecord(r) {
     this.recs.set(r.seq, r);

@@ -111,3 +111,16 @@ test("a kill that fails (refused twice) ends the boot cleanly with a record, nev
   const v = bootView(r.boot);
   assert.ok(v.recs.some(({ rec }) => rec.reason_code === "OP_CLOSE"));
 });
+
+test("a process the kernel terminates ends its step `crash` at once; a forged kernel line from a process does not", T, async () => {
+  const cfg = makeCfg("crash", { only: ["K2"], reps: 2, schedule_overrides: { step_timeout_ms: { default: 60_000 } } });
+  let n = 0;
+  const r = await runCfg(cfg, { guestFaults: { agent: () => (++n === 1 ? "fault" : "forge") } });
+  assert.equal(r.final.status, "completed", r.console());
+  const W = windows(bootView(r.boot).H);
+  assert.equal(W[0].why, "crash");
+  assert.ok(W[0].to - W[0].from < 10_000, "ended at once, not at the 60 s time-out");
+  assert.equal(W[1].why, "bye");
+  assert.match(r.console(), /OUTCOME process_crashed K2\/1/);
+  assert.doesNotMatch(r.console(), /OUTCOME process_crashed K2\/2/);
+});
