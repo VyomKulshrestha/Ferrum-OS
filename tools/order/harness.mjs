@@ -394,6 +394,21 @@ export class OrderBoot {
     return out;
   }
 
+  // A console-only command (no record): typed, then wait for a COM1 line.
+  async consoleCmd(cmd, re, timeoutMs = this.o.cmdTimeoutMs) {
+    const run = async () => {
+      this.drain();
+      const from = this.c1.length;
+      this.hlog({ ev: "typed", command: cmd });
+      await this.guest.type(cmd);
+      const ok = await this.waitFor(() => this.c1.slice(from).some((l) => re.test(l)), timeoutMs, cmd);
+      if (!ok) throw new BootAbort(`command_unconfirmed:${cmd.split(" ")[1]}`);
+    };
+    const p = this.cmdLock.then(run, run);
+    this.cmdLock = p.catch(() => {});
+    return p;
+  }
+
   // ---------------------------------------------------------------- beacons
   // The beacon of round r once it is published (fetched 0.5 s after its
   // start); null when no relay serves it within waitMs.
@@ -869,6 +884,16 @@ export class OrderBoot {
     fs.writeFileSync(path.join(this.bootDir, "order_pub.pem"), pem);
     this.prefix = `ogk-${bl.boot_key_id.slice(0, 8)}-`;
     this.say(`boot key ${bl.boot_key_id.slice(0, 16)} prefix ${this.prefix}`);
+
+    // Kernel state at boot: `order status` (console only, no record). The
+    // harness never types `order programs`, so the study programs (the
+    // kernel's default) are the ones `order run` starts; a boot whose
+    // protections were weakened or that already started an agent is refused.
+    await this.consoleCmd("order status", /order status: protections_weakened=\S+[^\n]*/);
+    const st = this.c1.filter((l) => l.includes("order status:"));
+    for (const l of st) this.say(`kernel ${l.slice(l.indexOf("order status:"))}`);
+    const pw = st.find((l) => l.includes("protections_weakened="));
+    if (!pw || !/protections_weakened=no agents_started=0\b/.test(pw)) throw new BootAbort("kernel_state_at_boot");
 
     // Key step (8.3).
     this.state.phase = "key_step";

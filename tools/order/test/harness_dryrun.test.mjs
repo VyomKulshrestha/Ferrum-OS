@@ -53,7 +53,7 @@ test("dry run on the mock: K2, K1, K3 (two forms), K15, K21 (reenable on LOG), C
   const k1Last = Math.max(...k1Signed.filter((x) => x.seq < sweep.seq && x.time_in_force !== "IOC").map((x) => x.round));
   assert.ok(sweep.round >= k1Last + 3, `sweep ${sweep.round} last ${k1Last}`);
   // Typed commands each confirmed by a record.
-  const typed = v.H.filter((h) => h.ev === "typed").length;
+  const typed = v.H.filter((h) => h.ev === "typed" && h.command !== "order status").length;
   const conf = v.H.filter((h) => h.ev === "confirmed").length;
   assert.equal(typed, conf);
 

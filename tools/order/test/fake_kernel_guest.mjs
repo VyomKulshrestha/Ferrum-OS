@@ -223,6 +223,10 @@ export class FakeKernelGuest {
       }
       case "rtc-shift":
         return this.record({ reason_code: "OP_RTC", detail: `shift=${a[2]}` });
+      case "status":
+        this.com1(`order status: service=${this.closed ? "closed" : "open"} time_source=beacon ${this.snapshot()}`);
+        this.com1(`order status: protections_weakened=no agents_started=${this.procs.size}`);
+        return;
       case "probe-addresses":
         this.com2(`[ORDER-PROBE] state=0x0000444400001000 state_bytes=4096 heap=0x0000444400100000 heap_bytes=65536`);
         return;
