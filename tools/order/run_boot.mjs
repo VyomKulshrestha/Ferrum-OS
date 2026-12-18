@@ -119,8 +119,18 @@ export async function runFromControl(ctl, hooks = {}) {
   const runDir = path.join(cfg.runs_root, cfg.run_id);
   const say = (m) => fs.appendFileSync(path.join(ctl, "harness_console.log"), `${new Date().toISOString()} ${m}\n`);
   fs.writeFileSync(path.join(ctl, "pid.json"), JSON.stringify({ pid: process.pid, started_t_host_ms: Date.now() }) + "\n");
-  let boots = [];
   let current = null;
+  // Last line of defence: an error that escaped the engine ends the boot
+  // cleanly (abort, clean end, record) instead of killing the run process.
+  process.on("unhandledRejection", (e) => {
+    say(`unhandled rejection: ${e?.stack ?? e}`);
+    current?.fail(`internal:${String(e?.message ?? e).slice(0, 60)}`);
+  });
+  process.on("uncaughtException", (e) => {
+    say(`uncaught exception: ${e?.stack ?? e}`);
+    current?.fail(`internal:${String(e?.message ?? e).slice(0, 60)}`);
+  });
+  let boots = [];
   const beat = () => {
     const hb = { pid: process.pid, t_host_ms: Date.now(), run_id: cfg.run_id, boot: current?.o.boot ?? null, phase: current?.state.phase ?? "between_boots", attempt: current?.state.attempt ?? null, rep: current?.state.rep ?? null, qemu_pid: current?.guest?.pid ?? null, witness_pids: (current?.witnesses ?? []).map((w) => w.child.pid), boots };
     const tmp = path.join(ctl, "heartbeat.json.tmp");

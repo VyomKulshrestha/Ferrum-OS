@@ -178,6 +178,23 @@ class LineTail {
 const REFUSED_RE = [/^\[ORDER\] refused order ([a-z-]+) reason=([A-Z_]+)$/, /^order: (?:[a-z-]+ )?refused: ([A-Z_]+)\b/];
 const BOOT_RE = /^\[ORDER\] boot pub=([0-9a-f]{64}) spki_b64=([A-Za-z0-9+/=]{60}) boot_key_id=([0-9a-f]{64}) kernel_build=(\S+) time_source=(\S+)/;
 
+// Does a confirming record disagree with the typed command's arguments?
+// Returns a reason, or null.
+export function argsMismatch(cmd, r) {
+  const a = cmd.split(" ");
+  const word = a[1];
+  const typedRound = (x) => r.round === Number(x) || (r.detail ?? "").includes(`typed=${x}`);
+  if (word === "end" && !String(r.detail).startsWith(`root=${a[2]};`)) return `OP_END root ${r.detail}`;
+  if (word === "kill" && !String(r.detail).startsWith(`root=${a[2]};`)) return `REVOKE root ${r.detail}`;
+  if (word === "cancel-all" && !(String(r.detail).startsWith(`why=${a[2]}`) && (r.decision !== "signed" || r.round === Number(a[3])) && (r.decision === "signed" || typedRound(a[3])))) return `CANCEL_ALL ${r.detail} round ${r.round}`;
+  if (word === "beacon" && !typedRound(a[2])) return `OP_BEACON round ${r.round}`;
+  if (word === "bind-key" && r.detail !== `api_key_sha256=${a[2]}`) return "OP_BIND_KEY hash";
+  if (word === "session" && a[2] === "open" && !String(r.detail).startsWith(`name=${a[3]};`)) return `session name ${r.detail}`;
+  if (word === "rtc-shift" && r.detail !== `shift=${a[2]}`) return `OP_RTC ${r.detail}`;
+  if (word === "allow" && r.detail !== `allow=${a[2]}`) return `OP_POLICY ${r.detail}`;
+  return null;
+}
+
 export function pemOf(spkiB64) {
   return `-----BEGIN PUBLIC KEY-----\n${spkiB64}\n-----END PUBLIC KEY-----\n`;
 }
@@ -395,6 +412,13 @@ export class OrderBoot {
       return out;
     }
     Object.assign(out, found);
+    // The confirming record must carry what was typed (a key lost or doubled
+    // on the way into the guest must never pass as the intended command).
+    const bad = out.recs[0] && argsMismatch(cmd, out.recs[0]);
+    if (bad) {
+      this.outcome("typed_mismatch", `${cmd.slice(0, 40)}: ${bad}`);
+      throw new BootAbort(`typed_mismatch:${word}`);
+    }
     if (out.recs[0]) this.hlog({ ev: "confirmed", command: cmd, record_seq: out.recs[0].seq });
     return out;
   }
@@ -738,7 +762,12 @@ export class OrderBoot {
       }
       for (const s of roots) {
         const pid = await this.launch(R, s);
-        if (pid !== null && R.kill && !killP) killP = this.killFlow(R, pid);
+        // The kill runs beside the steps; its failure ends the boot through
+        // fail() and is never an unhandled rejection (which ended a real run).
+        if (pid !== null && R.kill && !killP)
+          killP = this.killFlow(R, pid).catch((e) => {
+            this.fail(e instanceof BootAbort ? e.why : `kill_failed:${e?.message ?? e}`);
+          });
       }
       if (R.probe) {
         await this.waitSteps(R, R.steps, deadline);

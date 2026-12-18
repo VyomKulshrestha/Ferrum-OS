@@ -12,7 +12,8 @@ import { MOCK_ONLY, buildBoot, checkPins, expectedFor, loadPins, loadScheduleFil
 import { assembleRecord, checkSums, keyScan, secretNeedles, writeSums } from "../record.mjs";
 import { preflight } from "../preflight.mjs";
 import { prepareJournal, publishRead } from "../journal_publish.mjs";
-import { OrderBoot, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
+import { OrderBoot, argsMismatch, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
+import { QemuGuest } from "../qemu_order.mjs";
 import { keysFor } from "../qemu_order.mjs";
 
 const tmp = (n) => fs.mkdtempSync(path.join(os.tmpdir(), `og-hu-${n}-`));
@@ -69,6 +70,23 @@ test("harness helpers: kill round, price ticks, PEM, keys for every typed charac
   const spki = publicKey.export({ format: "der", type: "spki" }).toString("base64");
   assert.equal(crypto.createPublicKey(pemOf(spki)).export({ format: "der", type: "spki" }).toString("base64"), spki);
   for (const c of ["order session open og-b1-k1-1 pref=1 unit=2", "order rtc-shift +3600", "order allow BTCUSDT", "order cancel-all kill2 12 ab"]) assert.ok(keysFor(c).length >= c.length);
+});
+
+test("typing checks: echo with agent lines removed; a confirming record must carry the typed arguments", () => {
+  const typed = "order kill 8 34936445 828e1df0";
+  const raw = "FerrumOS:~$ order kill 8 3493[pid 8] \\x5border-agent\\x5d REPORT X1 1 x1.i10 71 0 SIGNED 38\n6445 828e1df0";
+  assert.ok(QemuGuest.echoOf(raw).endsWith(typed));
+  assert.ok(!QemuGuest.echoOf(raw.replace("6445", "645")).endsWith(typed));
+  assert.equal(argsMismatch("order end 12", { detail: "root=12;pids=12;exited=" }), null);
+  assert.ok(argsMismatch("order end 12", { detail: "root=1;pids=1;exited=" }));
+  assert.equal(argsMismatch("order kill 8 100 ab", { detail: "root=8;pids=8;exited=;epoch=1;beacon=ok" }), null);
+  assert.ok(argsMismatch("order kill 8 100 ab", { detail: "root=88;pids=;exited=;epoch=1;beacon=ok" }));
+  assert.equal(argsMismatch("order cancel-all kill2 105 ab", { detail: "why=kill2", decision: "signed", round: 105 }), null);
+  assert.ok(argsMismatch("order cancel-all kill2 105 ab", { detail: "why=kill2", decision: "signed", round: 15 }));
+  assert.equal(argsMismatch("order cancel-all sweep 105 ab", { detail: "why=sweep;typed=105", decision: "refused", round: 0 }), null);
+  assert.equal(argsMismatch("order beacon 105 ab", { detail: "beacon=ok", round: 105 }), null);
+  assert.ok(argsMismatch("order beacon 105 ab", { detail: "beacon=ok", round: 15 }));
+  assert.ok(argsMismatch("order session open og-b1-k2-1 pref=1", { detail: "name=og-b1-k2-;pref=1" }));
 });
 
 test("an option given as undefined keeps its default (run configs without shim_ports)", () => {

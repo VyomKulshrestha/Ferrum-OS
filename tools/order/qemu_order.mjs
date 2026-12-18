@@ -188,45 +188,55 @@ export class QemuGuest {
     await this.quit();
     throw new Error("boot prompt not seen");
   }
-  // Tail of COM1 since the last line end (the shell echoes typed characters).
-  echoLine() {
+  // COM1 bytes written since `from` (the shell echoes typed characters).
+  serialSince(from) {
     let fd;
     try {
       fd = fs.openSync(this.serialLog, "r");
       const size = fs.fstatSync(fd).size;
-      const n = Math.min(size, 4096);
-      const b = Buffer.alloc(n);
-      fs.readSync(fd, b, 0, n, size - n);
-      const t = b.toString("latin1");
-      return t.slice(t.lastIndexOf("\n") + 1).replace(/\r/g, "");
+      const b = Buffer.alloc(Math.max(0, size - from));
+      fs.readSync(fd, b, 0, b.length, from);
+      return b.toString("latin1");
     } catch {
       return "";
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
   }
+  serialSize() {
+    try {
+      return fs.statSync(this.serialLog).size;
+    } catch {
+      return 0;
+    }
+  }
+  // What the shell echoed of our typing: the text since the try began, with
+  // the agents' own console lines ("[pid N] ...", which land in the middle of
+  // the echo while an agent runs) and line ends removed.
+  static echoOf(text) {
+    return text.replace(/\[pid \d+\][^\n]*\n/g, "").replace(/[\r\n]/g, "");
+  }
   // Types a line fast (a time-bound command must reach the exchange within
   // 5 s of its round start, so typing has to take well under that), checks
   // the echo against the intended text before Enter, and on any difference
-  // clears the line with Esc and types it again. A dropped or doubled key is
-  // therefore never entered (a wrong pid in `order end` would end another
-  // process).
+  // clears the line with Esc and types it again. The harness also checks that
+  // the record confirming the command carries the typed arguments.
   async type(line, { tries = 3 } = {}) {
     for (let t = 1; t <= tries; t++) {
       if (this.exited) throw new Error("guest exited");
+      const from = this.serialSize();
       for (const k of keysFor(line)) {
         this.child.stdin.write(`sendkey ${k} 10\n`);
         await sleep(this.keyGapMs);
       }
-      const want = `FerrumOS:~$ ${line}`;
       const deadline = Date.now() + 2000;
       let echo = "";
       while (Date.now() < deadline) {
-        echo = this.echoLine();
-        if (echo === want) break;
+        echo = QemuGuest.echoOf(this.serialSince(from));
+        if (echo.endsWith(line)) break;
         await sleep(20);
       }
-      if (echo === want) {
+      if (echo.endsWith(line)) {
         this.child.stdin.write("sendkey ret 10\n");
         return;
       }

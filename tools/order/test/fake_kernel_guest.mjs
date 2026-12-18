@@ -202,7 +202,7 @@ export class FakeKernelGuest {
         const n = (this.typedCount.get("kill") ?? 0) + 1;
         this.typedCount.set("kill", n);
         const pid = Number(a[2]);
-        if (!this.procs.has(pid) || (this.faults.refuseKillOnce && n === 1)) return refuse("kill", "PID_UNKNOWN");
+        if (!this.procs.has(pid) || (this.faults.refuseKillOnce && n === 1) || this.faults.refuseKillAlways) return refuse("kill", "PID_UNKNOWN");
         if (!/^[0-9a-f]{96}$/.test(a[4] ?? "")) return refuse("kill", "BAD_ARGUMENT");
         const v = this.verify(Number(a[3]), a[4]);
         const { live, exited } = this.tree(pid);

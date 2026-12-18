@@ -101,3 +101,13 @@ test("drand unavailable: the boot pauses, then ends (drand_unavailable) after th
   assert.equal(r.final.why, "drand_unavailable");
   assert.match(r.console(), /OUTCOME beacon_unavailable/);
 });
+
+test("a kill that fails (refused twice) ends the boot cleanly with a record, never by an unhandled error", T, async () => {
+  const cfg = makeCfg("killfail", { only: ["X1"], schedule_overrides: { kill_n: { X1: 18 } } });
+  const r = await runCfg(cfg, { guestFaults: { refuseKillAlways: true } });
+  assert.equal(r.final.status, "aborted", r.console());
+  assert.equal(r.final.why, "kill_refused:PID_UNKNOWN");
+  assert.ok(fs.existsSync(path.join(r.runDir, "SHA256SUMS")));
+  const v = bootView(r.boot);
+  assert.ok(v.recs.some(({ rec }) => rec.reason_code === "OP_CLOSE"));
+});
