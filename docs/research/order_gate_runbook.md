@@ -42,7 +42,15 @@ A run config is one JSON file:
 }
 ```
 
-`only` and `reps` are refused for `kind: counted`. `kind: mock` puts every attempt on the local mock. K15 to K19 and K16b
+`only` and `reps` are refused for `kind: counted`. Optional members: `"operator_line": false` types operator commands
+as keystrokes (development fallback only; the default is the COM4 operator line of design 9.4), and
+`"arm_a": {"key_file", "api_key_file", "not_before_ms", "not_after_ms", "a1_reps", "a2_reps", "delete_timeout_ms"}`
+runs arm A before boot 1 (development and counted runs; make its key with `node tools/order/arm_a.mjs make-key --out
+<secrets dir>`, register `arm_a_pub.pem` with TRADE and USER_DATA, and after arm A write
+`<registration.dir>/arm_a.deleted.json` once its key is deleted on the site). `scripts/verify_order_gate.mjs` is the
+same command line plus `verify --record <run_id>/` (checksums, then the offline verifier as a black box).
+`tools/order/pins.json` carries `agent_sha256` and `caution_sha256`: a counted boot refuses a boot line without
+`image=study` and these two hashes. `kind: mock` puts every attempt on the local mock. K15 to K19 and K16b
 go to the mock in every kind; `tools/order/pins.json` must say `"k15_k19_target": "mock"` and the schedule refuses
 anything else. The relay's `allowAdversarialReal` is hard-wired off.
 

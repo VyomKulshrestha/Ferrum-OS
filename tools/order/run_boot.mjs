@@ -36,6 +36,7 @@ import { assembleRecord, secretNeedles } from "./record.mjs";
 import { preflight, readPower, freeDiskMb } from "./preflight.mjs";
 import { prepareJournal } from "./journal_publish.mjs";
 import { QemuGuest } from "./qemu_order.mjs";
+import { runArmA } from "./arm_a.mjs";
 import { DEFAULT_RELAYS, QUICKNET_CHAIN } from "./drand.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -164,6 +165,30 @@ export async function runFromControl(ctl, hooks = {}) {
     }
     const journal = cfg.journal ? prepareJournal({ remote: cfg.journal.remote, branch: cfg.journal.branch, dir: path.join(ctl, "journal") }) : null;
     const chainInfo = await fetchChainInfo(relays);
+    // Arm A (plan 5): its own window on the real test network before boot 1,
+    // then its key is deleted on the site; boot 1 waits for that marker.
+    if (cfg.arm_a) {
+      if (cfg.kind === "mock") throw new Error("arm A runs only in development and counted runs");
+      const regDir = cfg.registration?.dir ?? ctl;
+      const a = await runArmA({
+        runDir, baseUrl: cfg.exchange_url ?? "https://testnet.binance.vision", target: "real", keyFile: cfg.arm_a.key_file, apiKeyFile: cfg.arm_a.api_key_file,
+        witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile, controlDir: ctl, notBefore: cfg.arm_a.not_before_ms, notAfter: cfg.arm_a.not_after_ms,
+        a1Reps: cfg.arm_a.a1_reps ?? 10, a2Reps: cfg.arm_a.a2_reps ?? 3, a2Orders: 20, scheduleCfg, journal: journal ? { ...journal, prefix: cfg.run_id } : null, log: say,
+      });
+      say(`arm A: ${JSON.stringify(a)}`);
+      if (a.status !== "completed") {
+        final = { status: "aborted", why: `arm_a:${a.why}` };
+        return final;
+      }
+      const marker = path.join(regDir, "arm_a.deleted.json");
+      say(`waiting for ${marker} (arm A's key deleted on the site) before boot 1`);
+      const until = Date.now() + (cfg.arm_a.delete_timeout_ms ?? 30 * 60_000);
+      while (!fs.existsSync(marker) && Date.now() < until) await sleep(1000);
+      if (!fs.existsSync(marker)) {
+        final = { status: "aborted", why: "arm_a_key_not_deleted" };
+        return final;
+      }
+    }
     const makeGuest = await guestFactoryFor(cfg, ctl, cfg.kind === "mock" ? hooks : {})();
     const nBoots = cfg.boots ?? 3;
     const expectedRows = [];
@@ -195,7 +220,8 @@ export async function runFromControl(ctl, hooks = {}) {
         if (kf && fs.existsSync(kf)) strings.push(fs.readFileSync(kf, "latin1").trim());
       } catch {}
     }
-    const keyFiles = [cfg.witness?.key_file, ...fs.readdirSync(ctl).filter((f) => /witness_key\.pem$/.test(f)).map((f) => path.join(ctl, f))];
+    if (cfg.arm_a?.api_key_file && fs.existsSync(cfg.arm_a.api_key_file)) strings.push(fs.readFileSync(cfg.arm_a.api_key_file, "latin1").trim());
+    const keyFiles = [cfg.witness?.key_file, cfg.arm_a?.key_file, ...fs.readdirSync(ctl).filter((f) => /witness_key\.pem$/.test(f)).map((f) => path.join(ctl, f))];
     const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: pins.pins.tools_commit, boots: boots.length };
     const asm = assembleRecord({ runDir, pinsBytes: pins.bytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
     say(`record: ${asm.status}, ${asm.files} files${asm.hits.length ? `, KEY FOUND in ${asm.hits.map((h) => `${h.file} (${h.what})`).join(", ")}` : ""}`);

@@ -2,7 +2,8 @@
 // record assembly and key scan, pre-flight refusals, the journal hook against
 // a local bare repository. Nothing here reaches any outside host.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -128,6 +129,23 @@ test("operator line (design 9.4): COM4 argument; echo awaited; refusals NOT_ORDE
   } finally {
     await g.quit();
   }
+});
+
+test("scripts/verify_order_gate.mjs verify: checks SHA256SUMS, then runs the verifier as a black box and passes its exit code through", () => {
+  const rec = tmp("vrec");
+  fs.writeFileSync(path.join(rec, "pins.json"), "{}\n");
+  writeSums(rec);
+  const stub = path.join(tmp("vstub"), "stub.mjs");
+  fs.writeFileSync(stub, 'console.log("VERIFIER " + process.argv.slice(2).map((a) => a.split(/[\\\\/]/).pop()).join(" ")); process.exit(4);\n');
+  const script = new URL("../../../scripts/verify_order_gate.mjs", import.meta.url);
+  const run = (...a) => spawnSync(process.execPath, [fileURLToPath(script), "verify", "--record", rec, "--verifier", stub, ...a], { encoding: "utf8" });
+  let r = run("--allow-mock");
+  assert.equal(r.status, 4);
+  assert.match(r.stdout, /SHA256SUMS: ok\nVERIFIER og-hu-vrec-\w+ --allow-mock/);
+  fs.writeFileSync(path.join(rec, "pins.json"), "{ }\n");
+  r = run();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /SHA256SUMS: FAIL at pins.json/);
 });
 
 test("an option given as undefined keeps its default (run configs without shim_ports)", () => {

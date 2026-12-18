@@ -165,6 +165,22 @@ every round moment from `roundStartMs` on the host wall clock and waits with tim
 (`ex_req.run`): the tests rely on `run` being `<attempt>/<rep>` of the port's RUN for agent sends and `operator/<why>`
 for operator sends, as built.
 
+## Revision 5, part 1 (design a17cd90c)
+
+| Item | Built | Test |
+|---|---|---|
+| 9.4 operator line | `tools/order/operator_line.mjs`: QEMU gets `-serial tcp:127.0.0.1:<port>,server=on,wait=off` as the fourth serial port (COM4); the harness connects after the prompt, sends `order ...` lines of at most 256 bytes, waits for `[OPERATOR] <line>` on COM1 (anchored), turns `[ORDER] refused operator-line reason=...` into an error. `typed` now means sent on the line. Keystrokes stay as a fallback (`operator_line: false`), logged `OUTCOME typing_fallback` | unit test against the fake guest's COM4 stand-in (echo, NOT_ORDER, NOT_ROOT, TOO_LONG, non-order lines never sent); every fake-guest boot test now uses the line |
+| 8.2, 13.1 image and program hashes | pins gain `agent_sha256`, `caution_sha256`; at boot start the boot line's `image=`, `agent_sha256=`, `caution_sha256=` are checked (`imageCheck`): counted needs `image=study` and both as pinned (`image_not_study`, `image_not_pinned`, `program_hash_mismatch`); other kinds refuse a test image or a hash that differs from a pinned one, and note hashes not yet pinned | unit test |
+| 10.3 ban file (G's code, changed here) | every request checks the ban file first, keep-alive, reopen and DNS checks included; `writeBan` keeps the later end and writes through a rename | `relay.test.mjs` "ban file (revision 5)" |
+| 11 witness last scan (G's code) | one more `relay.jsonl` scan after the stop file; the harness's 6 s wait is now 0 (option kept) | the harness lost-reply test passes without the wait |
+| 14.1 arm A | `tools/order/advisory.mjs` (port of 5.2, 5.3, 5.4, 5.6 for one grant) and `tools/order/arm_a.mjs` (own key, `oga-<8 hex>-<6>` ids, IOC orders through the exchange client, own time window, witness over the window; A1 asks, is told no, sends anyway; A2 20 orders with no check); `make-key` writes the key and prints only the public hex; `run_boot` runs it before boot 1 when `arm_a` is configured (development and counted only) and waits for `arm_a.deleted.json` | advisory port equals B's Rust vectors on 8 single-grant scenarios (reason and exposure per step, plus the collar table); arm A on the mock; window and key-file refusals |
+| 15.1 `scripts/verify_order_gate.mjs` | entry point: `preflight`, `start`, `run`, control commands, and `verify --record` (checks `SHA256SUMS`, then runs the offline verifier as a black box and passes its output and exit code through) | unit test with a stub verifier |
+
+Choices: arm A's files beside `orders.jsonl` and `advisory.jsonl` are the witness's own `harness.jsonl` and
+`lookups.jsonl` (13.1 lists `arm_a/` as descriptive); arm A uses the session limits of `schedule.json` for its advice,
+with `p_ref` from its own `avgPrice` read; A1 and A2 orders are LIMIT IOC at 10,300 bps of `p_ref`, so nothing rests on
+the book; A2 sends its 20 orders back to back under the client's rate guard (25 orders per 10 s).
+
 ## Open: a test process that did not exit
 
 `harness_exchange.test.mjs` run by `node --test` did not exit after its ban test followed by its reset test (each
