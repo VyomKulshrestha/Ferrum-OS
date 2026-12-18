@@ -134,8 +134,20 @@ pub fn execute(input: &str) {
         "about" => cmd_about(),
         "disk" => cmd_disk(args),
         "dashboard" => super::dashboard::run_dashboard(),
+        "ledger" => cmd_ledger(args),
         _ => println!("FerrumOS: command not found: {}", command),
     }
+}
+
+/// Ledger gate operator commands (design 7.2). Every subcommand except
+/// `status` needs the root session: they change state or write on the ledger
+/// serial port (COM2) (`head` too, review K-9).
+fn cmd_ledger(args: &[&str]) {
+    let read_only = matches!(args, ["status"]);
+    if !read_only && require_token("cap:system:all").is_err() {
+        return;
+    }
+    crate::ledger::command(args);
 }
 
 fn cmd_help() {
@@ -172,6 +184,7 @@ fn cmd_help() {
     println!("             Manage signed packages (privileged install needs --confirm)");
     println!("  syscall <pid> <num> [arg0]  Dispatch a userspace syscall");
     println!("  agent      Control the agent runtime boundary");
+    println!("  ledger     Ledger gate: status|arm|signer|policy|run|head|export|close");
     println!("  heliox     Heliox-OS JSON-RPC bridge surface");
     println!("  elf        Inspect the embedded userspace init ELF");
     println!("  process    List per-process address spaces");
@@ -1730,6 +1743,14 @@ fn cmd_test_syscall(args: &[&str]) {
     // command exists so the sweep can assert the syscall
     // numbers, the priority logic, and the run-queue shape
     // without needing a second user process.
+    //
+    // The self-tests switch protections off (IOPL, SMEP, SMAP, console
+    // marking, single confirmation, heap budgets) and start ring-3 tasks with
+    // any capability, so only the root session may run them (ledger review
+    // K-1, K-5).
+    if require_token("cap:system:all").is_err() {
+        return;
+    }
     if args.is_empty() {
         println!("test-syscall: usage: test-syscall <yield|sleep|wait|priority>");
         return;
@@ -1780,9 +1801,29 @@ fn cmd_test_syscall(args: &[&str]) {
             );
         }
         other => {
+            // Every self-test beyond the five above can weaken a protection
+            // or write ledger records; any of them latches the ledger gate
+            // off for `ledger run` for the rest of the boot (review K-1, K-5).
+            // A boot is a self-test boot or a ledger boot, never both, in
+            // either order (review N-4): once any agent has been started by
+            // `ledger run`, every self-test is refused, so no switch can
+            // weaken a protection under a running or finished agent, and
+            // `ledger-paths` cannot write into an agent's chain.
+            if crate::ledger::agents_started() > 0 {
+                if other == "ledger-paths" {
+                    println!("test-syscall: refused: ledger-paths after ledger run would write into an agent's chain");
+                } else {
+                    println!(
+                        "test-syscall: refused: a ledger agent was started in this boot; self-tests run only in a boot without ledger agents"
+                    );
+                }
+                return;
+            }
+            crate::ledger::mark_weakened(other);
             if !super::selftest::run(other)
                 && !super::selftest_p1::run(other)
                 && !super::selftest_k6::run(other)
+                && !super::selftest_ledger::run(other)
             {
                 println!("test-syscall: unknown subcommand '{}'", other);
             }

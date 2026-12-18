@@ -56,7 +56,7 @@ pub fn sys_package_install(args: [u64; 6]) -> SyscallResult {
     match crate::pkg::install(&name, args[2] == 1) {
         Ok(generation) => SyscallResult::ok(generation),
         Err(error) => {
-            crate::serial_println!("[package-api] install {} failed: {}", name, error);
+            crate::serial_println!("[package-api] install {} failed: {}", esc(&name), esc(&error));
             if error.starts_with("confirmation required") {
                 SyscallResult::err(SyscallStatus::PermissionDenied)
             } else {
@@ -80,7 +80,7 @@ pub fn sys_package_remove(args: [u64; 6]) -> SyscallResult {
             SyscallResult::ok(generation)
         }
         Err(error) => {
-            crate::serial_println!("[package-api] remove {} failed: {}", name, error);
+            crate::serial_println!("[package-api] remove {} failed: {}", esc(&name), esc(&error));
             SyscallResult::err(SyscallStatus::InvalidArgument)
         }
     }
@@ -93,7 +93,7 @@ pub fn sys_package_rollback(args: [u64; 6]) -> SyscallResult {
     match crate::pkg::rollback() {
         Ok(generation) => SyscallResult::ok(generation),
         Err(error) => {
-            crate::serial_println!("[package-api] rollback failed: {}", error);
+            crate::serial_println!("[package-api] rollback failed: {}", esc(&error));
             SyscallResult::err(SyscallStatus::InvalidArgument)
         }
     }
@@ -107,15 +107,21 @@ pub fn sys_package_launch(args: [u64; 6]) -> SyscallResult {
     let (meta, binary) = match crate::pkg::load_installed(&name) {
         Ok(package) => package,
         Err(error) => {
-            crate::serial_println!("[package-api] launch {} failed: {}", name, error);
+            crate::serial_println!("[package-api] launch {} failed: {}", esc(&name), esc(&error));
             return SyscallResult::err(SyscallStatus::PermissionDenied);
         }
     };
     match crate::process::spawn_elf(&name, &binary, &meta.capabilities) {
         Ok(pid) => SyscallResult::ok(pid),
         Err(error) => {
-            crate::serial_println!("[package-api] launch {} failed: {}", name, error);
+            crate::serial_println!("[package-api] launch {} failed: {}", esc(&name), esc(&error));
             SyscallResult::err(SyscallStatus::InvalidArgument)
         }
     }
+}
+
+/// Caller text (package names, errors that repeat them) as printable ASCII
+/// for the serial log (ledger review K-2).
+fn esc(text: &impl core::fmt::Display) -> alloc::string::String {
+    super::escape_printable(&alloc::format!("{}", text))
 }

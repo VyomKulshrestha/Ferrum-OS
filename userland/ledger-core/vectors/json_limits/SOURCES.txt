@@ -1,0 +1,21 @@
+Boundary inputs for the value-count rule of the JSON subset reader (design 6.3,
+GATE_API.md section 7 item 6). Generated once with Node from a script that builds
+{"a":[ 16 arrays of zeros ]} and counts values independently of ledger-core.
+No trailing newline (the verdict reader refuses whitespace).
+
+Rule: at most 1,024 values. Every object, array, string, number, true, false and
+null counts as one value wherever it appears, the top-level object included;
+object member names are not values.
+
+file              values  bytes  expected (verdict limits)
+values_1023.json  1023    2049   accepted
+values_1024.json  1024    2051   accepted
+values_1025.json  1025    2053   refused (too many values)
+
+sha256
+a4002644c9d129a389ee1f2c135f43d5e6bf1a76d6bd4749d4809d2c2b31b2a8  values_1023.json
+543c50af27277577199017ee2b63ad004ab902dc9b00c9f4c707815f2def30ec  values_1024.json
+9d1392324a8668b2aca94478537afb9b87886448e30b86ba3e948971279ca54d  values_1025.json
+
+Every other rule of 6.3 holds for all three (no array above 64 elements, depth 3,
+well under 4,096 bytes), so the value count is the only difference.

@@ -149,7 +149,8 @@ try {
     out = await run("delete-prompt", 60);
     const tail = shell.serial().slice(from);
     const prompt = (tail.match(/\[SECURITY\] Process \d+ is requesting destructive syscall: .*/) || [""])[0];
-    const expected = 'DeleteFile path="/tmp/k4-\\x1b[2J\\x0aAPPROVED"';
+    // `[` and `]` of caller text are escaped too since the ledger review N-1.
+    const expected = 'DeleteFile path="/tmp/k4-\\x1b\\x5b2J\\x0aAPPROVED"';
     check("the DeleteFile prompt names the path, escaped to printable ASCII", prompt.includes(expected), prompt.trim() || "no prompt");
     check("the unanswered prompt times out as a denial", field(out, "denied") === "true", line(out, "delete-prompt"));
   }

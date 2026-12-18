@@ -133,7 +133,10 @@ fn log_event_inner(source: u64, event: AuditEvent, message: &str, charge: bool) 
         let tick = crate::scheduler::total_ticks();
 
         // Also output to serial for external logging
-        crate::serial_println!("[AUDIT] {:?}: {}", event, message);
+        // Messages are built from caller text in many places (paths, names,
+        // AuditWrite text): no `[` or `]` reaches the serial line, so no
+        // kernel tag can appear inside an audit line (ledger review N-1).
+        crate::serial_println!("[AUDIT] {:?}: {}", event, message.replace('[', "\\x5b").replace(']', "\\x5d"));
 
         let entry = AuditEntry {
             tick,

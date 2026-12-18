@@ -156,6 +156,10 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     ferrumos::security::init();
     println!("[  OK  ] Capability-based security initialized");
 
+    // Ledger gate (design 2): COM2, then the boot key from RDRAND and the
+    // BOOT record, after the capability registry and the audit log are up.
+    ferrumos::ledger::init();
+
     ferrumos::clipboard::init();
     println!("[  OK  ] Shared clipboard service initialized");
 

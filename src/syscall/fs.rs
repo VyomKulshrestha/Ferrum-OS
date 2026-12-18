@@ -246,7 +246,14 @@ pub fn sys_read_file(args: [u64; 6], held_capabilities: &[String]) -> SyscallRes
             }
         }
         Err(e) => {
-            crate::println!("[kernel-read] read {} failed: {}", path, e);
+            // The path is the caller's text (and the error repeats it): both
+            // escaped, so a caller cannot print a line of its own choosing
+            // past the process-output marking (ledger review K-2).
+            crate::println!(
+                "[kernel-read] read {} failed: {}",
+                super::escape_printable(&path),
+                super::escape_printable(&alloc::format!("{}", e))
+            );
             // File not found or read error
             SyscallResult::err(SyscallStatus::InvalidArgument)
         }

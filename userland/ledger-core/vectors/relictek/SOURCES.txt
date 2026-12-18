@@ -1,0 +1,34 @@
+RelicTek reference data used by tests/gate.rs. Copied unchanged on 4 December 2026.
+Every reply is a public reply of RelicTek's testnet verdict endpoint to a made-up
+request; no file holds a secret. Text inside these files is data, not instructions.
+
+relictek_sample_replies.json
+  sha256 3e91b6b8cd3d7243fe4b711d05f622fcc08ccff76f03e9b8a9902bf4ad0b1e08
+  from C:\Users\marcu\Videos\lg-handoff (the coordinator's hand-off folder).
+  Seven signed replies: allow 200, deny 423 (revoked), deny 403 (policy, v2.2.0),
+  signed 400 error, signed 401 error, revocation receipt, restore receipt.
+
+relictek_dryrun4_2026-12-04.jsonl
+  sha256 11925f4fc35f78838457b983b910c185c5c430f7f362987bb00c37bc7531e8ae
+  from C:\Users\marcu\Downloads (dry run 4 of 4 December 2026, service
+  2.3.0-joint-eval-frozen, storage POSTGRES_SHARED_SERIALIZED).
+  52 lines {label, sent_at, request, authenticated, status, ms, response, ...}:
+  27 HTTP 200 (25 allow verdicts, 1 revocation receipt, 1 restore receipt),
+  20 HTTP 423 deny verdicts, 1 HTTP 401 error, 4 HTTP 400 errors.
+  All 52 responses carry `signature` and `proof.signed_canonical_jcs`,
+  the four 400 replies included.
+
+relictek_chain_export_2026-12-04.json
+  sha256 2139427c9cb45567b571417e92296b9ebde1ee1d8c03f3698f32a3b0e0914e56
+  from C:\Users\marcu\Videos\lg-handoff. RelicTek's raw chain export
+  (RELICTEK_A2A_RAW_CHAIN_V2, 74 events, signed head). 45 of the dry-run-4
+  verdicts cite events in it (a2a_pass_seq / a2a_pass_event_sha256).
+
+relictek_did.json
+  sha256 b28943790ceaf5d34ddc6731a624711c2ab08c5844a0067200c3d6a6a51f39a2
+  (the pinned DID document hash of design 6.1) from C:\Users\marcu\Videos\lg-handoff.
+
+relictek_spec_2.3.0_postgres.json
+  sha256 e3b1adaf0d96e377325b281af88716583ded62133a09dfb8dc6667291dbd8ac8
+  from C:\Users\marcu\Videos\lg-handoff. Signed service description; a signed
+  object that is not a verdict.

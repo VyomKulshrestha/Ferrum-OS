@@ -61,6 +61,12 @@ spin = "0.9.8"
 ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }
 
+# Ledger gate (docs/research/ledger_gate_stage1_design.md): the no_std gate
+# library, shared with the ring-3 agent and tested on the host, and zeroize for
+# the boot secret (already in the graph through ed25519-dalek).
+ferrum-ledger-core = { path = "userland/ledger-core" }
+zeroize = { version = "1.9.0", default-features = false }
+
 # Kernel heap allocator
 linked_list_allocator = "0.10.5"
 
@@ -80,6 +86,23 @@ x2apic = "0.4.3"
 [profile.dev]
 panic = "abort"         # No unwinding in kernel
 opt-level = 0
+
+# The ledger gate runs these with interrupts off on every ledger system call;
+# the CI image is a debug build, so they are optimised there too (design 14.2).
+[profile.dev.package.ferrum-ledger-core]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.ripemd]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

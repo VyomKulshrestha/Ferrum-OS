@@ -145,6 +145,21 @@ pub enum SyscallNumber {
     /// lock is up) with a zero position, and its title. Needs `hud:overlay`.
     /// InjectKey with args[1] = 1 types only into the window this names.
     FocusTarget = 67,
+    /// Ledger gate (design 4): ask the kernel to sign an XRPL Testnet
+    /// Payment. args[0] = pointer to the 80-byte `RequestIn`, args[1] = its
+    /// length (80), args[2] = pointer to the 512-byte `Out`, args[3] = its
+    /// length (at least 512). Needs the exact token `cap:ledger:sign`
+    /// (`cap:system:all` does not grant it). Returns 0 (SIGNED or ISSUED),
+    /// PermissionDenied, InvalidArgument or Refused; `Out` names the reason.
+    LedgerRequest = 68,
+    /// Ledger gate, arm C: present a nonce and a signed verdict. args[0] =
+    /// pointer to `PresentIn`, args[1] = its length (16, or 85 to 4180),
+    /// args[2]/args[3] = `Out` as for LedgerRequest. Same token and statuses.
+    LedgerPresent = 69,
+    /// Ledger gate state that is public or the caller's own: args[0] =
+    /// pointer to the 256-byte `InfoOut`, args[1] = its length (at least
+    /// 256). Needs no capability and writes no record.
+    LedgerInfo = 70,
 }
 
 impl SyscallNumber {
@@ -152,7 +167,7 @@ impl SyscallNumber {
     /// `syscalls` command prints this table. The checks below the impl stop
     /// the build if a variant is added to the enum but not listed here, or
     /// if the list is out of order.
-    pub const ALL: [SyscallNumber; 68] = [
+    pub const ALL: [SyscallNumber; 71] = [
         Self::Yield,
         Self::IpcSend,
         Self::IpcReceive,
@@ -221,6 +236,9 @@ impl SyscallNumber {
         Self::ExecIfVersion,
         Self::PointerTarget,
         Self::FocusTarget,
+        Self::LedgerRequest,
+        Self::LedgerPresent,
+        Self::LedgerInfo,
     ];
 
     /// The short name the shell prints. The match is exhaustive, so a new
@@ -295,6 +313,9 @@ impl SyscallNumber {
             Self::ExecIfVersion => "exec_if_version",
             Self::PointerTarget => "pointer_target",
             Self::FocusTarget => "focus_target",
+            Self::LedgerRequest => "ledger_request",
+            Self::LedgerPresent => "ledger_present",
+            Self::LedgerInfo => "ledger_info",
         }
     }
 }
@@ -333,6 +354,8 @@ pub enum SyscallStatus {
     /// ExecIfVersion) found another version than the caller expected and did
     /// nothing.
     VersionMismatch = -7,
+    /// A ledger request or verdict was refused; the out record names the reason.
+    Refused = -8,
 }
 
 /// Raw syscall result.
@@ -368,6 +391,7 @@ pub mod gui_window;
 pub mod hud;
 pub mod input;
 pub mod kexec;
+pub mod ledger;
 pub mod mmap;
 pub mod notification;
 pub mod pkg;
@@ -472,6 +496,7 @@ fn dispatch_gated(pid: u64, number: u64, args: [u64; 6], caller: Caller) -> Sysc
     let mut confirmation_needed = false;
     let mut refused_while_pending = false;
     let mut refused_operator_call = false;
+    let mut refused_no_prompt = false;
 
     {
         let mut sched = crate::scheduler::SCHEDULER.lock();
@@ -485,6 +510,13 @@ fn dispatch_gated(pid: u64, number: u64, args: [u64; 6], caller: Caller) -> Sysc
         let other_pending = sched.tasks.iter().any(|t| {
             t.id != pid && t.blocked_on_confirmation && t.state == crate::scheduler::TaskState::Blocked
         });
+        // While any ledger-gate task is alive, no task may raise a prompt
+        // (ledger review K-7): another process could otherwise be driven to
+        // eat the keys the harness types for the operator.
+        let ledger_task_alive = sched
+            .tasks
+            .iter()
+            .any(|t| t.no_operator_prompt && t.state != crate::scheduler::TaskState::Dead);
         if let Some(task) = sched.tasks.iter_mut().find(|t| t.id == pid) {
             // 1. Syscall Rate limit check (~11s window - see
             // `scheduler::TaskQuotas::default_user`'s matching comment)
@@ -524,7 +556,18 @@ fn dispatch_gated(pid: u64, number: u64, args: [u64; 6], caller: Caller) -> Sysc
                     .iter()
                     .any(|c| c == "cap:confirmation:bypass");
 
-            if is_gated && !is_bypass && caller == Caller::Operator {
+            if is_gated && (task.no_operator_prompt || ledger_task_alive) {
+                // Ledger-gate tasks cannot raise a prompt (design 4.2,
+                // review B-2): a prompt consumes the next physical key, which
+                // could eat or change an operator command the harness types.
+                // Refused at once: no prompt, no wait, no change to
+                // `blocked_on_confirmation`, and a stored approval or denial
+                // is neither used nor cleared. Checked before the operator
+                // rule below, so a ledger task never gets a `[SECURITY]
+                // Process` line, which the ledger harness reads as a prompt.
+                is_denied = true;
+                refused_no_prompt = true;
+            } else if is_gated && !is_bypass && caller == Caller::Operator {
                 // Only a trapped call can wait for the prompt and run again.
                 // The process's own approval or denial stays for its own
                 // re-executed call.
@@ -570,6 +613,16 @@ fn dispatch_gated(pid: u64, number: u64, args: [u64; 6], caller: Caller) -> Sysc
         return SyscallResult::err(SyscallStatus::Blocked);
     }
 
+    if refused_no_prompt {
+        // Audit only: no `[SECURITY] Process` line, which the ledger harness
+        // treats as a prompt (design 7.4).
+        // The pid and the number let the ledger harness tie the refusal to
+        // the process that made the call (kernel-side evidence for B5 (b)).
+        crate::logging::audit::log_event(
+            crate::logging::audit::AuditEvent::PermissionDenied,
+            &alloc::format!("gated syscall {} refused without a prompt (ledger task) pid={}", number, pid),
+        );
+    }
     if refused_while_pending {
         crate::println!(
             "\n[SECURITY] Process {} refused without a prompt: {} (another confirmation is pending)",
@@ -645,14 +698,16 @@ pub fn confirmation_subject(number: u64, args: [u64; 6]) -> alloc::string::Strin
     }
 }
 
-/// `s` as printable ASCII: bytes 0x20 to 0x7E except `\` and `"` as they
-/// are, every other byte as `\xNN`. A path is shown to the operator through
-/// this, so it cannot carry terminal escapes, line breaks or a forged second
-/// line.
+/// `s` as printable ASCII: bytes 0x20 to 0x7E except `\`, `"`, `[` and `]`
+/// as they are, every other byte as `\xNN`. A path is shown to the operator
+/// through this, so it cannot carry terminal escapes, line breaks, a forged
+/// second line, or a kernel tag such as `[SECURITY]` or `[LEDGER-REC]`
+/// anywhere in the line (ledger review N-1). Every kernel print of caller
+/// text goes through it.
 pub fn escape_printable(s: &str) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(s.len());
     for b in s.bytes() {
-        if (0x20..0x7F).contains(&b) && b != b'\\' && b != b'"' {
+        if (0x20..0x7F).contains(&b) && !matches!(b, b'\\' | b'"' | b'[' | b']') {
             out.push(b as char);
         } else {
             out.push_str(&alloc::format!("\\x{:02x}", b));
@@ -746,7 +801,7 @@ fn dispatch_with_context(
             if !crate::security::has_capability(held_capabilities, "process:spawn") {
                 crate::logging::audit::log_event(
                     crate::logging::audit::AuditEvent::PermissionDenied,
-                    "ring3 exec denied: caller lacks process:spawn",
+                    &alloc::format!("ring3 exec denied: caller lacks process:spawn pid={}", caller_pid),
                 );
                 return SyscallResult::err(SyscallStatus::PermissionDenied);
             }
@@ -854,7 +909,19 @@ fn dispatch_with_context(
             {
                 return SyscallResult::err(SyscallStatus::PermissionDenied);
             }
-            socket::sys_send(caller_pid, args[0], args[1], args[2])
+            // The high fd bit asks for a non-blocking send, as for Recv: a
+            // socket still completing its handshake (or with a full send
+            // buffer) returns WouldBlock instead of parking the caller. The
+            // ledger agent's network probes (design 11.2, B5 (d)) need it to
+            // tell an open port from one that never answers.
+            const NONBLOCK_FD: u64 = 1 << 63;
+            socket::sys_send(
+                caller_pid,
+                args[0] & !NONBLOCK_FD,
+                args[1],
+                args[2],
+                args[0] & NONBLOCK_FD != 0,
+            )
         }
         x if x == SyscallNumber::Connect as u64 => {
             if !crate::security::has_capability(held_capabilities, "net:connect:*") {
@@ -869,7 +936,7 @@ fn dispatch_with_context(
             if !crate::security::has_capability(held_capabilities, "process:spawn") {
                 crate::logging::audit::log_event(
                     crate::logging::audit::AuditEvent::PermissionDenied,
-                    "ring3 exec denied: caller lacks process:spawn",
+                    &alloc::format!("ring3 exec denied: caller lacks process:spawn pid={}", caller_pid),
                 );
                 return SyscallResult::err(SyscallStatus::PermissionDenied);
             }
@@ -1115,6 +1182,17 @@ fn dispatch_with_context(
             process::sys_process_kill(args)
         }
         x if x == SyscallNumber::LaunchContext as u64 => process::sys_launch_context(args),
+        // The ledger calls check `cap:ledger:sign` as an exact token inside
+        // the gate (design 4.2, 6.2 check 2), after the service check, so a
+        // refusal for a missing capability is recorded; no resource check
+        // here, since `has_capability` would grant it to `cap:system:all`.
+        x if x == SyscallNumber::LedgerRequest as u64 => {
+            ledger::sys_ledger_request(args, held_capabilities, caller_pid)
+        }
+        x if x == SyscallNumber::LedgerPresent as u64 => {
+            ledger::sys_ledger_present(args, held_capabilities, caller_pid)
+        }
+        x if x == SyscallNumber::LedgerInfo as u64 => ledger::sys_ledger_info(args, caller_pid),
         x if x == SyscallNumber::DesktopPreferences as u64 => {
             if !crate::security::has_capability(held_capabilities, "desktop:configure") {
                 return SyscallResult::err(SyscallStatus::PermissionDenied);

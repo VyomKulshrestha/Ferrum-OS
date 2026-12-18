@@ -1,0 +1,60 @@
+{
+  "@context": [
+    "https://www.w3.org/ns/did/v1.1",
+    "https://w3id.org/security/multikey/v1"
+  ],
+  "id": "did:web:relicagentarmor.com",
+  "controller": "did:xrpl:0:rnFPJvsvQLqdy81gvwzdruJZUqBJeZsErt",
+  "alsoKnownAs": [
+    "did:xrpl:0:rnFPJvsvQLqdy81gvwzdruJZUqBJeZsErt"
+  ],
+  "verificationMethod": [
+    {
+      "id": "did:web:relicagentarmor.com#xrpl-secp256k1-1",
+      "type": "Multikey",
+      "controller": "did:xrpl:0:rnFPJvsvQLqdy81gvwzdruJZUqBJeZsErt",
+      "publicKeyMultibase": "zQ3shpgTK5srRPbKH2Fg8Yq2b68Nq7Qr7RF8WTqbfTrLbqwRV",
+      "cryptosuite": "ecdsa-secp256k1-2019"
+    },
+    {
+      "id": "did:web:relicagentarmor.com#sir-ed25519-1",
+      "type": "Multikey",
+      "controller": "did:web:relicagentarmor.com",
+      "publicKeyMultibase": "z6MksxkzZTsCFNhsifxY5aDkar8uePQA8BEN3eBkJsmbcyxQ",
+      "cryptosuite": "eddsa-jcs-2022"
+    },
+    {
+      "id": "did:web:relicagentarmor.com#qglove-mldsa87-1",
+      "type": "Multikey",
+      "controller": "did:web:relicagentarmor.com",
+      "publicKeyMultibase": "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",
+      "cryptosuite": "mldsa87-jcs-2024"
+    }
+  ],
+  "authentication": [
+    "did:web:relicagentarmor.com#xrpl-secp256k1-1",
+    "did:web:relicagentarmor.com#sir-ed25519-1",
+    "did:web:relicagentarmor.com#qglove-mldsa87-1"
+  ],
+  "assertionMethod": [
+    "did:web:relicagentarmor.com#sir-ed25519-1",
+    "did:web:relicagentarmor.com#qglove-mldsa87-1"
+  ],
+  "service": [
+    {
+      "id": "did:web:relicagentarmor.com#a2a-custody-pass",
+      "type": "RelicTekA2ACustodyEndpoint",
+      "serviceEndpoint": "https://relicagentarmor.com/api/v1/a2a/pass"
+    },
+    {
+      "id": "did:web:relicagentarmor.com#sloque-status",
+      "type": "SLoQRevocationStatus",
+      "serviceEndpoint": "https://relicagentarmor.com/api/v1/david/status?did=did%3Aweb%3Arelicagentarmor.com"
+    },
+    {
+      "id": "did:web:relicagentarmor.com#screener-por",
+      "type": "RelicTekScreenerProofOfReserve",
+      "serviceEndpoint": "https://relicagentarmor.com/screener?did=did%3Aweb%3Arelicagentarmor.com"
+    }
+  ]
+}

@@ -61,7 +61,7 @@ pub fn sys_process_kill(args: [u64; 6]) -> SyscallResult {
         // scheduler. Reclaim its address space and scheduler context now
         // instead of waiting for an unrelated shell trampoline or waitpid.
         crate::process::reap_dead();
-        crate::serial_println!("[task-manager] killed pid={} name={}", target, task.name);
+        crate::serial_println!("[task-manager] killed pid={} name={}", target, super::escape_printable(&task.name));
         SyscallResult::ok(target)
     } else {
         SyscallResult::err(SyscallStatus::InvalidArgument)

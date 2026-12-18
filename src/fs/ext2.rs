@@ -2026,7 +2026,10 @@ impl<B: BlockDevice> Filesystem for Ext2Fs<B> {
         freed &= self.write_inode(target_inode_num, &dead).is_ok();
         freed &= self.free_inode(target_inode_num).is_ok();
         if !freed {
-            crate::serial_println!("[ext2] remove {}: blocks or inode not freed (left allocated)", path);
+            crate::serial_println!(
+                "[ext2] remove {}: blocks or inode not freed (left allocated)",
+                crate::syscall::escape_printable(path)
+            );
         }
 
         if let Ok(mut parent_inode) = self.read_inode(parent_inode_num) {

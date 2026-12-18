@@ -278,6 +278,13 @@ pub struct Task {
     /// it - otherwise its permanently-frozen `Running` state inflated the
     /// "running" tally by one forever (see `work.md` finding 2.4).
     pub is_bookkeeping_stub: bool,
+    /// Set only by the kernel when it spawns a ledger-gate task (`ledger run`,
+    /// design 4.2, review B-2). Such a task cannot raise an operator
+    /// confirmation prompt: its confirmation-gated calls (DeleteFile,
+    /// DeleteFileIfVersion, Kexec, privileged PackageInstall) are refused at
+    /// once (`syscall::dispatch_for_process`). No system call sets or clears
+    /// it.
+    pub no_operator_prompt: bool,
 }
 
 impl Task {
@@ -309,6 +316,7 @@ impl Task {
             confirmation_approved: false,
             confirmation_denied: false,
             is_bookkeeping_stub: false,
+            no_operator_prompt: false,
         }
     }
 }
@@ -530,12 +538,63 @@ pub fn register_user(
     cr3: u64,
     capabilities: &[String],
 ) {
+    register_user_with_flags(pid, name, priority, kernel_stack_top, cr3, capabilities, false);
+}
+
+/// `register_user`, and for a ledger-gate task (`ledger run`) the
+/// `no_operator_prompt` flag, set in the same step as the task is created so
+/// the task never runs without it.
+pub fn register_user_with_flags(
+    pid: u64,
+    name: &str,
+    priority: Priority,
+    kernel_stack_top: VirtAddr,
+    cr3: u64,
+    capabilities: &[String],
+    no_operator_prompt: bool,
+) {
     if !SCHEDULER_INIT.load(Ordering::SeqCst) {
         return;
     }
-    register_user_task(pid, name, priority, kernel_stack_top, cr3, capabilities);
+    register_user_task(pid, name, priority, kernel_stack_top, cr3, capabilities, no_operator_prompt);
     // After the scheduler lock is released: the claim reads task states.
     crate::ipc::claim_mailbox(pid, name);
+}
+
+/// Whether task `pid` may not raise an operator prompt (see
+/// `Task::no_operator_prompt`).
+pub fn no_operator_prompt(pid: u64) -> bool {
+    SCHEDULER
+        .lock()
+        .tasks
+        .iter()
+        .find(|t| t.id == pid)
+        .map(|t| t.no_operator_prompt)
+        .unwrap_or(false)
+}
+
+/// Set `no_operator_prompt` on an existing task. Kernel self-tests only (a
+/// task built by hand before it first runs); `ledger run` sets the flag at
+/// registration. There is no way to clear it.
+pub fn set_no_operator_prompt(pid: u64) -> bool {
+    let mut sched = SCHEDULER.lock();
+    match sched.tasks.iter_mut().find(|t| t.id == pid) {
+        Some(task) => {
+            task.no_operator_prompt = true;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Scheduler name of task `pid`, if it exists.
+pub fn task_name(pid: u64) -> Option<String> {
+    SCHEDULER
+        .lock()
+        .tasks
+        .iter()
+        .find(|t| t.id == pid)
+        .map(|t| t.name.clone())
 }
 
 fn register_user_task(
@@ -545,6 +604,7 @@ fn register_user_task(
     kernel_stack_top: VirtAddr,
     cr3: u64,
     capabilities: &[String],
+    no_operator_prompt: bool,
 ) {
     let caller_pid = CURRENT_PID.load(Ordering::SeqCst);
     let parent_id = if caller_pid == 0 { None } else { Some(caller_pid) };
@@ -584,6 +644,8 @@ fn register_user_task(
         sched.tasks[idx].blocked_on_confirmation = false;
         sched.tasks[idx].confirmation_approved = false;
         sched.tasks[idx].confirmation_denied = false;
+        // Sticky: re-registering a pid never clears the flag.
+        sched.tasks[idx].no_operator_prompt |= no_operator_prompt;
 
         let old_simd = sched.contexts[idx].simd_state_ptr;
         let mut ctx = TaskContext::new();
@@ -621,6 +683,7 @@ fn register_user_task(
         confirmation_approved: false,
         confirmation_denied: false,
         is_bookkeeping_stub: false,
+        no_operator_prompt,
     };
     if !task.capabilities.contains(&String::from("cap:process:user")) {
         task.capabilities.push(String::from("cap:process:user"));
@@ -647,7 +710,9 @@ pub const MAX_TASK_NAME: usize = 64;
 pub fn sanitize_task_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len().min(MAX_TASK_NAME));
     for byte in name.bytes().take(MAX_TASK_NAME) {
-        let keep = (0x20..0x7F).contains(&byte) && byte != b'"' && byte != b'\\';
+        // No `[` or `]` either: a name is printed in kernel lines (supervisor,
+        // sched-trace), so it must not carry a kernel tag (ledger review N-1).
+        let keep = (0x20..0x7F).contains(&byte) && byte != b'"' && byte != b'\\' && byte != b'[' && byte != b']';
         out.push(if keep { byte as char } else { '_' });
     }
     if out.is_empty() {

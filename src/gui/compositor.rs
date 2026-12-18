@@ -195,11 +195,11 @@ fn launch_installed_app(program_name: &str) -> Option<u64> {
     let caps = crate::userspace::capabilities_for_program(program_name);
     match crate::process::spawn_elf(program_name, elf_bytes, &caps) {
         Ok(pid) => {
-            crate::serial_println!("[launcher] spawned {} as pid {}", program_name, pid);
+            crate::serial_println!("[launcher] spawned {} as pid {}", crate::syscall::escape_printable(program_name), pid);
             Some(pid)
         }
         Err(e) => {
-            crate::serial_println!("[launcher] failed to spawn {}: {}", program_name, e);
+            crate::serial_println!("[launcher] failed to spawn {}: {}", crate::syscall::escape_printable(program_name), e);
             None
         }
     }
