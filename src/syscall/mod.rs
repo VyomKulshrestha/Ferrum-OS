@@ -480,6 +480,10 @@ fn dispatch_gated(pid: u64, number: u64, args: [u64; 6], caller: Caller) -> Sysc
             None => return SyscallResult::err(SyscallStatus::InvalidArgument),
         },
     };
+    // The tokens this call runs with are fixed above. A revoke that lands
+    // from here on (`security::revoke`) applies from the task's next call;
+    // the self-test seam runs one exactly here to show it.
+    crate::security::revoke::selftest_mid_call(pid);
 
     // PackageInstall with args[2] = 1 says "the operator confirmed the
     // privileged capabilities". The caller set that bit itself: the App

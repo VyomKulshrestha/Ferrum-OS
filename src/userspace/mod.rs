@@ -447,6 +447,20 @@ pub fn capabilities_for(pid: u64) -> Option<Vec<String>> {
         .map(|process| process.capabilities.clone())
 }
 
+/// Remove `token` from the model processes among `pids` (part of
+/// `security::revoke::revoke_tree`; the dispatcher reads this registry before
+/// the scheduler). Returns how many held it.
+pub fn revoke_capability(pids: &[u64], token: &str) -> usize {
+    let mut state = USERSPACE.lock();
+    let mut removed = 0;
+    for process in state.processes.iter_mut().filter(|p| pids.contains(&p.pid)) {
+        let before = process.capabilities.len();
+        process.capabilities.retain(|c| c != token);
+        removed += before - process.capabilities.len();
+    }
+    removed
+}
+
 pub fn record_syscall(pid: u64) -> Result<(), String> {
     let mut state = USERSPACE.lock();
     let process = state

@@ -8,6 +8,8 @@
 extern crate alloc;
 
 pub mod rand;
+pub mod revoke;
+pub mod revoke_tree;
 pub mod time;
 
 use alloc::string::{String, ToString};
@@ -315,6 +317,15 @@ pub fn can_delegate(capability_name: &str) -> bool {
         .find(|cap| cap.name == capability_name)
         .map(|cap| cap.delegatable)
         .unwrap_or(false)
+}
+
+/// Whether `capability_name` is a registered capability token.
+pub fn is_registered(capability_name: &str) -> bool {
+    SECURITY
+        .lock()
+        .capabilities
+        .iter()
+        .any(|cap| cap.name == capability_name)
 }
 
 /// Register a new capability

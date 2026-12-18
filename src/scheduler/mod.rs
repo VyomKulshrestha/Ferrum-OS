@@ -285,6 +285,14 @@ pub struct Task {
     /// once (`syscall::dispatch_for_process`). No system call sets or clears
     /// it.
     pub no_operator_prompt: bool,
+    /// Every ancestor at spawn time, oldest first (`security::revoke_tree::
+    /// child_ancestors`). Kept when an ancestor exits, so a revoke of an
+    /// ancestor still reaches this task.
+    pub ancestors: Vec<u64>,
+    /// Tokens revoked from this task or from a tree it belongs to. Inherited
+    /// by every child and stripped from whatever its spawn would grant, so
+    /// the tree cannot get them back. Never cleared.
+    pub revoked: Vec<String>,
 }
 
 impl Task {
@@ -317,6 +325,8 @@ impl Task {
             confirmation_denied: false,
             is_bookkeeping_stub: false,
             no_operator_prompt: false,
+            ancestors: Vec::new(),
+            revoked: Vec::new(),
         }
     }
 }
@@ -556,9 +566,79 @@ pub fn register_user_with_flags(
     if !SCHEDULER_INIT.load(Ordering::SeqCst) {
         return;
     }
-    register_user_task(pid, name, priority, kernel_stack_top, cr3, capabilities, no_operator_prompt);
+    // The task making the call is the parent (Exec, AppLaunch and package
+    // launches all run inside the caller's system call); 0 is the kernel.
+    let caller_pid = CURRENT_PID.load(Ordering::SeqCst);
+    let parent_id = if caller_pid == 0 { None } else { Some(caller_pid) };
+    register_user_task(pid, name, priority, kernel_stack_top, cr3, capabilities, no_operator_prompt, parent_id);
     // After the scheduler lock is released: the claim reads task states.
     crate::ipc::claim_mailbox(pid, name);
+}
+
+/// `register_user` with an explicit parent instead of the running task:
+/// kernel self-tests build process trees from the shell with it. The caller
+/// must already have reduced `capabilities` to what `parent` may delegate
+/// (`security::filter_delegatable`), as `sys_exec` does.
+pub fn register_user_with_parent(
+    pid: u64,
+    name: &str,
+    priority: Priority,
+    kernel_stack_top: VirtAddr,
+    cr3: u64,
+    capabilities: &[String],
+    parent: u64,
+) {
+    if !SCHEDULER_INIT.load(Ordering::SeqCst) {
+        return;
+    }
+    let parent_id = if parent == 0 { None } else { Some(parent) };
+    register_user_task(pid, name, priority, kernel_stack_top, cr3, capabilities, false, parent_id);
+    crate::ipc::claim_mailbox(pid, name);
+}
+
+/// (ancestors, revoked tokens) of task `pid`, if it exists.
+pub fn lineage_of(pid: u64) -> Option<(Vec<u64>, Vec<String>)> {
+    SCHEDULER
+        .lock()
+        .tasks
+        .iter()
+        .find(|t| t.id == pid)
+        .map(|t| (t.ancestors.clone(), t.revoked.clone()))
+}
+
+/// The scheduler half of `security::revoke::revoke_tree`: under the
+/// scheduler lock, remove `token` from `root` and from every live task whose
+/// ancestors include `root`, and mark it revoked on each. `bump` runs inside
+/// the same lock and returns the new revoke epoch. Returns (touched pids,
+/// pids that held the token, touched pids still holding cap:system:all,
+/// epoch).
+pub(crate) fn revoke_in_tree(
+    root: u64,
+    token: &str,
+    bump: impl FnOnce() -> u64,
+) -> (Vec<u64>, Vec<u64>, Vec<u64>, u64) {
+    use crate::security::revoke_tree;
+    let mut sched = SCHEDULER.lock();
+    let mut touched = Vec::new();
+    let mut held = Vec::new();
+    let mut system_all = Vec::new();
+    for task in sched.tasks.iter_mut() {
+        if task.state == TaskState::Dead || !revoke_tree::in_tree(root, task.id, &task.ancestors) {
+            continue;
+        }
+        let before = task.capabilities.len();
+        task.capabilities.retain(|c| c != token);
+        if task.capabilities.len() != before {
+            held.push(task.id);
+        }
+        revoke_tree::add_unique(&mut task.revoked, token);
+        if task.capabilities.iter().any(|c| c == "cap:system:all") {
+            system_all.push(task.id);
+        }
+        touched.push(task.id);
+    }
+    let epoch = bump();
+    (touched, held, system_all, epoch)
 }
 
 /// Whether task `pid` may not raise an operator prompt (see
@@ -605,13 +685,31 @@ fn register_user_task(
     cr3: u64,
     capabilities: &[String],
     no_operator_prompt: bool,
+    parent_id: Option<u64>,
 ) {
-    let caller_pid = CURRENT_PID.load(Ordering::SeqCst);
-    let parent_id = if caller_pid == 0 { None } else { Some(caller_pid) };
-    
+    use crate::security::revoke_tree;
     let safe_name = sanitize_task_name(name);
     let name = safe_name.as_str();
     let mut sched = SCHEDULER.lock();
+    // Lineage and the parent's revoked tokens, read under the same lock that
+    // `revoke_in_tree` holds, so a child registered next to a revoke is
+    // either in the walk or inherits the mark.
+    let (parent_ancestors, mut revoked) = match parent_id
+        .and_then(|p| sched.tasks.iter().find(|t| t.id == p))
+    {
+        Some(parent) => (parent.ancestors.clone(), parent.revoked.clone()),
+        None => (Vec::new(), Vec::new()),
+    };
+    let ancestors = revoke_tree::child_ancestors(parent_id, &parent_ancestors);
+    if let Some(existing) = sched.tasks.iter().find(|t| t.id == pid) {
+        // Re-registering a pid keeps its own marks (sticky, like
+        // `no_operator_prompt`).
+        for token in &existing.revoked {
+            revoke_tree::add_unique(&mut revoked, token);
+        }
+    }
+    let capabilities = revoke_tree::strip_revoked(capabilities, &revoked);
+    let capabilities = capabilities.as_slice();
     let is_exempt = capabilities.iter().any(|c| c == "cap:quota:exempt");
     let mut quotas = if is_exempt {
         TaskQuotas::unlimited()
@@ -646,6 +744,10 @@ fn register_user_task(
         sched.tasks[idx].confirmation_denied = false;
         // Sticky: re-registering a pid never clears the flag.
         sched.tasks[idx].no_operator_prompt |= no_operator_prompt;
+        // Old ancestors stay too: a revoke of any of them still reaches it.
+        let merged = revoke_tree::merge_ancestors(&sched.tasks[idx].ancestors, &ancestors);
+        sched.tasks[idx].ancestors = merged;
+        sched.tasks[idx].revoked = revoked;
 
         let old_simd = sched.contexts[idx].simd_state_ptr;
         let mut ctx = TaskContext::new();
@@ -684,6 +786,8 @@ fn register_user_task(
         confirmation_denied: false,
         is_bookkeeping_stub: false,
         no_operator_prompt,
+        ancestors,
+        revoked,
     };
     if !task.capabilities.contains(&String::from("cap:process:user")) {
         task.capabilities.push(String::from("cap:process:user"));
