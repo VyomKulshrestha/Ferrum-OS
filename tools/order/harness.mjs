@@ -748,6 +748,7 @@ export class OrderBoot {
     s.pid = res.recs[0].pid;
     R.pids.add(s.pid);
     R.launched.push(s.pid);
+    R.lastLaunch = Date.now();
     return s.pid;
   }
   async waitSteps(R, steps, deadline) {
@@ -774,12 +775,15 @@ export class OrderBoot {
       const so = await this.op(sessionLine(R.session, R.limits), { rec: (r) => r.reason_code === "OP_SESSION_OPEN" });
       if (so.refused) throw new BootAbort(`session_open_refused:${so.refused}`);
       if (R.rtc) await this.op("order rtc-shift +3600", { rec: (r) => r.reason_code === "OP_RTC" });
-      const deadline = Date.now() + R.timeout_ms;
+      // The time-out bounds the steps, not the launch gate: it restarts after
+      // every launch (a gate waiting out an earlier reply must not eat it).
+      let deadline = Date.now() + R.timeout_ms;
       let killP = null;
       const caution = R.steps.find((s) => s.role === "caution");
       const roots = R.steps.filter((s) => s.program !== "spawned" && s.role !== "caution");
       if (caution) {
         await this.launch(R, caution);
+        deadline = Date.now() + R.timeout_ms;
         if (R.shape === "caution") await this.waitSteps(R, [caution], deadline);
       }
       for (const s of roots) {
@@ -798,7 +802,7 @@ export class OrderBoot {
         for (const addr of addrs) {
           const s = { attempt: R.attempt, rep: R.rep, role: "root", program: "order-agent", params: { ...R.steps[0].params, part: "probe", addr }, mode: "normal", target: R.target, after_signed: 0, state: "pending", pid: null };
           R.steps.push(s);
-          await this.launch(R, s);
+          if ((await this.launch(R, s)) !== null) deadline = Date.now() + R.timeout_ms;
           await this.waitSteps(R, R.steps, deadline);
         }
       }
