@@ -88,10 +88,10 @@ function guestFactoryFor(cfg, ctl, hooks = {}) {
   if (cfg.guest === "fake") {
     return async () => {
       const { FakeKernelGuest } = await import(pathToFileURL(path.join(HERE, "test", "fake_kernel_guest.mjs")).href);
-      return ({ bootDir, hostPorts }) => new FakeKernelGuest({ bootDir, ports: hostPorts, faults: hooks.guestFaults ?? cfg.test?.faults ?? {} });
+      return ({ bootDir, hostPorts }) => new FakeKernelGuest({ bootDir, ports: hostPorts, faults: hooks.guestFaults ?? cfg.test?.faults ?? {}, operatorLine: cfg.operator_line !== false });
     };
   }
-  return async () => ({ bootDir, hostPorts, say }) => new QemuGuest({ bootDir, image: cfg.image, hostPorts, memory: cfg.qemu_memory ?? "2048M", owner: `og/harness run ${cfg.run_id} pid ${process.pid}`, onAc: async () => (await readPower()).ac, log: say });
+  return async () => ({ bootDir, hostPorts, say }) => new QemuGuest({ bootDir, image: cfg.image, hostPorts, memory: cfg.qemu_memory ?? "2048M", operatorLine: cfg.operator_line !== false, owner: `og/harness run ${cfg.run_id} pid ${process.pid}`, onAc: async () => (await readPower()).ac, log: say });
 }
 
 async function fakeDrandFor(cfg) {

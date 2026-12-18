@@ -14,6 +14,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { roundStartMs } from "../drand.mjs";
+import { OperatorLine } from "../operator_line.mjs";
 import { fmtFixed } from "./fake_guest.mjs";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
@@ -29,8 +30,8 @@ const INTS = new Set(["seq", "pid", "session", "round", "round_start_ms", "quant
 export class FakeKernelGuest {
   // ports: role -> host port the guest's agents connect to (the harness's
   // guestfwd stand-in). faults: see `faults` below.
-  constructor({ bootDir, ports, host = "127.0.0.1", faults = {}, kernelBuild = "f".repeat(40), log = () => {} }) {
-    Object.assign(this, { bootDir, ports, host, faults, kernelBuild, log });
+  constructor({ bootDir, ports, host = "127.0.0.1", faults = {}, kernelBuild = "f".repeat(40), operatorLine = false, log = () => {} }) {
+    Object.assign(this, { bootDir, ports, host, faults, kernelBuild, operatorLine, log });
     this.serialLog = path.join(bootDir, "serial.log");
     this.gateLog = path.join(bootDir, "gate.log");
     const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
@@ -116,6 +117,7 @@ export class FakeKernelGuest {
     this.com2(line);
     this.record({ process_name: "kernel", capability: "kernel", kind: "boot", decision: "boot", reason_code: "BOOT" });
     this.com1("FerrumOS:~$ ");
+    if (this.operatorLine) await this.startCom4();
     if (this.faults.exitAfterMs) setTimeout(() => this.crash("fault"), this.faults.exitAfterMs);
   }
   onExit(cb) {
@@ -125,10 +127,14 @@ export class FakeKernelGuest {
     if (this.exited) return;
     this.com1(`fake guest exits: ${why}`);
     this.exited = true;
+    this.op?.close();
+    this.com4?.close();
     for (const p of this.procs.values()) p.abort = true;
     for (const cb of this.exitCbs) cb({ code: 1, why });
   }
   async quit() {
+    this.op?.close();
+    this.com4?.close();
     for (const p of this.procs.values()) p.abort = true;
     this.exited = true;
     return true;
@@ -137,10 +143,56 @@ export class FakeKernelGuest {
     return null;
   }
 
+  // ---------------------------------------------------------------- COM4
+  // Stand-in for the kernel side of the operator line (design 9.4): lines of
+  // at most 256 bytes; only `order ...` runs; refusals as the design words
+  // them; an accepted line is echoed once on COM1 as `[OPERATOR] <line>`.
+  async startCom4() {
+    this.com4 = net.createServer((sock) => {
+      let buf = Buffer.alloc(0);
+      sock.on("data", (c) => {
+        buf = Buffer.concat([buf, c]);
+        for (let nl = buf.indexOf(0x0a); nl >= 0; nl = buf.indexOf(0x0a)) {
+          const line = buf.subarray(0, nl).toString("latin1");
+          buf = buf.subarray(nl + 1);
+          if (nl + 1 > 256) this.com1("[ORDER] refused operator-line reason=TOO_LONG");
+          else if (!line.startsWith("order ")) this.com1("[ORDER] refused operator-line reason=NOT_ORDER");
+          else if (this.faults.com4NotRoot) this.com1("[ORDER] refused operator-line reason=NOT_ROOT");
+          else {
+            this.com1(`[OPERATOR] ${line}`);
+            this.exec(line).catch(() => {});
+          }
+        }
+      });
+      sock.on("error", () => {});
+    });
+    await new Promise((r) => this.com4.listen(0, "127.0.0.1", r));
+    const size = () => {
+      try {
+        return fs.statSync(this.serialLog).size;
+      } catch {
+        return 0;
+      }
+    };
+    const since = (from) => {
+      try {
+        return fs.readFileSync(this.serialLog).subarray(from).toString("latin1");
+      } catch {
+        return "";
+      }
+    };
+    this.op = new OperatorLine({ port: this.com4.address().port, com1Size: size, com1Since: since });
+    await this.op.connect();
+  }
+
   // ---------------------------------------------------------------- shell
   async type(line) {
     if (this.exited) throw new Error("guest exited");
+    if (this.op) return this.op.send(line);
     this.com1(`FerrumOS:~$ ${line}`);
+    return this.exec(line);
+  }
+  async exec(line) {
     const f = this.faults.onType?.(line);
     if (f === "ignore") return;
     const a = line.split(" ");

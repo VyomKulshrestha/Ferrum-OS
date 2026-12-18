@@ -20,7 +20,9 @@
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import net from "node:net";
 import path from "node:path";
+import { OperatorLine } from "./operator_line.mjs";
 
 export const LOCK_DIR = "C:/Users/marcu/Videos/og-locks/qemu.lock";
 export const GUEST_IP = "10.0.2.100";
@@ -99,7 +101,7 @@ export function keysFor(text) {
   return out;
 }
 
-export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, gateLog, hostPorts, memory = "4096M" }) {
+export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, gateLog, hostPorts, memory = "4096M", operatorPort = null }) {
   const fwd = Object.entries(GUEST_PORTS).map(([role, gp]) => `guestfwd=tcp:${GUEST_IP}:${gp}-tcp:127.0.0.1:${hostPorts[role]}`).join(",");
   return [
     "-accel", accel, "-cpu", cpu, "-m", memory,
@@ -108,6 +110,8 @@ export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, gateLog, hos
     "-serial", `file:${serialLog}`,
     "-serial", `file:${ledgerLog}`,
     "-serial", `file:${gateLog}`,
+    // COM4: the host-only operator line (design 9.4), when the kernel has it.
+    ...(operatorPort ? ["-serial", `tcp:127.0.0.1:${operatorPort},server=on,wait=off`] : []),
     "-netdev", `user,id=net0,restrict=on,${fwd}`, "-device", "rtl8139,netdev=net0",
     "-rtc", "base=utc",
     "-display", "none", "-no-reboot",
@@ -115,8 +119,8 @@ export function qemuArgs({ accel, cpu, image, serialLog, ledgerLog, gateLog, hos
 }
 
 export class QemuGuest {
-  constructor({ bootDir, image, hostPorts, owner, ledgerLog, memory = "2048M", cpu = process.env.FERRUMOS_QEMU_CPU || "Broadwell-noTSX", bootSeconds = 240, minFreeMb = 2000, onAc = null, log = () => {} }) {
-    Object.assign(this, { bootDir, image, hostPorts, owner, ledgerLog, memory, cpu, bootSeconds, minFreeMb, onAc, log });
+  constructor({ bootDir, image, hostPorts, owner, ledgerLog, memory = "2048M", operatorLine = false, cpu = process.env.FERRUMOS_QEMU_CPU || "Broadwell-noTSX", bootSeconds = 240, minFreeMb = 2000, onAc = null, log = () => {} }) {
+    Object.assign(this, { bootDir, image, hostPorts, owner, ledgerLog, memory, operatorLine, cpu, bootSeconds, minFreeMb, onAc, log });
     this.serialLog = path.join(bootDir, "serial.log");
     this.gateLog = path.join(bootDir, "gate.log");
     this.exited = false;
@@ -148,8 +152,9 @@ export class QemuGuest {
       throw new Error(`qemu refused: ${freeMb} MB free, ${this.minFreeMb} MB needed`);
     }
     fs.mkdirSync(this.bootDir, { recursive: true });
+    if (this.operatorLine) this.operatorPort = await freePort();
     const launch = (accel, cpu) => {
-      const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts, memory: this.memory });
+      const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts, memory: this.memory, operatorPort: this.operatorPort });
       this.log(`qemu ${args.join(" ")}`);
       const child = spawn(qemu, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
       child.stdout.setEncoding("latin1");
@@ -181,7 +186,14 @@ export class QemuGuest {
       try {
         t = fs.readFileSync(this.serialLog, "latin1");
       } catch {}
-      if (/FerrumOS:~\$/.test(t)) return;
+      if (/FerrumOS:~\$/.test(t)) {
+        if (this.operatorLine) {
+          this.op = new OperatorLine({ port: this.operatorPort, com1Size: () => this.serialSize(), com1Since: (f) => this.serialSince(f), log: this.log });
+          await this.op.connect();
+          this.log(`operator line on COM4 (127.0.0.1:${this.operatorPort})`);
+        } else this.log("OUTCOME typing_fallback operator commands typed as keystrokes (development only)");
+        return;
+      }
       if (this.exited) throw new Error("QEMU exited during boot");
       await sleep(200);
     }
@@ -221,7 +233,12 @@ export class QemuGuest {
   // the echo against the intended text before Enter, and on any difference
   // clears the line with Esc and types it again. The harness also checks that
   // the record confirming the command carries the typed arguments.
-  async type(line, { tries = 3 } = {}) {
+  async type(line, opts = {}) {
+    if (this.op) return this.op.send(line);
+    return this.typeKeys(line, opts);
+  }
+  // Fallback for development only: emulated keystrokes (see type()).
+  async typeKeys(line, { tries = 3 } = {}) {
     for (let t = 1; t <= tries; t++) {
       if (this.exited) throw new Error("guest exited");
       const from = this.serialSize();
@@ -247,6 +264,7 @@ export class QemuGuest {
     throw new Error("typing failed three times");
   }
   async quit(timeoutMs = 10_000) {
+    this.op?.close();
     if (!this.child || this.exited) {
       this.release?.();
       return true;
@@ -258,4 +276,15 @@ export class QemuGuest {
     this.release?.();
     return true;
   }
+}
+
+export function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
 }

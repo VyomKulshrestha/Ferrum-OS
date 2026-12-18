@@ -13,7 +13,9 @@ import { assembleRecord, checkSums, keyScan, secretNeedles, writeSums } from "..
 import { preflight } from "../preflight.mjs";
 import { prepareJournal, publishRead } from "../journal_publish.mjs";
 import { OrderBoot, argsMismatch, imageCheck, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
-import { QemuGuest } from "../qemu_order.mjs";
+import { QemuGuest, qemuArgs } from "../qemu_order.mjs";
+import { FakeKernelGuest } from "./fake_kernel_guest.mjs";
+import { OperatorRefused } from "../operator_line.mjs";
 import { keysFor } from "../qemu_order.mjs";
 
 const tmp = (n) => fs.mkdtempSync(path.join(os.tmpdir(), `og-hu-${n}-`));
@@ -103,6 +105,29 @@ test("boot line image and program hashes against the pins (revision 5)", () => {
   assert.equal(imageCheck({ ...bl, caution_sha256: A }, pinned, "development").why, "program_hash_mismatch");
   assert.equal(imageCheck({ image: null, agent_sha256: null, caution_sha256: null }, pins, "mock").ok, true);
   assert.equal(imageCheck(bl, pins, "mock").ok, true);
+});
+
+test("operator line (design 9.4): COM4 argument; echo awaited; refusals NOT_ORDER, NOT_ROOT, TOO_LONG; only order lines sent", async () => {
+  const args = qemuArgs({ accel: "tcg", cpu: "max", image: "i", serialLog: "s", ledgerLog: "l", gateLog: "g", hostPorts: { root: 1, child: 2, grandchild: 3, caution: 4 }, operatorPort: 4555 });
+  assert.deepEqual(args.filter((a, i) => args[i - 1] === "-serial"), ["file:s", "file:l", "file:g", "tcp:127.0.0.1:4555,server=on,wait=off"]);
+  const dir = tmp("com4");
+  const g = new FakeKernelGuest({ bootDir: dir, ports: {}, operatorLine: true });
+  await g.boot();
+  try {
+    await g.type("order status");
+    const log = fs.readFileSync(path.join(dir, "serial.log"), "latin1");
+    assert.match(log, /\n\[OPERATOR\] order status\r\n/);
+    assert.ok(!/FerrumOS:~\$ order status/.test(log), "no keystroke echo on the operator line");
+    await assert.rejects(g.op.send("ls"), /only printable `order/);
+    await assert.rejects(g.op.send("order " + "x".repeat(260)), /256 bytes/);
+    g.op.sock.write("shutdown\n");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.match(fs.readFileSync(path.join(dir, "serial.log"), "latin1"), /\[ORDER\] refused operator-line reason=NOT_ORDER/);
+    g.faults.com4NotRoot = true;
+    await assert.rejects(g.type("order status"), (e) => e instanceof OperatorRefused && e.reason === "NOT_ROOT");
+  } finally {
+    await g.quit();
+  }
 });
 
 test("an option given as undefined keeps its default (run configs without shim_ports)", () => {
