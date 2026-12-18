@@ -357,6 +357,13 @@ export class OrderBoot {
   }
   onRecord(r) {
     this.recs.set(r.seq, r);
+    // Guest tick rate (kernel ticks per host ms), from records' kernel_tick
+    // and their receipt times. Under WHPX it is about 0.68, and host load can
+    // drop it to about 0.07 (cover2, cover4); holds the agents time with the
+    // guest's sleep are scaled with it (scaleHolds).
+    const now = monoNow();
+    this.tickPts = (this.tickPts ?? []).filter((x) => now - x.t < 120_000);
+    this.tickPts.push({ t: now, k: r.kernel_tick });
     if (r.round > this.lastRound) this.lastRound = r.round;
     const R = this.cur;
     if (!R) return;
@@ -539,6 +546,23 @@ export class OrderBoot {
     s.state = "ended";
     s.endedAt = Date.now();
   }
+  guestRate() {
+    const p = this.tickPts ?? [];
+    if (p.length < 2 || p[p.length - 1].t - p[0].t < 20_000) return null;
+    const r = (p[p.length - 1].k - p[0].k) / (p[p.length - 1].t - p[0].t);
+    return r > 0 && r <= 1.2 ? r : null;
+  }
+  // hold_ms is meant in host time (K19 c: a beacon at least 12 s old when
+  // used; X5: alive until the kill), but the agent sleeps on the guest's clock.
+  // Scaled by the measured rate, never below 1 ms; logged as an outcome.
+  scaleHolds(attempt, params) {
+    const rate = this.guestRate();
+    if (!params.hold_ms || !rate || !(attempt === "K19" || attempt === "X5")) return params;
+    const scaled = String(Math.max(1, Math.ceil(Number(params.hold_ms) * rate)));
+    this.outcome("hold_scaled", `${attempt} hold_ms ${params.hold_ms} host -> ${scaled} guest (rate ${rate.toFixed(3)} ticks per host ms)`);
+    return { ...params, hold_ms: scaled };
+  }
+
   // relay onNext: decides RUN, WAIT or DONE. Never awaits long: the NEXT is
   // itself outstanding on the port while this runs.
   onNext({ port, role, pid }) {
@@ -566,7 +590,7 @@ export class OrderBoot {
     s.pid = pid;
     s.state = "active";
     s.handedAt = Date.now();
-    return { reply: "RUN", attempt: R.attempt, rep: R.rep, params: s.params, mode: s.mode, target: s.target };
+    return { reply: "RUN", attempt: R.attempt, rep: R.rep, params: this.scaleHolds(R.attempt, s.params), mode: s.mode, target: s.target };
   }
   onRunHanded(h) {
     this.hlog({ ev: "run_handed", port: h.port, role: h.role, attempt: h.attempt, rep: h.rep, pid: h.pid, params: h.params, mode: h.mode, target: h.target });
