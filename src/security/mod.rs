@@ -271,36 +271,44 @@ pub fn check_capability(resource: &str) -> bool {
 
 /// Check whether a caller's held capability tokens grant access to a resource.
 ///
-/// A deny entry (`revoke_tree::DENY_PREFIX` + token, written by a revoke and
-/// inherited by children) wins over everything, `cap:system:all` included:
-/// a resource the revoked token's pattern covers is refused whatever else
-/// the caller holds.
+/// Deny entries (`revoke_tree::DENY_PREFIX` + token, written by a revoke and
+/// inherited by children) follow design rev. 4 section 6.1, the same rule as
+/// `holds_capability_token`: a deny entry refuses the revoked token by name.
+/// A denied token grants nothing, and `cap:system:all` cannot stand in for it
+/// (no resource the revoked token covers is granted through the wildcard).
+/// A token the caller holds on its own and that was not revoked keeps
+/// granting its own pattern, even where the revoked token's pattern covers
+/// it (`cap:system:observe` after a revoke of `cap:system:all`).
 pub fn has_capability(held_capabilities: &[String], resource: &str) -> bool {
     let state = SECURITY.lock();
-    let denied = held_capabilities
+    let denied_names: Vec<&str> = held_capabilities
         .iter()
         .filter_map(|held| held.strip_prefix(revoke_tree::DENY_PREFIX))
-        .any(|token| {
-            state
-                .capabilities
-                .iter()
-                .any(|registered| registered.name == token && resource_grant_covers(&registered.resource, resource))
-        });
-    if denied {
-        return false;
-    }
-    if held_capabilities
-        .iter()
-        .any(|held| held == "cap:system:all")
-    {
+        .collect();
+    let is_denied = |name: &str| denied_names.iter().any(|d| *d == name);
+
+    // A held, not revoked token whose own pattern covers the resource.
+    let direct = held_capabilities.iter().any(|held| {
+        !held.starts_with(revoke_tree::DENY_PREFIX)
+            && held != "cap:system:all"
+            && !is_denied(held)
+            && state.capabilities.iter().any(|registered| {
+                registered.name == *held && resource_grant_covers(&registered.resource, resource)
+            })
+    });
+    if direct {
         return true;
     }
-
-    held_capabilities.iter().any(|held| {
-        state.capabilities.iter().any(|registered| {
-            registered.name == *held && resource_grant_covers(&registered.resource, resource)
-        })
-    })
+    // The wildcard, unless it is revoked itself or the resource belongs to a
+    // revoked token.
+    let wildcard = held_capabilities.iter().any(|held| held == "cap:system:all") && !is_denied("cap:system:all");
+    let covered_by_denied = denied_names.iter().any(|token| {
+        state
+            .capabilities
+            .iter()
+            .any(|registered| registered.name == *token && resource_grant_covers(&registered.resource, resource))
+    });
+    wildcard && !covered_by_denied
 }
 
 /// Check whether a caller directly holds a named capability token.
