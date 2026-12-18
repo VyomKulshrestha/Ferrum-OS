@@ -1417,7 +1417,7 @@ export async function checkBeaconFixture(fixture) {
   return out;
 }
 
-// Engineer C's fixture file (format 1, og/time-source 32b09cc): run every
+// Engineer C's fixture file (format 1, og/time-source 8dbc9324): run every
 // case through the vendored library; every expected result must match.
 export async function checkBeaconFixtureText(text) {
   await loadBls();

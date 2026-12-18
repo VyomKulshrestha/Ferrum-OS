@@ -54,10 +54,10 @@ test("record lines: canonical form only", () => {
   assert.ok(parseRecordLine(line.replace('"kind":"boot"', '"kind":"bot"')).error);
 });
 
-test("beacon fixtures: engineer C's 100 cases and our own 20 rounds", async () => {
-  const txt = fs.readFileSync(path.join(HERE, "fixtures", "beacon_fixture_og_time_32b09cc.txt"), "latin1");
+test("beacon fixtures: engineer C's 138 cases and our own 20 rounds", async () => {
+  const txt = fs.readFileSync(path.join(HERE, "fixtures", "beacon_fixture_og_time_8dbc932.txt"), "latin1");
   const a = await checkBeaconFixtureText(txt);
-  assert.equal(a.cases, 100);
+  assert.equal(a.cases, 138);
   assert.deepEqual(a.fail, []);
   const b = await checkBeaconFixture(JSON.parse(fs.readFileSync(path.join(HERE, "fixtures", "drand_quicknet_20.json"), "utf8")));
   assert.deepEqual(b.fail, []);
