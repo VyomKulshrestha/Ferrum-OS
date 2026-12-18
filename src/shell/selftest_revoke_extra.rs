@@ -404,6 +404,9 @@ fn hooklock() -> bool {
         ("f1", filler), ("f2", filler2), ("f3", filler3), ("f4", filler4),
         ("f5", filler5), ("f6", filler6), ("f7", filler7), ("f8", filler8),
     ];
+    // Hooks a gate registered at boot (the order gate's `order`) take slots
+    // too: the table holds MAX_PURGE_HOOKS in all.
+    let before = revoke::hook_count();
     let mut accepted = 0;
     for (name, hook) in fillers {
         if revoke::register_purge_hook(name, hook).is_ok() {
@@ -418,11 +421,11 @@ fn hooklock() -> bool {
     let ok = registered
         && duplicate == Err(revoke::HookError::SameFunction)
         && hook_ran
-        && accepted == revoke::MAX_PURGE_HOOKS
+        && accepted + before == revoke::MAX_PURGE_HOOKS
         && ninth == Err(revoke::HookError::TableFull);
     line(
         "hooklock",
-        alloc::format!("registered={} duplicate={:?} hook_ran_with_locks={} fillers_accepted={} ninth={:?}", registered, duplicate, hook_ran, accepted, ninth),
+        alloc::format!("registered={} duplicate={:?} hook_ran_with_locks={} fillers_accepted={} already_registered={} ninth={:?}", registered, duplicate, hook_ran, accepted, before, ninth),
         ok,
     )
 }

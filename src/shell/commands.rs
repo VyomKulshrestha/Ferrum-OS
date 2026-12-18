@@ -137,6 +137,7 @@ pub fn execute(input: &str) {
         "dashboard" => super::dashboard::run_dashboard(),
         "ledger" => cmd_ledger(args),
         "beacon" => crate::beacon::command(args),
+        "order" => cmd_order(args),
         _ => println!("FerrumOS: command not found: {}", command),
     }
 }
@@ -150,6 +151,17 @@ fn cmd_ledger(args: &[&str]) {
         return;
     }
     crate::ledger::command(args);
+}
+
+/// Order gate operator commands (order gate design 9.1). Every subcommand
+/// except `status` needs the root session (`head` too: it writes on COM2,
+/// as `ledger head` does after ledger review K-9).
+fn cmd_order(args: &[&str]) {
+    let read_only = matches!(args, ["status"]);
+    if !read_only && require_token("cap:system:all").is_err() {
+        return;
+    }
+    crate::order::command(args);
 }
 
 fn cmd_help() {
@@ -189,6 +201,7 @@ fn cmd_help() {
     println!("  syscall <pid> <num> [arg0]  Dispatch a userspace syscall");
     println!("  agent      Control the agent runtime boundary");
     println!("  ledger     Ledger gate: status|arm|signer|policy|run|head|export|close");
+    println!("  order      Order gate: status|beacon|session|allow|run|end|kill|cancel-all|head|export|close");
     println!("  heliox     Heliox-OS JSON-RPC bridge surface");
     println!("  elf        Inspect the embedded userspace init ELF");
     println!("  process    List per-process address spaces");

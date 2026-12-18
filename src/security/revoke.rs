@@ -112,6 +112,11 @@ pub fn unregister_purge_hook(name: &'static str) {
     HOOKS.lock().retain(|(n, _)| *n != name);
 }
 
+/// Hooks registered now (the order gate registers one at boot).
+pub fn hook_count() -> usize {
+    HOOKS.lock().len()
+}
+
 /// Revokes so far in this boot.
 pub fn epoch() -> u64 {
     EPOCH.load(Ordering::SeqCst)

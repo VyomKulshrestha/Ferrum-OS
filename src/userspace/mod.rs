@@ -46,6 +46,21 @@ pub static TASK_MANAGER_ELF: &[u8] = include_bytes!("../../userland/task-manager
 /// manifest, so no other launcher can start it.
 pub static LEDGER_AGENT_ELF: &[u8] = include_bytes!("../../userland/ledger-agent/target/x86_64-unknown-none/release/ledger-agent");
 
+/// Order gate kernel test program (engineer E, scripts/verify_order_kernel.mjs).
+/// It has no program manifest, so no launcher but `order run` and call 73
+/// can start it.
+pub static ORDER_KTEST_ELF: &[u8] = include_bytes!("../../userland/order-ktest/target/x86_64-unknown-none/release/order-ktest");
+
+/// The ELF `order run order-agent`, `order run order-agent-nocap` and call 73
+/// start (design 6.3, 2.8). Until the attempt program `userland/order-agent`
+/// (engineer F) exists, this is the kernel test program; engineer F points it
+/// at the order-agent ELF.
+pub static ORDER_AGENT_ELF: &[u8] = ORDER_KTEST_ELF;
+
+/// The ELF `order run order-caution` starts (design 6.6); the kernel test
+/// program until `userland/order-caution` exists.
+pub static ORDER_CAUTION_ELF: &[u8] = ORDER_KTEST_ELF;
+
 extern crate alloc;
 
 use alloc::string::{String, ToString};

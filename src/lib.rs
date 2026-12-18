@@ -146,6 +146,14 @@ pub mod ledger;
 /// guarded stack (docs/research/order_gate_design.md section 7)
 pub mod beacon;
 
+/// Pieces shared by the signing gates: COM2, stack wiping, address probes,
+/// the protections latch (docs/research/order_gate_design.md section 8.1)
+pub mod gatekit;
+
+/// Order gate: the kernel-held exchange key, pre-trade limits, system calls
+/// 71 to 74 and the `order` operator commands (order_gate_design.md)
+pub mod order;
+
 /// Hardware identification and tier classification
 pub mod hardware;
 

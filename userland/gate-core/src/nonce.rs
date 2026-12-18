@@ -169,6 +169,25 @@ impl<E: Pending> NonceTable<E> {
         }
     }
 
+    /// Drop every pending entry of `pid` (the process exited: order gate
+    /// design 6.3, revision 4). Each dropped nonce goes to the spent ring as
+    /// `expired`, so it can never be issued or taken again. Returns how many
+    /// were dropped.
+    pub fn drop_pid(&mut self, pid: u64) -> usize {
+        let mut n = 0usize;
+        let mut i = 0;
+        while let Some(e) = self.pending.get(i) {
+            if e.pid() == pid {
+                let e = self.pending.remove(i);
+                self.push_spent(*e.nonce(), SpentState::Expired);
+                n = n.saturating_add(1);
+            } else {
+                i = i.saturating_add(1);
+            }
+        }
+        n
+    }
+
     /// Drop every pending entry. Those nonces become unknown; the spent
     /// ring is kept.
     pub fn clear_pending(&mut self) {

@@ -209,6 +209,22 @@ pub fn init() {
             "ledger:sign",
             false,
         ),
+        // Order gate (design 6.1): neither is delegatable, so no generic
+        // spawn path (Exec, PackageLaunch) passes them on; calls 71, 73 and
+        // 74 check them as exact tokens, so `cap:system:all` grants neither.
+        // Only `order run` and call 73 give them to a process.
+        (
+            "cap:order:sign",
+            "Exchange Order Signing (Binance Spot Testnet)",
+            "order:sign",
+            false,
+        ),
+        (
+            "cap:order:tighten",
+            "Exchange Order Limits: Tighten Only",
+            "order:tighten",
+            false,
+        ),
     ];
 
     for (name, desc, resource, delegatable) in &default_caps {

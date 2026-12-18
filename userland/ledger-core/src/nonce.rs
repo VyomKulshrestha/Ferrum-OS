@@ -93,6 +93,13 @@ impl NonceTable {
         self.0.is_expired(created, now)
     }
 
+    /// Drop every pending entry of `pid`, which has exited (order gate
+    /// design 6.3, revision 4); the nonces go to the spent ring as
+    /// `expired`. Returns how many were dropped.
+    pub fn drop_pid(&mut self, pid: u64) -> usize {
+        self.0.drop_pid(pid)
+    }
+
     /// Move every pending entry past the window to the spent ring as
     /// `expired`. Every call to 68 or 69 does this first.
     pub fn sweep(&mut self, now: u64) {

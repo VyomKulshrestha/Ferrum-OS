@@ -74,6 +74,10 @@ ferrum-time-source = { path = "userland/time-source" }
 # library, shared with the ring-3 agent and tested on the host, and zeroize for
 # the boot secret (already in the graph through ed25519-dalek).
 ferrum-ledger-core = { path = "userland/ledger-core" }
+# Order gate (docs/research/order_gate_design.md): the no_std order core
+# (request ABI, exposure book, payloads, records) and the shared gate core.
+ferrum-order-core = { path = "userland/order-core" }
+ferrum-gate-core = { path = "userland/gate-core" }
 zeroize = { version = "1.9.0", default-features = false }
 
 # Kernel heap allocator
@@ -102,6 +106,10 @@ opt-level = 0
 opt-level = 3
 
 [profile.dev.package.ferrum-gate-core]
+opt-level = 3
+
+# The order gate's decisions run with interrupts off on every order call.
+[profile.dev.package.ferrum-order-core]
 opt-level = 3
 
 [profile.dev.package.curve25519-dalek]

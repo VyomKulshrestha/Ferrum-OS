@@ -1710,6 +1710,10 @@ pub fn record_exit(pid: u64, code: u32) {
     if wake_waiting_parent(pid, parent_id, code) {
         codes.retain(|(child, _, _)| *child != pid);
     }
+    drop(codes);
+    // A gate with pending two-step state drops the exited pid's entries
+    // (order gate design 6.3, revision 4): the XRPL nonce table.
+    crate::ledger::on_process_exit(pid);
 }
 
 fn wake_waiting_parent(child_pid: u64, parent_pid: u64, code: u32) -> bool {

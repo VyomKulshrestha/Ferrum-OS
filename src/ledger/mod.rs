@@ -176,7 +176,7 @@ fn subject_of(subjects: &[(u64, String)], pid: u64) -> Option<&str> {
 
 /// Read the time-stamp counter.
 pub fn rdtsc() -> u64 {
-    unsafe { core::arch::x86_64::_rdtsc() }
+    crate::gatekit::rdtsc()
 }
 
 /// Which of the two gated calls.
@@ -204,6 +204,7 @@ pub fn decide(
     let Some(gate) = st.gate.as_mut() else {
         return (Decision::service_disabled(clock.now_tick), rdtsc());
     };
+    drain_exited(gate);
     let caller = Caller {
         pid,
         process_name,
@@ -230,6 +231,43 @@ pub fn decide(
     // stack; this handler runs about 4 KiB deep (review K-6).
     wipe_stack_below::<{ 12 * 1024 }>();
     (decision, at)
+}
+
+/// Pids that exited while LEDGER was held; drained at the next ledger call.
+static EXITED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// A process exited (`scheduler::record_exit`): drop its pending nonces
+/// (order gate design 6.3, revision 4). Never waits: if LEDGER is held the
+/// pid is queued and dropped at the next ledger call, before any nonce is
+/// taken.
+pub fn on_process_exit(pid: u64) {
+    match LEDGER.try_lock() {
+        Some(mut st) => {
+            if let Some(gate) = st.gate.as_mut() {
+                gate.drop_pending_for(pid);
+            }
+        }
+        None => {
+            if let Some(mut q) = EXITED.try_lock() {
+                if q.len() < 4096 {
+                    q.push(pid);
+                }
+            }
+        }
+    }
+}
+
+fn drain_exited(gate: &mut Gate) {
+    if let Some(mut q) = EXITED.try_lock() {
+        for pid in q.drain(..) {
+            gate.drop_pending_for(pid);
+        }
+    }
+}
+
+/// Pending nonces of `pid` (self-tests).
+pub fn pending_for(pid: u64) -> usize {
+    LEDGER.lock().gate.as_ref().map_or(0, |g| g.nonces().pending_for(pid))
 }
 
 /// Seq the next record will get, `None` when the service is disabled
@@ -445,11 +483,7 @@ fn run(name: &str, session: &str, subject: Option<&str>) {
     // A prompt raised before the agent exists would still eat the next key the
     // harness types (review N-6). Checked before the latch (both refuse), so
     // a self-test boot can show this refusal (review R3-5).
-    let pending: Vec<u64> = crate::scheduler::list_tasks()
-        .iter()
-        .filter(|t| t.blocked_on_confirmation && t.state != crate::scheduler::TaskState::Dead)
-        .map(|t| t.id)
-        .collect();
+    let pending: Vec<u64> = crate::gatekit::pending_prompts();
     if !pending.is_empty() {
         crate::println!("ledger: refused: a confirmation prompt is pending (pid {:?})", pending);
         return;
@@ -501,7 +535,7 @@ fn run(name: &str, session: &str, subject: Option<&str>) {
             return;
         }
     };
-    AGENTS_STARTED.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    crate::gatekit::note_agent_started();
     // The shell is a kernel task and is not preempted before its next
     // safepoint, so the new task cannot run before its subject is bound.
     let clock = clock();
@@ -558,17 +592,9 @@ fn close() {
     }
 }
 
-/// Physical address of kernel virtual address `virt` in the active page
-/// tables, if mapped.
+/// Physical address of kernel virtual address `virt` (`gatekit::translate`).
 fn translate(virt: u64) -> Option<u64> {
-    use x86_64::structures::paging::{OffsetPageTable, PageTable, Translate};
-    use x86_64::{PhysAddr, VirtAddr};
-    let offset = crate::memory::phys_to_virt(PhysAddr::new(0));
-    let l4 = crate::memory::phys_to_virt(crate::memory::active_p4_phys());
-    // Read-only use: only `translate_addr` is called.
-    let table = unsafe { &mut *l4.as_mut_ptr::<PageTable>() };
-    let mapper = unsafe { OffsetPageTable::new(table, offset) };
-    mapper.translate_addr(VirtAddr::new(virt)).map(|p| p.as_u64())
+    crate::gatekit::translate(virt)
 }
 
 /// `ledger probe-addresses` (design 7.2, for attempt B5 (c)): one line on
@@ -623,53 +649,40 @@ fn probe_addresses() {
 }
 
 /// Overwrite `N` bytes of the current stack below the caller's frame (review
-/// K-6): signing leaves key-equivalent values there (the SHA-512 state over
-/// the seed, the expanded scalar's hash output, the per-signature nonce `r`),
-/// which ed25519-dalek does not wipe. The frame of this function sits where
-/// those callee frames were; it is written with volatile stores so the
-/// compiler keeps them.
-#[inline(never)]
+/// K-6); the shared implementation is `gatekit::wipe_stack_below`.
+#[inline(always)]
 fn wipe_stack_below<const N: usize>() {
-    let mut area = core::mem::MaybeUninit::<[u8; N]>::uninit();
-    let p = area.as_mut_ptr() as *mut u8;
-    for i in 0..N {
-        unsafe { core::ptr::write_volatile(p.add(i), 0) };
-    }
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    crate::gatekit::wipe_stack_below::<N>();
 }
 
 /// 16 KiB of the shell's 64 KiB stack, after `ledger head` and `ledger close`.
 fn wipe_shell_stack() {
-    wipe_stack_below::<{ 16 * 1024 }>();
+    crate::gatekit::wipe_shell_stack();
 }
 
 // ============================================================================
 // The protections latch (review K-1, K-5)
 // ============================================================================
 
-/// The first self-test run in this boot, if any. Self-tests can switch off
-/// IOPL 0, SMEP, SMAP, console marking, single confirmation and the heap
-/// budgets, and `ledger-paths` writes records into the live chain; after any
-/// of them, `ledger run` refuses for the rest of the boot. Never cleared.
-static WEAKENED: Mutex<Option<String>> = Mutex::new(None);
+// The latch and the agent count are shared with the order gate
+// (`gatekit`): a self-test latches both gates, and any gate agent stops the
+// self-tests.
 
-/// Agent processes `ledger run` has started in this boot.
-static AGENTS_STARTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
-/// Latch the gate: `ledger run` refuses from now on. Keeps the first reason.
+/// Latch the gate: `ledger run` (and `order run`) refuse from now on. Keeps
+/// the first reason.
 pub fn mark_weakened(reason: &str) {
-    let mut w = WEAKENED.lock();
-    if w.is_none() {
-        *w = Some(alloc::format!("test-syscall {}", crate::syscall::escape_printable(reason)));
-    }
+    crate::gatekit::mark_weakened_text(alloc::format!(
+        "test-syscall {}",
+        crate::syscall::escape_printable(reason)
+    ));
 }
 
 /// The latch's reason, if set.
 pub fn weakened() -> Option<String> {
-    WEAKENED.lock().clone()
+    crate::gatekit::weakened()
 }
 
-/// Agent processes started by `ledger run` in this boot.
+/// Agent processes started by `ledger run` or `order run` in this boot.
 pub fn agents_started() -> u64 {
-    AGENTS_STARTED.load(core::sync::atomic::Ordering::SeqCst)
+    crate::gatekit::agents_started()
 }

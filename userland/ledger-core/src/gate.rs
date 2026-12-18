@@ -299,6 +299,14 @@ impl Gate {
         &self.nonces
     }
 
+    /// Drop the pending nonces of `pid`, which has exited (order gate design
+    /// 6.3, revision 4): a gate with pending two-step state drops a pid's
+    /// entries when that pid exits, rather than rely on the revoke's list of
+    /// exited processes. Writes no record. Returns how many were dropped.
+    pub fn drop_pending_for(&mut self, pid: u64) -> usize {
+        self.nonces.drop_pid(pid)
+    }
+
     /// The record chain (for `ledger export` and `ledger status`).
     pub fn chain(&self) -> &Chain {
         &self.chain
