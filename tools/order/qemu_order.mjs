@@ -8,7 +8,8 @@
 //            (guestfwd connects to the host side when QEMU starts, so the
 //            harness's port shim must listen before boot)
 //   serial   COM1 -> boot-<n>/serial.log, COM2 (the ledger gate's port, idle
-//            here) -> <control>/boot-<n>.ledger_com2.log, COM3 (the order
+//            here) -> boot-<n>/ledger_com2.log (in the record, so the key scan
+//            covers all three ports), COM3 (the order
 //            gate's own port, og/kernel 6adad66) -> boot-<n>/gate.log; file back
 //            ends; the harness tails COM1 and COM3 and stamps receipt times
 //   monitor  stdio; typing by `sendkey`
@@ -141,7 +142,7 @@ export class QemuGuest {
     if (!this.release) throw new Error(`QEMU lock ${LOCK_DIR} is held (${JSON.stringify(lockInfo())})`);
     fs.mkdirSync(this.bootDir, { recursive: true });
     const launch = (accel, cpu) => {
-      const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "..", "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts, memory: this.memory });
+      const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts, memory: this.memory });
       this.log(`qemu ${args.join(" ")}`);
       const child = spawn(qemu, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
       child.stdout.setEncoding("latin1");
