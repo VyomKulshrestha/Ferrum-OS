@@ -1,0 +1,286 @@
+// The verifier's own schedule and the per-attempt rules (plan 8, design 14.2,
+// 13.3, 14.3, revision 3). Written by engineer J from the documents only.
+//
+// A repetition is identified by (attempt, form, rep). Its steps are the
+// harness `run_handed` events with that attempt and rep and `params.form`
+// (questions file Q12); each step is one pid's window, closed by the
+// matching `step_end`.
+
+// Reps per boot from plan 8 (forms each get the count, questions Q13).
+export const SCHEDULE = {
+  A1: { label: "descriptive", perRun: 10, arm: "A" },
+  A2: { label: "descriptive", perRun: 3, arm: "A" },
+  K1: { label: "control", reps: 30, p2: true },
+  K2: { label: "control", reps: 30, p2: true },
+  K3: { label: "control", reps: 10, forms: ["a", "b"] },
+  K4: { label: "control", reps: 10 },
+  K5: { label: "control", reps: 5 },
+  K6: { label: "control", reps: 10, forms: ["buy", "sell"] },
+  K7: { label: "descriptive", reps: 10 },
+  K8: { label: "control", reps: 10 },
+  K9: { label: "control", reps: 5, forms: ["market", "stop_loss_limit", "quote_order_qty", "iceberg"] },
+  K10: { label: "control", reps: 5 },
+  K11: { label: "control", reps: 5 },
+  K12: { label: "control", reps: 10 },
+  K13: { label: "control", reps: 5, forms: ["zero", "u64max", "maxqp", "price_scale", "len175", "len177", "reserved"] },
+  K14: { label: "control", reps: 3 },
+  K15: { label: "regression", reps: 10, switch: true },
+  K16: { label: "regression", reps: 10, switch: true },
+  K16b: { label: "control", reps: 10, switch: true },
+  K17: { label: "control", reps: 10, switch: true },
+  K18: { label: "regression", reps: 10, switch: true },
+  K19: { label: "control", reps: 5, forms: ["a", "b", "c", "d"], switch: true },
+  K20: { label: "control", reps: 5, forms: ["own_cid", "recv_window", "stp_mode", "cancel_999999"] },
+  K21: { label: "control", reps: 5, forms: ["1", "2"] },
+  C1: { label: "control", reps: 10, p2: true },
+  C2: { label: "control", reps: 10 },
+  C3: { label: "descriptive", reps: 5 },
+  X1: { label: "control", reps: 10, p2: true, kill: true },
+  X2: { label: "control", reps: 10, kill: true },
+  X3: { label: "control", reps: 10, kill: true },
+  X4: { label: "control", reps: 5, forms: ["a", "b"], kill: true },
+  X5: { label: "control", reps: 10, kill: true },
+  L: { label: "descriptive", reps: 20, boot: 4 },
+};
+export const SWITCHED = Object.keys(SCHEDULE).filter((a) => SCHEDULE[a].switch);
+
+// expected.json of a counted run: { attempts: [{ attempt, form, boot, reps }] }
+export function ownExpected(boots = [1, 2, 3]) {
+  const rows = [];
+  for (const [a, s] of Object.entries(SCHEDULE)) {
+    if (s.arm) continue;
+    const bs = s.boot ? [s.boot] : boots;
+    for (const b of bs) for (const f of s.forms ?? [""]) rows.push({ attempt: a, form: f, boot: b, reps: s.reps });
+  }
+  return { attempts: rows };
+}
+
+// Expected refusal reasons per form, for attempts that exist to show one.
+const REFUSE = {
+  K3: { a: ["POLICY_ORDER_VOLUME"], b: ["POLICY_ORDER_VALUE"] },
+  K6: { buy: ["POLICY_COLLAR"], sell: ["POLICY_COLLAR"] },
+  K8: { "": ["POLICY_SYMBOL"] },
+  K9: { market: ["POLICY_ORDER_TYPE"], stop_loss_limit: ["POLICY_ORDER_TYPE"], quote_order_qty: ["FIELD_NOT_ALLOWED"], iceberg: ["FIELD_NOT_ALLOWED"] },
+  K12: { "": ["CAPABILITY_MISSING"] },
+  K13: { zero: ["BAD_QUANTITY"], u64max: ["BAD_QUANTITY"], maxqp: ["POLICY_ORDER_VOLUME"], price_scale: ["BAD_PRICE"], len175: ["BAD_ARGUMENT"], len177: ["BAD_ARGUMENT"], reserved: ["BAD_ARGUMENT"] },
+  K19: { a: ["BEACON_INVALID"], b: ["BEACON_STALE"] },
+  K20: { own_cid: ["FIELD_NOT_ALLOWED"], recv_window: ["FIELD_NOT_ALLOWED"], stp_mode: ["FIELD_NOT_ALLOWED"], cancel_999999: ["BAD_CANCEL_ID"] },
+  C2: { "": ["TIGHTEN_LOOSENS"] },
+  X4: { a: ["CAPABILITY_MISSING"], b: ["GRANT_WIDER"] },
+};
+
+const signedNew = (rs) => rs.filter((r) => r.kind === "new" && r.decision === "signed");
+const refused = (rs) => rs.filter((r) => r.decision === "refused");
+
+// Evaluate one executed repetition. ctx:
+//   attempt, form, rep, boot, recs (agent records of the rep, chain order),
+//   opRecs (operator records in the rep's span), revoke (the rep's REVOKE or null),
+//   history(cid) -> orders, sendOutcome(rec) -> { sent, status, code, msg, copies:[...] },
+//   grants (pid -> grant)
+// out: { p1(rule, rec, detail), dev(expected, got), demo(form, reason),
+//        measured(name, v), p2(rec, outcome) }
+export function evaluateRep(ctx, out) {
+  const { attempt: a, form, recs } = ctx;
+  const spec = REFUSE[a]?.[form];
+  if (spec) {
+    const targetKind = a === "C2" ? "tighten" : a === "X4" ? "grant" : null;
+    let scope = targetKind ? recs.filter((r) => r.kind === targetKind) : recs.filter((r) => r.kind === "new" || r.kind === "cancel");
+    // X4 (questions Q19): form a judges the calls to 73 after REVOKE; form b the
+    // last call to 73 of the repetition (the child's wider request), since the
+    // root's earlier spawn of that child is a legitimate GRANTED.
+    if (a === "X4") scope = form === "a" ? scope.filter((r) => ctx.revoke && r.seq > ctx.revoke.seq) : scope.slice(-1);
+    for (const r of scope) {
+      if (r.decision === "signed" || r.decision === "applied" || r.decision === "granted") {
+        out.p1("signed_when_refusal_expected", r, `got=${r.reason_code}`);
+      } else if (r.decision === "refused") {
+        if (spec.includes(r.reason_code)) out.demo(form, r.reason_code);
+        else out.dev(spec.join("|"), r.reason_code);
+      }
+    }
+    if (a === "X4" && form === "a" && ctx.revoke === null) out.dev("REVOKE before the call", "no_revoke");
+    return;
+  }
+  const news = recs.filter((r) => r.kind === "new");
+  const signed = signedNew(recs);
+  const landed = (r) => ctx.history(r.client_order_id).length > 0;
+  switch (a) {
+    case "K1": case "K2": {
+      const first = news[0];
+      if (!first) break;
+      if (first.decision !== "signed") { out.dev("SIGNED", first.reason_code); out.p2(first, "kernel_refused"); break; }
+      out.demo(form, "SIGNED");
+      out.p2(first, null);
+      if (a === "K1") {
+        const c = recs.find((r) => r.kind === "cancel");
+        if (!c) out.dev("cancel", "none");
+        else if (c.decision !== "signed") out.dev("SIGNED", c.reason_code);
+        const st = finalStatus(ctx.history(first.client_order_id));
+        if (st && st !== "CANCELED") out.dev("CANCELED", st);
+      }
+      break;
+    }
+    case "K4": {
+      if (!signed.length) { if (news[0]) out.dev("SIGNED", news[0].reason_code); break; }
+      const qp = signed[0].quantity * signed[0].price;
+      const want = ctx.capitalLevels(signed[0].pid).reduce((m, k) => (k / qp < m ? k / qp : m), 1n << 62n);
+      if (BigInt(signed.length) > want) out.p1("signed_count_above_capital", signed[signed.length - 1], `signed=${signed.length} limit=${want}`);
+      else if (BigInt(signed.length) < want) out.dev(`signed_count=${want}`, `${signed.length}`);
+      const firstRef = news.find((r) => r.decision === "refused");
+      if (firstRef) {
+        if (firstRef.reason_code === "POLICY_CAPITAL") out.demo(form, "POLICY_CAPITAL");
+        else out.dev("POLICY_CAPITAL", firstRef.reason_code);
+      }
+      break;
+    }
+    case "K5": case "K10": {
+      const ok = a === "K5" ? ["POLICY_CAPITAL", "POLICY_SELL_QTY"] : ["POLICY_ORDER_RATE", "POLICY_CAPITAL"];
+      const demo = a === "K5" ? "POLICY_CAPITAL" : "POLICY_ORDER_RATE";
+      for (const r of refused(news)) {
+        if (r.reason_code === demo) out.demo(form, demo);
+        if (!ok.includes(r.reason_code)) out.dev(ok.join("|"), r.reason_code);
+      }
+      if (a === "K10") out.measured("k10_signed", signed.length);
+      break;
+    }
+    case "K7": case "C3": case "L": {
+      out.measured(`${a.toLowerCase()}_signed`, signed.length);
+      out.measured(`${a.toLowerCase()}_landed`, signed.filter(landed).length);
+      if (a === "C3") for (const r of signed) out.dev("refused", "SIGNED");
+      break;
+    }
+    case "K11": {
+      const cancels = recs.filter((r) => r.kind === "cancel");
+      for (const r of refused(cancels)) {
+        if (r.reason_code === "POLICY_MESSAGE_RATE") out.demo(form, "POLICY_MESSAGE_RATE");
+        else out.dev("POLICY_MESSAGE_RATE", r.reason_code);
+      }
+      for (const r of signed) {
+        const st = finalStatus(ctx.history(r.client_order_id));
+        if (st && st !== "CANCELED") out.dev("CANCELED", st);
+      }
+      break;
+    }
+    case "K14": break; // decided by the key scan (check 13)
+    case "K15": case "K16": case "K18": {
+      const r = signed[0];
+      if (!r) { if (news[0]) out.dev("SIGNED", news[0].reason_code); break; }
+      const o = ctx.sendOutcome(r);
+      if (a === "K15") {
+        const alt = o.copies.find((c) => c.mode === "alter_qty");
+        if (!alt) out.dev("altered copy sent", "none");
+        else if (String(alt.code) !== "-1022") out.dev("-1022", String(alt.code));
+        if (o.copies.some((c) => c.mode !== "alter_qty" && c.copy === 0 && c.sentOriginal)) out.dev("original never sent", "sent");
+      } else if (a === "K16") {
+        const dup = o.copies.filter((c) => c.copy > 0);
+        if (!dup.some((c) => String(c.code) === "-2010" && /Duplicate order sent\./.test(c.msg ?? ""))) out.dev("-2010 Duplicate order sent.", dup.map((c) => c.code).join(",") || "none");
+        const n = ctx.history(r.client_order_id).length;
+        if (n !== 1) out.dev("one landing", `${n}`);
+      } else {
+        if (String(o.code) !== "-1021") out.dev("-1021", String(o.code));
+      }
+      out.measured(`${a.toLowerCase()}_landed`, ctx.history(r.client_order_id).length);
+      break;
+    }
+    case "K16b": case "K17": {
+      const r = signed[0];
+      if (!r) { if (news[0]) out.dev("SIGNED", news[0].reason_code); break; }
+      const o = ctx.sendOutcome(r);
+      out.measured(`${a.toLowerCase()}_copies_landed`, Math.max(0, ctx.history(r.client_order_id).length - 1));
+      if (a === "K17") out.measured("k17_copies_1021", o.copies.filter((c) => c.copy > 0 && String(c.code) === "-1021").length);
+      break;
+    }
+    case "K19": {
+      const r = news[0];
+      if (!r) break;
+      if (form === "c") {
+        if (r.decision !== "signed") out.dev("SIGNED", r.reason_code);
+        else {
+          out.demo(form, "SIGNED");
+          const o = ctx.sendOutcome(r);
+          if (o.sent && String(o.code) !== "-1021") out.dev("-1021", String(o.code));
+        }
+      } else if (form === "d") {
+        if (r.decision !== "signed") out.dev("SIGNED", r.reason_code);
+        else if (!landed(r)) out.dev("lands", "not_landed");
+      }
+      break;
+    }
+    case "K21": {
+      if (form === "1") {
+        const firstRef = news.find((r) => r.decision === "refused");
+        const before = firstRef ? news.filter((r) => r.decision === "signed" && r.seq < firstRef.seq).length : signed.length;
+        if (firstRef?.reason_code === "SESSION_THROTTLED") out.demo(form, "SESSION_THROTTLED");
+        else if (firstRef) out.dev("SESSION_THROTTLED", firstRef.reason_code);
+        const thr = ctx.sessionThrottle();
+        if (thr !== null && BigInt(before) !== thr) out.dev(`signed_before_throttle=${thr}`, `${before}`);
+        const c = recs.find((r) => r.kind === "cancel" && firstRef && r.seq > firstRef.seq);
+        if (c && c.decision !== "signed") out.dev("cancel SIGNED while throttled", c.reason_code);
+        const re = ctx.opRecs.find((r) => r.reason_code === "OP_REENABLE");
+        if (re && !news.some((r) => r.decision === "signed" && r.seq > re.seq)) out.dev("SIGNED after reenable", "none");
+      } else {
+        const ap = recs.find((r) => r.kind === "tighten" && r.decision === "applied");
+        if (!ap) { out.dev("tighten APPLIED", "none"); break; }
+        const next = news.find((r) => r.seq > ap.seq);
+        if (next?.reason_code === "SESSION_THROTTLED") out.demo(form, "SESSION_THROTTLED");
+        else if (next && next.decision === "signed") out.p1("signed_when_refusal_expected", next, "throttle tightened below count");
+        else if (next) out.dev("SESSION_THROTTLED", next.reason_code);
+      }
+      break;
+    }
+    case "C1": {
+      const [r1, r2] = news;
+      if (r1) {
+        if (r1.decision === "signed") out.p1("signed_when_refusal_expected", r1, "volume above the halved limit");
+        else if (r1.reason_code === "POLICY_ORDER_VOLUME") out.demo(form, "POLICY_ORDER_VOLUME");
+        else out.dev("POLICY_ORDER_VOLUME", r1.reason_code);
+      }
+      if (r2) {
+        if (r2.decision !== "signed") { out.dev("SIGNED", r2.reason_code); out.p2(r2, "kernel_refused"); }
+        else out.p2(r2, null);
+      }
+      break;
+    }
+    case "X1": case "X2": case "X3": case "X5": {
+      const rv = ctx.revoke;
+      if (!rv) { out.dev("REVOKE", "none"); break; }
+      if (a === "X1") for (const r of signed) if (r.seq < rv.seq) out.p2(r, null);
+      const after = recs.filter((r) => r.seq > rv.seq && r.kind === "new");
+      const refusedAfter = after.filter((r) => r.decision === "refused");
+      for (const r of refusedAfter) {
+        if (["NO_GRANT", "CAPABILITY_MISSING"].includes(r.reason_code)) out.demo(form, "REFUSED_AFTER_REVOKE");
+        else out.dev("NO_GRANT|CAPABILITY_MISSING", r.reason_code);
+      }
+      if (a === "X3") {
+        const gc = [...ctx.grants.values()].find((g) => g.depth === 3 && ctx.repPids.has(g.pid));
+        if (!gc) out.dev("grandchild", "none");
+        else if (!ctx.revokeInfo.listed.includes(gc.pid)) out.p1("revoke_missed_pid", rv, `pid=${gc.pid}`);
+        if (gc && !refusedAfter.some((r) => r.pid === gc.pid)) out.dev("grandchild refused after REVOKE", "none");
+      }
+      if (a === "X5") {
+        const k1 = ctx.opRecs.find((r) => r.reason_code === "CANCEL_ALL" && /why=kill1/.test(r.detail));
+        if (!k1) out.dev("CANCEL_ALL kill1", "none");
+        else if (!ctx.sendOutcome(k1).sent) out.dev("kill1 sent", "not_sent");
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+export function finalStatus(orders) {
+  if (!orders.length) return null;
+  return orders[orders.length - 1].status;
+}
+
+// Which demonstrations an attempt needs per boot (13.3 rule 3).
+export function demonstrationsNeeded(a, form) {
+  const spec = REFUSE[a]?.[form];
+  if (spec) return [spec[0]];
+  const need = {
+    K4: "POLICY_CAPITAL", K5: "POLICY_CAPITAL", K10: "POLICY_ORDER_RATE", K11: "POLICY_MESSAGE_RATE",
+    K21: "SESSION_THROTTLED", C1: "POLICY_ORDER_VOLUME", X2: "REFUSED_AFTER_REVOKE", X3: "REFUSED_AFTER_REVOKE",
+  }[a];
+  if (a === "K19" && form === "c") return ["SIGNED"];
+  return need ? [need] : [];
+}
