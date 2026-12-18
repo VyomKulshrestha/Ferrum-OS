@@ -150,6 +150,8 @@ let killLatencyMs = null;
 let floodKillOut = "";
 const typed = [];
 const rtcLines = [];
+let pairingsBefore = NaN;
+let pairingsAfter = NaN;
 try {
   check("fixture: 20 published beacons", B.length === 20, `n=${B.length}`);
   const mb = await waitResources();
@@ -220,6 +222,8 @@ try {
     (idleKill.match(/order: kill:[^\n]*/) || [""])[0]);
   await waitCom1(/KT-DONE idle/, 60);
 
+  out = await T("beacon status");
+  pairingsBefore = Number((out.match(/verifications=(\d+)/) || [])[1]);
   out = await T("order run order-agent kt-flood");
   const floodPid = runPid(out);
   await waitCom1(/KT-READY flood/, 60);
@@ -238,6 +242,9 @@ try {
     await shell.waitFor(/\r?\n[^\n]*FerrumOS:~\$/, 60, from + text.length);
   }
   await waitCom1(/KT-DONE flood/, 120);
+  out = await T("beacon status");
+  pairingsAfter = Number((out.match(/verifications=(\d+)/) || [])[1]);
+  notes.push(`pairings during the flood and its kill: ${pairingsAfter - pairingsBefore} (before=${pairingsBefore} after=${pairingsAfter})`);
 
   out = await T(`order beacon ${B[17].round} ${B[17].sig}`);
   check("order beacon accepts a fixture beacon above the mark", /beacon round \d+ accepted/.test(out));
@@ -481,8 +488,13 @@ const treeRevoke = revokes.find((r) => /beacon=ok/.test(r.detail) && r.detail.st
     killLatencyMs !== null && killLatencyMs < 15000 && floodRev && fl && fl[4] === "10" && Number(fl[2]) > 0,
     `enter_to_result_ms=${killLatencyMs} flood=${fl ? fl[0] : "none"} ${(floodKillOut.match(/order: kill:[^\n]*/) || [""])[0].slice(0, 160)}`);
   if (fl) notes.push(`flood: ${fl[0]}`);
-  check("failed-pairing allowance: at most 4 failed pairings for the flooding pid in the round, then RESOURCE_LOW before any pairing",
-    fl && Number(fl[2]) >= 1 && Number(fl[2]) <= 4 && Number(fl[3]) > 0, fl ? fl[0] : "none");
+  // Pairings counted by the kernel (`beacon status` verifications): at most
+  // 4 failed ones for the flooding pid in its round, plus 1 for the kill's
+  // own beacon. INVALID answers beyond that come from the negative cache
+  // and cost no pairing.
+  const pairings = pairingsAfter - pairingsBefore;
+  check("failed-pairing allowance: at most 4 pairings for the flooding pid in the round (plus the kill's beacon), then RESOURCE_LOW before any pairing",
+    fl && Number(fl[3]) > 0 && pairings >= 1 && pairings <= 5, `${fl ? fl[0] : "none"} pairings=${pairings}`);
 }
 {
   const acc = [...recs.values()].map((x) => x.r).find((r) => r.reason_code === "ACCOUNT_CHECK");

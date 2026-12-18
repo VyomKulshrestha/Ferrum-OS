@@ -1,30 +1,32 @@
 # Order gate, engineer E: notes on the kernel integration
 
 Branch `og/kernel` (worktree `cursor-os-base-og-kernel`), from `og/order-core` (`4884aef`) with `og/time-source`
-(`32b09cc`) and `og/revoke` (`0854c14`) merged, 18 December 2026. Written against design revision 3 and then brought
+(`32b09cc`, then the final `38e26e1`), `og/revoke` (`0854c14`, then the final `a023793`) and `og/agent` (`72143e73`)
+merged, 18 December 2026. Written against design revision 3 and then brought
 to revision 4 (`6d26645`) where it changed E's part. Sections cited as "design 6.5".
 
 ## How a ring-3 program is loaded and given its tokens (for engineer F)
 
 - `order run order-agent <role>` (root session, a session open, no prompt pending, protections latch clear) reaps dead
-  processes, then `process::spawn_elf_with_flags("order-agent", userspace::ORDER_AGENT_ELF, caps, ctx, true)` with
+  processes, then `process::spawn_elf_with_flags("order-agent", userspace::order_agent_elf(), caps, ctx, true)` with
   `caps = [cap:order:sign, cap:net:connect, cap:fs:read]`, `no_operator_prompt = true` (IOPL 0, no confirmation prompt
   can be raised), and the launch context `session=<session name>;role=<role>;port=8090`. Then a root grant with the
   session's limits, the line `[ORDER] run pid=<p> program=<prog> role=<role> port=<n> session=<id>:<name>` on COM2
   and COM1, and OP_RUN.
 - `order run order-agent-nocap <role>`: same ELF, `[cap:net:connect, cap:fs:read]`, no grant, port 8090.
-- `order run order-caution`: `userspace::ORDER_CAUTION_ELF`, `[cap:order:tighten, cap:net:connect, cap:fs:read]`, role
+- `order run order-caution`: `userspace::order_caution_elf()`, `[cap:order:tighten, cap:net:connect, cap:fs:read]`, role
   `caution`, port 8093, bound to the open session.
-- Call 73 (`SpawnIn.program` 1) starts `ORDER_AGENT_ELF` as a child of the caller with the same three tokens, role from
+- Call 73 (`SpawnIn.program` 1) starts `order_agent_elf()` as a child of the caller with the same three tokens, role from
   `SpawnIn.role`, port 8092 for role `grandchild` and 8091 for any other role. The child's ancestor list holds the
   caller, so a revoke of any ancestor reaches it.
 - A program reads its context with LaunchContext (59) and its pid with GetPid (31); together they give the four
   `HELLO <pid> <name> <session> <role>` fields (`name` is the program name, `order-agent`).
-- **F must replace two lines** in `src/userspace/mod.rs`: `ORDER_AGENT_ELF` and `ORDER_CAUTION_ELF` point at
-  `ORDER_KTEST_ELF` (my kernel test program) until `userland/order-agent` and `userland/order-caution` exist. Point
-  them at the new ELFs (`include_bytes!` of each crate's release binary) and add `build_userland_crate` lines in
-  `build.rs`, as `order-ktest` has. If the agent links order-core (curve25519), use the ledger agent's rustflags
-  (serial backend).
+- The image carries F's `order-agent` and `order-caution` (built by `build.rs` with the ledger agent's flags, serial
+  curve25519 backend) and E's `order-ktest`. `order programs <study|ktest>` chooses which ones `order run` and call 73
+  start; the default is `study` (F's programs); it is refused once any gate agent has run, so a boot never mixes them.
+  `scripts/verify_order_kernel.mjs` types `order programs ktest` first; the study's harness never types it.
+- `OrderInfoOut.limits` and `session_id` are filled for the bound caution pid (it has no grant, so `Book::info` gives the
+  session limits); the smoke test's caution process read them and tightened.
 
 ## What was built
 
@@ -51,17 +53,19 @@ System calls: 75 in all (0 to 74). README and ARCHITECTURE updated to 75.
    own `#[inline(never)]` function and decisions travel boxed. Frames over 4 KiB remain in `sign_call`, `spawn_part1`,
    `spawn_part3` and `dispatch_with_context`; the check script runs every call path. Engineer F should not call 71 to
    74 from a deep user stack expecting the kernel to have room to spare; the kernel side is what overflowed.
-2. **Time source instance (revision 4, 7.2).** Until engineer C's fix lands, the order module keeps one
-   `static TIME: Mutex<QuicknetBeacon>` and reaches it only through `time_accept` and `high_water`, so moving to C's
-   single instance changes those two functions only. Nothing else constructs a `QuicknetBeacon`.
+2. **Time source instance (revision 4, 7.2).** The order module uses C's one per-boot instance through
+   `beacon::accept` and `beacon::high_water` only (wrapped in `time_accept` and `high_water`).
 3. **Heap check (revision 4).** No separate check before the time source's `accept`; the order core's note 1 said E
    checks the heap first, revision 4 overrides it.
 4. **Failed-pairing allowance (7.3).** Kept in the order state as `(pid, round, failures)`, keyed by the mark at the
-   decision. A pairing is counted as failed when `beacon::status().verifications` rose during the call and the result
-   is BEACON_INVALID. Once a pid has 4 in the round, a beacon at or above the mark that is not in the verified cache
-   (`beacon::cache::contains`) is RESOURCE_LOW before any pairing. Operator commands pass pid 0 and have no allowance.
-   When C's negative cache lands, a negative-cache hit from a pid past its allowance is still RESOURCE_LOW (the check
-   cannot see the negative cache yet); either way no pairing runs.
+   decision. A pairing is counted as failed when `beacon::pairings()` rose during the call and the result is
+   BEACON_INVALID. Once a pid has 4 in the round, a beacon at or above the mark for which `beacon::lookup` says
+   `Unknown` (it would cost a pairing) is RESOURCE_LOW before any pairing; known-valid and known-failed beacons (C's
+   caches) go through to the time source as usual. Operator commands pass pid 0 and have no allowance. Measured on
+   the final tree: a process flooding call 71 for about 6 s (1,501 calls) caused 5 pairings in all, 4 of its own and
+   1 for the kill's beacon (`beacon status` before and after); the rest were negative-cache INVALID (316) or
+   RESOURCE_LOW (1,184); the operator's `order kill` answered 48 ms after Enter (156 to 160 ms in earlier runs).
+   Verification time in a quiet `verify_beacon` bench on the final tree: 1.76 ms each (1,000 runs, TSC 3.94 M).
 5. **`order cancel-all <why> <round> <sig>` (revision 4).** `why` first, one of `kill2`, `sweep`, `resign`; anything
    else, or a round or signature that does not parse, is refused on the console with no record. A refused beacon writes
    the refused CANCEL_ALL record of 9.3 (`decision` refused, `reason_code` the beacon reason, `round` 0, `detail`
@@ -99,6 +103,29 @@ System calls: 75 in all (0 to 74). README and ARCHITECTURE updated to 75.
     `capability` `operator`; operator records `process_name` `operator`; OP_BEACON as 9.3 (`beacon=ok` with `round` and
     `round_start_ms`, or `typed=<r>;beacon=<reason>`); OP_END `detail` `root=<p>;pids=<list>;exited=<list>`; REVOKE
     `pid` 0 with `root=` in `detail`.
+
+17. **COM2 shared with the ledger gate breaks the published ledger tools (open, for the design author).** Design 8.1
+    and 8.2 put the order lines on COM2 through the shared writer. On this kernel every boot prints the order boot
+    line, a policy line and BOOT on COM2, and `scripts/verify_ledger_kernel.mjs` then fails two checks (78 of 82; the
+    other two need the stand-in key, which was not read): `tools/ledger/kernel_lines.mjs` and the chain check refuse
+    any line they do not know. I kept the design (COM2). Options for the author: the order gate on its own UART (COM3,
+    0x3E8), or the ledger tools skipping `[ORDER` lines; the published ledger record is unaffected either way, since it
+    was made on another kernel.
+18. **`order programs <study|ktest>`.** Not in the design. Added so one image carries both the attempt programs and
+    the kernel test program; no record (the OP_RUN records name the program), refused after the first gate agent.
+
+## Smoke test of F's programs (`scripts/smoke_order_programs.mjs`)
+
+A stub on the four guestfwd ports (not G's relay) handed out RUNs, served fixture beacons and answered SEND with a
+canned 200; nothing left the machine. Results (REPORT lines from the programs, matched to the COM2 records): K2
+SIGNED and SENT in the relay's form; K3a POLICY_ORDER_VOLUME; K3b POLICY_ORDER_VALUE; K6 buy and sell POLICY_COLLAR;
+K8 POLICY_SYMBOL; K9 market POLICY_ORDER_TYPE; K13 qty0 BAD_QUANTITY; K20 stp FIELD_NOT_ALLOWED; K19a BEACON_INVALID;
+X3: the root's call 73 GRANTED a child (role child, port 8091), the child's call 73 GRANTED a grandchild (port 8092)
+and exited, root and grandchild each SIGNED an order; the caution program (`test=throttle;thr=150`) APPLIED. No
+kernel or program panic. Defects for engineer F: none seen in these paths. Notes: REPORT carries the reason by name
+(`SIGNED`, `POLICY_COLLAR`), not the numeric code that design 10.1's `<reason>` could also mean; tell G and J which.
+Not exercised: K14, K10, K11, K16b, K21 first form, X1, X2, X4, X5, LLM, the real relay and the kill path with F's
+programs.
 
 ## For engineer I (harness) and engineer J (verifier)
 
