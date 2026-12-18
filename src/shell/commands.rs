@@ -51,6 +51,12 @@ fn require_resource(resource: &str) -> Result<Vec<String>, ()> {
     }
 }
 
+/// Whether the shell session is root (the operator line of order gate
+/// design 9.4 runs only then).
+pub fn session_is_root() -> bool {
+    matches!(current_session(), SessionProfile::Root)
+}
+
 fn require_token(capability: &str) -> Result<Vec<String>, ()> {
     let held = current_capabilities();
     if crate::security::holds_capability_token(&held, capability) {

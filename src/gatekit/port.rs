@@ -21,6 +21,9 @@ use uart_16550::SerialPort;
 pub const COM2_BASE: u16 = 0x2F8;
 /// I/O base of COM3 (order gate).
 pub const COM3_BASE: u16 = 0x3E8;
+/// I/O base of COM4: the host-only operator line (order gate design 9.4).
+/// Read only, by the shell task; nothing is ever written to it.
+pub const COM4_BASE: u16 = 0x2E8;
 
 lazy_static! {
     static ref COM2: Mutex<SerialPort> = {
@@ -28,6 +31,27 @@ lazy_static! {
         let mut port = unsafe { SerialPort::new(COM2_BASE) };
         port.init();
         Mutex::new(port)
+    };
+    /// `true` when a UART answers at COM4 (QEMU got a fourth `-serial`).
+    static ref COM4: Mutex<bool> = {
+        use x86_64::instructions::port::Port;
+        // Safety: 0x2E8 is the standard COM4 base; only this module touches
+        // it. The scratch register tells whether a UART is there at all;
+        // without one every read gives 0xFF, which must not become input.
+        let present = unsafe {
+            let mut scratch: Port<u8> = Port::new(COM4_BASE + 7);
+            scratch.write(0x5A);
+            let a = scratch.read();
+            scratch.write(0xA5);
+            a == 0x5A && scratch.read() == 0xA5
+        };
+        if present {
+            let mut port = unsafe { SerialPort::new(COM4_BASE) };
+            port.init();
+            // Interrupt enable register off: the shell polls.
+            unsafe { Port::<u8>::new(COM4_BASE + 1).write(0) };
+        }
+        Mutex::new(present)
     };
     static ref COM3: Mutex<SerialPort> = {
         // Safety: 0x3E8 is the standard COM3 base; only this module touches it.
@@ -40,6 +64,32 @@ lazy_static! {
 /// Initialise COM2 (idempotent).
 pub fn init() {
     lazy_static::initialize(&COM2);
+}
+
+/// Initialise COM4 (the operator line): 8N1, FIFO on, no interrupts; the
+/// shell polls it. Idempotent.
+pub fn init_com4() {
+    lazy_static::initialize(&COM4);
+}
+
+/// One byte from COM4 if the receive register holds one. Polled by the shell
+/// task only; the read never blocks.
+pub fn com4_try_read() -> Option<u8> {
+    use x86_64::instructions::port::Port;
+    let present = COM4.lock();
+    if !*present {
+        return None;
+    }
+    let mut lsr: Port<u8> = Port::new(COM4_BASE + 5);
+    let mut data: Port<u8> = Port::new(COM4_BASE);
+    // Safety: 0x2E8 to 0x2EF are COM4's registers; only this module touches
+    // them, under COM4's lock.
+    unsafe {
+        if lsr.read() & 1 == 0 {
+            return None;
+        }
+        Some(data.read())
+    }
 }
 
 /// Initialise COM3 (idempotent).
