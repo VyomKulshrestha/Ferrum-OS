@@ -141,6 +141,7 @@ try {
   const r1 = await waitCom3(/^\[ORDER-REC\] \{[^\n]*"reason_code":"REVOKE"[^\n]*\n/m, 30, mark);
   out.killLine = k1.out;
   out.lineToRevokeMs = r1.t - k1.sent;
+  await sleep(1500); // let the CANCEL_ALL and signed lines reach the file
   out.lineCom3 = com3().slice(mark);
   mark = com3().length;
   await typed("order run order-agent kt-idle");
@@ -155,6 +156,7 @@ try {
   const r2 = await waitCom3(/^\[ORDER-REC\] \{[^\n]*"reason_code":"REVOKE"[^\n]*\n/m, 30, mark);
   out.typedToRevokeMs = r2.t - tEnter;
   await shell.waitFor(/\r?\n[^\n]*FerrumOS:~\$/, 60, from + text.length);
+  await sleep(1500);
   out.typedCom3 = com3().slice(mark);
   out.p1 = p1;
   out.p2 = p2;
@@ -181,10 +183,11 @@ check("an over-long line is refused (TOO_LONG)", has(out.tooLong, /^\[ORDER\] re
 check("a line with control or non-ASCII bytes is refused (MALFORMED)", has(out.malformed, /^\[ORDER\] refused operator-line reason=MALFORMED/m));
 check("a 100,000-byte burst with no line end is refused and the shell still answers the next line",
   has(out.burst, /^\[ORDER\] refused operator-line reason=TOO_LONG/m) && has(out.after, /^order status: service=open/m));
-const recs = (t) => (t || "").split(/\r?\n/).filter((l) => l.startsWith("[ORDER-REC] ")).map((l) => JSON.parse(l.slice(12)));
+const recs = (t) => (t || "").split(/\r?\n/).filter((l) => l.startsWith("[ORDER-REC] ")).flatMap((l) => { try { return [JSON.parse(l.slice(12))]; } catch { return []; } });
 {
-  const a = recs(out.lineCom3), b = recs(out.typedCom3);
-  const shape = (rs) => rs.map((r) => `${r.reason_code}:${r.kind}:${r.decision}:${(r.detail.match(/^[a-z_]+=/) || [""])[0]}${r.reason_code === "CANCEL_ALL" ? r.detail : ""}`).join(",");
+  // The kill's own two records (the agent's later refusals follow them).
+  const a = recs(out.lineCom3).slice(0, 2), b = recs(out.typedCom3).slice(0, 2);
+  const shape = (rs) => rs.map((r) => `${r.reason_code}:${r.kind}:${r.decision}:${r.reason_code === "CANCEL_ALL" ? r.detail : (r.detail.match(/^[a-z_]+=/) || [""])[0]}`).join(",");
   const sA = shape(a), sB = shape(b);
   const ra = a.find((r) => r.reason_code === "REVOKE");
   check("a kill sent on COM4 writes the same records as a typed kill (REVOKE, CANCEL_ALL why=kill1, signed line)",

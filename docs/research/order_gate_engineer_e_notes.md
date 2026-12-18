@@ -147,6 +147,31 @@ System calls: 75 in all (0 to 74). README and ARCHITECTURE updated to 75.
       New host tests: `tests/review_attacks.rs` (the reviewer's 4, the grant-table part rewritten for the 64 bound)
       and `tests/kernel_review_fixes.rs` (2).
 
+19. **Operator line on COM4 (design 9.4, coordinator's decision).** The shell polls COM4 (0x2E8) for at most 512 bytes
+    per loop turn and collects a line of at most 256 bytes; on `\n` it runs the line only if it starts with `order `
+    and the session is root, echoing it once on COM1 as `[OPERATOR] <line>` and running it through
+    `commands::execute`, as a typed line. Otherwise it prints `[ORDER] refused operator-line reason=<NOT_ORDER|NOT_ROOT|TOO_LONG|MALFORMED>`;
+    MALFORMED (a byte outside printable ASCII other than `\r`) is my addition to 9.4's three reasons. Nothing is ever
+    written to COM4; a boot without a fourth serial port is detected through the scratch register and the port is
+    never read. QEMU arguments for the harness, in this order (COM1, COM2, COM3, COM4):
+    `-serial file:<boot>/serial.log -serial file:<boot>/ledger_com2.log -serial file:<boot>/gate.log -serial tcp:127.0.0.1:<port>,server,nowait`
+    (QEMU 9 also accepts `server=on,wait=off`). The host connects to `<port>` and sends `order ...\n` lines.
+20. **Checks the review asked for, and what removing each protection does** (test image, mutants built in place and
+    reverted, results under `target/verify-order-kernel-attacks/` and the session logs):
+    - ancestor charging removed (`decide_new` checks only the caller's own grant): `verify_order_kernel_attacks`
+      fails `ancestor charging` (the third buy is SIGNED); host test `review_siblings_cannot_exceed_parent_budget`
+      also fails.
+    - purge hook returning 0: both scripts fail directly (`order status` shows live grants right after the kill; the
+      audit line's `purged=0`), no longer only through a timeout.
+    - call-74 cap and no-op refusal removed: the flood wrote 344 records in 5 s; the check fails. Breadth bound removed:
+      15 children, the check fails. H5 removed: `order kill 1`/`order end 1` are accepted, the check fails.
+    - **stack wipe after call 71 removed: NOT detected.** The memory scan with the signer parked in its sleep right
+      after call 71 finds the secret once, at its static, and no SHA-512 half, scalar or nonce r of any of the 13
+      signed messages, with or without the wipe. Reason: `order_core::payload::sign` calls `verify_strict` right after
+      signing, in the same handler, and that verification's frames overwrite the signing frames; `ed25519-dalek` with
+      `zeroize` also clears the expanded key on drop. The wipe stays as defence in depth, but no QEMU check can show
+      it is needed today; a reviewer should not count the scan as evidence for the wipe.
+
 ## Smoke test of F's programs (`scripts/smoke_order_programs.mjs`)
 
 A stub on the four guestfwd ports (not G's relay) handed out RUNs, served fixture beacons and answered SEND with a
