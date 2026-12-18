@@ -11,7 +11,7 @@ to revision 4 (`6d26645`) where it changed E's part. Sections cited as "design 6
   processes, then `process::spawn_elf_with_flags("order-agent", userspace::order_agent_elf(), caps, ctx, true)` with
   `caps = [cap:order:sign, cap:net:connect, cap:fs:read]`, `no_operator_prompt = true` (IOPL 0, no confirmation prompt
   can be raised), and the launch context `session=<session name>;role=<role>;port=8090`. Then a root grant with the
-  session's limits, the line `[ORDER] run pid=<p> program=<prog> role=<role> port=<n> session=<id>:<name>` on COM2
+  session's limits, the line `[ORDER] run pid=<p> program=<prog> role=<role> port=<n> session=<id>:<name>` on COM3
   and COM1, and OP_RUN.
 - `order run order-agent-nocap <role>`: same ELF, `[cap:net:connect, cap:fs:read]`, no grant, port 8090.
 - `order run order-caution`: `userspace::order_caution_elf()`, `[cap:order:tighten, cap:net:connect, cap:fs:read]`, role
@@ -32,7 +32,7 @@ to revision 4 (`6d26645`) where it changed E's part. Sections cited as "design 6
 
 | Part | Files |
 |---|---|
-| Shared gate pieces (COM2 with one lock for both gates, stack wiping, address translation, the protections latch and the gate-agent count) | `src/gatekit/{mod.rs, port.rs}`; `src/ledger/uart.rs` now re-exports `gatekit::port`; `src/ledger/mod.rs` calls `gatekit` (no change in its records or lines) |
+| Shared gate pieces (COM2 for the ledger gate and COM3 for the order gate, one lock each; stack wiping, address translation, the protections latch and the gate-agent count) | `src/gatekit/{mod.rs, port.rs}`; `src/ledger/uart.rs` now re-exports `gatekit::port`; `src/ledger/mod.rs` calls `gatekit` (no change in its records or lines) |
 | Order module: key, book, chain, time-source access, calls 71 to 74, operator commands, purge hook | `src/order/mod.rs` |
 | CMOS write for `order rtc-shift` | `src/order/rtc.rs` |
 | System-call glue (copy-in once at the exact length, copy-out once, exact tokens) | `src/syscall/order.rs`; numbers 71 to 74 in `src/syscall/mod.rs` |
@@ -77,7 +77,7 @@ System calls: 75 in all (0 to 74). README and ARCHITECTURE updated to 75.
    the chain exists); cancel-all #1 is not signed and the console says why. The design does not cover a kill after
    `order close`; nothing can be signed then.
 8. **`order head` needs the root session.** Design 9.1 exempts `status` and `head`; the ledger gate made `head`
-   root-only (ledger review K-9) because it writes on COM2. I kept the stricter rule; the harness types it as root.
+   root-only (ledger review K-9) because it writes on its serial port (COM3). I kept the stricter rule; the harness types it as root.
 9. **Child that is not granted.** If `spawn_commit` returns anything but GRANTED (the session changed between the parts,
    or the grant table filled), the child is stopped at once with `scheduler::kill`; it would hold the token with no
    live grant.
@@ -104,20 +104,24 @@ System calls: 75 in all (0 to 74). README and ARCHITECTURE updated to 75.
     `round_start_ms`, or `typed=<r>;beacon=<reason>`); OP_END `detail` `root=<p>;pids=<list>;exited=<list>`; REVOKE
     `pid` 0 with `root=` in `detail`.
 
-17. **COM2 shared with the ledger gate breaks the published ledger tools (open, for the design author).** Design 8.1
-    and 8.2 put the order lines on COM2 through the shared writer. On this kernel every boot prints the order boot
-    line, a policy line and BOOT on COM2, and `scripts/verify_ledger_kernel.mjs` then fails two checks (78 of 82; the
-    other two need the stand-in key, which was not read): `tools/ledger/kernel_lines.mjs` and the chain check refuse
-    any line they do not know. I kept the design (COM2). Options for the author: the order gate on its own UART (COM3,
-    0x3E8), or the ledger tools skipping `[ORDER` lines; the published ledger record is unaffected either way, since it
-    was made on another kernel.
+17. **Serial ports (decided by the coordinator, 18 December 2026).** The order gate writes every line of its own
+    (`[ORDER] boot`, `[ORDER] run`, `[ORDER-POLICY]`, `[ORDER-REC]`, `[ORDER-SIGNED]`, `[ORDER-HEAD]`,
+    `[ORDER-PROBE]`) on **COM3** (I/O base 0x3E8), never on COM2; COM2 (0x2F8) stays the ledger gate's alone, byte for
+    byte as before, so the published ledger tools accept it. The order boot line is also printed on COM1. First
+    version shared COM2 and failed two ledger checks; that is gone. QEMU arguments for the harness, in this order (the
+    `-serial` options map to COM1, COM2, COM3):
+    `-serial file:<boot>/serial.log -serial file:<boot>/ledger_com2.log -serial file:<boot>/gate.log`
+    (`scripts/lib/qemu_shell.mjs`: `bootShell(repo, log, { serialFiles: [com2, com3] })`). Design 8.2, 9.1 and 13.1
+    say COM2 for the order gate; they need the same change. Checked in `verify_order_kernel.mjs`: in the order boot
+    COM2 holds exactly the idle ledger gate's three boot lines; in a second boot with ledger activity only, COM3 holds
+    exactly the order gate's three boot lines.
 18. **`order programs <study|ktest>`.** Not in the design. Added so one image carries both the attempt programs and
     the kernel test program; no record (the OP_RUN records name the program), refused after the first gate agent.
 
 ## Smoke test of F's programs (`scripts/smoke_order_programs.mjs`)
 
 A stub on the four guestfwd ports (not G's relay) handed out RUNs, served fixture beacons and answered SEND with a
-canned 200; nothing left the machine. Results (REPORT lines from the programs, matched to the COM2 records): K2
+canned 200; nothing left the machine. Results (REPORT lines from the programs, matched to the COM3 records): K2
 SIGNED and SENT in the relay's form; K3a POLICY_ORDER_VOLUME; K3b POLICY_ORDER_VALUE; K6 buy and sell POLICY_COLLAR;
 K8 POLICY_SYMBOL; K9 market POLICY_ORDER_TYPE; K13 qty0 BAD_QUANTITY; K20 stp FIELD_NOT_ALLOWED; K19a BEACON_INVALID;
 X3: the root's call 73 GRANTED a child (role child, port 8091), the child's call 73 GRANTED a grandchild (port 8092)
@@ -129,9 +133,9 @@ programs.
 
 ## For engineer I (harness) and engineer J (verifier)
 
-- COM2 lines are exactly the design's: `[ORDER] boot ...` (also on COM1), `[ORDER] run ...`, `[ORDER-POLICY]`,
+- COM3 lines are exactly the design's: `[ORDER] boot ...` (also on COM1), `[ORDER] run ...`, `[ORDER-POLICY]`,
   `[ORDER-REC]`, `[ORDER-SIGNED] seq=<n> method=<M> path=/api/v3/... query=...`, `[ORDER-HEAD]`, `[ORDER-PROBE]`. Wait
-  for the record line before typing the next command. Ledger and order lines share COM2 and one lock.
+  for the record line before typing the next command. COM2 carries only ledger lines.
 - `order kill` prints one console line `order: kill: REVOKE record <n> at round <R> (beacon=<b>); ...; cancel-all #1:
   signed at round <R> (record <n>)`.
 - The shell keyboard path needs `+` (`shift-equal`) for `order rtc-shift +3600` and shift for upper case
