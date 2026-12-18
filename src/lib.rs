@@ -142,6 +142,10 @@ pub mod logging;
 /// (docs/research/ledger_gate_stage1_design.md)
 pub mod ledger;
 
+/// Order gate spike: drand quicknet beacon verification in the kernel
+/// (docs/research/order_gate_test_plan.md 6.4, step 6 of section 12)
+pub mod beacon;
+
 /// Hardware identification and tier classification
 pub mod hardware;
 

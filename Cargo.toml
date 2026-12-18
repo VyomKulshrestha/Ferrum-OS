@@ -61,6 +61,12 @@ spin = "0.9.8"
 ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }
 
+# Order gate, beacon spike: drand quicknet verification (BLS12-381 pairing and
+# RFC 9380 hash to G1). `experimental` carries hash_to_curve; `alloc` carries
+# G2Prepared and multi_miller_loop. No `sqrt-table` (needs once_cell).
+bls12_381 = { version = "0.9.2", default-features = false, features = ["groups", "pairings", "alloc", "experimental"] }
+group = { version = "0.14", default-features = false }
+
 # Ledger gate (docs/research/ledger_gate_stage1_design.md): the no_std gate
 # library, shared with the ring-3 agent and tested on the host, and zeroize for
 # the boot secret (already in the graph through ed25519-dalek).
@@ -102,6 +108,16 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ripemd]
+opt-level = 3
+
+# Beacon verification: a pairing at opt-level 0 would take seconds.
+[profile.dev.package.bls12_381]
+opt-level = 3
+
+[profile.dev.package.ff]
+opt-level = 3
+
+[profile.dev.package.subtle]
 opt-level = 3
 
 [profile.release]
