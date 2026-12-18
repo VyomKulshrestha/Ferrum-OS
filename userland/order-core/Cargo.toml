@@ -1,0 +1,29 @@
+[package]
+name = "ferrum-order-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "no_std order gate core for FerrumOS: exchange order request ABI, integer prices, exposure book, grants, signing payloads and audit records"
+publish = false
+
+[lib]
+name = "order_core"
+path = "src/lib.rs"
+
+# Default features off; no_std + alloc, links into the kernel
+# (x86_64-unknown-none). Versions match gate-core and the kernel lockfile.
+[dependencies]
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
+ferrum-gate-core = { path = "../gate-core" }
+
+# Host tests only: they read the vector files (JSON). Not linked into the
+# library.
+[dev-dependencies]
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
+# Host test speed only: Ed25519 in an unoptimised build makes the 4,096-id
+# and property tests take minutes. Ignored when another package depends on
+# this crate (the kernel sets its own profiles).
+[profile.dev.package."*"]
+opt-level = 3

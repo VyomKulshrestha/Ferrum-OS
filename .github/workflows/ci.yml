@@ -59,6 +59,11 @@ jobs:
           cargo build --lib --release --manifest-path userland/gate-core/Cargo.toml --target x86_64-unknown-none
           cargo clippy --lib --manifest-path userland/gate-core/Cargo.toml --target x86_64-unknown-none -- -D warnings
           cargo clippy --all-targets --manifest-path userland/gate-core/Cargo.toml --target x86_64-pc-windows-msvc -- -D warnings
+          # The order core (order gate design 2 to 6, 9.2) under the same rules.
+          cargo test --manifest-path userland/order-core/Cargo.toml --target x86_64-pc-windows-msvc
+          cargo build --lib --release --manifest-path userland/order-core/Cargo.toml --target x86_64-unknown-none
+          cargo clippy --lib --manifest-path userland/order-core/Cargo.toml --target x86_64-unknown-none -- -D warnings
+          cargo clippy --all-targets --manifest-path userland/order-core/Cargo.toml --target x86_64-pc-windows-msvc -- -D warnings
           ruff check userland/ledger-core/vectors/generate.py userland/ledger-core/testnet/dev_testnet_check.py
           ruff format --check userland/ledger-core/vectors/generate.py userland/ledger-core/testnet/dev_testnet_check.py
         shell: pwsh

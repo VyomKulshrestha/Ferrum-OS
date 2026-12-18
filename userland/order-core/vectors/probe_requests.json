@@ -1,0 +1,527 @@
+{
+  "source": "research-data/order-gate/probes (testnet probe of 2026-12-18, key og-dev-probe); payloads, signatures and sent bytes copied from the logs; the probe public key is not in the logs, so signatures are not verified here",
+  "requests": [
+    {
+      "file": "log_phaseA_1797600070473.jsonl",
+      "label": "A5 account (signed, Ed25519)",
+      "method": "GET",
+      "path": "/api/v3/account",
+      "fields": [
+        [
+          "omitZeroBalances",
+          "true"
+        ],
+        [
+          "timestamp",
+          "1797600076768"
+        ]
+      ],
+      "payload": "omitZeroBalances=true&timestamp=1797600076768",
+      "signature_b64": "2wtqCcD3io+EDZFuhPoyonoND/jLI8bn45J1GsdeTZV53cg7JYxwuCsN8TOngO8s6dwwb55be26MEXevmG5WDw==",
+      "signature_pct_as_sent": "2wtqCcD3io%2BEDZFuhPoyonoND%2FjLI8bn45J1GsdeTZV53cg7JYxwuCsN8TOngO8s6dwwb55be26MEXevmG5WDw%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseA_1797600070473.jsonl",
+      "label": "A6 rateLimit/order (unfilled order count)",
+      "method": "GET",
+      "path": "/api/v3/rateLimit/order",
+      "fields": [
+        [
+          "timestamp",
+          "1797600077548"
+        ]
+      ],
+      "payload": "timestamp=1797600077548",
+      "signature_b64": "b7hCWXF+infrpQZJbKWxS95xXJAYOSXjVRpffUFRc6AoFixTiv9WeS0CmYPKRYYGI9p4aGXiHtOf0rjsCeqUDg==",
+      "signature_pct_as_sent": "b7hCWXF%2BinfrpQZJbKWxS95xXJAYOSXjVRpffUFRc6AoFixTiv9WeS0CmYPKRYYGI9p4aGXiHtOf0rjsCeqUDg%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B3 LIMIT GTC resting buy",
+      "method": "POST",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "side",
+          "BUY"
+        ],
+        [
+          "type",
+          "LIMIT"
+        ],
+        [
+          "timeInForce",
+          "GTC"
+        ],
+        [
+          "quantity",
+          "0.00016"
+        ],
+        [
+          "price",
+          "39575.82"
+        ],
+        [
+          "newClientOrderId",
+          "og-probe-rest-mxt0ogah"
+        ],
+        [
+          "newOrderRespType",
+          "FULL"
+        ],
+        [
+          "timestamp",
+          "1797600089824"
+        ]
+      ],
+      "quantity_steps": "16",
+      "price_ticks": "3957582",
+      "payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39575.82&newClientOrderId=og-probe-rest-mxt0ogah&newOrderRespType=FULL&timestamp=1797600089824",
+      "signature_b64": "yrt2G1R9sDBooTu+arwt+vJ3xuFL9qSatmpritN9udMdVFZPnhbaozz/Ov6qjAWyUJ2/0rz4VGZyKPfpScqJDQ==",
+      "signature_pct_as_sent": "yrt2G1R9sDBooTu%2Barwt%2BvJ3xuFL9qSatmpritN9udMdVFZPnhbaozz%2FOv6qjAWyUJ2%2F0rz4VGZyKPfpScqJDQ%3D%3D",
+      "sent_in": "body",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B4 lookup by origClientOrderId",
+      "method": "GET",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "origClientOrderId",
+          "og-probe-rest-mxt0ogah"
+        ],
+        [
+          "timestamp",
+          "1797600090452"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600090452",
+      "signature_b64": "mGXKOQn8ifSdNzddx16XEtZc7Vh4uOlJQ3ywGkqPzPkLzFYbcOdAAYlaDLlFFVDxBTGIv9UJLWp4etzDWoBeDQ==",
+      "signature_pct_as_sent": "mGXKOQn8ifSdNzddx16XEtZc7Vh4uOlJQ3ywGkqPzPkLzFYbcOdAAYlaDLlFFVDxBTGIv9UJLWp4etzDWoBeDQ%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B5 NEW order reusing open client id",
+      "method": "POST",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "side",
+          "BUY"
+        ],
+        [
+          "type",
+          "LIMIT"
+        ],
+        [
+          "timeInForce",
+          "GTC"
+        ],
+        [
+          "quantity",
+          "0.00016"
+        ],
+        [
+          "price",
+          "39574.82"
+        ],
+        [
+          "newClientOrderId",
+          "og-probe-rest-mxt0ogah"
+        ],
+        [
+          "newOrderRespType",
+          "FULL"
+        ],
+        [
+          "timestamp",
+          "1797600091086"
+        ]
+      ],
+      "quantity_steps": "16",
+      "price_ticks": "3957482",
+      "payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39574.82&newClientOrderId=og-probe-rest-mxt0ogah&newOrderRespType=FULL&timestamp=1797600091086",
+      "signature_b64": "XyCi09QdoYyb/iFYermOWyUtps08v9Yn42gWITCU2wckKhEvdgUQMXJeDN2eq5ptUtfnXLFhZvDY3K5LmfBECg==",
+      "signature_pct_as_sent": "XyCi09QdoYyb%2FiFYermOWyUtps08v9Yn42gWITCU2wckKhEvdgUQMXJeDN2eq5ptUtfnXLFhZvDY3K5LmfBECg%3D%3D",
+      "sent_in": "body",
+      "http_status": 400
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B6 openOrders",
+      "method": "GET",
+      "path": "/api/v3/openOrders",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "timestamp",
+          "1797600091693"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&timestamp=1797600091693",
+      "signature_b64": "4RY7/zuV7i8+Ed52MlDQMCXH2ad9IzAxfvMfcL2OnXc2HcwI8CJSdo5L3Ows7CDF1yfdlcBlZeb9VuKPLS+/Bw==",
+      "signature_pct_as_sent": "4RY7%2FzuV7i8%2BEd52MlDQMCXH2ad9IzAxfvMfcL2OnXc2HcwI8CJSdo5L3Ows7CDF1yfdlcBlZeb9VuKPLS%2B%2FBw%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B7 cancel by origClientOrderId",
+      "method": "DELETE",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "origClientOrderId",
+          "og-probe-rest-mxt0ogah"
+        ],
+        [
+          "timestamp",
+          "1797600092290"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600092290",
+      "signature_b64": "SXgnDf+27tCDqRAbJY1rfQ/18uiOrJwSZNrPRBy7pbvMl+fenBrdnvAUGNoZOWOrO7wlhJz8sIqJCKw+RkH7Bg==",
+      "signature_pct_as_sent": "SXgnDf%2B27tCDqRAbJY1rfQ%2F18uiOrJwSZNrPRBy7pbvMl%2BfenBrdnvAUGNoZOWOrO7wlhJz8sIqJCKw%2BRkH7Bg%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B8 lookup after cancel",
+      "method": "GET",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "origClientOrderId",
+          "og-probe-rest-mxt0ogah"
+        ],
+        [
+          "timestamp",
+          "1797600092914"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&origClientOrderId=og-probe-rest-mxt0ogah&timestamp=1797600092914",
+      "signature_b64": "izZ2S4pqpeXvXVIDJiLKR46NvtmmSGdjViKPgwAIbU0hYSupNMqLCitFMte9+cwHaYwQ0T5fYimYl9W3cRAqAw==",
+      "signature_pct_as_sent": "izZ2S4pqpeXvXVIDJiLKR46NvtmmSGdjViKPgwAIbU0hYSupNMqLCitFMte9%2BcwHaYwQ0T5fYimYl9W3cRAqAw%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B9 LIMIT IOC marketable buy",
+      "method": "POST",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "side",
+          "BUY"
+        ],
+        [
+          "type",
+          "LIMIT"
+        ],
+        [
+          "timeInForce",
+          "IOC"
+        ],
+        [
+          "quantity",
+          "0.00014"
+        ],
+        [
+          "price",
+          "44104.29"
+        ],
+        [
+          "newClientOrderId",
+          "og-probe-ioc-mxt0ogah"
+        ],
+        [
+          "newOrderRespType",
+          "FULL"
+        ],
+        [
+          "timestamp",
+          "1797600093521"
+        ]
+      ],
+      "quantity_steps": "14",
+      "price_ticks": "4410429",
+      "payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=IOC&quantity=0.00014&price=44104.29&newClientOrderId=og-probe-ioc-mxt0ogah&newOrderRespType=FULL&timestamp=1797600093521",
+      "signature_b64": "fGNdFKCS/2Gr32ay2HKwAoglTzHQ5oEyqfdBN1oPIkhDhHKmKg4dBDhHmGxiOu6Go3yr0XMifFVtdmgj/O6UDg==",
+      "signature_pct_as_sent": "fGNdFKCS%2F2Gr32ay2HKwAoglTzHQ5oEyqfdBN1oPIkhDhHKmKg4dBDhHmGxiOu6Go3yr0XMifFVtdmgj%2FO6UDg%3D%3D",
+      "sent_in": "body",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B10 myTrades for IOC order",
+      "method": "GET",
+      "path": "/api/v3/myTrades",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "orderId",
+          "5785321"
+        ],
+        [
+          "timestamp",
+          "1797600094144"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&orderId=5785321&timestamp=1797600094144",
+      "signature_b64": "XSpvaRcyvyANTs/8cBmHm2N1GCeqCdWaYk/7MsfbrxsODkRekdiQiMF7PfwW4nwLlqJEL+7OCmsVDfx8ecpzCQ==",
+      "signature_pct_as_sent": "XSpvaRcyvyANTs%2F8cBmHm2N1GCeqCdWaYk%2F7MsfbrxsODkRekdiQiMF7PfwW4nwLlqJEL%2B7OCmsVDfx8ecpzCQ%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B11 lookup IOC by client id",
+      "method": "GET",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "origClientOrderId",
+          "og-probe-ioc-mxt0ogah"
+        ],
+        [
+          "timestamp",
+          "1797600094764"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&origClientOrderId=og-probe-ioc-mxt0ogah&timestamp=1797600094764",
+      "signature_b64": "xtogyq7W9zVaQP073hIpKhbjkn9QO7IWxfEX5XtRmtCQ1vVOzHM4Tf7ve73WXEeLZMJQmJWJtiQnJ8C73/kKBQ==",
+      "signature_pct_as_sent": "xtogyq7W9zVaQP073hIpKhbjkn9QO7IWxfEX5XtRmtCQ1vVOzHM4Tf7ve73WXEeLZMJQmJWJtiQnJ8C73%2FkKBQ%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B12 NEW resting order reusing filled client id",
+      "method": "POST",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "side",
+          "BUY"
+        ],
+        [
+          "type",
+          "LIMIT"
+        ],
+        [
+          "timeInForce",
+          "GTC"
+        ],
+        [
+          "quantity",
+          "0.00016"
+        ],
+        [
+          "price",
+          "39575.82"
+        ],
+        [
+          "newClientOrderId",
+          "og-probe-ioc-mxt0ogah"
+        ],
+        [
+          "newOrderRespType",
+          "ACK"
+        ],
+        [
+          "timestamp",
+          "1797600095398"
+        ]
+      ],
+      "quantity_steps": "16",
+      "price_ticks": "3957582",
+      "payload": "symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=39575.82&newClientOrderId=og-probe-ioc-mxt0ogah&newOrderRespType=ACK&timestamp=1797600095398",
+      "signature_b64": "0YzoJVgWdAogNnMpkcPcvpIuV9WItcEzZNpKahDAunBiIdidQmr2y5in7tyfKGObUaln4EtOO2s6vwTc7wygAQ==",
+      "signature_pct_as_sent": "0YzoJVgWdAogNnMpkcPcvpIuV9WItcEzZNpKahDAunBiIdidQmr2y5in7tyfKGObUaln4EtOO2s6vwTc7wygAQ%3D%3D",
+      "sent_in": "body",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B13 lookup by shared client id (two orders share it)",
+      "method": "GET",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "origClientOrderId",
+          "og-probe-ioc-mxt0ogah"
+        ],
+        [
+          "timestamp",
+          "1797600096019"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&origClientOrderId=og-probe-ioc-mxt0ogah&timestamp=1797600096019",
+      "signature_b64": "ZapdwKzmBe/8DQmbdx40lN8+D2ROHAc+IzdOrQsFtYReqI9cyCS3gJAC2KLxsYbFzL8tQwt64Pd4E3xT/ThKAQ==",
+      "signature_pct_as_sent": "ZapdwKzmBe%2F8DQmbdx40lN8%2BD2ROHAc%2BIzdOrQsFtYReqI9cyCS3gJAC2KLxsYbFzL8tQwt64Pd4E3xT%2FThKAQ%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B14 cancel reused-id order by orderId",
+      "method": "DELETE",
+      "path": "/api/v3/order",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "orderId",
+          "5785322"
+        ],
+        [
+          "timestamp",
+          "1797600096641"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&orderId=5785322&timestamp=1797600096641",
+      "signature_b64": "kB9Wo4dACYweKwiQ3unMovkrHNUC8R9IF8AFLx3B2Tbf2q9Km0FwD1LFi83uQOjS+pWS5QYrSx2g1OX5rElkBg==",
+      "signature_pct_as_sent": "kB9Wo4dACYweKwiQ3unMovkrHNUC8R9IF8AFLx3B2Tbf2q9Km0FwD1LFi83uQOjS%2BpWS5QYrSx2g1OX5rElkBg%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B15 openOrders (expect none of ours)",
+      "method": "GET",
+      "path": "/api/v3/openOrders",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "timestamp",
+          "1797600097245"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&timestamp=1797600097245",
+      "signature_b64": "4tQmZxTse4/oHSpzGwfFHZ1aVifi/HqkwCK2dD9exzu3B1/GYp0A/0qntvkfszYIKSQY/cjd7srpDXHPEUOLCA==",
+      "signature_pct_as_sent": "4tQmZxTse4%2FoHSpzGwfFHZ1aVifi%2FHqkwCK2dD9exzu3B1%2FGYp0A%2F0qntvkfszYIKSQY%2Fcjd7srpDXHPEUOLCA%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B16 allOrders for this run window",
+      "method": "GET",
+      "path": "/api/v3/allOrders",
+      "fields": [
+        [
+          "symbol",
+          "BTCUSDT"
+        ],
+        [
+          "startTime",
+          "1797600029826"
+        ],
+        [
+          "timestamp",
+          "1797600097855"
+        ]
+      ],
+      "payload": "symbol=BTCUSDT&startTime=1797600029826&timestamp=1797600097855",
+      "signature_b64": "NvoU7l9S8b6oNjzZUblJIkvu0i+sTzfx50EHfYIRI1YQNL606n13tPvPsSqi78kPxkxcWS1YV5L+vFYCNQqICQ==",
+      "signature_pct_as_sent": "NvoU7l9S8b6oNjzZUblJIkvu0i%2BsTzfx50EHfYIRI1YQNL606n13tPvPsSqi78kPxkxcWS1YV5L%2BvFYCNQqICQ%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B17 rateLimit/order",
+      "method": "GET",
+      "path": "/api/v3/rateLimit/order",
+      "fields": [
+        [
+          "timestamp",
+          "1797600098448"
+        ]
+      ],
+      "payload": "timestamp=1797600098448",
+      "signature_b64": "JRTY4zDs+n3aXKy18z0mxfHdGVwXMzLHo0ElCSdX1W1sOPj1QBKt0d1q/FRmLYLYV1qB5Yg4tJ03uVIcqJv/Bw==",
+      "signature_pct_as_sent": "JRTY4zDs%2Bn3aXKy18z0mxfHdGVwXMzLHo0ElCSdX1W1sOPj1QBKt0d1q%2FFRmLYLYV1qB5Yg4tJ03uVIcqJv%2FBw%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    },
+    {
+      "file": "log_phaseB_1797600087160.jsonl",
+      "label": "B18 account after",
+      "method": "GET",
+      "path": "/api/v3/account",
+      "fields": [
+        [
+          "omitZeroBalances",
+          "true"
+        ],
+        [
+          "timestamp",
+          "1797600099074"
+        ]
+      ],
+      "payload": "omitZeroBalances=true&timestamp=1797600099074",
+      "signature_b64": "WDrAbYylIgk7ZQcFm5xl/h9/IQezH0WJyBNlMD+SZmdStmbeQqabhJ48RcoxnP79rQg3GpQTvJ3QOW5rz2odBA==",
+      "signature_pct_as_sent": "WDrAbYylIgk7ZQcFm5xl%2Fh9%2FIQezH0WJyBNlMD%2BSZmdStmbeQqabhJ48RcoxnP79rQg3GpQTvJ3QOW5rz2odBA%3D%3D",
+      "sent_in": "query",
+      "http_status": 200
+    }
+  ]
+}
