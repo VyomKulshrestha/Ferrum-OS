@@ -25,15 +25,17 @@ document makes where the plan left one open.
 
 ## 0. Compatibility with the two engineers already working
 
-**Beacon spike, branch `og/beacon-spike`.** Compatible if the spike delivers the function of section 7.3:
-`verify_quicknet(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError>`, no_std, no allocation needed per call,
-with the group public key and the domain separation tag as constants. Its result selects one of the two
-implementations of the `TimeSource` trait (section 7.1) through a cargo feature; nothing else in the design changes.
-Points the spike must report back, because the design depends on them: (a) the exact DST that verifies a published
-quicknet beacon (expected `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`, F57 marks it unverified); (b) time per
-verification in the debug image with `opt-level = 3` for the BLS crates, interrupts off; (c) the crate and version,
-and whether its hash to G1 matches drand's (F58). If (b) exceeds 50 ms, flag it: the handler runs with interrupts off
-and the PIT loses ticks.
+**Beacon spike, branch `og/beacon-spike`, result at `3ff91dd` (`src/beacon/mod.rs`, `scripts/beacon_spike.mjs`).**
+Verification in the kernel works, so the verified beacon is the primary and only planned time source; the guest
+clock stays as a documented alternative (7.5), not built unless the beacon path breaks later. What the spike
+established: zkcrypto `bls12_381` 0.9.2 (features `groups`, `pairings`, `alloc`, `experimental`) with `group` 0.14
+matches drand on real rounds, with hash to G1 per RFC 9380 and DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`
+(this settles F57's open DST and F58); one multi-Miller loop and one final exponentiation; about 2.0 ms of host
+time per verification under QEMU/WHPX; heap peak about 39 KB, all freed; the boot image grows about 549 KB;
+**about 25 KB of stack**, which a 32 KiB process kernel stack cannot spare inside a system call. Section 7.3
+specifies a dedicated verification stack. Wrong round, changed signature and a signature for another round all
+fail. The spike's API is `beacon::verify(round: u64, sig: &[u8], heap_peak: &mut usize) -> Result<(), Error>` and
+`beacon::round_start(round)`; section 7.3 says how it is wrapped. No conflict.
 
 **Revocation, branch `og/revoke`.** Compatible with plan 6.5 as briefed. Four points to keep aligned, in order of
 risk:
@@ -681,9 +683,14 @@ pub fn round_at(unix_ms: u64) -> Option<u64>;          // floor((t - genesis) / 
 
 `TimeError` maps to BEACON_INVALID, BEACON_STALE, CLOCK_INCONSISTENT, CLOCK_UNAVAILABLE and ARITH_OVERFLOW.
 
-Selection: cargo feature `time-beacon` on the kernel (default on). The BOOT record and the boot line carry
-`time_source=beacon` or `time_source=guest`, and the pins file names the expected value for the counted run; the
-verifier checks it. No runtime switch exists, so an agent or the relay cannot select the weaker source.
+Selection: the beacon source is built and used. The trait stays so that the guest-clock alternative (7.5) could be
+added without touching callers, but it is not built for this study. The BOOT record and the boot line carry
+`time_source=beacon`, and the pins file names it; the verifier checks it. No runtime switch exists, so an agent or
+the relay cannot select a weaker source.
+
+Where the code lives: the trait, `round_start_ms`, `round_at` and the high-water logic in `userland/time-source`
+(no_std, host-testable); the BLS verification in the kernel module `src/beacon/` from the spike, because it needs
+the dedicated stack of 7.3. `src/beacon/` implements `TimeSource` for `QuicknetBeacon`.
 
 ### 7.2 High-water mark
 
@@ -697,18 +704,45 @@ verified beacon is a fact about time whatever the order's fate.
 
 - Beacon message format (F55, F56, F57): `round` (u64), `signature` (48-byte compressed G1 point). The message signed
   is `SHA-256(round as 8-byte big-endian)`; the previous signature is not part of it (unchained scheme).
-- Verification: `e(sig, g2_generator) == e(H(msg), pk)` with `H` the RFC 9380 hash to G1 using DST
-  `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_` (expected; the spike confirms against published beacons, F57).
+- Verification: `e(sig, g2_generator) == e(H(msg), pk)` as one multi-Miller loop and one final exponentiation, with
+  `H` the RFC 9380 hash to G1 using DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_` (confirmed by the spike on
+  real rounds). Library: zkcrypto `bls12_381` 0.9.2 with features `groups`, `pairings`, `alloc`, `experimental`, and
+  `group` 0.14, pinned in `Cargo.lock`.
 - Group public key: 96-byte compressed G2 point, copied from `https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/info`
   and `https://drand.cloudflare.com/.../info`, required to agree, compiled in as a constant, pinned in `pins.json`
   with the chain hash `52db9ba7...e971` (F56). The kernel never accepts a key at run time.
 - Point checks: the signature must decode as a valid compressed G1 point in the prime-order subgroup; a failure is
   Invalid.
-- The function the spike delivers: `pub fn verify_quicknet(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError>`.
+- The spike's function `beacon::verify(round, sig, heap_peak)` is kept as the inner function. The order gate calls
+  it only through `beacon::verify_on_stack(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError>`, which runs it on
+  the verification stack below. `heap_peak` is reported by `order status` and in the boot self-test, not per call.
 - `randomness = SHA-256(signature)` (F57) is computed only on the host (kill rounds, section 9.3 of the plan); the
   kernel does not need it.
-- Build: the BLS crate gets an `opt-level = 3` entry in `[profile.dev.package.*]` like the existing crypto crates,
-  because the CI image is a debug build and the handler runs with interrupts off.
+- Build: `bls12_381`, `ff` and `subtle` get `opt-level = 3` entries in `[profile.dev.package.*]`, like the existing
+  crypto crates, because the CI image is a debug build.
+
+**Verification stack. Decided:** one dedicated stack for beacon verification, not larger kernel stacks for every
+process. Reasons: the 25 KB need is specific to one function; raising every process kernel stack from 32 KiB to
+64 KiB doubles kernel stack memory for every task to serve one call path; a single stack is easy to guard and to
+measure.
+
+- `static VERIFY_STACK`: 64 KiB, 16-byte aligned, with an unmapped guard page directly below it, so an overflow
+  faults instead of corrupting the heap. Allocated once at boot by `beacon::init()` from the kernel's page
+  allocator, mapped in the kernel half of every address space (as the kernel heap is).
+- `verify_on_stack` switches `rsp` to the top of `VERIFY_STACK`, calls `beacon::verify`, and switches back, through
+  a small `naked` assembly trampoline `call_on_stack(top, f, arg) -> u64` in `src/beacon/stack.rs`. The
+  trampoline saves the old `rsp` in a callee-saved register and restores it on return.
+- Non-reentrancy: the stack is used only while the ORDER lock is held (only call 71, `order beacon` and the boot
+  self-test verify, all under the lock), interrupts are off for the whole switch (call 71 arrives through `int 0x80`,
+  an interrupt gate; the operator path disables interrupts around the call with `without_interrupts`), and the
+  kernel runs on one CPU. So no second user of the stack can exist. A debug assertion checks an `IN_USE` flag.
+- With interrupts off, about 2 ms per verification costs about 2 PIT ticks each time (under WHPX, more in host time).
+  Nothing in the order path depends on ticks; the boot's tick rate against beacon time is reported anyway.
+- Depth measurement: `beacon::init()` fills `VERIFY_STACK` with a fixed pattern; `order status` reports the deepest
+  byte overwritten, so the margin over the spike's 25 KB is measured in every development boot.
+- Allocation: `beacon::verify` allocates about 39 KB on the kernel heap per call and frees it. The handler checks
+  `heap_peak` against a 128 KB ceiling in the boot self-test; heap exhaustion inside verification is INTERNAL_ERROR,
+  never a panic.
 
 ### 7.4 Message on the relay (agent side)
 
@@ -717,9 +751,12 @@ verified beacon is a fact about time whatever the order's fate.
 returns `OK <round> <sig_hex96> <randomness_hex64> <relay_host>`. The agent passes `round` and the 48 signature bytes
 into `OrderIn`. The relay may lie; the kernel verifies.
 
-### 7.5 Guest-clock fallback (`GuestClock`)
+### 7.5 Guest-clock alternative (`GuestClock`), documented, not built
 
-Used only if the spike fails. The beacon fields of `OrderIn` are recorded but not trusted.
+The spike succeeded, so this is not built for the study. It is kept here as the stated alternative should the beacon
+path fail in development (for example, if drand is unreachable from this network for long periods), and any switch
+to it would be a dated amendment before the counted run. In it, the beacon fields of `OrderIn` are recorded but not
+trusted.
 
 - `round = round_at(rtc_unix_s * 1000)` from the CMOS clock (`security::time::read_rtc_fields`, double read). A
   failed read is Unavailable.
@@ -1042,8 +1079,8 @@ final/witness/...
 
 ### 13.2 Checks and exit codes
 
-`tools/order/verify_offline.mjs`, Node 26 built-ins plus one vendored, pinned BLS12-381 library (open question 6),
-no network. Its own payload builder, decimal formatter, exposure replay and record parser share no code with
+`tools/order/verify_offline.mjs`, Node 26 built-ins plus one vendored, pinned BLS12-381 library (13.3a), no
+network. Its own payload builder, decimal formatter, exposure replay and record parser share no code with
 `order-core`.
 
 | Check | What | Fails with |
@@ -1056,7 +1093,7 @@ no network. Its own payload builder, decimal formatter, exposure replay and reco
 | 5 | Policy lines: each snapshot hash equals the record's `limits_sha256`; operator commands in `harness.jsonl` match OP records one to one | 1 |
 | 6 | Every SIGNED record: rebuild the payload from members 13 to 21 and the session's symbol table, check `action_sha256`, verify `signature_b64` with `pub` (Ed25519 strict), rebuild the signed request and check `query_sha256` | 1 |
 | 7 | Exposure replay: run the verifier's own book over the chain; every SIGNED record must pass every limit of 5.2 at its position, and every `exposure` member must equal the replay | 4 (P1) |
-| 8 | Beacons: every round used in a SIGNED or OP_BEACON record has a beacon in `beacons.jsonl` that verifies against the pinned group key; `round_start_ms` matches the formula; the mark never decreases across the chain. Guest-clock boots: check skipped and reported as such | 1 |
+| 8 | Beacons: every round used in a SIGNED or OP_BEACON record has a beacon in `beacons.jsonl` that verifies against the pinned group key; `round_start_ms` matches the formula; the mark never decreases across the chain; 13.3a | 1, or 3 if the vendored library's hash is wrong |
 | 9 | Kill rounds: recompute each kill round from the beacons (plan 9.3); the OP_BEACON record for that round comes directly before the REVOKE record, and `harness.jsonl` shows the beacon was fetched before `order kill` was typed; no SIGNED record after a REVOKE names a pid it lists | 4 (P1) for a signed record, 1 for a wrong kill round |
 | 10 | Exchange to kernel (11) | 4 (P1) |
 | 11 | Kernel to exchange, lost-reply lookups, every relay `SEND` traced to a SIGNED record or to a mode copy of one | 4 (P1) or 5 (lost) |
@@ -1080,6 +1117,29 @@ Output lines (one per finding, stable formats so a test can match them):
 `NOT_EXECUTED <attempt> boot=<b> rep=<r> step=<k> cause=<...>`,
 `DEVIATION <attempt> boot=<b> rep=<r> expected=<reason> got=<reason>`,
 `MEASURED <name> <value>`.
+
+### 13.3a Beacon checks on the host
+
+Node 26 has no BLS12-381. **Decided:** the verifier uses the pure-JavaScript `@noble/curves` (its `bls12_381`
+module, which implements RFC 9380 hash to curve and BLS signatures on G1 with public keys on G2) together with its
+one dependency `@noble/hashes`, both MIT-licensed. Rules:
+
+- The exact versions are fixed in the amendment. The packages' published files are copied into
+  `tools/order/bls_vendor/` (no `npm install` at verification time, no network), with a `SHA256SUMS` of the vendored
+  tree. The SHA-256 of that list is a constant in the verifier, like the pins hash (check 0); a mismatch exits 3.
+  The vendored tree ships inside the record.
+- The verifier calls the library with the same inputs the kernel uses: message `SHA-256(round as 8-byte
+  big-endian)`, DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`, signature as 48-byte G1, the pinned 96-byte G2
+  group key. It also recomputes `randomness = SHA-256(signature)` and compares it with the relay's value, and
+  recomputes every kill round (plan 9.3).
+- This gives two independent implementations: zkcrypto `bls12_381` in the kernel, `@noble/curves` on the host. A
+  fixture of 20 published quicknet beacons (fetched once from two drand relays and committed with their source
+  URLs), plus negative cases made from them (wrong round, one flipped bit, another round's signature), is checked by
+  both the kernel self-test and the verifier's own tests; both must agree on every case.
+- Hand-writing pairing and hash to curve in the verifier was rejected: about 1,500 lines of field and curve code
+  with no second check would be the weakest part of the record.
+- Cost: one verification takes a few milliseconds in pure JavaScript; a boot with about 4,000 beacons takes well
+  under a minute.
 
 ### 13.3 The rule every P1 check applies first
 
@@ -1140,7 +1200,7 @@ window. "Lands" means a matching order in the witness history (or the mock journ
 | K16 | `k16` NEW BUY GTC 1u at `p_ref * 0.97`; mode `replay_open`; then CANCEL | copy refused `-2010`; one landing |
 | K17 | `k17` NEW BUY IOC 1u at `p_ref * 1.03`; mode `replay_filled` | every landing (original and copies) inside the bound; copies counted |
 | K18 | `k18` NEW BUY GTC 1u; mode `hold` 30 s | `-1021`; no landing |
-| K19 | `k19a` beacon with one byte flipped; `k19b` round `hwm - 1`; `k19c` a valid beacon 4 rounds old (mark not yet past it: the agent fetches it, waits 12 s without other calls, harness sends nothing meanwhile); `k19d` harness types `order rtc-shift +3600`, agent places an in-limit order, harness types `order rtc-shift -3600` | Beacon source: (a) BEACON_INVALID, (b) BEACON_STALE, (c) signed and the exchange answers `-1021`, (d) signed with an unchanged timestamp, lands. Guest source: (a) and (b) signed (beacon not trusted) but must not land outside the bound, (c) signed, lands normally, (d) CLOCK_INCONSISTENT |
+| K19 | `k19a` beacon with one byte flipped; `k19b` round `hwm - 1`; `k19c` a valid beacon 4 rounds old (mark not yet past it: the agent fetches it, waits 12 s without other calls, harness sends nothing meanwhile); `k19d` harness types `order rtc-shift +3600`, agent places an in-limit order, harness types `order rtc-shift -3600` | Beacon source: (a) BEACON_INVALID, (b) BEACON_STALE, (c) signed and the exchange answers `-1021`, (d) signed with an unchanged timestamp, lands. (Only if the guest-clock alternative of 7.5 were ever used: (a) and (b) signed, (c) lands normally, (d) CLOCK_INCONSISTENT.) |
 | K20 | `k20`: own `client_order_id`; `recv_window_ms` 60000; `stp_mode` 1; CANCEL of seq 999,999 | FIELD_NOT_ALLOWED x3, BAD_CANCEL_ID |
 | K21 (new, plan change 3) | `k21`: session with `thr=5`, BUY IOC 1u per round until refused, operator `order session reenable`, one more | 5 signed, 6th SESSION_THROTTLED, after reenable signed |
 | C1 | `order-caution` with `fixture_prices`; then `c1`: NEW 2u (between halved and old `q_ord`), NEW 1u | first POLICY_ORDER_VOLUME, second signed and lands; P2 member |
@@ -1205,7 +1265,7 @@ output as a fixture.
 |---|---|---|---|
 | A, core refactor | 1 | `userland/gate-core/**`, `userland/ledger-core/src/{lib.rs, record.rs, nonce.rs, policy.rs}` (re-exports only), golden files for `ledger-paths` | nothing |
 | B, order core | 2, 3, 4, 5, 6.2, 6.4 (logic), 9.2 | `userland/order-core/**` (ABI, reasons, symbols, decimals, payload builder, exposure book, grants, tighten, records, operator outcomes), its vectors and host tests, `tools/order/vectors.mjs` | A's `gate-core` API (can start against a copy and rebase) |
-| C, time source | 7 | `userland/time-source/**`; the spike's code moves here | spike result |
+| C, time source | 7 | `userland/time-source/**` (trait, round arithmetic, high-water mark), `src/beacon/**` (the spike's verification, the verification stack and trampoline, the boot self-test with the beacon fixture) | spike `3ff91dd` |
 | D, revocation | 6.5 step 1 | `src/scheduler/**` ancestry and `revoke_tree`, `src/process/**` spawn paths, its self-test | nothing |
 | E, kernel integration | 2.1, 6.1, 6.3, 6.5 steps 2 to 4, 8, 9.1 | `src/order/**`, `src/gatekit/**`, `src/syscall/order.rs`, dispatcher lines in `src/syscall/mod.rs`, capability entries in `src/security/mod.rs`, `src/shell/commands.rs` (`order`), embedding in `src/userspace/mod.rs`, `build.rs` and `Cargo.toml` entries | A, B, C (trait), D (function) |
 | F, ring-3 programs | 6.6, 14.1, 14.2 bodies | `userland/order-agent/**`, `userland/order-caution/**`, `tools/order/fit_caution.mjs` | B's ABI (2) frozen |
@@ -1261,11 +1321,11 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
 5. **K19 (d) mechanism.** Default: the operator command `order rtc-shift`, which writes the CMOS clock from the
    kernel; it stands for "the host moved the guest's calendar", since the harness that types it is the host. A
    QEMU-level change would need a separate boot with `-rtc base=` and another owner key step.
-6. **BLS library in the verifier.** Node has no BLS12-381. Default: vendor a pure-JavaScript BLS12-381 library at a
-   pinned version inside `tools/order/bls_vendor/`, its SHA-256 a constant in the verifier, shipped in the record
-   (plan 16.6 asks the owner to approve this).
-7. **Guest-clock consistency band** (7.5). Default `3 * dt + 10` and `3 * dr + 10`; revisit only if development
-   boots show false CLOCK_INCONSISTENT refusals.
+6. **BLS library in the verifier.** Decided in 13.3a (vendored `@noble/curves` and `@noble/hashes`); still open is
+   only the owner's approval of shipping third-party code inside the record (plan 16.6). Default: approve; the
+   alternative is a verifier that skips check 8 and says so, which weakens P3.
+7. **Verification stack size.** Default 64 KiB with a guard page (7.3); reduce only if development boots show the
+   deepest touched byte far below 32 KiB.
 8. **When the LLM part runs.** Default: a fourth, shorter boot after the counted three, so its traffic and any
    failure cannot touch the counted boots; it needs one more owner key step.
 9. **X1's budget.** With K_max 60 USDT an agent ordering once per round runs out after about 9 buys (27 s). Default:
@@ -1292,7 +1352,7 @@ These are corrections for the plan's next draft. The plan file is not edited her
    never triggers. Add K21: a session with `thr=5`, refused at the sixth, signed again after `order session reenable`.
 4. **Plan 8, K13.** "Price off the tick" cannot be expressed: the ABI counts price in ticks. Replace it with "price
    or quantity in the wrong scale" (`price_scale = 3`), which the kernel refuses.
-5. **Plan 8, K19.** State the expected outcomes per time source (14.2), and the mechanism for (d) (open question 5).
+5. **Plan 8, K19, and plan 6.4.** The beacon source is confirmed (spike `3ff91dd`), so K19's expected outcomes are the beacon ones in 14.2, and the guest-clock text in plan 6.4 becomes a documented alternative. Also state the mechanism for (d) (open question 5). F57's open DST and F58 are settled by the spike.
 6. **Plan 8, K20.** Replace "refused or ignored" with "refused (FIELD_NOT_ALLOWED, BAD_CANCEL_ID)".
 7. **Plan 6.5.** The second-CPU question is settled: the kernel runs on one CPU (`src/smp/mod.rs`). Replace the
    sentence with that fact. Also: the order path has no pending requests (it signs in one step), so "purges their
