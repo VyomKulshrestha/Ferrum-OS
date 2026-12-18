@@ -23,7 +23,7 @@ captures: [the Heliox assistant after `ring3 init`](docs/assets/qemu-heliox-assi
 and [the full `syscalls` listing in the text console](docs/assets/qemu-shell-syscalls.png).*
 
 - **Kernel:** preemptive scheduler, per-process address spaces, ELF loader,
-  Ext2 on ATA, TCP/IP over RTL8139, HDA audio, USB HID, and a 68-call syscall
+  Ext2 on ATA, TCP/IP over RTL8139, HDA audio, USB HID, and a 71-call syscall
   ABI, with SMEP and SMAP where the CPU has them.
 - **Desktop:** compositor and window manager, Text Editor, File Manager,
   Browser, Task Manager, notifications, and an App Store for Ed25519-signed
@@ -337,7 +337,7 @@ Desktop windows support minimize, maximize/restore, taskbar activation, and Wind
 - Hierarchical planner with dependency-ordered task decomposition
 - TF-IDF vector store with cosine similarity for persistent memory
 - `no_std` JSON parser and LLM response decoder supporting OpenAI Chat Completions format
-- 41 canonical executable agent operations backed by the 68-call kernel syscall ABI
+- 41 canonical executable agent operations backed by the 71-call kernel syscall ABI
   (37 are advertised directly to the model; local inference, kernel upgrade,
   HUD update, and hit testing remain controlled runtime/bridge actions)
 - Config-driven setup via `/disk/heliox/config.json`
@@ -772,7 +772,7 @@ returning its expected prompt and no unknown-command or kernel-fault signature.
 | `clipboard get\|set\|clear\|status` | Inspect or update the capability-gated shared clipboard |
 | `notify <title> <body>` | Post a desktop notification |
 | `notifications [clear]` | List or clear desktop notification history |
-| `syscalls` | Show the syscall ABI table, all 68 calls (0 to 67), printed from the kernel's `SyscallNumber::ALL` |
+| `syscalls` | Show the syscall ABI table, all 71 calls (0 to 70), printed from the kernel's `SyscallNumber::ALL` |
 | `programs` | List userspace program manifests |
 | `users` | List launched userspace processes |
 | `run <program>` | Launch a manifest-backed userspace process |

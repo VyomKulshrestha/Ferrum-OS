@@ -8,7 +8,7 @@
    freestanding Ring-3 process with syscall-only access to hardware.
 3. **Every kernel effect crosses a syscall** — the agent cannot bypass the
    kernel. Its internal planning/memory operations remain in Ring 3; hardware,
-   process, filesystem, service, and network effects use the 68-call syscall
+   process, filesystem, service, and network effects use the 71-call syscall
    ABI (IDs 0–67). The remaining calls back GUI/app-window, signed packages,
    audio, and other non-agent userland surfaces.
 4. **Capability-gated** — default deny. Services receive only the capabilities
