@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, ledger-gate, 'lg/**']
+    branches: [main, ledger-gate, 'lg/**', order-gate]
   pull_request:
     branches: [main]
 
