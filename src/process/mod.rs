@@ -874,7 +874,6 @@ struct ProcessRecord {
 }
 
 static PROCESSES: Mutex<Vec<ProcessRecord>> = Mutex::new(Vec::new());
-static NEXT_PID: Mutex<u64> = Mutex::new(1);
 /// Bounded startup metadata keyed by target pid. Keeping it per-process avoids
 /// the global "next launch" slot race where two launchers could swap document
 /// paths before either child first runs.
@@ -960,14 +959,30 @@ fn quota_exempt_for(name: &str, caller: u64) -> bool {
     let caller_caps = crate::scheduler::capabilities_of(caller)
         .or_else(|| crate::userspace::capabilities_for(caller))
         .unwrap_or_default();
-    caller_caps
-        .iter()
-        .any(|c| c == "cap:quota:exempt" || c == "cap:system:all")
+    // Through the token check, so a revoked exemption (a deny entry) is not
+    // restored by `cap:system:all`.
+    crate::security::holds_capability_token(&caller_caps, "cap:quota:exempt")
+}
+
+/// Take back a page-quota exemption decided at spawn (revoke of
+/// `cap:quota:exempt`): an unlimited process gets the default limit.
+pub fn revoke_quota_exemption(pid: u64) {
+    let mut procs = PROCESSES.lock();
+    if let Some(record) = procs.iter_mut().find(|r| r.process.pid == pid) {
+        if record.process.max_memory_pages == u64::MAX {
+            record.process.max_memory_pages = 2048;
+        }
+    }
 }
 
 pub fn create(name: &str) -> Result<Process, &'static str> {
     let caller = crate::scheduler::CURRENT_PID.load(core::sync::atomic::Ordering::SeqCst);
     process_limit_allows(caller)?;
+    // Ancestor lists are bounded (revoke review 1, H7): a child that would
+    // have more than MAX_ANCESTRY_DEPTH ancestors is refused.
+    if caller != 0 && !crate::scheduler::may_have_child(caller) {
+        return Err("process tree too deep");
+    }
     let space = AddressSpace::new()?;
     // A heap box used to hold this stack, with nothing below it but the
     // next heap object: an overflow in a syscall corrupted the heap silently.
@@ -975,20 +990,17 @@ pub fn create(name: &str) -> Result<Process, &'static str> {
     let kernel_stack =
         crate::memory::kstack::allocate().ok_or("failed to allocate kernel stack")?;
     let kernel_stack_top = kernel_stack.top();
-    let mut next = NEXT_PID.lock();
-    let mut pid = *next;
-    // Scheduler bookkeeping tasks (and the userspace model processes built
-    // on them, e.g. the `init` model at boot holding cap:system:all) take
-    // ids from their own counter starting at 100. Once user pids reach that
-    // range they must skip any id already in use: syscall dispatch resolves
-    // a pid's authority from the model registry first, so a ring-3 process
-    // that reused the `init` model's id would run with cap:system:all.
+    // One allocator for user and kernel ids, never reused in a boot
+    // (`scheduler::alloc_user_pid`). The check below cannot fire with it; it
+    // stays as a guard, because syscall dispatch resolves a pid's authority
+    // from the model registry first and a ring-3 process that shared the
+    // `init` model's id would run with cap:system:all.
+    let mut pid = crate::scheduler::alloc_user_pid();
     while crate::scheduler::capabilities_of(pid).is_some()
         || crate::userspace::capabilities_for(pid).is_some()
     {
-        pid += 1;
+        pid = crate::scheduler::alloc_user_pid();
     }
-    *next = pid + 1;
     let is_exempt = quota_exempt_for(name, caller);
     let max_memory_pages = if is_exempt {
         u64::MAX

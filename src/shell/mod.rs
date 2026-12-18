@@ -11,6 +11,7 @@ pub mod selftest_p1;
 pub mod selftest_k6;
 pub mod selftest_ledger;
 pub mod selftest_revoke;
+pub mod selftest_revoke_extra;
 
 use alloc::string::{String, ToString};
 use core::sync::atomic::{AtomicU64, Ordering};

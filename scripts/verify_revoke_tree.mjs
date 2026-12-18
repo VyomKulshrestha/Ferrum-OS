@@ -45,7 +45,7 @@ try {
   check("tree and outsider were making allowed calls before the revoke", field(all, "alive_before") === "true");
   check("revoke touched exactly root and grandchild", field(all, "pids_exact") === "true", `pids=${field(all, "pids")} expected=${field(all, "expected")}`);
   check("tokens removed from root and grandchild", field(all, "tokens_gone") === "true");
-  check("purge hook (test double) removed the pending entries of the revoked pids only", field(all, "hook_ok") === "true", `purged=${field(all, "purged")} left=${field(all, "hook_left")}`);
+  check("purge hook (test double) removed the entries of every tree member, the exited middle included, and kept the outsider's", field(all, "hook_ok") === "true", `purged=${field(all, "purged")} left=${field(all, "hook_left")}`);
   check("revoke epoch advanced by one", field(all, "epoch_ok") === "true");
   check("root: allowed calls, then its next gated call refused", deniedAfterUse(field(all, "root_exit")), `root_exit=${field(all, "root_exit")}`);
   check("grandchild whose parent exited: next gated call refused", deniedAfterUse(field(all, "grandchild_exit")), `grandchild_exit=${field(all, "grandchild_exit")}`);
@@ -60,7 +60,30 @@ try {
   check("one audit record for the revoke, listing exactly root and grandchild",
     rec1.length === 1 && field(rec1[0], "pids") === sorted(root, grand) && field(rec1[0], "token") === TOKEN, (rec1[0] || "no record").trim());
 
-  // ---- 2. the operator command on a live tree ----
+  // ---- 2. cases from revoke review 1 (real spawn paths, holes H1-H8) ----
+  out = await shell.command("test-syscall revoke-extra", 180);
+  const extra = out.split(/\r?\n/).filter((l) => l.includes("selftest revoke-extra:"));
+  const caseLine = (name) => extra.find((l) => l.includes(`case=${name} `)) || "";
+  const extraCases = [
+    ["applaunch", "real AppLaunch from a ring-3 launcher after a revoke: the app neither holds the token nor gets its resource"],
+    ["exec", "real Exec from a ring-3 parent: a later revoke reaches the child and refuses the parent"],
+    ["sysall", "cap:system:all holder loses the token's power; a child started after it asking for cap:system:all is refused too"],
+    ["deadroot", "revoke of an exited, reaped root: live child refused, root's pending entry purged, outsider kept"],
+    ["model", "userspace model registry (read first by the dispatcher) loses the token"],
+    ["unknown", "revoke of a pid never issued is refused: nothing touched"],
+    ["reuse", "ids are never handed out twice in a boot; a revoke of a reaped pid touches no newcomer"],
+    ["irqoff", "revoke_tree works when called with interrupts already off and leaves them off"],
+    ["hooklock", "a purge hook may take its own lock and the scheduler's; duplicate and ninth hook refused"],
+    ["auditbusy", "with the audit ring busy, the revoke record is deferred, not lost"],
+    ["depth", "ancestor lists stop at 32; a deeper spawn is refused; a revoke of the top reaches the bottom"],
+  ];
+  for (const [name, text] of extraCases) {
+    const l = caseLine(name);
+    check(text, field(l, "ok") === "true", l.replace(/.*selftest revoke-extra: /, "").trim() || "no line");
+  }
+  check("revoke-extra pass line", extra.some((l) => /pass=true/.test(l)));
+
+  // ---- 3. the operator command on a live tree ----
   out = await shell.command("test-syscall revoke-setup", 60);
   const setup = lines(out, "selftest revoke-setup:");
   const sRoot = field(setup, "root"), sMid = field(setup, "middle"), sGrand = field(setup, "grandchild"), sOut = field(setup, "outsider");
@@ -73,6 +96,8 @@ try {
 
   out = await shell.command(`cap revoke-tree 0 ${TOKEN}`);
   check("cap revoke-tree refuses pid 0", /refused: pid 0/.test(out));
+  out = await shell.command(`cap revoke-tree 987654321 ${TOKEN}`);
+  check("cap revoke-tree of a pid never issued: the operator sees an error", /refused: no such pid in this boot: nothing touched/.test(out), lines(out, "cap revoke-tree:").trim());
 
   out = await shell.command(`cap revoke-tree ${sRoot} ${TOKEN}`);
   const cmdLine = lines(out, "cap revoke-tree:");
@@ -89,7 +114,12 @@ try {
   check("operator revoke: root's next gated call refused", deniedAfterUse(field(chk, "root_exit")), `root_exit=${field(chk, "root_exit")}`);
   check("operator revoke: grandchild's next gated call refused", deniedAfterUse(field(chk, "grandchild_exit")), `grandchild_exit=${field(chk, "grandchild_exit")}`);
   check("operator revoke: outsider untouched", field(chk, "outsider_alive") === "true" && field(chk, "outsider_has_token") === "true");
-  void sMid;
+  // The middle process exited before the revoke; the record names it as an
+  // exited member, and its pid was reaped long ago.
+  check("operator revoke record lists the exited middle process", field(cmdLine, "exited") === String(Number(sMid)), `exited=${field(cmdLine, "exited")}`);
+  // Root and grandchild have exited by now: a second revoke touches nothing live.
+  out = await shell.command(`cap revoke-tree ${sRoot} ${TOKEN}`);
+  check("revoke of a tree with nothing live left: the operator sees an error", /cap revoke-tree: error: nothing live touched/.test(out), lines(out, "cap revoke-tree:").trim());
 
   out = await shell.command("echo still-alive");
   check("the shell answers afterwards", /still-alive/.test(out));

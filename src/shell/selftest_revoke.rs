@@ -30,16 +30,17 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 /// The token under test and one the root never holds.
-const TOKEN: &str = "cap:crypto:rng";
+pub(super) const TOKEN: &str = "cap:crypto:rng";
 const OTHER: &str = "cap:net:connect";
 /// PermissionDenied (-2) as the low byte of an exit status.
-const DENIED: u32 = 0xFE;
+pub(super) const DENIED: u32 = 0xFE;
 
 pub fn run(name: &str) -> bool {
     match name {
         "revoke-tree" => revoke_tree_all(),
         "revoke-setup" => revoke_setup(),
         "revoke-check" => revoke_check(),
+        "revoke-extra" => super::selftest_revoke_extra::run_all(),
         _ => return false,
     }
     true
@@ -49,7 +50,7 @@ pub fn run(name: &str) -> bool {
 
 /// Loop: GetRandom(rsp - 0x100, 16); on success rbx += 1 and Sleep(`ms`); on
 /// failure exit with `rbx << 8 | al`.
-fn caller_code(ms: u32) -> Vec<u8> {
+pub(super) fn caller_code(ms: u32) -> Vec<u8> {
     let mut code = vec![0x31, 0xDB]; // 0: xor ebx, ebx
     code.extend_from_slice(&[0x48, 0x8D, 0xBC, 0x24, 0x00, 0xFF, 0xFF, 0xFF]); // 2: lea rdi, [rsp - 0x100]
     code.extend_from_slice(&[0xBE, 0x10, 0x00, 0x00, 0x00]); // 10: mov esi, 16
@@ -73,7 +74,7 @@ fn caller_code(ms: u32) -> Vec<u8> {
 }
 
 /// Sleep(`ms`), then exit 0: the middle process that leaves before the revoke.
-fn exit_after_code(ms: u32) -> Vec<u8> {
+pub(super) fn exit_after_code(ms: u32) -> Vec<u8> {
     let mut code = vec![0xBF];
     code.extend_from_slice(&ms.to_le_bytes()); // mov edi, ms
     code.extend_from_slice(&[0xB8, 32, 0, 0, 0, 0xCD, 0x80]); // mov eax, 32; int 0x80
@@ -83,13 +84,13 @@ fn exit_after_code(ms: u32) -> Vec<u8> {
 
 // ---- process helpers ---------------------------------------------------------
 
-fn caps(list: &[&str]) -> Vec<String> {
+pub(super) fn caps(list: &[&str]) -> Vec<String> {
     list.iter().map(|c| String::from(*c)).collect()
 }
 
 /// Start `code` in ring 3 holding `granted`, as a child of `parent` (0: the
 /// running context, as `ring3` and the self-tests do).
-fn start(name: &str, code: &[u8], granted: &[String], parent: u64) -> Result<u64, String> {
+pub(super) fn start(name: &str, code: &[u8], granted: &[String], parent: u64) -> Result<u64, String> {
     let mut process = crate::process::create(name).map_err(String::from)?;
     let entry = process.load_elf(&elf_at(USER_BASE, code, 5)).map_err(String::from)?;
     let pid = process.pid();
@@ -109,22 +110,28 @@ fn start(name: &str, code: &[u8], granted: &[String], parent: u64) -> Result<u64
 
 /// `parent` starts a child asking for `requested`: it gets only what the
 /// parent holds and may delegate (the `sys_exec` rule).
-fn spawn_child(parent: u64, name: &str, code: &[u8], requested: &[&str]) -> Result<u64, String> {
+pub(super) fn spawn_child(parent: u64, name: &str, code: &[u8], requested: &[&str]) -> Result<u64, String> {
     let held = crate::scheduler::capabilities_of(parent).unwrap_or_default();
     let granted = crate::security::filter_delegatable(&caps(requested), &held);
     start(name, code, &granted, parent)
 }
 
-fn holds(pid: u64, token: &str) -> bool {
+pub(super) fn holds(pid: u64, token: &str) -> bool {
     crate::scheduler::capabilities_of(pid).map_or(false, |c| c.iter().any(|t| t == token))
 }
 
-fn alive(pid: u64) -> bool {
+/// Whether `pid`'s list carries the deny entry for `token`.
+pub(super) fn denied(pid: u64, token: &str) -> bool {
+    crate::scheduler::capabilities_of(pid)
+        .map_or(false, |c| crate::security::revoke_tree::is_denied(&c, token))
+}
+
+pub(super) fn alive(pid: u64) -> bool {
     crate::scheduler::task_state(pid).map_or(false, |s| s != crate::scheduler::TaskState::Dead)
 }
 
 /// "denied:<successes>", "exit:<code>", "running" or "start_error".
-fn outcome(ended: bool, exit: Option<u32>) -> String {
+pub(super) fn outcome(ended: bool, exit: Option<u32>) -> String {
     match (ended, exit) {
         (true, Some(code)) if code & 0xFF == DENIED => alloc::format!("denied:{}", code >> 8),
         (true, Some(code)) => alloc::format!("exit:{}", code),
@@ -133,7 +140,7 @@ fn outcome(ended: bool, exit: Option<u32>) -> String {
     }
 }
 
-fn kill_and_reap(pid: u64) {
+pub(super) fn kill_and_reap(pid: u64) {
     crate::scheduler::kill(pid);
     crate::process::reap_dead();
 }
@@ -190,7 +197,7 @@ fn revoke_tree_all() {
         }
     };
     let Tree { root, middle, grandchild, outsider, .. } = tree;
-    revoke::register_purge_hook("selftest-double", fake_purge);
+    let hook_registered = revoke::register_purge_hook("selftest-double", fake_purge).is_ok();
     *FAKE_PENDING.lock() = vec![(root, 1), (grandchild, 2), (outsider, 3), (middle, 4)];
 
     yield_for(300);
@@ -205,17 +212,21 @@ fn revoke_tree_all() {
     // (AppLaunch, package launch).
     let brokered = start("rv-broker", &caller_code(50), &caps(&[TOKEN]), root);
 
-    let (pids, held, purged, record_epoch) = match &report {
-        Ok(r) => (r.pids.clone(), r.held.clone(), r.purged, r.epoch),
-        Err(_) => (Vec::new(), Vec::new(), 0, 0),
+    let (pids, held, exited, purged, record_epoch) = match &report {
+        Ok(r) => (r.pids.clone(), r.held.clone(), r.exited.clone(), r.purged, r.epoch),
+        Err(_) => (Vec::new(), Vec::new(), Vec::new(), 0, 0),
     };
     let mut expected = vec![root, grandchild];
     expected.sort_unstable();
-    let pids_exact = report.is_ok() && pids == expected && held == expected;
+    let pids_exact = report.is_ok() && pids == expected && held == expected && exited == vec![middle];
     let hook_left: Vec<u64> = FAKE_PENDING.lock().iter().map(|(p, _)| *p).collect();
-    let hook_ok = purged == 2 && hook_left == vec![outsider, middle];
+    // The exited middle process is a tree member: its entry goes too.
+    let hook_ok = hook_registered && purged == 3 && hook_left == vec![outsider];
     let epoch_ok = record_epoch == epoch_before + 1 && revoke::epoch() == record_epoch;
-    let tokens_gone = !holds(root, TOKEN) && !holds(grandchild, TOKEN);
+    let tokens_gone = !holds(root, TOKEN)
+        && !holds(grandchild, TOKEN)
+        && denied(root, TOKEN)
+        && denied(grandchild, TOKEN);
 
     let late = late_child.as_ref().ok().copied().unwrap_or(0);
     let broker = brokered.as_ref().ok().copied().unwrap_or(0);

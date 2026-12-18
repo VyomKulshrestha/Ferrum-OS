@@ -454,9 +454,9 @@ pub fn revoke_capability(pids: &[u64], token: &str) -> usize {
     let mut state = USERSPACE.lock();
     let mut removed = 0;
     for process in state.processes.iter_mut().filter(|p| pids.contains(&p.pid)) {
-        let before = process.capabilities.len();
-        process.capabilities.retain(|c| c != token);
-        removed += before - process.capabilities.len();
+        if crate::security::revoke_tree::revoke_in_list(&mut process.capabilities, token) {
+            removed += 1;
+        }
     }
     removed
 }

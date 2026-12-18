@@ -270,15 +270,31 @@ pub fn check_capability(resource: &str) -> bool {
 }
 
 /// Check whether a caller's held capability tokens grant access to a resource.
+///
+/// A deny entry (`revoke_tree::DENY_PREFIX` + token, written by a revoke and
+/// inherited by children) wins over everything, `cap:system:all` included:
+/// a resource the revoked token's pattern covers is refused whatever else
+/// the caller holds.
 pub fn has_capability(held_capabilities: &[String], resource: &str) -> bool {
+    let state = SECURITY.lock();
+    let denied = held_capabilities
+        .iter()
+        .filter_map(|held| held.strip_prefix(revoke_tree::DENY_PREFIX))
+        .any(|token| {
+            state
+                .capabilities
+                .iter()
+                .any(|registered| registered.name == token && resource_grant_covers(&registered.resource, resource))
+        });
+    if denied {
+        return false;
+    }
     if held_capabilities
         .iter()
         .any(|held| held == "cap:system:all")
     {
         return true;
     }
-
-    let state = SECURITY.lock();
 
     held_capabilities.iter().any(|held| {
         state.capabilities.iter().any(|registered| {
@@ -293,6 +309,10 @@ pub fn has_capability(held_capabilities: &[String], resource: &str) -> bool {
 /// capabilities required to control a service. Resource checks should continue
 /// to use `has_capability`.
 pub fn holds_capability_token(held_capabilities: &[String], capability_name: &str) -> bool {
+    // A revoked token is refused even to a `cap:system:all` holder.
+    if revoke_tree::is_denied(held_capabilities, capability_name) {
+        return false;
+    }
     if held_capabilities
         .iter()
         .any(|held| held == "cap:system:all")

@@ -618,6 +618,12 @@ fn cmd_cap(args: &[&str]) {
                 return;
             };
             match crate::security::revoke::revoke_tree(pid, token) {
+                Ok(report) if report.nothing_live() => println!(
+                    "cap {}: error: nothing live touched (pid {} has exited and has no live descendants); {}",
+                    CAP_REVOKE_TREE,
+                    pid,
+                    crate::security::revoke::record_text(&report)
+                ),
                 Ok(report) => println!(
                     "cap {}: {}",
                     CAP_REVOKE_TREE,

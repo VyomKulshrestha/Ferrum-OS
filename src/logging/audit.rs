@@ -113,6 +113,51 @@ pub fn log_event_from(source: u64, event: AuditEvent, message: &str) {
     log_event_inner(source, event, message, false);
 }
 
+/// Records that found the ring busy and must not be lost (revoke records).
+/// The next record written to the ring moves them in first.
+static DEFERRED: Mutex<Vec<(u64, AuditEvent, String)>> = Mutex::new(Vec::new());
+
+/// Like `log_event`, but the record is never dropped silently: if the ring
+/// is busy, the record goes to serial at once with a `deferred` marker and
+/// into the ring with the next record written. Returns true when it reached
+/// the ring now.
+pub fn log_event_kept(event: AuditEvent, message: &str) -> bool {
+    let source = crate::scheduler::CURRENT_PID.load(Ordering::SeqCst);
+    let message = escape_controls(message);
+    if let Some(mut log) = AUDIT_LOG.try_lock() {
+        if log.initialized {
+            drain_deferred(&mut log);
+            crate::serial_println!("[AUDIT] {:?}: {}", event, message.replace('[', "\\x5b").replace(']', "\\x5d"));
+            let tick = crate::scheduler::total_ticks();
+            insert_entry(&mut log, AuditEntry { tick, event, message, source, charged_to: 0 });
+        }
+        return true;
+    }
+    crate::serial_println!("[AUDIT] {:?}: {} deferred=ring_busy", event, message.replace('[', "\\x5b").replace(']', "\\x5d"));
+    DEFERRED.lock().push((source, event, message));
+    false
+}
+
+/// Self-test only: run `f` while the ring's lock is held, as a preempted
+/// writer would hold it.
+pub fn selftest_with_ring_busy<R>(f: impl FnOnce() -> R) -> R {
+    let _held = AUDIT_LOG.lock();
+    f()
+}
+
+/// Whether any ring entry's message contains `needle`.
+pub fn ring_contains(needle: &str) -> bool {
+    AUDIT_LOG.lock().entries.iter().any(|e| e.message.contains(needle))
+}
+
+fn drain_deferred(log: &mut AuditLog) {
+    let pending = core::mem::take(&mut *DEFERRED.lock());
+    for (source, event, message) in pending {
+        let tick = crate::scheduler::total_ticks();
+        insert_entry(log, AuditEntry { tick, event, message, source, charged_to: 0 });
+    }
+}
+
 /// `charge`: the record is charged to `source` in the heap ledger (after the
 /// control characters are escaped, so the charge is what the ring holds) and
 /// is refused when it would not fit. Returns false only for that refusal.
@@ -128,6 +173,7 @@ fn log_event_inner(source: u64, event: AuditEvent, message: &str, charge: bool) 
         if !log.initialized {
             return true;
         }
+        drain_deferred(&mut log);
 
         // Get current tick count (may fail if scheduler not yet initialized)
         let tick = crate::scheduler::total_ticks();
