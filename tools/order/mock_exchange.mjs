@@ -40,7 +40,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -287,7 +286,8 @@ export class MockExchange {
     return this.clock() + this.skewMs;
   }
   monoNow() {
-    return Math.round(performance.now() * 1000) / 1000;
+    // machine-wide monotonic clock, ms with three decimals (design 13.1, revision 4)
+    return Number(process.hrtime.bigint() / 1000n) / 1000;
   }
 
   // ------------------------------------------------------------ journal

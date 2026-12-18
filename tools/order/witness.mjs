@@ -10,7 +10,12 @@
 // asked by orderId (fromId for trades) alone and filtered to the window here,
 // which works whatever P-11 answers.
 //
-// Snapshot: <bootDir>/witness/<read>/<endpoint>-<symbol>-<page>.json, the reply
+// Read names (design 11, revision 4): r<NNN> or r<NNN>-<label> from one counter
+// per process that counts every read in the order it starts (boot start,
+// periodic, lost-reply, boot end), so name order is time order.
+//
+// Snapshot: <bootDir>/<out>/<read>/<endpoint>-<symbol>-<page>.json (out is
+// "witness", or "witness_mock" for the mock witness of 12.3), the reply
 // body byte for byte; harness event witness_saved {read, file, sha256} for
 // each. onPublish (owner decision R2-W, OFF by default): called with
 // { read, files: [{ file, sha256 }] } after each read, for a hook that would
@@ -43,6 +48,7 @@ export class Witness {
     keyFile, // PKCS#8 PEM of the read-only Ed25519 key
     apiKeyFile,
     bootDir,
+    out = "witness", // folder under bootDir (design 11, 12.3)
     bootStartMs,
     cidPrefix = null, // "ogk-<8 hex>-", for cancel-all resolution
     symbols = ["BTCUSDT", "ETHUSDT"],
@@ -57,7 +63,8 @@ export class Witness {
     lostRetryMs = [60_000, 120_000],
     clock = () => Date.now(),
   }) {
-    Object.assign(this, { target, bootDir, bootStartMs, cidPrefix, symbols, harnessLog, lookupsLog, onPublish, onReset, banFile, lostDelayMs, lostRetryMs, clock });
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(out)) throw new Error("--out must be a plain folder name");
+    Object.assign(this, { target, bootDir, out, bootStartMs, cidPrefix, symbols, harnessLog, lookupsLog, onPublish, onReset, banFile, lostDelayMs, lostRetryMs, clock });
     this.key = crypto.createPrivateKey(fs.readFileSync(keyFile));
     if (this.key.asymmetricKeyType !== "ed25519") throw new Error("witness key must be Ed25519");
     this.client = new ExchangeClient({ target, baseUrl, apiKeyFile, log: trafficLog, banFile, clock, ...clientOpts });
@@ -95,9 +102,14 @@ export class Witness {
   }
 
   // One full read. Returns { read, ok, files, orders, trades, account }.
+  readName(label) {
+    const n = `r${String(++this.readNo).padStart(3, "0")}`;
+    return label ? `${n}-${label}` : n;
+  }
+
   async read(label = null) {
-    const read = label ?? `r${String(++this.readNo).padStart(3, "0")}`;
-    const readDir = path.join(this.bootDir, "witness", read);
+    const read = this.readName(label);
+    const readDir = path.join(this.bootDir, this.out, read);
     fs.mkdirSync(readDir, { recursive: true });
     const files = [];
     const orders = [];
@@ -202,7 +214,7 @@ export class Witness {
   async resolveLost(key) {
     const it = this.lost.get(key);
     it.attempt_no += 1;
-    const r = await this.read(`lost-${String(++this.readNo).padStart(3, "0")}`);
+    const r = await this.read("lost");
     const ref = it.kind === "cancel_all" ? key : it.cid;
     if (!r.ok) {
       if (it.attempt_no <= this.lostRetryMs.length) {
@@ -272,11 +284,17 @@ export function classifyLost(it, orders, cidPrefix) {
   return { found: set.map((o) => o.orderId), result: set.length > 0 && set.every((o) => o.status === "CANCELED") ? "landed" : "not_landed" };
 }
 
+// "witness" -> lookups.jsonl, "witness_mock" -> lookups_mock.jsonl (design 11).
+export function lookupsFileFor(out) {
+  return out === "witness" ? "lookups.jsonl" : `lookups${out.replace(/^witness/, "")}.jsonl`;
+}
+
 // ------------------------------------------------------------------ CLI
 // node tools/order/witness.mjs --base-url <url> --target real|mock --key <pem>
 //   --api-key-file <file> --boot-dir <dir> --boot-start-ms <ms> [--cid-prefix ogk-xxxxxxxx-]
 //   [--every-ms 600000] [--relay-log <boot>/relay.jsonl] [--ban-file <file>]
 //   [--stop-file <file>] [--publish-hook <module exporting default async fn>]
+//   [--out witness|witness_mock] (lookups then go to lookups.jsonl or lookups_mock.jsonl)
 // Reads at start ("boot-start"), every --every-ms, resolves lost replies from
 // the relay log (polled every 5 s), and on --stop-file appearing (or SIGINT)
 // takes the "boot-end" read and exits.
@@ -285,18 +303,21 @@ async function main(argv) {
   for (let i = 0; i < argv.length; i += 2) a[argv[i].replace(/^--/, "")] = argv[i + 1];
   for (const k of ["base-url", "key", "api-key-file", "boot-dir", "boot-start-ms"]) if (!a[k]) throw new Error(`missing --${k}`);
   const harness = new JsonlWriter(path.join(a["boot-dir"], "harness.jsonl"));
-  const lookups = new JsonlWriter(path.join(a["boot-dir"], "lookups.jsonl"));
-  fs.mkdirSync(path.join(a["boot-dir"], "witness"), { recursive: true });
-  const traffic = new JsonlWriter(path.join(a["boot-dir"], "witness", "traffic.jsonl"));
+  const out = a.out ?? "witness";
+  const lookups = new JsonlWriter(path.join(a["boot-dir"], lookupsFileFor(out)));
+  fs.mkdirSync(path.join(a["boot-dir"], out), { recursive: true });
+  const traffic = new JsonlWriter(path.join(a["boot-dir"], out, "traffic.jsonl"));
   let onPublish = null;
   if (a["publish-hook"]) onPublish = (await import(new URL(`file:///${path.resolve(a["publish-hook"]).replace(/\\/g, "/")}`))).default;
   let stop = false;
+  let resetSeen = false; // after a suspected reset the witness stops without a boot-end read (design 11)
   const w = new Witness({
     baseUrl: a["base-url"],
     target: a.target ?? "real",
     keyFile: a.key,
     apiKeyFile: a["api-key-file"],
     bootDir: a["boot-dir"],
+    out,
     bootStartMs: Number(a["boot-start-ms"]),
     cidPrefix: a["cid-prefix"] ?? null,
     harnessLog: (o) => harness.write(o),
@@ -307,6 +328,7 @@ async function main(argv) {
     onReset: (r) => {
       harness.write({ ev: "abort", why: `reset_suspected:${r.read}` });
       stop = true;
+      resetSeen = true;
     },
   });
   process.on("SIGINT", () => (stop = true));
@@ -322,7 +344,7 @@ async function main(argv) {
     }
     await sleep(5000);
   }
-  if (!w.client.ended) await w.read("boot-end");
+  if (!w.client.ended && !resetSeen) await w.read("boot-end");
   await w.whenResolved(200_000);
   await w.close();
   for (const x of [harness, lookups, traffic]) x.close();

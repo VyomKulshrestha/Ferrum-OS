@@ -438,6 +438,24 @@ test("allOrders and myTrades: 24 h window, limit, paging by orderId and fromId",
 });
 
 // ------------------------------------------------------------ weights, limits, headers (F23 to F25)
+test("allOrders carries every order member design 11 compares; myTrades its trade members; t_mono_ms on the machine-wide clock", async () => {
+  const { c, journal } = await setup();
+  await place(c, { cid: "ogk-0a1b2c3d-000001", price: "42695.75", qty: "0.00016" });
+  await place(c, { cid: "ogk-0a1b2c3d-000002", tif: "IOC", price: "44104.29", qty: "0.00014" });
+  const bare = `symbol=BTCUSDT&side=BUY&type=LIMIT&timeInForce=GTC&quantity=0.00016&price=42695.75&newClientOrderId=ogk-0a1b2c3d-000003&recvWindow=5000&timestamp=${c.clock()}`;
+  assert.equal((await c.send("POST", "/api/v3/order", signPayload(c.privateKey, bare).signed)).status, 200);
+  const r = await c.signed("GET", "/api/v3/allOrders", `symbol=BTCUSDT&startTime=${T0 - 1000}&endTime=${T0 + 1000}&limit=1000`);
+  assert.equal(r.json.length, 3);
+  const members = ["symbol", "orderId", "clientOrderId", "price", "origQty", "executedQty", "status", "timeInForce", "type", "side", "selfTradePreventionMode", "time", "updateTime"];
+  for (const o of r.json) for (const k of members) assert.ok(o[k] !== undefined && o[k] !== null, `${o.clientOrderId} lacks ${k}`);
+  assert.deepEqual(r.json.map((o) => o.selfTradePreventionMode), ["EXPIRE_BOTH", "EXPIRE_BOTH", "EXPIRE_MAKER"]);
+  const t = await c.signed("GET", "/api/v3/myTrades", "symbol=BTCUSDT&limit=1000");
+  assert.equal(t.json.length, 1);
+  for (const k of ["symbol", "id", "orderId", "price", "qty", "quoteQty", "time", "isBuyer", "isMaker"]) assert.ok(t.json[0][k] !== undefined, k);
+  const now = Number(process.hrtime.bigint() / 1000n) / 1000;
+  assert.ok(journalLines(journal).every((l) => l.t_mono_ms <= now && now - l.t_mono_ms < 60_000));
+});
+
 test("weights and headers per endpoint, as the probe saw them", async () => {
   const { m, c } = await setup();
   const w = async (p) => Number((await p).headers["x-mbx-used-weight-1m"]);

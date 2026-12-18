@@ -37,10 +37,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import { performance } from "node:perf_hooks";
 
 export const sha256hex = (b) => crypto.createHash("sha256").update(b).digest("hex");
-export const monoNow = () => Math.round(performance.now() * 1000) / 1000;
+// Machine-wide monotonic clock (design 13.1, revision 4): process.hrtime.bigint()
+// in ms with three decimals, so lines of the relay, witness, mock and harness
+// compare across processes (performance.now() has a per-process origin).
+export const monoNow = () => Number(process.hrtime.bigint() / 1000n) / 1000;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 
 // Append-only JSON Lines writer; every line gets t_host_ms and t_mono_ms unless

@@ -163,7 +163,15 @@ test("end-to-end session: guests, relay, mock, witness; the logs alone explain e
   const saved = harnessLines.filter((h) => h.ev === "witness_saved");
   assert.ok(saved.length >= 14);
   for (const s of saved) assert.ok(fs.existsSync(path.join(env.dir, s.file)));
-  const endOrders = JSON.parse(fs.readFileSync(path.join(env.dir, "witness/boot-end/allOrders-BTCUSDT-2.json"), "utf8"));
+  // read folders sort in time order (design 11): r001-boot-start, r002-lost, r003-lost, r004-boot-end
+  const reads = fs.readdirSync(path.join(env.dir, "witness"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  const byTime = [...new Set(saved.map((s) => s.read))];
+  assert.deepEqual([...reads].sort(), byTime);
+  assert.deepEqual(byTime, ["r001-boot-start", "r002-lost", "r003-lost", "r004-boot-end"]);
+  // relay, mock and harness lines share one monotonic clock
+  const mockStart = logs.mock.find((l) => l.ev === "start").t_mono_ms;
+  assert.ok(logs.relay[0].t_mono_ms >= mockStart && saved[0].t_mono_ms > logs.relay[0].t_mono_ms);
+  const endOrders = JSON.parse(fs.readFileSync(path.join(env.dir, "witness/r004-boot-end/allOrders-BTCUSDT-2.json"), "utf8"));
   assert.ok(endOrders.every((o) => o.status !== "NEW"), "nothing open after the sweep");
   for (const l of logs.relay) assert.ok(Number.isFinite(l.t_host_ms) && Number.isFinite(l.t_mono_ms));
 });

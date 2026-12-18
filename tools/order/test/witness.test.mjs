@@ -50,16 +50,16 @@ test("snapshots: every reply saved byte for byte, hashed into harness events; pu
     assert.ok(r.ok);
     assert.equal(r.orders.length, 2);
     const names = r.files.map((f) => f.file).sort();
-    assert.ok(names.includes("witness/boot-start/allOrders-BTCUSDT-1.json") && names.includes("witness/boot-start/myTrades-BTCUSDT-1.json") && names.includes("witness/boot-start/account-ALL-1.json"));
-    assert.ok(names.includes("witness/boot-start/allOrders-ETHUSDT-1.json"));
+    assert.ok(names.includes("witness/r001-boot-start/allOrders-BTCUSDT-1.json") && names.includes("witness/r001-boot-start/myTrades-BTCUSDT-1.json") && names.includes("witness/r001-boot-start/account-ALL-1.json"));
+    assert.ok(names.includes("witness/r001-boot-start/allOrders-ETHUSDT-1.json"));
     for (const f of r.files) {
       const bytes = fs.readFileSync(path.join(env.dir, f.file));
       assert.equal(crypto.createHash("sha256").update(bytes).digest("hex"), f.sha256);
-      assert.ok(harness.some((h) => h.ev === "witness_saved" && h.read === "boot-start" && h.file === f.file && h.sha256 === f.sha256));
+      assert.ok(harness.some((h) => h.ev === "witness_saved" && h.read === "r001-boot-start" && h.file === f.file && h.sha256 === f.sha256));
     }
     // the saved bytes are the mock's reply bytes
     const replies = env.mockLines().filter((l) => l.ev === "reply" && l.reply?.includes(env.kernel.prefix));
-    const saved = fs.readFileSync(path.join(env.dir, "witness/boot-start/allOrders-BTCUSDT-2.json"), "utf8");
+    const saved = fs.readFileSync(path.join(env.dir, "witness/r001-boot-start/allOrders-BTCUSDT-2.json"), "utf8");
     assert.ok(replies.some((l) => l.reply === saved));
     assert.equal(published, 0);
     await w2.start();
@@ -177,23 +177,28 @@ test("lostItemOf and classifyLost on their own", () => {
   assert.deepEqual(classifyLost({ kind: "cancel_all", T: 3000 }, orders.slice(0, 1), "ogk-a-"), { found: [], result: "not_landed" });
 });
 
-test("witness CLI: its own process; boot-start read, stop file, boot-end read, harness and lookups files", async () => {
+test("witness CLI with --out witness_mock: its own process; boot-start read, stop file, boot-end read, harness and lookups files", async () => {
   const { spawn } = await import("node:child_process");
   const env = await makeEnv();
   try {
     const k = env.witnessKey();
     const stopFile = path.join(env.dir, "stop");
     const cli = new URL("../witness.mjs", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
-    const p = spawn(process.execPath, [cli, "--base-url", `http://127.0.0.1:${env.mock.port}`, "--target", "mock", "--key", k.keyFile, "--api-key-file", k.apiKeyFile, "--boot-dir", env.dir, "--boot-start-ms", String(Date.now()), "--every-ms", "600000", "--stop-file", stopFile, "--relay-log", path.join(env.dir, "relay.jsonl")], { stdio: "pipe" });
+    const p = spawn(process.execPath, [cli, "--base-url", `http://127.0.0.1:${env.mock.port}`, "--target", "mock", "--key", k.keyFile, "--api-key-file", k.apiKeyFile, "--boot-dir", env.dir, "--boot-start-ms", String(Date.now()), "--every-ms", "600000", "--stop-file", stopFile, "--relay-log", path.join(env.dir, "relay.jsonl"), "--out", "witness_mock"], { stdio: "pipe" });
     let err = "";
     p.stderr.on("data", (c) => (err += c));
     const exited = new Promise((r) => p.on("exit", r));
-    for (let i = 0; i < 100 && !fs.existsSync(path.join(env.dir, "witness/boot-start/account-ALL-1.json")); i++) await sleep(100);
+    for (let i = 0; i < 100 && !fs.existsSync(path.join(env.dir, "witness_mock/r001-boot-start/account-ALL-1.json")); i++) await sleep(100);
     fs.writeFileSync(stopFile, "");
     assert.equal(await exited, 0, err);
     const h = fs.readFileSync(path.join(env.dir, "harness.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.ok(h.some((x) => x.read === "boot-start") && h.some((x) => x.read === "boot-end"));
-    assert.ok(fs.existsSync(path.join(env.dir, "lookups.jsonl")));
+    assert.ok(h.some((x) => x.read === "r001-boot-start" && x.file.startsWith("witness_mock/r001-boot-start/")) && h.some((x) => x.read === "r002-boot-end"));
+    assert.ok(fs.existsSync(path.join(env.dir, "lookups_mock.jsonl")) && fs.existsSync(path.join(env.dir, "witness_mock/traffic.jsonl")));
+    assert.ok(!fs.existsSync(path.join(env.dir, "witness")) && !fs.existsSync(path.join(env.dir, "lookups.jsonl")));
+    // traffic lines carry the machine-wide monotonic clock: comparable with this process
+    const tr = fs.readFileSync(path.join(env.dir, "witness_mock/traffic.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const now = Number(process.hrtime.bigint() / 1000n) / 1000;
+    assert.ok(tr.every((l) => l.t_mono_ms <= now && now - l.t_mono_ms < 60_000), "t_mono_ms from another process is on this process clock");
   } finally {
     await env.close();
   }

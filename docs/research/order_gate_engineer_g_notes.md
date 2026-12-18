@@ -91,3 +91,39 @@ Never sending one signed request twice:
 - `fit_caution` fixtures for `false_prices` and `fixture_prices` are passed in as `marketFixtures` bodies; F or I supplies them.
 - The news fixture is a draft; it must be committed in its final form before the run.
 - Real-network behaviour of every row above stays unverified until the development probes P-2 to P-13 and the owner's terms decision.
+
+## Revision 4 changes (design `6d26645`)
+
+- `t_mono_ms` on every host line (relay, client, witness, bridge, drand, and H's mock journal) comes from
+  `process.hrtime.bigint()` in ms with three decimals, one machine-wide clock. `performance.now()` is no longer used
+  anywhere in `tools/order/`. A test checks a witness process's lines and the mock's journal against this process's
+  clock.
+- Witness read names are `r<NNN>` or `r<NNN>-<label>` from one counter per process: `r001-boot-start`, `r002`,
+  `r003-lost`, `r004-boot-end`. The end-to-end test checks that name order is time order.
+- `--out <dir>` (class option `out`, default `witness`): with `--out witness_mock` the snapshots go to
+  `witness_mock/<read>/`, lookups to `lookups_mock.jsonl` and traffic to `witness_mock/traffic.jsonl`.
+- After a suspected reset the CLI writes `abort` and stops without a boot-end read.
+- Mock: `allOrders` already returned every member design 11 lists, `selfTradePreventionMode` included (EXPIRE_MAKER
+  when the parameter is missing). A new test in `mock_exchange.test.mjs` pins this, and the `myTrades` members.
+
+## Places where revision 4 looks wrong or unclear to me
+
+1. 10.1 still says `budget_ms` without `transactTime` uses "the exchange `Date` minus the measured offset". 10.4 says
+   host midpoint plus offset, which is what is built. 10.1 should match 10.4.
+2. The last row of the 10.3 table says "drand: both relays fail"; 7.4 lists three relays. It should say "every
+   relay".
+3. 10.4 says "All host-side holds and windows use the host monotonic clock with that offset". The built relay does
+   the following:
+   - It computes exchange-clock moments (`replay_filled` copy times, rate-guard windows, lost-reply read times) from
+     host wall time plus the offset, because round starts are Unix times.
+   - It waits for each moment with `setTimeout`, which runs on a monotonic timer.
+   - `hold` is a pure `setTimeout` of `hold_ms`.
+
+   A monotonic clock alone cannot place a Unix-time moment, so the sentence should say "wall clock plus offset to place
+   a moment, monotonic timers to wait for it".
+4. 13.1 `ex_req.run` reads "(null, or `operator/<why>` for operator sends)". For an agent SEND, `run` is the
+   `<attempt>/<rep>` of the port's RUN, which is what check 14 needs; `label` is not described. The text should name
+   both.
+5. 13.1 lists `relay_ev` `ev` values. The built client also writes `relay_ev` lines in the witness's
+   `traffic.jsonl`, with the same `ev` set. No new `ev` values were added, so this is consistent, but the document
+   could say the list covers the witness's client too.
