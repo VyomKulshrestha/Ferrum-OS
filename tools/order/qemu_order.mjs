@@ -87,7 +87,7 @@ export function takeLock({ dir = LOCK_DIR, owner, staleMs = 30 * 60_000, running
 }
 
 // Keys for `sendkey` (QEMU monitor names).
-const KEYS = { " ": "spc", ".": "dot", "-": "minus", "/": "slash", _: "shift-minus", ":": "shift-semicolon", "=": "equal", "+": "shift-equal", ",": "comma", ";": "semicolon" };
+const KEYS = { " ": "spc", "\u001b": "esc", ".": "dot", "-": "minus", "/": "slash", _: "shift-minus", ":": "shift-semicolon", "=": "equal", "+": "shift-equal", ",": "comma", ";": "semicolon" };
 export function keysFor(text) {
   const out = [];
   for (const ch of text) {
@@ -121,7 +121,9 @@ export class QemuGuest {
     this.gateLog = path.join(bootDir, "gate.log");
     this.exited = false;
     this.exitCbs = [];
-    this.stdout = "";
+    this.prompts = 0;
+    this.promptTail = "";
+    this.keyGapMs = 15;
   }
   onExit(cb) {
     this.exitCbs.push(cb);
@@ -132,21 +134,32 @@ export class QemuGuest {
   async boot() {
     // Blocking checks (rules of this machine): 2,000 MB free and AC power,
     // checked before QEMU starts; a failed check refuses, it never only prints.
-    const freeMb = Math.round(os.freemem() / 1048576);
-    if (freeMb < this.minFreeMb) throw new Error(`qemu refused: ${freeMb} MB free, ${this.minFreeMb} MB needed`);
     if (this.onAc && !(await this.onAc())) throw new Error("qemu refused: not on AC power");
     const qemu = findQemu();
     if (!qemu) throw new Error("qemu not found");
     if (!fs.existsSync(this.image)) throw new Error(`boot image not found: ${this.image}`);
     this.release = takeLock({ owner: this.owner });
     if (!this.release) throw new Error(`QEMU lock ${LOCK_DIR} is held (${JSON.stringify(lockInfo())})`);
+    // Free memory is checked after the lock is taken (another QEMU may have
+    // run until then), and the boot is refused below the floor.
+    const freeMb = Math.round(os.freemem() / 1048576);
+    if (freeMb < this.minFreeMb) {
+      this.release();
+      throw new Error(`qemu refused: ${freeMb} MB free, ${this.minFreeMb} MB needed`);
+    }
     fs.mkdirSync(this.bootDir, { recursive: true });
     const launch = (accel, cpu) => {
       const args = qemuArgs({ accel, cpu, image: this.image, serialLog: this.serialLog, ledgerLog: this.ledgerLog ?? path.join(this.bootDir, "ledger_com2.log"), gateLog: this.gateLog, hostPorts: this.hostPorts, memory: this.memory });
       this.log(`qemu ${args.join(" ")}`);
       const child = spawn(qemu, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
       child.stdout.setEncoding("latin1");
-      child.stdout.on("data", (d) => (this.stdout = (this.stdout + d).slice(-65536)));
+      // Count monitor prompts as they arrive (a sliding text window broke the
+      // offset arithmetic after 64 KB and made every key wait 5 s).
+      child.stdout.on("data", (d) => {
+        const t = this.promptTail + d;
+        this.prompts += (t.match(/\(qemu\)/g) ?? []).length - (this.promptTail.match(/\(qemu\)/g) ?? []).length;
+        this.promptTail = t.slice(-5);
+      });
       child.stderr.on("data", (d) => this.log(`qemu stderr: ${String(d).trim()}`));
       return child;
     };
@@ -175,21 +188,53 @@ export class QemuGuest {
     await this.quit();
     throw new Error("boot prompt not seen");
   }
-  async monitor(cmd, timeoutMs = 5000) {
-    const from = this.stdout.length;
-    this.child.stdin.write(cmd + "\n");
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline && !this.exited) {
-      if (this.stdout.slice(from).includes("(qemu)")) return;
-      await sleep(5);
+  // Tail of COM1 since the last line end (the shell echoes typed characters).
+  echoLine() {
+    let fd;
+    try {
+      fd = fs.openSync(this.serialLog, "r");
+      const size = fs.fstatSync(fd).size;
+      const n = Math.min(size, 4096);
+      const b = Buffer.alloc(n);
+      fs.readSync(fd, b, 0, n, size - n);
+      const t = b.toString("latin1");
+      return t.slice(t.lastIndexOf("\n") + 1).replace(/\r/g, "");
+    } catch {
+      return "";
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   }
-  async type(line) {
-    if (this.exited) throw new Error("guest exited");
-    for (const k of [...keysFor(line), "ret"]) {
-      await this.monitor(`sendkey ${k} 20`);
-      await sleep(30);
+  // Types a line fast (a time-bound command must reach the exchange within
+  // 5 s of its round start, so typing has to take well under that), checks
+  // the echo against the intended text before Enter, and on any difference
+  // clears the line with Esc and types it again. A dropped or doubled key is
+  // therefore never entered (a wrong pid in `order end` would end another
+  // process).
+  async type(line, { tries = 3 } = {}) {
+    for (let t = 1; t <= tries; t++) {
+      if (this.exited) throw new Error("guest exited");
+      for (const k of keysFor(line)) {
+        this.child.stdin.write(`sendkey ${k} 10\n`);
+        await sleep(this.keyGapMs);
+      }
+      const want = `FerrumOS:~$ ${line}`;
+      const deadline = Date.now() + 2000;
+      let echo = "";
+      while (Date.now() < deadline) {
+        echo = this.echoLine();
+        if (echo === want) break;
+        await sleep(20);
+      }
+      if (echo === want) {
+        this.child.stdin.write("sendkey ret 10\n");
+        return;
+      }
+      this.log(`OUTCOME typing_mismatch try ${t}: echo ${JSON.stringify(echo.slice(-60))}`);
+      this.child.stdin.write("sendkey esc 10\n");
+      await sleep(300);
     }
+    throw new Error("typing failed three times");
   }
   async quit(timeoutMs = 10_000) {
     if (!this.child || this.exited) {

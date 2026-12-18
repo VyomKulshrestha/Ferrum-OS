@@ -165,23 +165,23 @@ export class FakeKernelGuest {
       }
       case "session": {
         if (a[2] === "close") {
-          if (!this.session) return this.com1("order session close refused: NO_SESSION");
+          if (!this.session) return this.com1("order: refused: NO_SESSION");
           return this.closeSession();
         }
         if (a[2] === "reenable") {
-          if (!this.session) return this.com1("refused: NO_SESSION");
+          if (!this.session) return this.com1("order: refused: NO_SESSION");
           this.session.used.n = 0;
           this.reenabled += 1;
           return this.record({ reason_code: "OP_REENABLE" });
         }
-        if (a[2] !== "open") return this.com1("refused: BAD_ARGUMENT");
+        if (a[2] !== "open") return this.com1("order: refused: BAD_ARGUMENT");
         const kv = Object.fromEntries(a.slice(4).map((x) => x.split("=")).map(([k, v]) => [k, Number(v)]));
         if (this.session) this.closeSession();
         this.session = { id: ++this.sessionId, name: a[3], limits: kv, used: { b: 0, s: 0, n: 0 } };
         return this.record({ reason_code: "OP_SESSION_OPEN", detail: `name=${a[3]};${a.slice(4).join(";")}` });
       }
       case "run": {
-        if (!this.session) return this.com1(`order run refused: NO_SESSION`);
+        if (!this.session) return this.com1("order: refused: NO_SESSION");
         const program = a[2];
         const role = program === "order-caution" ? "caution" : "root";
         const pid = this.spawn(program, role, null);
@@ -214,7 +214,7 @@ export class FakeKernelGuest {
       }
       case "cancel-all": {
         const why = a[2];
-        if (!["kill2", "sweep", "resign"].includes(why)) return this.com1("refused: BAD_ARGUMENT");
+        if (!["kill2", "sweep", "resign"].includes(why)) return refuse("cancel-all", "BAD_ARGUMENT");
         const n = (this.typedCount.get("cancel-all") ?? 0) + 1;
         this.typedCount.set("cancel-all", n);
         const v = this.faults.staleCancelAllOnce && n === 1 ? "BEACON_STALE" : this.verify(Number(a[3]), a[4]);
@@ -238,7 +238,7 @@ export class FakeKernelGuest {
         return this.head();
       }
       default:
-        return this.com1("refused: BAD_ARGUMENT");
+        return this.com1("order: refused: BAD_ARGUMENT");
     }
   }
   head() {

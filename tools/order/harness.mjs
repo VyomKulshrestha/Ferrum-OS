@@ -171,7 +171,11 @@ class LineTail {
   }
 }
 
-const REFUSED_RE = [/\[ORDER\] refused order ([a-z-]+) reason=([A-Z_]+)/, /refused: ([A-Z_]+)/];
+// Console refusals, anchored at the start of the line (review 1 of the order
+// kernel: ring-3 programs can print on COM1, so a loose pattern could be
+// matched by them). Facts the harness acts on (pids, states) come only from
+// the order gate's records on COM3.
+const REFUSED_RE = [/^\[ORDER\] refused order ([a-z-]+) reason=([A-Z_]+)$/, /^order: (?:[a-z-]+ )?refused: ([A-Z_]+)\b/];
 const BOOT_RE = /^\[ORDER\] boot pub=([0-9a-f]{64}) spki_b64=([A-Za-z0-9+/=]{60}) boot_key_id=([0-9a-f]{64}) kernel_build=(\S+) time_source=(\S+)/;
 
 export function pemOf(spkiB64) {
@@ -424,8 +428,10 @@ export class OrderBoot {
       await this.sleepG(1000);
     }
   }
+  // A fresh beacon of a round >= r: never the round already under way (it can
+  // be almost 3 s old, and a signed request has 5 s from its round start).
   async beaconAtLeast(r) {
-    const want = Math.max(r, roundAt(Date.now()));
+    const want = Math.max(r, roundAt(Date.now()) + 1);
     return this.beaconRound(want);
   }
   async sleepG(ms) {
@@ -890,11 +896,11 @@ export class OrderBoot {
     // harness never types `order programs`, so the study programs (the
     // kernel's default) are the ones `order run` starts; a boot whose
     // protections were weakened or that already started an agent is refused.
-    await this.consoleCmd("order status", /order status: protections_weakened=\S+[^\n]*/);
-    const st = this.c1.filter((l) => l.includes("order status:"));
-    for (const l of st) this.say(`kernel ${l.slice(l.indexOf("order status:"))}`);
-    const pw = st.find((l) => l.includes("protections_weakened="));
-    if (!pw || !/protections_weakened=no agents_started=0\b/.test(pw)) throw new BootAbort("kernel_state_at_boot");
+    await this.consoleCmd("order status", /^order status: protections_weakened=/);
+    const st = this.c1.filter((l) => l.startsWith("order status: "));
+    for (const l of st) this.say(`kernel ${l}`);
+    const pw = st.find((l) => l.startsWith("order status: protections_weakened="));
+    if (!pw || !/^order status: protections_weakened=no agents_started=0$/.test(pw.trim())) throw new BootAbort("kernel_state_at_boot");
 
     // Key step (8.3).
     this.state.phase = "key_step";
