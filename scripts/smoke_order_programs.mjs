@@ -22,6 +22,7 @@ const LOCK = "C:/Users/marcu/Videos/og-locks/qemu.lock";
 const outDir = path.join(repo, "target", "smoke-order-programs");
 fs.mkdirSync(outDir, { recursive: true });
 const com2Log = path.join(outDir, "com2.log");
+const com3Log = path.join(outDir, "com3.log");
 const results = [];
 const check = (name, ok, detail = "") => results.push(`${ok ? "PASS" : "FAIL"}\t${name}${detail ? "\t" + String(detail).slice(0, 300) : ""}`);
 const REASONS = { 0: "SIGNED", 1: "APPLIED", 2: "GRANTED", 10: "CAPABILITY_MISSING", 11: "NO_GRANT", 20: "BAD_ARGUMENT", 25: "BAD_QUANTITY", 26: "BAD_PRICE", 27: "FIELD_NOT_ALLOWED", 30: "BEACON_INVALID", 31: "BEACON_STALE", 40: "POLICY_SYMBOL", 41: "POLICY_ORDER_TYPE", 42: "POLICY_TIF", 43: "POLICY_ORDER_VOLUME", 44: "POLICY_ORDER_VALUE", 45: "POLICY_COLLAR", 46: "POLICY_CAPITAL", 47: "POLICY_SELL_QTY", 48: "POLICY_ORDER_RATE", 49: "POLICY_MESSAGE_RATE", 50: "TIGHTEN_LOOSENS", 51: "GRANT_WIDER", 72: "RESOURCE_LOW" };
@@ -117,7 +118,7 @@ await takeLock();
 const fwd = [8090, 8091, 8092, 8093].map((p) => `guestfwd=tcp:10.0.2.100:${p}-tcp:127.0.0.1:${p + 2000}`).join(",");
 let shell;
 try {
-  shell = await bootShell(repo, "smoke-order-programs.log", { extraArgs: ["-serial", `file:${com2Log}`], netdev: `user,id=net0,restrict=on,${fwd}` });
+  shell = await bootShell(repo, "smoke-order-programs.log", { serialFiles: [com2Log, com3Log], netdev: `user,id=net0,restrict=on,${fwd}` });
   const typeLine = async (t) => { for (const ch of t) { if (/[A-Z]/.test(ch)) await shell.key(`shift-${ch.toLowerCase()}`); else await shell.type(ch); } };
   const cmd = async (t, s = 60) => { const from = shell.serial().length; await typeLine(t); await shell.key("ret"); return shell.waitFor(/\r?\n[^\n]*FerrumOS:~\$/, s, from + t.length); };
   await cmd("order allow BTCUSDT");

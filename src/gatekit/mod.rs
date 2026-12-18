@@ -4,8 +4,8 @@
 // Order gate design 8.1: the parts both gate modules use live here, and the
 // ledger module calls them with no change in behaviour.
 //
-//   port      the gates' own serial port (COM2, 0x2F8), one lock for both
-//             gates, so their lines can never interleave inside a line
+//   port      the gates' serial ports: COM2 (0x2F8) for the ledger gate,
+//             COM3 (0x3E8) for the order gate, one lock each
 //   wipe_stack_below / wipe_shell_stack   overwrite stack below the caller's
 //             frame after signing (ledger review K-6)
 //   translate the physical address of a kernel virtual address, for the

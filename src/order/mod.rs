@@ -9,14 +9,14 @@
 // process-tree revocation is `security::revoke` (engineer D). This module
 // owns the key, the book, the record chain and the beacon's high-water mark,
 // runs system calls 71 to 74 and the `order` operator commands, and prints
-// the order lines on COM2.
+// the order lines on COM3 (COM2 is the ledger gate's alone).
 //
 // Locking: one `spin::Mutex<OrderState>` (ORDER). It is taken by the four
 // order system calls (interrupts off) and by the `order` shell commands
 // (kernel task, not preempted), and by the `order` purge hook, never by an
 // interrupt handler. Code holding ORDER never takes the scheduler lock and
 // never calls `revoke_tree` or a spawn: the order is SCHEDULER (released),
-// then ORDER. COM2's lock is only taken inside ORDER (or inside LEDGER for
+// then ORDER. COM3's lock is only taken inside ORDER (COM2's inside LEDGER, for
 // ledger lines; the two gates never hold each other's lock).
 // ============================================================================
 
@@ -95,8 +95,9 @@ static ORDER: Mutex<OrderState> = Mutex::new(OrderState {
     failed: Vec::new(),
 });
 
-fn com2(line: &str) {
-    crate::gatekit::port::write_line(line);
+/// Every order gate line goes to COM3, never COM2 (the ledger gate's port).
+fn out_line(line: &str) {
+    crate::gatekit::port::write_line_com3(line);
 }
 
 /// The CMOS clock as Unix seconds.
@@ -126,20 +127,20 @@ fn operator_ctx(st: &OrderState) -> RecordCtx {
     ctx_for(st, 0, "operator", "operator")
 }
 
-/// Append `rec` to the chain and print it on COM2, preceded by the policy
+/// Append `rec` to the chain and print it on COM3, preceded by the policy
 /// line when the snapshot it carries differs from the last one printed
 /// (design 9.1). Returns the record's seq.
 fn emit(st: &mut OrderState, rec: OrderRecord) -> u64 {
     if rec.policy != st.last_policy {
         let mut line = String::from("[ORDER-POLICY] ");
         line.push_str(&rec.policy);
-        com2(&line);
+        out_line(&line);
         st.last_policy = rec.policy.clone();
     }
     match st.chain.as_mut() {
         Some(chain) => {
             let sealed = chain.append(rec);
-            com2(&sealed.line());
+            out_line(&sealed.line());
             sealed.fields.seq
         }
         None => u64::MAX,
@@ -250,12 +251,12 @@ fn accept_beacon(st: &mut OrderState, round: u64, sig: &[u8; 48]) -> Result<Time
 /// the boot line, and register the `order` purge hook. Runs once, after
 /// `ledger::init()` and `beacon::init()`.
 pub fn init() {
-    crate::gatekit::port::init();
+    crate::gatekit::port::init_com3();
     // The hook is registered first: a gate that cannot register must not run.
     if crate::security::revoke::register_purge_hook("order", purge_hook).is_err() {
         let mut st = ORDER.lock();
         st.disabled = true;
-        com2("[ORDER] disabled reason=purge-hook");
+        out_line("[ORDER] disabled reason=purge-hook");
         drop(st);
         crate::println!("[ORDER] disabled reason=purge-hook");
         return;
@@ -275,7 +276,7 @@ pub fn init() {
     if !filled {
         st.secret = None;
         st.disabled = true;
-        com2("[ORDER] disabled reason=rng");
+        out_line("[ORDER] disabled reason=rng");
         drop(guard);
         crate::println!("[ORDER] disabled reason=rng");
         return;
@@ -297,7 +298,7 @@ pub fn init() {
         TIME_SOURCE,
         crate::beacon::CHAIN_HASH
     );
-    com2(&boot_line);
+    out_line(&boot_line);
     let ctx = ctx_for(st, 0, "kernel", "kernel");
     if let Some(book) = st.book.as_mut() {
         let (rec, _, _) = book.operator_record(&ctx, OpName::Boot, "boot", "");
@@ -371,7 +372,7 @@ fn conclude(st: &mut OrderState, mut d: alloc::boxed::Box<Decision>) -> (alloc::
     };
     if seq != u64::MAX {
         if let (Some(s), Some(m), Some(p)) = (&d.signed, d.method, d.path) {
-            com2(&signed_line(seq, m, p, &s.signed_request));
+            out_line(&signed_line(seq, m, p, &s.signed_request));
         }
     }
     (d, seq)
@@ -595,7 +596,7 @@ pub fn next_record_seq() -> Option<u64> {
 // ============================================================================
 // Operator commands (design 9.1). `src/shell/commands.rs` checks the root
 // session for every subcommand except `status` before calling `command`.
-// Errors go to the console only; COM2 gets nothing on an error unless the
+// Errors go to the console only; COM3 gets nothing on an error unless the
 // design names a record for it (`order beacon`, `order cancel-all`).
 // ============================================================================
 
@@ -753,7 +754,7 @@ fn head() {
     }
     match head_line(&st) {
         Some(line) => {
-            com2(&line);
+            out_line(&line);
             drop(st);
             crate::gatekit::wipe_shell_stack();
             crate::println!("order: head printed on the gate port");
@@ -774,7 +775,7 @@ fn export(from: u64) {
     };
     let mut n = 0u64;
     for r in chain.export_from(from) {
-        com2(&r.line());
+        out_line(&r.line());
         n += 1;
     }
     drop(st);
@@ -782,7 +783,7 @@ fn export(from: u64) {
 }
 
 /// `order probe-addresses` (design 8.4, K14 (c)): one `[ORDER-PROBE]` line on
-/// COM2 with the state, the secret, the heap and the physical aliases of the
+/// COM3 with the state, the secret, the heap and the physical aliases of the
 /// pages that hold the state. Writes no record.
 fn probe_addresses() {
     let state_virt = &ORDER as *const _ as u64;
@@ -818,7 +819,7 @@ fn probe_addresses() {
     }
     {
         let _guard = ORDER.lock();
-        com2(&line);
+        out_line(&line);
     }
     crate::println!("order: probe addresses printed on the gate port");
 }
@@ -834,7 +835,7 @@ fn close() {
         };
         emit(st, rec);
         if let Some(line) = head_line(st) {
-            com2(&line);
+            out_line(&line);
         }
         st.closed = true;
         st.secret = None;
@@ -940,7 +941,7 @@ fn account_check() {
         match res {
             Ok((rec, signed)) => {
                 let seq = emit(st, rec);
-                com2(&signed_line(seq, Method::Get, Path::Account, &signed.signed_request));
+                out_line(&signed_line(seq, Method::Get, Path::Account, &signed.signed_request));
                 Ok(seq)
             }
             Err(e) => Err(op_error_text(e)),
@@ -1146,7 +1147,7 @@ fn run(prog: &str, role: &str) {
         "[ORDER] run pid={} program={} role={} port={} session={}:{}",
         pid, prog, role, port, session.0, session.1
     );
-    com2(&run_line);
+    out_line(&run_line);
     let ctx = ctx_for(st, pid, prog, "operator");
     let detail = alloc::format!("program={};role={};port={}", prog, role, port);
     if let Some(book) = st.book.as_mut() {
@@ -1320,7 +1321,7 @@ fn sign_cancel_all(st: &mut OrderState, why: &str) -> String {
     match res {
         Ok((rec, signed)) => {
             let seq = emit(st, rec);
-            com2(&signed_line(seq, Method::Delete, Path::OpenOrders, &signed.signed_request));
+            out_line(&signed_line(seq, Method::Delete, Path::OpenOrders, &signed.signed_request));
             alloc::format!("signed at round {} (record {})", acc.round, seq)
         }
         Err(e) => alloc::format!("not signed: {}", op_error_text(e)),

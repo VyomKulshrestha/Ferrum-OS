@@ -34,6 +34,9 @@ const LOCK = `${LOCKS}/qemu.lock`;
 const OWNER = process.env.OG_LOCK_OWNER || "og/kernel";
 const outDir = path.join(repo, "target", "verify-order-kernel");
 const com2Log = path.join(repo, "target", "verify-order-kernel-com2.log");
+const com3Log = path.join(repo, "target", "verify-order-kernel-com3.log");
+const ledgerCom2Log = path.join(repo, "target", "verify-order-kernel-ledger-com2.log");
+const ledgerCom3Log = path.join(repo, "target", "verify-order-kernel-ledger-com3.log");
 const results = [];
 const notes = [];
 const check = (name, ok, detail = "") => results.push(`${ok ? "PASS" : "FAIL"}\t${name}${detail ? "\t" + String(detail).slice(0, 400) : ""}`);
@@ -140,7 +143,9 @@ async function cmd(text, seconds = 60) {
   await shell.key("ret");
   return await shell.waitFor(/\r?\n[^\n]*FerrumOS:~\$/, seconds, from + text.length);
 }
-const com2 = () => { try { return fs.readFileSync(com2Log, "utf8"); } catch { return ""; } };
+// The order gate writes on COM3; COM2 is the ledger gate's alone.
+const readFile = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+const com2 = () => readFile(com3Log);
 async function waitCom1(re, seconds) { return shell.waitFor(re, seconds, 0); }
 const runPid = (out) => Number((out.match(/\[ORDER\] run pid=(\d+)/) || [])[1] || 0);
 
@@ -158,7 +163,8 @@ try {
   await takeLock();
   notes.push(`free memory at boot ${mb} MB`);
   fs.rmSync(com2Log, { force: true });
-  shell = await bootShell(repo, "verify-order-kernel.log", { extraArgs: ["-serial", `file:${com2Log}`] });
+  fs.rmSync(com3Log, { force: true });
+  shell = await bootShell(repo, "verify-order-kernel.log", { serialFiles: [com2Log, com3Log] });
   check("boot reaches shell prompt", true, `boot_ms=${shell.bootMs}`);
 
   const T = async (c, s) => { typed.push(c); return cmd(c, s); };
@@ -276,13 +282,47 @@ try {
   releaseLock();
 }
 
+const mainC1 = shell ? shell.serial() : "";
+
+// ---- boot 2: ledger activity only ----------------------------------------
+let ledgerShell;
+try {
+  await waitResources();
+  await takeLock();
+  fs.rmSync(ledgerCom2Log, { force: true });
+  fs.rmSync(ledgerCom3Log, { force: true });
+  ledgerShell = await bootShell(repo, "verify-order-kernel-ledger.log", { serialFiles: [ledgerCom2Log, ledgerCom3Log] });
+  shell = ledgerShell;
+  for (const c of ["ledger status", "ledger policy ceiling 1000000", "ledger policy fee 12", "ledger head", "ledger export 0"]) await cmd(c);
+} catch (error) {
+  check("boot 2 (ledger activity only)", false, String(error?.message || error).split("\n")[0]);
+} finally {
+  ledgerShell?.close();
+  for (let i = 0; i < 50 && ledgerShell && !ledgerShell.exited; i++) await sleep(100);
+  releaseLock();
+}
+{
+  const l2 = readFile(ledgerCom2Log).split(/\r?\n/).filter(Boolean);
+  const l3 = readFile(ledgerCom3Log).split(/\r?\n/).filter(Boolean);
+  const bootOnly = l3.length === 3 && l3[0].startsWith("[ORDER] boot ") && l3[1].startsWith("[ORDER-POLICY] ") && /^\[ORDER-REC\] \{"seq":0,.*"reason_code":"BOOT"/.test(l3[2]);
+  check("a boot with only ledger activity: COM3 holds only the order gate's three boot lines; the ledger's records are on COM2",
+    bootOnly && l2.filter((x) => x.startsWith("[LEDGER-REC] ")).length >= 3 && !l2.some((x) => x.includes("[ORDER")), `com3_lines=${l3.length} com2_lines=${l2.length}`);
+}
+
 // ---- analysis -------------------------------------------------------------
-const c1 = shell ? shell.serial() : "";
+const c1 = mainC1;
 const c2 = com2();
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, "com1.log"), c1);
 fs.writeFileSync(path.join(outDir, "com2.log"), c2);
 const lines2 = c2.split(/\r?\n/).filter(Boolean);
+
+// COM2 in the order boot: exactly what an idle ledger gate prints at boot.
+{
+  const l2 = readFile(com2Log).split(/\r?\n/).filter(Boolean);
+  const idle = l2.length === 3 && l2[0].startsWith("[LEDGER] ") && l2[1].startsWith("[LEDGER-POLICY] ") && /^\[LEDGER-REC\] \{"seq":0,/.test(l2[2]);
+  check("a boot with only order activity: COM2 holds the idle ledger gate's three boot lines and nothing of the order gate", idle && !l2.some((x) => x.includes("ORDER")), `com2_lines=${l2.length} ${l2.map((x) => x.slice(0, 20)).join(" | ")}`);
+}
 
 // Boot line.
 const bootLine = lines2.find((l) => l.startsWith("[ORDER] boot ")) || "";
