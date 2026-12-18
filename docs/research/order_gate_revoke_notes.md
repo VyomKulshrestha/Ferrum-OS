@@ -15,7 +15,7 @@ Every ring-3 process ends in `scheduler::register_user_task` (`src/scheduler/mod
 
 The simulated userspace model (`userspace::launch` -> `scheduler::spawn_with_capabilities`) makes bookkeeping tasks with no parent and keeps a second token list in `USERSPACE.processes`, which the dispatcher reads before the scheduler's.
 
-Pids are never reused in a boot: `NEXT_PID` only counts up and skips ids in use. A pid in an ancestor list therefore keeps naming the same process after it exits.
+Correction (review 1, H3): the first version of these notes said pids are never reused. That was wrong for the code as it stood: user pids (`process::NEXT_PID`, from 1) and bookkeeping ids (`Task::new`'s counter, from 100) each skipped only ids in use at that moment, so a reaped user pid could be handed to a later bookkeeping task and the other way round. Since commit 0c97c99 ids are unique per boot: `scheduler::alloc_user_pid` gives user processes 1 to 99 in order and then takes from the one upper counter that `scheduler::alloc_task_id` (kernel and bookkeeping tasks, from 100) also uses; neither counter ever goes back. `process::create` and `Task::new` are the only callers. A pid in an ancestor list, an audit record or a gate's table therefore names one process for the whole boot. Boot-time numbering is unchanged (kernel stub 100, init 101).
 
 ## 2. How capabilities are inherited
 
@@ -56,5 +56,24 @@ All task reads go through the two stores the revoke edits, under their own locks
 - `test-syscall revoke-tree | revoke-setup | revoke-check` and `scripts/verify_revoke_tree.mjs`.
 
 Against the order gate design (`order_gate_design.md`, section 0 and the revocation section): `revoke_tree` returns the touched pids (`RevokeReport::pids`) and writes one plain `CapabilityRevoked` audit line; it does not write the study's REVOKE record, which the gate writes afterwards with the beacon round. It removes tokens only and never stops or kills a process: the revoked processes keep running and their later calls are refused (the self-test programs exit on their first refusal only so the test can read the result from their exit status). No system call was added; numbers 71 to 74 are untouched.
+
+## 6. Changes after review 1 (`research_notes/next_direction_2026-12-18/order_gate_revoke_review_1.md`)
+
+- H1, wildcards: a revoke adds a deny entry `!token` to each touched task (both token stores); a child inherits one for each token on its `revoked` list. `has_capability` refuses any resource the revoked token's pattern covers, and `holds_capability_token` refuses the token, before either looks at `cap:system:all`. `kexec` and the quota exemption at spawn now use `holds_capability_token` instead of comparing strings. The revoke is never refused. Exact-token checks (`cap:ledger:sign`) were already safe.
+- H2: purge hooks get the live members plus every exited member the kernel knows: the root if it is gone, dead tasks not yet reaped, ancestors of live members below the root, and reaped tasks in a lineage list of the last 256 reaped user tasks (`EXITED_LINEAGE_KEPT`). The audit line lists them as `exited=`.
+- H3: see section 1.
+- H4: a pid never issued in this boot is refused ("nothing touched"). A tree whose members have all exited is still revoked for the hooks, and `cap revoke-tree` prints it as an error line.
+- H5: revoking `cap:quota:exempt` also resets the task's quota limits and the process's page limit to the defaults.
+- H7: ancestor lists stop at 32 (`MAX_ANCESTRY_DEPTH`); `process::create` refuses a child of a task that already has 32 ancestors. Walk cost is at most 64 processes times 32.
+- H8: `register_purge_hook` returns a `#[must_use]` `Result` (table full; the same function under a second name). The revoke's audit line goes through `log_event_kept`: when the ring is busy it is printed to serial at once with `deferred=ring_busy` and moved into the ring by the next record, never dropped.
+
+Known limits, left on purpose:
+
+- H6: `Send`, `Recv` and `Socket` accept `net:connect` or `net:listen`; revoking only `cap:net:connect` from a task that also holds `cap:net:listen` leaves its sockets usable. Revoke both. Changing which token those calls need is a network-policy change outside this branch.
+- `cap:system:all` keeps the CPU-time exemption decided at spawn (it is about `cap:system:all` itself, not the revoked token).
+- A purge hook that panics halts the kernel after the tokens are gone and before the audit line (no unwinding in this kernel). That fails closed. Hooks must not wait.
+- Reaped members older than the last 256 reaped user tasks are not passed to hooks. The order gate should drop pending entries of a process when it exits, or key them with the requester's ancestor list (`scheduler::lineage_of`).
+- The CapabilityRevoked event is also used when the debug shell switches to the guest profile; count revoke records by the text `revoke-tree`.
+- `session root` needs no credential, so anyone at the console can revoke. That is the debug shell's existing model.
 
 Not built here: numeric narrowing of a token (each limit lower or equal); that belongs to the order token (`cap:order:sign`) and its exposure book (plan step 4). The generic rule "a child gets nothing its parent does not hold" is the existing `filter_delegatable`. `cap:ledger:sign` stays non-delegatable.
