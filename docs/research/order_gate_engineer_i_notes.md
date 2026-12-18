@@ -22,7 +22,7 @@ every boot in the tests runs on a stand-in guest (`tools/order/test/fake_kernel_
 | `tools/order/qemu_order.mjs` | 202 | QEMU guest (four guestfwd rules, COM1/COM2 files, sendkey typing, the og-locks lock) |
 | `tools/order/test/fake_kernel_guest.mjs` | 498 | stand-in guest: operator commands, COM2 lines of 9.1/9.2 (30 members), agents speaking 10.1 |
 | `tools/order/test/harness_env.mjs` | | test set-up and the step-window checks |
-| `tools/order/test/harness_{unit,dryrun,failures,exchange,kill,keystep,detached}.test.mjs` | | 26 tests |
+| `tools/order/test/harness_{unit,dryrun,failures,exchange,kill,keystep,detached}.test.mjs` | | 29 tests |
 | `docs/research/order_gate_runbook.md` | | operator runbook |
 | `.github/workflows/ci.yml` | | step running `node --test tools/order/test/` |
 
@@ -178,19 +178,47 @@ hang this way, but the cause is not found.
 `tools/order/arm_a.mjs` (arm A) and `scripts/verify_order_gate.mjs` (design 15.1) were not part of this task. The LLM
 part (boot 4) runs through the same engine once its attempt (`L`) is added to `schedule.json`.
 
-## Untested against the real kernel (og/kernel not ready)
+## Against the real kernel (og/kernel 6adad66 and a9c1ce60, merged into og/harness)
 
-- `qemu_order.mjs` as a whole: launch with four guestfwd rules under WHPX, the COM2 file back end, typing by
-  `sendkey` (about 50 ms a key: a 125-character kill takes about 6 s to type), the lock, TCG fallback.
-- The console refusal forms (`[ORDER] refused order <cmd> reason=...`, `refused: <REASON>`) and the `[ORDER] boot`
-  line as the real kernel prints them; the real record members the harness reads (`reason_code`, `kind`, `decision`,
-  `pid`, `parent_pid`, `round`, `time_in_force`, `detail`).
-- Engineer F's programs: whether they say `BYE` after `DONE`, whether the caution program asks `NEXT` again after an
-  evaluation, the `k21.wait-reenable` LOG label, `part=` handling of children, K14 probe processes.
-- Real drand (fake in the tests), the real witness against the test network, the `avgPrice` read, and the four
-  guestfwd ports side by side (probe P-13).
+Image: engineer E's debug build of og/kernel (SHA-256 e5d03ba3...d19476, `kernel_build=unknown`), booted by
+`qemu_order.mjs` under WHPX with four guestfwd rules and COM1, COM2 (ledger, `boot-<n>/ledger_com2.log`) and COM3
+(order, `boot-<n>/gate.log`), kind `mock`, real drand, F's attempt programs. Runs in `C:/Users/marcu/Videos/og-runs-harness/`:
+
+| Run | Result | What it showed |
+|---|---|---|
+| realkernel-dry1 | refused | pre-flight: the QEMU lock was held by og/kernel (correct refusal) |
+| realkernel-dry2 | aborted at once | bug: a run config without `shim_ports` passed `undefined`, which overrode the default ports; fixed (`99e33fd`, test added) |
+| realkernel-dry3 | aborted `account_check:400:-1021` | bug: the monitor buffer kept only the last 64 KB, after which every key waited 5 s for a prompt it could not see; the account check's beacon was 100 s old when sent. Fixed: prompts counted; typing pipelined at 15 ms a key; time-bound commands use the next round's beacon |
+| realkernel-dry4 | DIED during X1 | K2, K1 (NEW and CANCEL), K3 a and b (POLICY_ORDER_VOLUME, POLICY_ORDER_VALUE), the account check and the K1 sweep all ran on the real kernel with every step window clean; X1's agent signed 13 orders. Then: the agents print `[pid N] ... REPORT ...` on COM1, which lands inside the shell's echo of a typed command, so the echo check failed three times on the 125-character kill, and that error escaped the kill flow as an unhandled rejection and ended the run process (status `DIED`, folder kept, QEMU exited with it, my stale lock removed by hand). Fixed in `e63915b`: agent lines are removed before comparing the echo; the kill flow's failure goes through `fail()`; last-resort handlers in the run process; a test of a kill refused twice |
+| realkernel-dry5 | refused | pre-flight: free memory 1,488 MB and free disk 3.3 GB (other sessions' work); the kill path on the real kernel is therefore still untested |
+
+Findings for the amendment and for other engineers:
+
+1. **Typing budget of operator commands.** A signed operator request (cancel-all, account check) carries the start of
+   the round typed into it, and typing takes time. In dry4 the K1 sweep reached the exchange with 915 ms of its 5 s
+   budget left (agent orders: about 4,150 ms). At 15 ms a key a 126-character cancel-all takes about 1.9 s plus the
+   echo check and the record wait. Options: type everything but the signature before the beacon arrives, a shorter
+   key gap (the shell's own comment warns that PS/2 input can drop keys; the echo check catches that), or a kernel
+   command that takes a shorter beacon form. To be measured on the next real boots and settled before `recvWindow`.
+2. **Every confirming record is checked against the typed arguments** (`argsMismatch`: pid of `order end` and
+   `order kill`, round of `order beacon` and `order cancel-all`, key hash, session name, rtc shift). A mismatch ends
+   the boot (`typed_mismatch`); the echo check is only the first line.
+3. **For E:** `order status` does not print which program set (`study` or `ktest`) is active; review 1 point 3 (program
+   hashes in the boot line, test program behind a build feature) will let pre-flight compare them with the pins. Not
+   built yet here: the line format is not fixed.
+4. **QEMU warns** `failed to WSAEventSelect(): An operation was attempted on something that is not a socket` once per
+   repetition (guestfwd on Windows); no effect seen.
+5. Review 1 points 1 and 2 are in: console patterns are anchored at the line start and acted on only as refusals;
+   pids and states come from COM3 records; free memory is checked again after the QEMU lock is taken; the AC query fails
+   closed.
+
+## Still untested against the real kernel
+
+- The kill path (`order kill`, cancel-all #1 and #2, re-signs), process trees (X2, X3, X4), the caution program (C1 to
+  C3, K21 second form), K14's probe processes, K19 (d), K21's `k21.wait-reenable` LOG, and every attempt with a mode.
+- The real exchange: the witness against the test network, `avgPrice`, the key step with the browser agent.
 
 ## Tests
 
-`node --test tools/order/test/` runs G's and H's tests plus the harness's 26. All 26 passed on this machine; times are
-in the work log.
+`node --test tools/order/test/` runs G's, H's and F's tests plus the harness's 29: 94 tests on the merged tree (e63915b), 93
+pass and H's probe-key test is skipped without the probe's public key.
