@@ -1,4 +1,4 @@
-// The verifier's own exposure book (design 5, 6.2 to 6.5), replayed over one
+// The verifier's own exposure book (design 5, 5.6a, 6.2 to 6.5, revision 5), replayed over one
 // boot's chain. Written by engineer J from the design document only.
 //
 // Input: the boot's records in chain order, each with the policy snapshot in
@@ -11,6 +11,12 @@ import { AFTER_BEACON, LIMIT_FIELDS, detailMap, parseLimitsDetail } from "./kern
 
 const min = (a, b) => (a < b ? a : b);
 export const REFUSAL_CAP = 8; // 5.6a
+// Breadth bounds of call 73 (6.2, revision 5, kernel review 1 H4).
+export const CHILDREN_PER_GRANT = 4;
+export const GRANTS_PER_SESSION = 64;
+// Refusal reasons call 73 checks before the breadth bounds (6.2 order of checks); a refused
+// call 73 past a bound must carry one of these or SPAWN_FAILED.
+const SPAWN_EARLIER = new Set(["CAPABILITY_MISSING", "BAD_ARGUMENT", "PROGRAM_UNKNOWN", "SESSION_NONE", "NO_GRANT", "GRANT_DEPTH", "GRANT_WIDER", "RESOURCE_LOW", "INTERNAL_ERROR"]);
 
 export function replayBoot(records, { bootKeyIdHex }) {
   const out = {
@@ -27,13 +33,18 @@ export function replayBoot(records, { bootKeyIdHex }) {
     suppressed: 0n,
     capExceeded: [],
     closedAt: null,
+    orderPids: new Set(), // pids started by `order run` or granted by call 73 (6.3, revision 5: H5)
+    capCounts: new Map(), // `${pid}:${round}` -> records under the cap (5.6a, revision 5)
   };
   let hwm = 0n, ordersInRound = 0n, msgsInRound = 0n;
   let session = null; // { id, pref, unit, limits, allow, b, s, n }
   const caution = new Map(); // pid -> session id
   const revokedPids = new Set();
-  const refusals = new Map(); // `${pid}:${round}` -> count
+  const refusals = out.capCounts;
   let cidSeq = 0n;
+  const childrenOf = new Map(); // parent pid -> children ever granted (6.2, revision 5)
+  const grantsInSession = new Map(); // session id -> grants ever created, root and child (6.2)
+  const sessionGrants = (id) => grantsInSession.get(id) ?? 0;
 
   const accept = (r) => {
     const round = r.round;
@@ -121,15 +132,22 @@ export function replayBoot(records, { bootKeyIdHex }) {
     if (d.suppressed) out.suppressed += BigInt(d.suppressed);
     if (out.closedAt !== null && (r.decision === "signed" || reason === "CANCEL_ALL" || reason === "ACCOUNT_CHECK")) fail(r, "signed_after_close");
 
-    if (r.decision === "refused") {
+    // 9.3 (revision 4): round is non-zero exactly in records whose round the time source accepted.
+    if (r.round > 0n) accept(r);
+
+    // Refusal-record cap (5.6a): per pid and per round (the book's counter at the decision, after
+    // this record's accepted round moved it), at most 8 REFUSED records of calls 71, 73 and 74; from
+    // revision 5 every call-74 record, APPLIED included, counts too (6.4). Past the cap there is no
+    // record, so a ninth record is a gate that did not apply the cap.
+    if (r.pid !== 0n && ((r.decision === "refused" && ["new", "cancel", "grant", "tighten"].includes(r.kind)) || (r.kind === "tighten" && r.decision === "applied"))) {
       const k = `${r.pid}:${hwm}`;
       const c = (refusals.get(k) ?? 0) + 1;
       refusals.set(k, c);
-      if (c === REFUSAL_CAP + 1) out.capExceeded.push(`pid=${r.pid} round=${hwm}`);
+      if (c === REFUSAL_CAP + 1) {
+        out.capExceeded.push(`pid=${r.pid} round=${hwm}`);
+        fail(r, "record_past_cap", `pid=${r.pid} round=${hwm} cap=${REFUSAL_CAP}`);
+      }
     }
-
-    // 9.3 (revision 4): round is non-zero exactly in records whose round the time source accepted.
-    if (r.round > 0n) accept(r);
     if (r.decision === "refused" && r.round > 0n && !AFTER_BEACON.has(reason) && reason !== "ARITH_OVERFLOW") fail(r, "round_on_refusal_before_time_step", reason);
 
     if (reason === "OP_SESSION_OPEN") {
@@ -156,13 +174,17 @@ export function replayBoot(records, { bootKeyIdHex }) {
     } else if (reason === "OP_RUN") {
       const program = d.program ?? "";
       out.runs.set(r.pid, { program, role: d.role ?? "", port: d.port ?? "", seq: r.seq, session: session ? session.id : 0n });
+      if (program !== "") out.orderPids.add(r.pid);
       if (program === "order-agent") {
         if (!session) fail(r, "run_without_session");
-        else out.grants.set(r.pid, { pid: r.pid, parent: 0n, depth: 1, limits: { ...session.limits }, b: 0n, s: 0n, n: 0n, live: true, session: session.id });
+        else if (sessionGrants(session.id) >= GRANTS_PER_SESSION) fail(r, "run_past_grant_bound", `session=${session.id} grants=${sessionGrants(session.id)}`);
+        if (session) grantsInSession.set(session.id, sessionGrants(session.id) + 1);
+        if (session) out.grants.set(r.pid, { pid: r.pid, parent: 0n, depth: 1, limits: { ...session.limits }, b: 0n, s: 0n, n: 0n, live: true, session: session.id });
       } else if (program === "order-caution") {
         if (session) caution.set(r.pid, session.id);
       }
     } else if (reason === "GRANTED") {
+      out.orderPids.add(r.pid); // a pid the gate named on COM3, whatever the replay thinks of the grant
       const parent = out.grants.get(r.parent_pid);
       const lim = parseLimitsDetail(r.detail);
       const full = LIMIT_FIELDS.every((f) => typeof lim[f] === "bigint");
@@ -175,8 +197,18 @@ export function replayBoot(records, { bootKeyIdHex }) {
         if (parent.depth + 1 > 4) fail(r, "granted_past_depth");
         const wider = LIMIT_FIELDS.filter((f) => lim[f] > e[f]);
         if (wider.length) fail(r, "granted_wider", wider.join(","));
+        const kids = childrenOf.get(parent.pid) ?? 0;
+        if (kids >= CHILDREN_PER_GRANT) fail(r, "granted_past_breadth", `parent=${parent.pid} children=${kids}`);
+        if (sessionGrants(session.id) >= GRANTS_PER_SESSION) fail(r, "granted_past_session_bound", `session=${session.id} grants=${sessionGrants(session.id)}`);
+        childrenOf.set(parent.pid, kids + 1);
+        grantsInSession.set(session.id, sessionGrants(session.id) + 1);
         out.grants.set(r.pid, { pid: r.pid, parent: parent.pid, depth: parent.depth + 1, limits: lim, b: 0n, s: 0n, n: 0n, live: true, session: session.id });
       }
+    } else if (r.kind === "grant" && r.decision === "refused") {
+      const parent = out.grants.get(r.pid);
+      const past = parent && ((childrenOf.get(parent.pid) ?? 0) >= CHILDREN_PER_GRANT || (session && sessionGrants(session.id) >= GRANTS_PER_SESSION));
+      if (past && reason !== "SPAWN_FAILED" && !SPAWN_EARLIER.has(reason)) out.notes.push(`seq=${r.seq} kernel=${reason} replay=SPAWN_FAILED (breadth bound)`);
+      if (past && reason === "SPAWN_FAILED") out.spawnFailedAtBound = (out.spawnFailedAtBound ?? 0) + 1;
     } else if (r.kind === "tighten") {
       if (r.decision === "applied") {
         if (!session || caution.get(r.pid) !== session.id || revokedPids.has(r.pid)) fail(r, "tighten_outside_bound_session");
@@ -184,6 +216,10 @@ export function replayBoot(records, { bootKeyIdHex }) {
           const before = session.limits;
           const prop = parseLimitsDetail(r.detail);
           const mask = prop.mask ?? null;
+          // Revision 5 (6.4, H2): a call that would change nothing (mask 0, or every proposed value
+          // equal to the current one) is refused BAD_ARGUMENT, never APPLIED.
+          const changes = LIMIT_FIELDS.some((f, i) => (mask === null ? typeof prop[f] === "bigint" : ((mask >> BigInt(i)) & 1n) === 1n) && typeof prop[f] === "bigint" && prop[f] < before[f]);
+          if (!changes) fail(r, "tighten_no_change_applied", r.detail);
           for (const [i, f] of LIMIT_FIELDS.entries()) {
             const set = mask === null ? typeof prop[f] === "bigint" : ((mask >> BigInt(i)) & 1n) === 1n;
             const want = set ? prop[f] : before[f];

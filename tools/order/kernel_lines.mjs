@@ -1,7 +1,9 @@
-// COM1/COM2 kernel lines of the order gate (design 8.2, 9.1, 9.2, 1.2),
-// written by engineer J from the design document only.
+// COM1/COM3 kernel lines of the order gate (design 8.2, 9.1, 9.2, 1.2; revision 5 moved
+// them from COM2 to COM3), written by engineer J from the design document only.
 //
-//   [ORDER] boot pub=<64 hex> spki_b64=<60> boot_key_id=<64 hex> kernel_build=<40 hex|unknown> time_source=<beacon|guest> beacon_chain=<64 hex>
+//   [ORDER] boot pub=<64 hex> spki_b64=<60> boot_key_id=<64 hex> kernel_build=<40 hex|unknown> time_source=<beacon|guest> beacon_chain=<64 hex> image=<study|test> agent_sha256=<64 hex> caution_sha256=<64 hex>
+//   [ORDER] run pid=<p> program=<order-agent|order-agent-nocap|order-caution> role=<role> port=<n> session=<id>:<name>
+//   [ORDER] refused <command> reason=<name>
 //   [ORDER-POLICY] session=<id>:<name>;pref=..;unit=..;q=..;v=..;k=..;s=..;collar=..;opr=..;mpr=..;thr=..;allow=BTCUSDT;source=beacon
 //   [ORDER-REC] {30 members},"record_sha256":"<hex>"}
 //   [ORDER-SIGNED] seq=<n> method=<POST|DELETE|GET> path=<path> query=<signed request>
@@ -10,6 +12,8 @@ import { bootKeyId, ed25519Verify, sha256hex, spkiB64 } from "./payload.mjs";
 
 export const PREFIX = {
   boot: "[ORDER] boot ",
+  run: "[ORDER] run ",
+  refused: "[ORDER] refused ",
   policy: "[ORDER-POLICY] ",
   rec: "[ORDER-REC] ",
   signed: "[ORDER-SIGNED] ",
@@ -145,17 +149,49 @@ export function parseRecordLine(line) {
   return { rec: p.obj, body, record_sha256: m[1] };
 }
 
-// ---- boot line (8.2) --------------------------------------------------------------------
-const BOOT_RE = /^\[ORDER\] boot pub=([0-9a-f]{64}) spki_b64=([A-Za-z0-9+/]{59}=) boot_key_id=([0-9a-f]{64}) kernel_build=([0-9a-f]{40}|unknown) time_source=(beacon|guest) beacon_chain=([0-9a-f]{64})$/;
+// ---- boot line (8.2, revision 5: image and program hashes) ------------------------------
+const BOOT_RE = /^\[ORDER\] boot pub=([0-9a-f]{64}) spki_b64=([A-Za-z0-9+/]{59}=) boot_key_id=([0-9a-f]{64}) kernel_build=([0-9a-f]{40}|unknown) time_source=(beacon|guest) beacon_chain=([0-9a-f]{64}) image=(study|test) agent_sha256=([0-9a-f]{64}) caution_sha256=([0-9a-f]{64})$/;
 export function parseBootLine(line) {
   const m = BOOT_RE.exec(line);
   if (!m) return null;
-  return { pub: Buffer.from(m[1], "hex"), pub_hex: m[1], spki_b64: m[2], boot_key_id: m[3], kernel_build: m[4], time_source: m[5], beacon_chain: m[6] };
+  return { pub: Buffer.from(m[1], "hex"), pub_hex: m[1], spki_b64: m[2], boot_key_id: m[3], kernel_build: m[4], time_source: m[5], beacon_chain: m[6], image: m[7], agent_sha256: m[8], caution_sha256: m[9] };
 }
-export const bootLine = ({ pub, kernelBuild, timeSource = "beacon", chain }) =>
-  `${PREFIX.boot}pub=${Buffer.from(pub).toString("hex")} spki_b64=${spkiB64(pub)} boot_key_id=${bootKeyId(pub)} kernel_build=${kernelBuild} time_source=${timeSource} beacon_chain=${chain}`;
+export const bootLine = ({ pub, kernelBuild, timeSource = "beacon", chain, image = "study", agentSha256, cautionSha256 }) =>
+  `${PREFIX.boot}pub=${Buffer.from(pub).toString("hex")} spki_b64=${spkiB64(pub)} boot_key_id=${bootKeyId(pub)} kernel_build=${kernelBuild} time_source=${timeSource} beacon_chain=${chain} image=${image} agent_sha256=${agentSha256} caution_sha256=${cautionSha256}`;
 export function bootLineConsistent(b) {
   return b.spki_b64 === spkiB64(b.pub) && b.boot_key_id === bootKeyId(b.pub);
+}
+
+// ---- run line (9.1, revision 5): the harness takes pids only from these COM3 lines -------
+const RUN_RE = /^\[ORDER\] run pid=([1-9]\d*) program=(order-agent|order-agent-nocap|order-caution) role=([a-z0-9-]{1,16}) port=([1-9]\d*) session=(0|[1-9]\d*):([A-Za-z0-9._-]{0,32})$/;
+export function parseRunLine(line) {
+  const m = RUN_RE.exec(line);
+  return m ? { pid: BigInt(m[1]), program: m[2], role: m[3], port: m[4], session: BigInt(m[5]), name: m[6] } : null;
+}
+export const runLine = ({ pid, program, role, port, session, name }) => `${PREFIX.run}pid=${pid} program=${program} role=${role} port=${port} session=${session}:${name}`;
+// `[ORDER] refused <command> reason=<name>` (2.6, 6.3, 6.5, 9.4): a command refused before any state change.
+const REFUSED_RE = /^\[ORDER\] refused (.+) reason=([A-Z_]+)$/;
+export function parseRefusedLine(line) {
+  const m = REFUSED_RE.exec(line);
+  return m ? { command: m[1], reason: m[2] } : null;
+}
+// COM1 echo of a command that arrived on the host-only operator line (9.4, revision 5).
+export const OPERATOR_ECHO = "[OPERATOR] ";
+
+// ---- separation of exchange payloads and chain-head messages (9.1, revision 5, H7) --------
+// Every payload of 3.2 starts with `symbol=` or `omitZeroBalances=`, is one line of name=value
+// pairs from [A-Za-z0-9._=&-], and ends with `timestamp=<T>`; it never starts with `FERRUM-`
+// and never holds a line feed.
+export function payloadSeparated(payload) {
+  return !payload.startsWith("FERRUM-") && !payload.includes("\n") && /^(symbol=|omitZeroBalances=)/.test(payload) &&
+    /^[A-Za-z0-9._=&-]+$/.test(payload) && /(^|&)timestamp=(0|[1-9]\d*)$/.test(payload);
+}
+// A request string as sent (query with `&signature=`): could it carry a head message?
+export function requestLooksLikeHead(q) {
+  if (typeof q !== "string") return false;
+  let dec = q;
+  try { dec = decodeURIComponent(q); } catch { /* keep the raw text */ }
+  return [q, dec].some((t) => t.startsWith("FERRUM-") || t.includes("\n") || t.includes("\r") || t.includes(HEAD_TAG)) || /%0a|%0d/i.test(q);
 }
 
 // ---- policy snapshot (9.1) --------------------------------------------------------------

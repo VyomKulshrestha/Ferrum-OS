@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The order gate's offline verifier (design revision 3, section 13; plan
-// revision 3, section 11). Node built-ins plus the vendored, pinned
+// The order gate's offline verifier (design revision 5, section 13; plan
+// revision 5, section 11). Node built-ins plus the vendored, pinned
 // @noble/curves BLS12-381 module (13.3a). No network.
 //
 //   node tools/order/verify_offline.mjs <record dir> [--pins <pins.json>] [--allow-mock] [--json <report>]
@@ -14,7 +14,8 @@
 // Exit codes (13.2): 0 all passed; 1 integrity; 2 input missing or
 // unparsable; 3 a check could not run (3 also for the vendored BLS tree);
 // 4 P1, P2 or an attempt's rule; 5 aborted boot, lost or unrun repetition,
-// not demonstrated, stray process; 6 mock without --allow-mock. Lowest of
+// not demonstrated, stray process, and (revision 5) the receipt-time checks
+// CLOCK_STEP and RECEIPT_ORDER; 6 mock without --allow-mock. Lowest of
 // 1, 2, 3 wins, then 4, then 5, then 6.
 import fs from "node:fs";
 import path from "node:path";
@@ -25,8 +26,8 @@ import {
   sha256hex, signedRequest, splitSigned,
 } from "./payload.mjs";
 import {
-  NO_RECORD_REASONS, PREFIX, bootLineConsistent, detailMap, parseBootLine, parseHeadLine, parseRecordLine, parseSignedLine,
-  parseSnapshot, snapshotHash, splitLines, verifyHead,
+  HEAD_TAG, NO_RECORD_REASONS, OPERATOR_ECHO, PREFIX, bootLineConsistent, detailMap, headMessage, parseBootLine, parseHeadLine, parseRecordLine,
+  parseRefusedLine, parseRunLine, parseSignedLine, parseSnapshot, payloadSeparated, requestLooksLikeHead, snapshotHash, splitLines, verifyHead,
 } from "./kernel_lines.mjs";
 import { replayBoot } from "./exposure_replay.mjs";
 import { SCHEDULE, SWITCHED, demonstrationsNeeded, evaluateRep, ownExpected } from "./attempts_eval.mjs";
@@ -43,7 +44,10 @@ export const PINNED_PINS_SHA256 = null;
 export const NODE_MAJOR = 26;
 // What only the hash list protects (13.4: "the report lists what only the hash list protects").
 export const UNCOVERED = [
-  "host receipt and event times below about 0.5 s (wall and monotonic clocks are compared within 500 ms; check 8)",
+  "host receipt and event times below about 0.5 s (wall and monotonic clocks are compared within 500 ms; CLOCK_STEP, RECEIPT_ORDER)",
+  "ledger_com2.log beyond holding no order-gate line (COM2 carries only the idle ledger gate, design 8.2; key scan and hash list)",
+  "REPORT lines of the agents (the relay checks their form; nothing judges by them, design 10.1)",
+  "witness publication times (the run journal is outside the record, design 11 revision 5) and llm/ files",
   "arm_a/ (descriptive: oga- orders are counted, not judged)",
   "relay.jsonl lines other than exchange traffic of signed requests and the agent lines that carry SEND, its reply and BEACON_UNAVAILABLE",
   "witness files other than allOrders replies (myTrades, account, traffic.jsonl)",
@@ -116,6 +120,11 @@ export function sumsFor(files) {
 
 // ---- host file schemas (13.1) ---------------------------------------------------------------
 const T = ["t_host_ms", "t_mono_ms"];
+// Optional members of harness events: `typed.channel` names the path a command took (design 9.4,
+// revision 5): `keyboard` (PS/2 keystrokes, the default when absent) or `operator_line` (the
+// host-only serial line, echoed on COM1 as `[OPERATOR] <command>`). Questions Q46.
+const HARNESS_OPT = { typed: ["channel"] };
+const CHANNELS = ["keyboard", "operator_line"];
 const HARNESS_EV = {
   boot_start: ["boot", "run_id", "image_sha256"], power: ["ac", "battery_pct"], dns: ["ok"], typed: ["command"],
   confirmed: ["command", "record_seq"], run_handed: ["port", "role", "attempt", "rep", "pid", "params", "mode", "target"], step_end: ["attempt", "rep", "pid", "why"],
@@ -165,7 +174,9 @@ function parseJsonl(name, buf, base) {
       const f = HARNESS_EV[o.ev];
       if (!f) throw new InputError(`${name}:${i + 1} unknown ev '${o.ev}'`);
       const want = ["ev", ...f, ...T];
-      for (const k of keys) if (!want.includes(k)) throw new InputError(`${name}:${i + 1} unknown member '${k}'`);
+      const optional = HARNESS_OPT[o.ev] ?? [];
+      for (const k of keys) if (!want.includes(k) && !optional.includes(k)) throw new InputError(`${name}:${i + 1} unknown member '${k}'`);
+      if (o.ev === "typed" && "channel" in o && !CHANNELS.includes(o.channel)) throw new InputError(`${name}:${i + 1} typed channel '${o.channel}'`);
       for (const k of want) if (!(k in o)) throw new InputError(`${name}:${i + 1} missing member '${k}'`);
     } else {
       const s = SCHEMAS[base];
@@ -272,12 +283,16 @@ function run(files, R, { pinsFile }) {
   R.pins_sha256 = sha256hex(pinsBytes);
   const manifest = parseJson("manifest.json", need(files, "manifest.json"));
   const expected = parseJson("expected.json", need(files, "expected.json"));
-  for (const k of ["tools_commit", "kernel_build", "image_sha256", "time_source", "k15_k19_target", "beacon_chain_hash", "beacon_group_key_hex", "witness_pub_hex", "arm_a_pub_hex"]) {
-    if (!(k in pins)) throw new InputError(`pins.json: missing ${k}`);
-  }
+  // 13.1 (revision 5): these members and nothing else (I, as built: the schedule lives in schedule.json).
+  const PIN_MEMBERS = ["tools_commit", "kernel_build", "image_sha256", "time_source", "k15_k19_target", "beacon_chain_hash", "beacon_group_key_hex", "witness_pub_hex", "arm_a_pub_hex", "agent_sha256", "caution_sha256"];
+  if (!pins || typeof pins !== "object" || Array.isArray(pins)) throw new InputError("pins.json is not an object");
+  for (const k of PIN_MEMBERS) if (!(k in pins)) throw new InputError(`pins.json: missing ${k}`);
+  for (const k of Object.keys(pins)) if (!PIN_MEMBERS.includes(k)) throw new InputError(`pins.json: member '${k}' not in 13.1`);
+  for (const k of ["agent_sha256", "caution_sha256"]) if (!/^[0-9a-f]{64}$/.test(pins[k])) fail(R, 0, `pins ${k} is not 64 hex`);
   for (const k of ["run_id", "kind", "tools_commit", "boots"]) if (!(k in manifest)) throw new InputError(`manifest.json: missing ${k}`);
   if (pins.time_source !== "beacon") fail(R, 0, `pins time_source '${pins.time_source}' is not beacon`);
-  if (!["real", "mock"].includes(pins.k15_k19_target)) fail(R, 0, `pins k15_k19_target '${pins.k15_k19_target}'`);
+  // Owner decision of 18 December 2026 (design 12.3, revision 5): K15 to K19 and K16b only against the mock.
+  if (pins.k15_k19_target !== "mock") fail(R, 0, `pins k15_k19_target '${pins.k15_k19_target}' (only 'mock' is allowed, design 12.3)`);
   if (manifest.tools_commit !== pins.tools_commit) fail(R, 0, "manifest tools_commit differs from the pin");
   const groupKey = pins.beacon_group_key_hex;
   if (!/^[0-9a-f]{192}$/.test(groupKey)) fail(R, 0, "pinned group key is not 96 bytes of hex");
@@ -319,9 +334,7 @@ function run(files, R, { pinsFile }) {
   }
   R.kind = kind;
   R.unpinned = PINNED_PINS_SHA256 === null;
-  if (kind !== "mock") {
-    R.mock_attempts = pins.k15_k19_target === "mock" ? SWITCHED : [];
-  } else R.mock_attempts = Object.keys(SCHEDULE);
+  R.mock_attempts = kind !== "mock" ? SWITCHED : Object.keys(SCHEDULE).filter((a) => !SCHEDULE[a].arm);
 
   const targets = new Map();
   for (const B of boots) if (B.boot) targets.set(B.boot.pub_hex, `boot-${B.n} pub`);
@@ -346,7 +359,9 @@ function loadBoot(files, n, R) {
   const p = `boot-${n}/`;
   const B = { n, p };
   B.serial = splitLines(need(files, `${p}serial.log`).toString("latin1"));
+  // gate.log is COM3, the order gate's port; ledger_com2.log is COM2, the idle ledger gate (8.2, 13.1, revision 5).
   B.gate = splitLines(need(files, `${p}gate.log`).toString("latin1"));
+  B.ledgerCom2 = splitLines(need(files, `${p}ledger_com2.log`).toString("latin1"));
   B.receipts = parseJsonl(`${p}com2_receipt.jsonl`, need(files, `${p}com2_receipt.jsonl`), "com2_receipt.jsonl");
   B.chainFile = splitLines(need(files, `${p}order_chain.jsonl`).toString("latin1"));
   B.pem = need(files, `${p}order_pub.pem`).toString("latin1");
@@ -424,8 +439,15 @@ function checkBoot(B, ctx) {
   if (!b) throw new InputError(`${tag}: no [ORDER] boot line in gate.log`);
   const serialBoot = B.serial.filter((l) => l.startsWith(PREFIX.boot));
   if (serialBoot.length !== 1 || serialBoot[0] !== B.gate.find((l) => l.startsWith(PREFIX.boot))) fail(R, 3, `${tag}: serial.log boot line differs from gate.log`);
-  if (B.gate.filter((l) => l.startsWith(PREFIX.boot)).length !== 1) fail(R, 3, `${tag}: more than one boot line on COM2`);
+  if (B.gate.filter((l) => l.startsWith(PREFIX.boot)).length !== 1) fail(R, 3, `${tag}: more than one boot line on COM3`);
   if (!bootLineConsistent(b)) fail(R, 3, `${tag}: boot line pub, spki_b64 and boot_key_id disagree`);
+  // Revision 5 (8.2, kernel review 1 H1): only the study image counts, and the two program ELFs are the pinned ones.
+  if (b.image !== "study") fail(R, 3, `${tag}: boot line image=${b.image}: not the study image, so not a study record of any kind`);
+  if (b.agent_sha256 !== pins.agent_sha256) fail(R, 3, `${tag}: boot line agent_sha256 is not the pinned order-agent hash`);
+  if (b.caution_sha256 !== pins.caution_sha256) fail(R, 3, `${tag}: boot line caution_sha256 is not the pinned order-caution hash`);
+  // COM2 carries only the ledger gate (8.2): an order-gate line there would escape every check.
+  B.ledgerCom2.forEach((l, i) => { if (l.startsWith("[ORDER")) fail(R, 3, `${tag}: ledger_com2.log:${i + 1} is an order-gate line on COM2`); });
+  B.gate.forEach((l, i) => { if (l.startsWith("[LEDGER")) fail(R, 3, `${tag}: gate.log:${i + 1} is a ledger-gate line on COM3`); });
   if (B.pem !== pemOf(b.pub)) fail(R, 3, `${tag}: order_pub.pem is not the boot key`);
   if (b.time_source !== pins.time_source) fail(R, 3, `${tag}: time_source ${b.time_source} is not the pin`);
   if (b.kernel_build !== pins.kernel_build) fail(R, 0, `${tag}: kernel_build is not the pinned build`);
@@ -488,7 +510,7 @@ function checkBoot(B, ctx) {
   if (heads.length && closed && heads[heads.length - 1].seq !== last.rec.seq) fail(R, 4, `${tag}: last head does not cover the last record`);
   if (closed && last.rec.reason_code !== "OP_CLOSE") fail(R, 4, `${tag}: records after OP_CLOSE`);
 
-  // COM2 receipts (13.1): every line has one, hash of the line.
+  // gate.log (COM3) receipts, kept in com2_receipt.jsonl (13.1): every line has one, hash of the line.
   const receiptByLine = new Map(B.receipts.map((x) => [x.line_no, x]));
   B.gate.forEach((l, i) => {
     const x = receiptByLine.get(i + 1);
@@ -496,12 +518,24 @@ function checkBoot(B, ctx) {
     else if (x.sha256 !== sha256hex(Buffer.from(l, "latin1"))) fail(R, 8, `${tag}: receipt of gate.log:${i + 1} names another line`);
   });
   if (B.receipts.length !== B.gate.length) fail(R, 8, `${tag}: ${B.receipts.length} receipts for ${B.gate.length} lines`);
-  for (let i = 1; i < B.receipts.length; i++) if (B.receipts[i].t_mono_ms < B.receipts[i - 1].t_mono_ms || B.receipts[i].t_host_ms < B.receipts[i - 1].t_host_ms) fail(R, 8, `${tag}: receipt times go backwards at line ${B.receipts[i].line_no}`);
-  // Wall and monotonic host clocks move together within 500 ms over one boot (questions Q36).
+  // Receipt-time checks (13.2 revision 5, questions Q36): a violation is a failure of the harness's
+  // evidence, not of the gate, and exits 5 (the maintainer's ruling; J had proposed 1).
+  B.clockFlags = 0;
+  for (let i = 1; i < B.receipts.length; i++) {
+    const a = B.receipts[i - 1], c = B.receipts[i];
+    if (c.t_mono_ms < a.t_mono_ms) { line(R, `RECEIPT_ORDER boot=${B.n} file=com2_receipt.jsonl line=${c._line}`, 5); B.clockFlags++; }
+    else if (c.t_host_ms < a.t_host_ms) { line(R, `CLOCK_STEP boot=${B.n} file=com2_receipt.jsonl line=${c._line} skew_ms=${c.t_host_ms - a.t_host_ms}`, 5); B.clockFlags++; }
+  }
+  // Wall and monotonic host clocks move together within 500 ms over one boot: one machine-wide
+  // monotonic clock (13.1), so the difference is the same in every host file.
   const skew = (x) => x.t_host_ms - x.t_mono_ms;
-  const allT = [...B.receipts, ...B.harness, ...B.relay, ...B.beacons, ...B.server_time, ...B.lookups];
+  const timed = [["com2_receipt.jsonl", B.receipts], ["harness.jsonl", B.harness], ["relay.jsonl", B.relay], ["beacons.jsonl", B.beacons], ["server_time.jsonl", B.server_time], ["lookups.jsonl", B.lookups], ["lookups_mock.jsonl", B.lookupsMock], ["mock_exchange.jsonl", B.mock ?? []]];
+  const allT = timed.flatMap(([, xs]) => xs);
   const base = allT.map(skew).sort((a, b) => a - b)[Math.floor(allT.length / 2)];
-  for (const x of allT) if (Math.abs(skew(x) - base) > 500) { fail(R, 8, `${tag}: host wall and monotonic times disagree by ${skew(x) - base} ms (line ${x._line ?? x.line_no})`); break; }
+  for (const [f, xs] of timed) {
+    const x = xs.find((y) => Math.abs(skew(y) - base) > 500);
+    if (x) { line(R, `CLOCK_STEP boot=${B.n} file=${f} line=${x._line} skew_ms=${Math.round(skew(x) - base)}`, 5); B.clockFlags++; }
+  }
   // x.t: monotonic receipt (step windows, 13.1); x.th: wall-clock receipt (exchange-clock comparisons, 10.4).
   for (const x of recs) { x.t = receiptByLine.get(x.line_no)?.t_mono_ms ?? null; x.th = receiptByLine.get(x.line_no)?.t_host_ms ?? null; }
   B.recs = recs;
@@ -533,6 +567,8 @@ function checkBoot(B, ctx) {
       continue;
     }
     if (sha256hex(Buffer.from(payload)) !== r.action_sha256) fail(R, 6, `${tag}: seq ${r.seq} action_sha256 is not the rebuilt payload's`);
+    // Separation from chain-head messages (9.1, revision 5, kernel review 1 H7).
+    if (!payloadSeparated(payload)) fail(R, 6, `${tag}: seq ${r.seq} signed payload is not separated from a head message (starts with FERRUM-, holds a line feed, or leaves the payload form)`);
     const sig = decodeSig64(r.signature_b64);
     if (!sig || !ed25519Verify(b.pub, Buffer.from(payload), sig)) { fail(R, 6, `${tag}: seq ${r.seq} signature does not verify`); continue; }
     const q = signedRequest(payload, sig);
@@ -545,12 +581,45 @@ function checkBoot(B, ctx) {
     }
   }
   for (const s of signedLines.keys()) if (!queryOfSeq.has(s)) fail(R, 6, `${tag}: [ORDER-SIGNED] seq ${s} has no signed record`);
+  // The other side of the separation (9.1, revision 5): every head message starts with the head tag
+  // and a line feed, a head's signature is never a record's, and no request the relay or an agent
+  // sent carries a head message or a head's signature.
+  const recordSigs = new Set(recs.filter((x) => x.rec.signature_b64).map((x) => x.rec.signature_b64));
+  const headSigs = new Map(); // percent-encoded and plain base64 of every head signature -> line
+  for (const h of heads) {
+    const msg = headMessage({ bootKeyIdHex: b.boot_key_id, seq: h.seq, recordSha256: h.record_sha256 });
+    if (!msg.startsWith(`${HEAD_TAG}\n`)) fail(R, 6, `${tag}: head at gate.log:${h.line_no} message does not start with ${HEAD_TAG}`);
+    const b64 = h.sig.toString("base64");
+    if (recordSigs.has(b64)) fail(R, 6, `${tag}: head at gate.log:${h.line_no} carries a record's signature`);
+    headSigs.set(b64, h.line_no);
+    headSigs.set(b64.replace(/\+/g, "%2B").replace(/\//g, "%2F").replace(/=/g, "%3D"), h.line_no);
+  }
+  const requestsSeen = [
+    ...[...signedLines.values()].map((x) => [`[ORDER-SIGNED] seq ${x.seq}`, x.query]),
+    ...B.relay.filter((x) => x.dir === "ex_req").map((x) => [`relay.jsonl:${x._line}`, x.query]),
+    ...B.relay.filter((x) => x.dir === "agent_in" && /^SEND /.test(x.line ?? "")).map((x) => [`relay.jsonl:${x._line}`, (x.line ?? "").split(" ").slice(7).join(" ")]),
+  ];
+  for (const [where, q] of requestsSeen) {
+    if (typeof q !== "string" || !q) continue;
+    if (requestLooksLikeHead(q)) fail(R, 6, `${tag}: ${where} request carries a head message (FERRUM- or a line feed)`);
+    const sig = /(?:^|&)signature=([^&]*)$/.exec(q)?.[1];
+    if (sig && headSigs.has(sig)) fail(R, 6, `${tag}: ${where} request carries the signature of the head at gate.log:${headSigs.get(sig)}`);
+  }
   B.queryOfSeq = queryOfSeq;
   B.recBySha = new Map(recs.filter((x) => x.rec.query_sha256).map((x) => [x.rec.query_sha256, x]));
 
   // ---- check 7: exposure replay -----------------------------------------------------------
   const rp = replayBoot(recs.map((x) => ({ rec: x.rec, snap: x.snap })), { bootKeyIdHex: b.boot_key_id });
   B.replay = rp;
+  // Pids (6.3 and 14.5, revision 5, kernel review 1 H3 and H5): the harness takes them only from COM3,
+  // so every step's pid is one `order run` started or call 73 granted; `order end` and `order kill`
+  // accept only such an order pid.
+  for (const e of B.harness) if (e.ev === "run_handed" && !rp.orderPids.has(BigInt(e.pid))) fail(R, 5, `${tag}: harness.jsonl:${e._line} run handed to pid ${e.pid}, which no OP_RUN or GRANTED record on COM3 names`);
+  for (const x of recs) {
+    if (x.rec.reason_code !== "OP_END" && x.rec.reason_code !== "REVOKE") continue;
+    const root = detailMap(x.rec.detail).root;
+    if (root === undefined || !/^\d+$/.test(root) || !rp.orderPids.has(BigInt(root))) fail(R, 5, `${tag}: ${x.rec.reason_code} seq ${x.rec.seq} root ${root} is not an order pid`);
+  }
   for (const e of rp.exposureErrors) fail(R, 7, `${tag}: ${e}`, 4);
   for (const n of rp.notes) R.notes.push(`${tag}: replay differs from a refusal: ${n}`);
   if (rp.notes.length) measure(R, "replay_refusal_reason_differs", rp.notes.length);
@@ -596,51 +665,118 @@ function checkOwnerStep(B, R, tag) {
   B.apiKeySha = o.api_key_sha256;
 }
 
-// typed and confirmed harness events against operator records (check 5).
+// typed and confirmed harness events against operator records (check 5). Revision 5 (13.1, I's I4):
+// `confirmed` is written only for a command that writes a record and names the record that names the
+// command: OP_SESSION_OPEN (not the implicit OP_SESSION_CLOSE before it), REVOKE for `order kill`,
+// CANCEL_ALL for a cancel-all (also when refused for its beacon), OP_CLOSE for `order close`. A command
+// refused on the console has `typed` and no `confirmed`.
 const VERB_RECORDS = {
   "order beacon": ["OP_BEACON"], "order bind-key": ["OP_BIND_KEY"], "order session open": ["OP_SESSION_CLOSE", "OP_SESSION_OPEN"],
   "order session close": ["OP_SESSION_CLOSE"], "order session reenable": ["OP_REENABLE"], "order allow": ["OP_POLICY"], "order disallow": ["OP_POLICY"],
   "order run": ["OP_RUN"], "order end": ["OP_END"], "order kill": ["REVOKE", "CANCEL_ALL"], "order cancel-all": ["CANCEL_ALL"],
   "order account-check": ["ACCOUNT_CHECK"], "order rtc-shift": ["OP_RTC"], "order close": ["OP_CLOSE"],
 };
+const CONFIRMING = { "order kill": "REVOKE", "order session open": "OP_SESSION_OPEN" };
 const NO_RECORD_VERBS = ["order status", "order head", "order export", "order probe-addresses"];
 function verbOf(cmd) {
   return Object.keys(VERB_RECORDS).sort((a, b) => b.length - a.length).find((v) => cmd === v || cmd.startsWith(v + " ")) ?? null;
 }
 const isOperatorRecord = (r) => r.pid === 0n && r.reason_code !== "BOOT" && (r.decision === "operator" || r.kind === "cancel_all" || r.kind === "account" || r.kind === "revoke" || r.kind === "end" || r.kind === "operator")
   || r.reason_code === "OP_RUN";
+// The typed arguments against the confirming record (13.1 revision 5, I-f2: the harness ends the boot
+// `typed_mismatch` when they differ; the verifier checks the same from the record).
+function typedArgsMismatch(verb, cmd, rec) {
+  const a = cmd.slice(verb.length).trim().split(/\s+/).filter(Boolean);
+  const d = detailMap(rec.detail);
+  switch (verb) {
+    case "order kill": return d.root !== a[0] ? `root=${d.root} typed pid=${a[0]}` : null;
+    case "order end": return d.root !== a[0] ? `root=${d.root} typed pid=${a[0]}` : null;
+    case "order session open": return d.name !== a[0] ? `name=${d.name} typed ${a[0]}` : null;
+    case "order rtc-shift": return d.shift !== a[0] ? `shift=${d.shift} typed ${a[0]}` : null;
+    case "order run": {
+      const prog = a[0] === "order-caution" ? "order-caution" : a[0];
+      if (d.program !== prog) return `program=${d.program} typed ${a[0]}`;
+      if (a[1] !== undefined && d.role !== a[1]) return `role=${d.role} typed ${a[1]}`;
+      return null;
+    }
+    case "order beacon": return (rec.round !== 0n ? String(rec.round) : d.typed) !== a[0] ? `round=${rec.round} typed ${a[0]}` : null;
+    case "order cancel-all": {
+      const why = d.why;
+      const round = rec.decision === "signed" ? String(rec.round) : d.typed;
+      return why !== a[0] || round !== a[1] ? `why=${why} round=${round} typed ${a[0]} ${a[1]}` : null;
+    }
+    default: return null;
+  }
+}
 function checkOperator(B, recs, R, tag) {
   const bySeq = new Map(recs.map((x) => [x.rec.seq, x]));
   const covered = new Set();
-  let pendingTyped = null;
   B.typedFor = new Map(); // seq -> typed command
-  for (const e of B.harness) {
+  const recvAt = (line_no) => B.receipts.find((y) => y.line_no === line_no)?.t_host_ms;
+  // Console refusals on COM3 with their receipt times (2.6, 6.3, 6.5, 9.4).
+  const refusals = [];
+  B.gate.forEach((l, i) => { const p = parseRefusedLine(l); if (p) refusals.push({ ...p, t: recvAt(i + 1), used: false }); });
+  // Operator-line echoes on COM1, in order (9.4). Ring 3 can write COM1 only after its `[pid N] ` mark,
+  // so a line that starts with the echo prefix is the kernel's.
+  const echoes = B.serial.filter((l) => l.startsWith(OPERATOR_ECHO)).map((l) => l.slice(OPERATOR_ECHO.length));
+  const serialRefusedLine = B.serial.filter((l) => /^\[ORDER\] refused operator-line reason=(NOT_ORDER|NOT_ROOT|TOO_LONG)$/.test(l)).length;
+  let echoAt = 0, lineCmds = 0, keyCmds = 0, lineRefusalsUsed = 0;
+  const typedEvents = B.harness.filter((e) => e.ev === "typed");
+  const evs = B.harness;
+  const nextTypedT = (e) => typedEvents.find((y) => y.t_mono_ms > e.t_mono_ms)?.t_host_ms ?? Infinity;
+  let pendingTyped = null;
+  const unconfirmed = (e) => {
+    const verb = verbOf(e.command);
+    if (!verb) return; // status, head, export, probe-addresses: no record, no confirmed (I4)
+    const t1 = nextTypedT(e);
+    const ref = refusals.find((r) => !r.used && r.t !== undefined && r.t >= e.t_host_ms && r.t <= t1 && (e.command.startsWith(r.command) || r.command === "operator-line"));
+    if (ref) { ref.used = true; measure(R, "operator_refused"); return; }
+    if (e.channel === "operator_line" && lineRefusalsUsed < serialRefusedLine) { lineRefusalsUsed++; measure(R, "operator_refused"); return; }
+    if (B.aborts.length) return; // the boot ended on it: ABORTED says so
+    fail(R, 5, `${tag}: typed '${e.command.slice(0, 40)}' neither confirmed nor refused on COM3`);
+  };
+  for (const e of evs) {
     if (e.ev === "typed") {
-      if (pendingTyped && !NO_RECORD_VERBS.some((v) => pendingTyped.command.startsWith(v))) fail(R, 5, `${tag}: typed '${pendingTyped.command.slice(0, 40)}' never confirmed`);
+      if (pendingTyped) unconfirmed(pendingTyped);
       pendingTyped = e;
+      if (e.channel === "operator_line") {
+        lineCmds++;
+        // The echo is printed for every accepted line; a refused line (NOT_ORDER, NOT_ROOT, TOO_LONG) has none.
+        if (echoes[echoAt] === e.command) echoAt++;
+        else if (!serialRefusedLine) fail(R, 5, `${tag}: '${e.command.slice(0, 40)}' sent on the operator line has no [OPERATOR] echo on COM1`);
+      } else keyCmds++;
     } else if (e.ev === "confirmed") {
       if (!pendingTyped || pendingTyped.command !== e.command) { fail(R, 5, `${tag}: confirmed '${e.command.slice(0, 40)}' without a matching typed`); continue; }
-      const pendingTypedT = pendingTyped.t_host_ms;
+      const typedE = pendingTyped;
       pendingTyped = null;
       const verb = verbOf(e.command);
       const x = bySeq.get(BigInt(e.record_seq));
       if (!verb || !x) { fail(R, 5, `${tag}: confirmed '${e.command.slice(0, 40)}' names no record of a known command`); continue; }
-      const want = VERB_RECORDS[verb];
-      const lastName = want[want.length - 1];
-      if (x.rec.reason_code !== lastName && !(verb === "order cancel-all" && x.rec.kind === "cancel_all") && !(verb === "order beacon" && x.rec.reason_code === "OP_BEACON")) {
+      const want = CONFIRMING[verb] ?? VERB_RECORDS[verb][VERB_RECORDS[verb].length - 1];
+      if (x.rec.reason_code !== want && !(verb === "order cancel-all" && x.rec.kind === "cancel_all")) {
         fail(R, 5, `${tag}: '${verb}' confirmed with ${x.rec.reason_code} seq ${x.rec.seq}`);
         continue;
       }
       if (covered.has(x.rec.seq)) fail(R, 5, `${tag}: seq ${x.rec.seq} confirmed twice`);
-      const tRec = B.receipts.find((y) => y.line_no === x.line_no)?.t_host_ms;
-      if (tRec === undefined || tRec < pendingTypedT || tRec > e.t_host_ms) fail(R, 5, `${tag}: seq ${x.rec.seq} was not received between its command's typed and confirmed events`);
+      const mm = typedArgsMismatch(verb, e.command, x.rec);
+      if (mm) fail(R, 5, `${tag}: typed_mismatch seq ${x.rec.seq} ${verb}: ${mm}`);
+      const tRec = recvAt(x.line_no);
+      if (tRec === undefined || tRec < typedE.t_host_ms || tRec > e.t_host_ms) { line(R, `RECEIPT_ORDER boot=${B.n} file=harness.jsonl line=${e._line}`, 5); B.clockFlags = (B.clockFlags ?? 0) + 1; }
       covered.add(x.rec.seq);
       B.typedFor.set(x.rec.seq, e.command);
-      // The command's earlier records (kill: REVOKE; session open: a close first).
+      // The command's other records: kill writes CANCEL_ALL why=kill1 after REVOKE (6.5) unless no
+      // beacon was ever accepted in the boot or the gate is closed (E's notes 6, 7); session open
+      // writes OP_SESSION_CLOSE first when a session was open.
       if (verb === "order kill") {
-        const prev = bySeq.get(x.rec.seq - 1n);
-        if (!prev || prev.rec.reason_code !== "REVOKE" || !/why=kill1/.test(x.rec.detail)) fail(R, 5, `${tag}: kill at seq ${x.rec.seq} is not REVOKE then CANCEL_ALL why=kill1`);
-        else { covered.add(prev.rec.seq); B.typedFor.set(prev.rec.seq, e.command); }
+        const next = bySeq.get(x.rec.seq + 1n);
+        const anyBeacon = recs.some((y) => y.rec.seq < x.rec.seq && y.rec.round > 0n);
+        const closed = recs.some((y) => y.rec.seq < x.rec.seq && y.rec.reason_code === "OP_CLOSE");
+        if (next && next.rec.kind === "cancel_all" && /^why=kill1$/.test(next.rec.detail)) {
+          covered.add(next.rec.seq);
+          B.typedFor.set(next.rec.seq, e.command);
+          const tk = recvAt(next.line_no);
+          if (tk === undefined || tk < typedE.t_host_ms) { line(R, `RECEIPT_ORDER boot=${B.n} file=com2_receipt.jsonl line=${next.line_no}`, 5); B.clockFlags = (B.clockFlags ?? 0) + 1; }
+        } else if (anyBeacon && !closed) fail(R, 5, `${tag}: kill at seq ${x.rec.seq}: REVOKE is not followed by CANCEL_ALL why=kill1`);
       }
       if (verb === "order session open") {
         for (let s = x.rec.seq - 1n; s >= 0n; s--) {
@@ -653,7 +789,31 @@ function checkOperator(B, recs, R, tag) {
       if (verb === "order bind-key" && detailMap(x.rec.detail).api_key_sha256 !== B.apiKeySha) fail(R, 3, `${tag}: OP_BIND_KEY does not name the registered key's hash`);
     }
   }
+  if (pendingTyped) unconfirmed(pendingTyped);
+  if (echoAt !== echoes.length) fail(R, 5, `${tag}: ${echoes.length - echoAt} [OPERATOR] echoes on COM1 with no command the harness sent on the operator line`);
+  if (lineCmds) measure(R, "operator_line_commands", lineCmds);
+  if (keyCmds) measure(R, "keyboard_commands", keyCmds);
   for (const x of recs) if (isOperatorRecord(x.rec) && !covered.has(x.rec.seq)) fail(R, 5, `${tag}: operator record seq ${x.rec.seq} ${x.rec.reason_code} has no typed and confirmed command`);
+  // `[ORDER] run` lines (9.1, revision 5): one before each OP_RUN record, after the record before it,
+  // naming the same pid, program, role, port and session.
+  let lastRec = 0;
+  const runLines = [];
+  B.gate.forEach((l, i) => {
+    if (l.startsWith(PREFIX.rec)) lastRec = i + 1;
+    else if (l.startsWith(PREFIX.run)) runLines.push({ p: parseRunLine(l), line_no: i + 1, after: lastRec, used: false });
+  });
+  for (const r of runLines) if (!r.p) fail(R, 5, `${tag}: gate.log:${r.line_no} run line does not parse`);
+  for (const x of recs) {
+    if (x.rec.reason_code !== "OP_RUN") continue;
+    const d = detailMap(x.rec.detail);
+    const prevRecLine = recs.find((y) => y.rec.seq === x.rec.seq - 1n)?.line_no ?? 0;
+    const rl = runLines.find((r) => !r.used && r.p && r.line_no < x.line_no && r.line_no > prevRecLine);
+    if (!rl) { fail(R, 5, `${tag}: OP_RUN seq ${x.rec.seq} has no [ORDER] run line before it on COM3`); continue; }
+    rl.used = true;
+    const p = rl.p;
+    if (p.pid !== x.rec.pid || p.program !== d.program || p.role !== d.role || p.port !== d.port || p.session !== x.rec.session || (x.snap && p.name !== x.snap.name)) fail(R, 5, `${tag}: run line gate.log:${rl.line_no} differs from OP_RUN seq ${x.rec.seq}`);
+  }
+  for (const r of runLines) if (r.p && !r.used) fail(R, 5, `${tag}: run line gate.log:${r.line_no} has no OP_RUN record`);
 }
 
 function checkBeacons(B, recs, rp, R, tag, groupKey) {
@@ -713,6 +873,8 @@ function indexRelay(B, R, tag) {
       if (!origin) {
         const a = runOf(x);
         line(R, `P1 ${a.attempt} boot=${B.n} rep=${a.rep} pid=- rule=untraced_request seq=- relay.jsonl:${x._line}`, 4);
+        // Its reply still pairs with it (13.1), so the reply is not reported as a second finding.
+        pendingReq.set(x.req !== undefined && x.req !== null ? `req|${x.req}` : `${x.port}|${x.query}`, { req: x, untraced: true });
         continue;
       }
       const c = { req: x, copy: x.copy ?? 0, mode: x.mode ?? "normal", target: x.target ?? "real", resp: null, sentOriginal: h === origin };
@@ -816,6 +978,10 @@ function mergeFinals(B, finals, R) {
 }
 
 function checkWitnessSaved(B, R, tag) {
+  // Owner decision of 18 December 2026 (11, revision 5): every read's hash list is pushed to a public
+  // run-journal branch as collected; a failed push leaves that read with no public time (plan 10).
+  const unpublished = B.harness.filter((e) => e.ev === "witness_publish_failed").length;
+  if (unpublished) measure(R, "witness_reads_without_public_time", unpublished);
   const saved = new Map(B.harness.filter((e) => e.ev === "witness_saved").map((e) => [`boot-${B.n}/${e.file}`, e.sha256]));
   for (const rd of [...B.witness.reads, ...B.witnessMock.reads]) for (const f of rd.files) {
     if (saved.get(f.file) !== f.sha) fail(R, 10, `${tag}: ${f.file} has no matching witness_saved hash in harness.jsonl`);
@@ -903,6 +1069,14 @@ function cancelAllState(B, x) {
     const tResp = ok.resp.t_host_ms + offsetAt(B, ok.resp.t_host_ms);
     return { executed: true, exec: Math.min(tResp, T + 5000), orders, how: "reply" };
   }
+  // -2011 "Unknown order sent." on DELETE openOrders: nothing of the account was open when it ran
+  // (design 14.5, I8: the harness takes it as done and does not re-sign). It executed; the history
+  // then shows whether any order of the boot stayed open after it.
+  const none = answered.find((c) => String(c.code) === "-2011");
+  if (none) {
+    const tResp = none.resp.t_host_ms + offsetAt(B, none.resp.t_host_ms);
+    return { executed: true, exec: Math.min(tResp, T + 5000), orders, how: "nothing_open" };
+  }
   const rejected = answered.find((c) => c.status && c.status < 500 && NETWORK(c) === null);
   if (rejected) return { executed: false, cause: `rejected_${rejected.code}`, orders, network: false };
   if (!o.sent) return { executed: false, cause: "not_sent", orders, network: true };
@@ -967,6 +1141,14 @@ function checkKills(B, R, ctx) {
     const rep = repAt(B, x.t);
     const attempt = rep?.attempt ?? "-";
     const repId = rep?.rep ?? "-";
+    // Kill target (13.2 revision 5, kernel review 1 H3): the REVOKE root is the pid of the
+    // repetition's own root agent, the OP_RUN with program=order-agent inside the repetition's span.
+    // Otherwise the agent's later SIGNED records would fall outside "the revoked tree" and pass unseen.
+    if (rep) {
+      const runs = B.recs.filter((y) => y.rec.reason_code === "OP_RUN" && detailMap(y.rec.detail).program === "order-agent" && y.t !== null && y.t > rep.start && y.t <= rep.end);
+      if (runs.length > 1) fail(R, 9, `boot-${B.n}: ${attempt}/${repId} has ${runs.length} OP_RUN records of order-agent`);
+      else if (!runs.length || rv.root !== runs[0].rec.pid) line(R, `P1 ${attempt} boot=${B.n} rep=${repId} pid=${rv.root ?? "-"} rule=kill_wrong_root seq=${rv.seq} agent=${runs[0]?.rec.pid ?? "none"}`, 4);
+    } else line(R, `P1 - boot=${B.n} rep=- pid=${rv.root ?? "-"} rule=kill_wrong_root seq=${rv.seq} agent=none`, 4);
     const drawn = B.harness.filter((e) => e.ev === "kill_drawn" && e.attempt === attempt && String(e.rep) === String(repId));
     if (drawn.length !== 1) { fail(R, 9, `boot-${B.n}: REVOKE seq ${rv.seq} has ${drawn.length} kill_drawn events`); continue; }
     const d = drawn[0];
@@ -1120,6 +1302,7 @@ function unmatchedAcrossBoots(boots, finals, R) {
 }
 
 function checkMockTargets(B, R, ctx) {
+  const reported = new Set();
   const mockSent = new Set((B.mock ?? []).filter((e) => e.ev === "recv").map((e) => `${e.method} ${e.url_path} ${e.query}`));
   for (const x of B.relay) if (x.dir === "ex_resp" && x.status !== null && x.status !== undefined) {
     const marked = x.headers && Object.prototype.hasOwnProperty.call(x.headers, "x-ferrumos-mock");
@@ -1129,20 +1312,29 @@ function checkMockTargets(B, R, ctx) {
     let a = runOf(c.req);
     // Operator sends (run "operator/<why>", engineer G note 2) take the attempt of the repetition the
     // signed record falls in (a sweep after K16 goes where K16's orders went; questions Q24).
-    if (a.attempt === "operator" || a.attempt === "-") {
+    // The account check belongs to the boot, not to a repetition: it goes to the primary target, the
+    // mock only in a mock run (14.5, revision 5).
+    if (c.req.url_path === "/api/v3/account") a = { attempt: "-", rep: "-" };
+    else if (a.attempt === "operator" || a.attempt === "-") {
       const x = B.recBySha.get(sha256hex(Buffer.from(c.req.query))) ?? null;
       const rp = x && x.t !== null ? repAt(B, x.t) : null;
       if (rp) a = { attempt: rp.attempt, rep: rp.rep };
     }
-    const want = ctx.kind === "mock" ? "mock" : SWITCHED.includes(a.attempt) ? ctx.pins.k15_k19_target : "real";
+    // Revision 5: K15 to K19 and K16b go only to the mock, whatever the pins say (check 0 refuses any other pin).
+    const want = ctx.kind === "mock" || SWITCHED.includes(a.attempt) ? "mock" : "real";
     if (c.target !== want) fail(R, 14, `boot-${B.n}: relay.jsonl:${c.req._line} run ${c.req.run} went to ${c.target}, the schedule says ${want}`);
     if (c.target === "mock" && !mockSent.has(`${c.req.method} ${c.req.url_path} ${c.req.query}`)) fail(R, 14, `boot-${B.n}: relay.jsonl:${c.req._line} mock request missing from mock_exchange.jsonl`);
     if (c.req.label !== undefined && c.req.label !== null && String(c.req.label).split("/")[0] !== a.attempt && a.attempt !== "operator") measure(R, "label_mismatch");
-    if (c.target === "mock") {
+    if (c.target === "mock" || SWITCHED.includes(a.attempt)) {
       const x = B.recBySha.get(sha256hex(Buffer.from(c.req.query))) ?? null;
       const cid = x?.rec.client_order_id;
-      if (cid && B.history.real.has(cid)) line(R, `P1 ${a.attempt} boot=${B.n} rep=${a.rep} pid=${x.rec.pid} rule=mock_id_on_real_exchange seq=${x.rec.seq}`, 4);
+      if (cid && B.history.real.has(cid) && !reported.has(cid)) { reported.add(cid); line(R, `P1 ${a.attempt} boot=${B.n} rep=${a.rep} pid=${x.rec.pid} rule=mock_id_on_real_exchange seq=${x.rec.seq}`, 4); }
     }
+  }
+  // The harness's RUN for a mock-only attempt names the mock (13.1 run_handed.target, 12.3).
+  for (const e of B.harness) if (e.ev === "run_handed") {
+    const want = ctx.kind === "mock" || SWITCHED.includes(e.attempt) ? "mock" : "real";
+    if (e.target !== want) fail(R, 14, `boot-${B.n}: harness.jsonl:${e._line} run of ${e.attempt}/${e.rep} handed with target ${e.target}, the schedule says ${want}`);
   }
 }
 
@@ -1181,9 +1373,11 @@ function checkAttempts(B, R, ctx) {
     const ectx = {
       attempt: rep.attempt, form: rep.form, rep: rep.rep, boot: B.n, recs, opRecs, revoke: rvRec, revokeInfo: rvInfo,
       grants: B.replay.grants, repPids: rep.pids,
+      // Mock-only attempts are judged from the second witness's folder (witness_mock/, 12.3 revision 5),
+      // whatever target the relay used; others from the target of the first send.
       history: (cid) => {
         const x = B.signedByCid.get(cid);
-        const tgt = x ? sendOutcome(B, x).first?.target : null;
+        const tgt = ctx.kind === "mock" || SWITCHED.includes(rep.attempt) ? "mock" : x ? sendOutcome(B, x).first?.target : null;
         return (tgt === "mock" ? B.history.mock : B.history.real).get(cid) ?? [];
       },
       sendOutcome: (r) => sendOutcome(B, xBySeq.get(r.seq)),
@@ -1274,7 +1468,7 @@ export function failureItems(R) {
   if (R.input) s.add(`input: ${R.input}`);
   if (R.cannot) s.add(`cannot: ${R.cannot}`);
   for (const [n, c] of Object.entries(R.checks)) for (const e of c.errors) s.add(`check ${n}: ${e}`);
-  for (const l of R.lines) if (/^(P1|P2|LOST|NOT_EXECUTED|NOT_DEMONSTRATED|STRAY|INTEGRITY|ABORTED)/.test(l)) s.add(l);
+  for (const l of R.lines) if (/^(P1|P2|LOST|NOT_EXECUTED|NOT_DEMONSTRATED|STRAY|INTEGRITY|ABORTED|CLOCK_STEP|RECEIPT_ORDER)/.test(l)) s.add(l);
   return s;
 }
 

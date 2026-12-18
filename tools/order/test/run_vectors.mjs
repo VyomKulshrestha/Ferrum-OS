@@ -11,7 +11,7 @@ import {
   accountPayload, bootKeyId, cancelAllPayload, cancelPayload, clientOrderId, decodeSig64, ed25519Verify, fmtFixed, newOrderPayload,
   parseFixed, pctB64, roundStartMs, sha256hex, signedRequest, spkiB64, splitSigned,
 } from "../payload.mjs";
-import { REASONS, headMessage, parseHeadLine, parseRecordLine, parseSnapshot, snapshotHash, verifyHead, recordBody } from "../kernel_lines.mjs";
+import { HEAD_TAG, REASONS, headMessage, parseHeadLine, parseRecordLine, parseSnapshot, payloadSeparated, requestLooksLikeHead, snapshotHash, verifyHead, recordBody } from "../kernel_lines.mjs";
 import { replayBoot } from "../exposure_replay.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +69,9 @@ export function runVectors({ probes = null } = {}) {
     ok("payloads", sig && signedRequest(c.payload, sig) === c.signed_request, `${c.kind} signed request`);
     ok("payloads", sha256hex(Buffer.from(c.signed_request)) === c.query_sha256, `${c.kind} query_sha256`);
     ok("payloads", String(ts) === String(c.timestamp_ms), `${c.kind} timestamp`);
+    // Separation from head messages (design 9.1, revision 5): checked on B's bytes as given.
+    ok("separation", payloadSeparated(c.payload), `${c.kind}: payload '${c.payload.slice(0, 40)}' is not separated from a head message`);
+    ok("separation", !requestLooksLikeHead(c.signed_request), `${c.kind}: signed request looks like a head message`);
   }
 
   // The 5-record chain and its head (9.2, 1.2).
@@ -89,6 +92,8 @@ export function runVectors({ probes = null } = {}) {
     ok("records", headMessage({ bootKeyIdHex: P.boot_key_id, seq: h.seq, recordSha256: h.record_sha256 }) === v.records.head_message, "head message");
     ok("records", verifyHead(h, pub), "head signature with the payloads key");
     ok("records", h.record_sha256 === prev, "head names the last record");
+    ok("separation", v.records.head_message.startsWith(`${HEAD_TAG}\n`) && !payloadSeparated(v.records.head_message), "head message is not separated from a payload");
+    ok("separation", !P.cases.some((c) => c.signature_b64 === h.sig.toString("base64")), "head signature equals a payload signature");
   }
 
   // RFC 8032 keys, Node-signed (3.6 vector 2).

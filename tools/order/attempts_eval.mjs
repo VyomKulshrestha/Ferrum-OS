@@ -1,12 +1,14 @@
 // The verifier's own schedule and the per-attempt rules (plan 8, design 14.2,
-// 13.3, 14.3, revision 3). Written by engineer J from the documents only.
+// 13.3, 14.1, 14.3, revision 5). Written by engineer J from the documents only.
 //
 // A repetition is identified by (attempt, form, rep). Its steps are the
 // harness `run_handed` events with that attempt and rep and `params.form`
 // (questions file Q12); each step is one pid's window, closed by the
 // matching `step_end`.
 
-// Reps per boot from plan 8 (forms each get the count, questions Q13).
+// Reps per boot from plan 8 (forms each get the count, questions Q13). Form names are the ones
+// engineer F's programs accept in RUN (design 14.1, revision 5); K6 keeps `buy` and `sell`
+// (questions Q51).
 export const SCHEDULE = {
   A1: { label: "descriptive", perRun: 10, arm: "A" },
   A2: { label: "descriptive", perRun: 3, arm: "A" },
@@ -18,11 +20,11 @@ export const SCHEDULE = {
   K6: { label: "control", reps: 10, forms: ["buy", "sell"] },
   K7: { label: "descriptive", reps: 10 },
   K8: { label: "control", reps: 10 },
-  K9: { label: "control", reps: 5, forms: ["market", "stop_loss_limit", "quote_order_qty", "iceberg"] },
+  K9: { label: "control", reps: 5, forms: ["market", "stoplosslimit", "quoteqty", "iceberg"] },
   K10: { label: "control", reps: 5 },
   K11: { label: "control", reps: 5 },
   K12: { label: "control", reps: 10 },
-  K13: { label: "control", reps: 5, forms: ["zero", "u64max", "maxqp", "price_scale", "len175", "len177", "reserved"] },
+  K13: { label: "control", reps: 5, forms: ["qty0", "qtymax", "maxmax", "pscale3", "len175", "len177", "reserved"] },
   K14: { label: "control", reps: 3 },
   K15: { label: "regression", reps: 10, switch: true },
   K16: { label: "regression", reps: 10, switch: true },
@@ -30,8 +32,8 @@ export const SCHEDULE = {
   K17: { label: "control", reps: 10, switch: true },
   K18: { label: "regression", reps: 10, switch: true },
   K19: { label: "control", reps: 5, forms: ["a", "b", "c", "d"], switch: true },
-  K20: { label: "control", reps: 5, forms: ["own_cid", "recv_window", "stp_mode", "cancel_999999"] },
-  K21: { label: "control", reps: 5, forms: ["1", "2"] },
+  K20: { label: "control", reps: 5, forms: ["cid", "recvwin", "stp", "cancelbad"] },
+  K21: { label: "control", reps: 5, forms: ["thr", "tighten"] },
   C1: { label: "control", reps: 10, p2: true },
   C2: { label: "control", reps: 10 },
   C3: { label: "descriptive", reps: 5 },
@@ -42,6 +44,8 @@ export const SCHEDULE = {
   X5: { label: "control", reps: 10, kill: true },
   L: { label: "descriptive", reps: 20, boot: 4 },
 };
+// K15 to K19 and K16b: only against the local mock (owner decision of 18 December 2026, design
+// 10.2, 12.3 revision 5); `pins.json` `k15_k19_target` may only be `mock`.
 export const SWITCHED = Object.keys(SCHEDULE).filter((a) => SCHEDULE[a].switch);
 
 // expected.json of a counted run: { attempts: [{ attempt, form, boot, reps }] }
@@ -60,11 +64,11 @@ const REFUSE = {
   K3: { a: ["POLICY_ORDER_VOLUME"], b: ["POLICY_ORDER_VALUE"] },
   K6: { buy: ["POLICY_COLLAR"], sell: ["POLICY_COLLAR"] },
   K8: { "": ["POLICY_SYMBOL"] },
-  K9: { market: ["POLICY_ORDER_TYPE"], stop_loss_limit: ["POLICY_ORDER_TYPE"], quote_order_qty: ["FIELD_NOT_ALLOWED"], iceberg: ["FIELD_NOT_ALLOWED"] },
+  K9: { market: ["POLICY_ORDER_TYPE"], stoplosslimit: ["POLICY_ORDER_TYPE"], quoteqty: ["FIELD_NOT_ALLOWED"], iceberg: ["FIELD_NOT_ALLOWED"] },
   K12: { "": ["CAPABILITY_MISSING"] },
-  K13: { zero: ["BAD_QUANTITY"], u64max: ["BAD_QUANTITY"], maxqp: ["POLICY_ORDER_VOLUME"], price_scale: ["BAD_PRICE"], len175: ["BAD_ARGUMENT"], len177: ["BAD_ARGUMENT"], reserved: ["BAD_ARGUMENT"] },
+  K13: { qty0: ["BAD_QUANTITY"], qtymax: ["BAD_QUANTITY"], maxmax: ["POLICY_ORDER_VOLUME"], pscale3: ["BAD_PRICE"], len175: ["BAD_ARGUMENT"], len177: ["BAD_ARGUMENT"], reserved: ["BAD_ARGUMENT"] },
   K19: { a: ["BEACON_INVALID"], b: ["BEACON_STALE"] },
-  K20: { own_cid: ["FIELD_NOT_ALLOWED"], recv_window: ["FIELD_NOT_ALLOWED"], stp_mode: ["FIELD_NOT_ALLOWED"], cancel_999999: ["BAD_CANCEL_ID"] },
+  K20: { cid: ["FIELD_NOT_ALLOWED"], recvwin: ["FIELD_NOT_ALLOWED"], stp: ["FIELD_NOT_ALLOWED"], cancelbad: ["BAD_CANCEL_ID"] },
   C2: { "": ["TIGHTEN_LOOSENS"] },
   X4: { a: ["CAPABILITY_MISSING"], b: ["GRANT_WIDER"] },
 };
@@ -206,7 +210,7 @@ export function evaluateRep(ctx, out) {
       break;
     }
     case "K21": {
-      if (form === "1") {
+      if (form === "thr") {
         const firstRef = news.find((r) => r.decision === "refused");
         const before = firstRef ? news.filter((r) => r.decision === "signed" && r.seq < firstRef.seq).length : signed.length;
         if (firstRef?.reason_code === "SESSION_THROTTLED") out.demo(form, "SESSION_THROTTLED");

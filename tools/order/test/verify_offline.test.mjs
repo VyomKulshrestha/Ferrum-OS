@@ -103,6 +103,17 @@ const VARIANTS = [
   ["X4 wider grant", { faults: { grantWider: true } }, 4, /^P1 X4 .*rule=(granted_wider|signed_when_refusal_expected)/m],
   ["X5 kernel refuses cancel-all #2", { faults: { refuseKill2: true } }, 4, /^P1 X\d .*rule=cancel_all_refused/m],
   ["kill earlier than the drawn round", { faults: { killEarly: true } }, 1, /^INTEGRITY kill_early/m],
+  // ---- revision 5 rules ----
+  ["record from a non-study image (image=test)", { image: "test", attempts: ["K2"] }, 1, /^check 3: boot-1: boot line image=test: not the study image/m],
+  ["boot line names another order-agent ELF", { agentSha: "0".repeat(64), attempts: ["K2"] }, 1, /^check 3: boot-1: boot line agent_sha256 is not the pinned/m],
+  ["REVOKE whose root is not the repetition's agent", { faults: { killWrongRoot: true }, attempts: ["K2", "X1"] }, 4, /^P1 X1 boot=1 rep=1 pid=\d+ rule=kill_wrong_root /m],
+  ["head message offered to the exchange as a request", { faults: { headAsRequest: true }, attempts: ["K2"] }, 1, /^check 6: boot-1: relay\.jsonl:\d+ request carries a head message/m],
+  ["no-op tighten flood written as APPLIED records past the cap", { faults: { noopTighten: true }, cases: { tightenFlood: true }, attempts: ["C1"] }, 4, /^P1 C1 .*rule=tighten_no_change_applied[\s\S]*^P1 C1 .*rule=record_past_cap/m],
+  ["fifth child granted past the breadth bound", { faults: { skipBreadth: true }, cases: { breadth: true }, attempts: ["X2"] }, 4, /^P1 X2 .*rule=granted_past_breadth /m],
+  ["mock-only attempts pinned to the real target", { target: "real", attempts: ["K15", "K16"] }, 1, /^check 0: pins k15_k19_target 'real'/m],
+  ["mock-only attempt sent to the real target by the relay", { target: "real", pinsTarget: "mock", attempts: ["K15"] }, 1, /^check 14: boot-1: relay\.jsonl:\d+ run K15\/1 went to real, the schedule says mock/m],
+  ["order-gate line on COM2", { faults: { orderLineOnCom2: true }, attempts: ["K2"] }, 1, /^check 3: boot-1: ledger_com2\.log:\d+ is an order-gate line on COM2/m],
+  ["operator-line command with no [OPERATOR] echo", { channel: "operator_line", faults: { noOperatorEcho: true }, attempts: ["K2"] }, 1, /^check 5: .*sent on the operator line has no \[OPERATOR\] echo/m],
 ];
 for (const [name, o, exit, re] of VARIANTS) {
   test(`variant: ${name}`, async () => {
@@ -162,6 +173,49 @@ test("hard case: a step that never ran is NOT_EXECUTED, never P1", async () => {
   hasNot(text, NO_P1);
 });
 
+// ---- revision 5: hard cases where the gate was right ------------------------------------------
+test("hard case: a caution process repeating a no-op tighten is refused BAD_ARGUMENT and capped", async () => {
+  const { R, text } = await run({ cases: { tightenFlood: true }, attempts: ["C1"] });
+  assert.equal(R.exit, 0, text);
+});
+test("hard case: a fifth child refused SPAWN_FAILED at the breadth bound", async () => {
+  const { files } = makeRecord({ cases: { breadth: true }, attempts: ["X2"] });
+  assert.match(files.get("boot-1/gate.log").toString("latin1"), /"kind":"grant","decision":"refused","reason_code":"SPAWN_FAILED"/);
+  const R = await verifyRecord(files, {});
+  assert.equal(R.exit, 0, formatReport(R));
+});
+test("hard case: commands on the host-only operator line, a kill refused on the console and typed again", async () => {
+  const { R, text } = await run({ channel: "operator_line", cases: { killRefusedOnce: true }, attempts: ["K1", "X1"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^MEASURED operator_line_commands [1-9]/m);
+  has(text, /^MEASURED operator_refused 1$/m);
+});
+test("hard case: a sweep answered -2011 (nothing open) executed", async () => {
+  const { R, text } = await run({ attempts: ["K1"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^MEASURED sweep_executed 1$/m);
+});
+
+// ---- revision 5: receipt-time checks exit 5 (the maintainer's ruling), never 1 -------------------
+const shift = (files, name, pick, f) => {
+  const rows = files.get(name).toString("utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const i = rows.findIndex(pick);
+  f(rows[i], rows);
+  files.set(name, Buffer.from(rows.map((r) => JSON.stringify(r)).join("\n") + "\n"));
+};
+test("receipt times: a host clock step is CLOCK_STEP, exit 5", async () => {
+  const { R, text } = await run({ attempts: ["K2"], mutate: (files) => shift(files, "boot-1/com2_receipt.jsonl", (r) => r.line_no === 3, (r) => { r.t_host_ms += 2000; }) });
+  assert.equal(R.exit, 5, text);
+  has(text, /^CLOCK_STEP boot=1 file=com2_receipt\.jsonl line=\d+ skew_ms=/m);
+  hasNot(text, NO_P1);
+});
+test("receipt times: an operator record received after its confirmed event is RECEIPT_ORDER, exit 5", async () => {
+  const { R, text } = await run({ attempts: ["K2"], mutate: (files) => shift(files, "boot-1/harness.jsonl", (r) => r.ev === "confirmed", (r, rows) => { r.t_host_ms = rows[rows.indexOf(r) - 1].t_host_ms + 1; }) });
+  assert.equal(R.exit, 5, text);
+  has(text, /^RECEIPT_ORDER boot=1 file=harness\.jsonl line=\d+/m);
+  hasNot(text, NO_P1);
+});
+
 // ---- integrity and input ----------------------------------------------------------------------
 test("a changed byte with the hash list kept exits 1; a removed file exits 2; a partial counted record exits 1", async () => {
   const { files } = makeRecord({ attempts: ["K2"] });
@@ -182,7 +236,7 @@ test("a changed byte with the hash list kept exits 1; a removed file exits 2; a 
 
 // ---- engineer B's vectors (data only) and engineer C's beacon fixture ------------------------
 import { runVectors } from "./run_vectors.mjs";
-test("engineer B's vectors (revision 4): no disagreement", () => {
+test("engineer B's vectors (unchanged since revision 4): no disagreement", () => {
   const r = runVectors();
   assert.ok(r.agree >= 240, `${r.agree} agree`);
   assert.deepEqual(r.disagree, []);
