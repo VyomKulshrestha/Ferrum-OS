@@ -58,6 +58,16 @@ jobs:
           ruff format --check userland/ledger-core/vectors/generate.py userland/ledger-core/testnet/dev_testnet_check.py
         shell: pwsh
 
+      - name: Test the order gate time source (round arithmetic, high-water mark)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --manifest-path userland/time-source/Cargo.toml --target x86_64-pc-windows-msvc
+          cargo build --lib --release --manifest-path userland/time-source/Cargo.toml --target x86_64-unknown-none
+          rustup component add clippy
+          cargo clippy --lib --manifest-path userland/time-source/Cargo.toml --target x86_64-unknown-none -- -D warnings
+          cargo clippy --all-targets --manifest-path userland/time-source/Cargo.toml --target x86_64-pc-windows-msvc -- -D warnings
+        shell: pwsh
+
       - name: Verify cyber-physical and neural safety contracts
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

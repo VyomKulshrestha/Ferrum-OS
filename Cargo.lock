@@ -262,6 +262,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-time-source"
+version = "0.1.0"
+
+[[package]]
 name = "ferrumos"
 version = "0.2.0"
 dependencies = [
@@ -271,6 +275,7 @@ dependencies = [
  "bootloader",
  "ed25519-dalek",
  "ferrum-ledger-core",
+ "ferrum-time-source",
  "group",
  "lazy_static",
  "linked_list_allocator",
