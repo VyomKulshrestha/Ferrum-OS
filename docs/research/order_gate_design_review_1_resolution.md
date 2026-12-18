@@ -72,3 +72,23 @@ K19 and K16b, default mock, with the review's recommended split if the owner all
 mechanism of K19 (d), now worded as "the kernel writes its own clock"), 9 (X1's raised budgets, values in the
 amendment). New open questions: `recvWindow` (finding 3), the four guestfwd ports (finding 9), the refusal-record
 cap (finding 19).
+
+## Review 2 (short pass on revision 2), resolved in design revision 3 and plan revision 3
+
+Review: `research_notes/next_direction_2026-12-18/order_gate_design_review_2.md`. Both review-1 blockers closed, all
+14 majors fixed; the kill redesign added three major findings in verifier rules (N1 to N3), four minor ones (N4 to N7)
+and one wording point. All accepted.
+
+| # | Severity | Decision | Where fixed |
+|---|---|---|---|
+| N1 | major | Accept. When REVOKE's `detail` shows a failed beacon, check 9 judges earliness by the REVOKE line's `com2_receipt` time (plus the 10.4 offset) against `start(K)`: at or after it, `DEVIATION kill_beacon=<reason>`, exit 0; before it, `kill_early`. `kill_early` by round only when the beacon was ok. | Design 6.5, 13.2 check 9, 14.3; plan 11 reading 8 |
+| N2 | major | Accept. Cancel-all #2 and every sweep at R + 3 or later (a 3 s gap). `open_after_sweep` is P1 only for an order whose exchange time is after `start(R) + 6 s`; an order accepted inside the bound and open after #2 is `EXCHANGE_ORDERING`, exit 0. | Design 6.5, 13.2, 14.2 (K16b, X1, X5), 14.3; plan 2, 5, 6.4, 8, 11 P1 |
+| N3 | major | Accept. Any executed CANCEL_ALL (`kill2` or `resign`) at R + 3 or later satisfies the rule. P1 only for a refusal to sign or an order past the bound left open after one executed. Not sent, unanswered or not executed because of the network, a 418, a reset or a power loss: `LOST`, exit 5. | Design 6.5, 13.2 check 9, 14.3; plan 11 P1 and reading 9 |
+| N4 | minor | Accept. K17 judged only by every landing being within the bound; the `-1021` replies and copies landed are MEASURED. | Design 10.2, 14.2; plan 8 |
+| N5 | minor | Accept. Section 2.6 states it is the only reason table, code 29 changed meaning in revision 2, and reason 72 is unrelated to call 72. | Design 2.6 |
+| N6 | minor | Accept. One definition of a cancel-all's resolution: every boot order accepted at or before `T - 1 s` and not already filled, expired or cancelled, read after the window; all CANCELED means executed. | Design 10.5; plan 10 |
+| N7 | minor | Accept. The plan's claim names the exchange-ordering assumption. | Plan 2 |
+| W | wording | Accept. "Logged while the run was going" dropped as a claim; written as an owner decision: (a) push each snapshot hash to a public run-journal branch at collection time, as the ledger study's journal did; (b) otherwise claim nothing about timing. Default (b) until the owner answers. | Plan 2, 10, 16; design 8.3, 11, 16 q11 |
+
+Cost noted by the review: sweeps and `order end` add about 9 to 12 s per repetition with GTC orders at R + 3; the
+amendment's timing includes it.

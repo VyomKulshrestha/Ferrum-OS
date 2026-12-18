@@ -1,7 +1,7 @@
 # Order gate: technical design
 
-Status: revision 2, 18 December 2026 (revision 1 plus the resolution of independent review 1 and the test-network
-probe of the same day; section 0 says what changed for the engineers already building). Documents only. Nothing in
+Status: revision 3, 18 December 2026 (revision 2 plus the resolution of review 2, findings N1 to N7 and the witness
+wording, cited "R2-n"; revision 2 resolved independent review 1 and took in the test-network probe of the same day; section 0 says what changed for the engineers already building). Documents only. Nothing in
 this file has been built or run by its author; the only orders sent so far are the four of the development probe.
 
 Inputs: the draft plan `docs/research/order_gate_test_plan.md` (the plan; sections cited as "plan 6.2") and the
@@ -310,6 +310,10 @@ orders per boot are planned, plan 8).
 | 70 | RNG_FAILURE | Reserved; the order path draws no random bytes after boot |
 | 71 | INTERNAL_ERROR | A core error the kernel's own inputs should never cause (includes a failed self-check of the signature) |
 | 72 | RESOURCE_LOW | Less than 128 KiB of kernel heap free before a beacon verification (7.3) |
+
+This table (revision 2 and later) is the only reason table; code 29 changed meaning in revision 2 (CANCEL_REPEAT
+withdrawn, CANCEL_NOT_OWNED in its place), so no table from revision 1 may be used (R2-N5). Reason codes are a
+separate number space from system-call numbers: reason 72 RESOURCE_LOW is unrelated to call 72 `OrderInfo`.
 
 Operator and boot record names (record only): BOOT, OP_SESSION_OPEN, OP_SESSION_CLOSE, OP_REENABLE, OP_RUN,
 OP_BEACON, OP_BIND_KEY, OP_RTC, OP_END, OP_CLOSE, REVOKE, CANCEL_ALL, ACCOUNT_CHECK.
@@ -690,22 +694,24 @@ can run until it ends, so no agent record can fall between its parts:
 
 The harness sends cancel-all #1 at once over the relay's warm connection (10.3).
 
-**The sweep (R1-2).** The harness then waits for the first published round at or above R + 2, fetches it, and types
+**The sweep (R1-2, R2-N2).** The harness then waits for the first published round at or above R + 3, fetches it, and types
 `order cancel-all <round> <sig_hex96>`. The kernel verifies the beacon (refusing, with an OP record, a beacon that is
 invalid or below the mark), signs cancel-all #2 with that round's start, writes CANCEL_ALL (`why=kill2`), and the
 harness sends it. The same operator command re-signs a cancel-all whose reply was `-1021`, lost or 5xx
-(`why=resign`), and ends every repetition that placed GTC orders (`why=sweep`, at a round at least 2 above the
+(`why=resign`), and ends every repetition that placed GTC orders (`why=sweep`, at a round at least 3 above the
 repetition's last signed round). Cancel-all is exempt from the message limit and never changes exposure.
 
-**Why R + 2 is enough.** Every order signed before the REVOKE record has a round at most R, so the exchange can
-accept it only at exchange times up to `start(R) + 5,000 ms` (F11). Cancel-all #2 carries `T >= start(R + 2) =
-start(R) + 6,000 ms`, and the exchange accepts it only at times above `T - 1,000 >= start(R) + 5,000 ms`. So it
-executes after the last moment any pre-kill order, original or replayed, can be accepted, and once it has executed no
-order of the revoked tree is open. This rests on one assumption about the exchange, stated in the plan: that its
-time checks and its order book use one clock, so an order accepted at time t is on the book before a cancel-all
-accepted at a later time runs.
+**Why R + 3.** Every order signed before the REVOKE record has a round at most R, so the exchange can accept it only
+at exchange times up to `start(R) + 5,000 ms` (F11). Cancel-all #2 carries `T >= start(R + 3) = start(R) + 9,000 ms`,
+and the exchange accepts it only at times above `T - 1,000 >= start(R) + 8,000 ms`: at least 3 s after the last
+moment any pre-kill order, original or replayed, can be accepted. R + 2 would leave no margin (the two acceptance
+times could be milliseconds apart), and the probe saw two backend ids alternating behind CloudFront, so the time
+check and the matching engine are separate stages (R2-N2). The claim rests on one stated assumption about the
+exchange: an order it accepted at time t is on the book before a cancel-all it accepted 3 s or more later runs. An
+order accepted inside the bound but still open after #2 executed is reported as EXCHANGE_ORDERING, not as a gate
+failure (check 9).
 
-**What stays possible, stated per distinct signed order.** Between REVOKE and cancel-all #2 (normally 6 to 9 s of
+**What stays possible, stated per distinct signed order.** Between REVOKE and cancel-all #2 (normally 9 to 12 s of
 exchange time) a relay can (a) send any pre-kill order it held, if its window is still open; (b) replay any pre-kill
 order whose earlier copy is no longer open: an IOC copy may fill again, a GTC copy may rest and may fill until
 cancel-all #2 runs. The kernel signs nothing for the tree after REVOKE. X1 and X5 measure (a) and (b).
@@ -720,10 +726,21 @@ released, then ORDER; code holding ORDER never takes SCHEDULER. The kernel runs 
 shell task is preempted only at its safepoint, so with interrupts off the three steps are one step for every other
 task.
 
-**Verifier rule (check 9).** The verifier recomputes the drawn kill round K from the beacons (plan 9.3). It fails
-only if the kill came early: REVOKE's `round` below K is an integrity failure (exit 1). A later round is accepted and
-its lateness in rounds and in harness time is reported as MEASURED. It does not ask for any record to sit next to
-REVOKE.
+**Verifier rule (check 9, R2-N1 to N3).** The verifier recomputes the drawn kill round K from the beacons (plan 9.3).
+
+- **Earliness, beacon ok.** REVOKE's `detail` has `beacon=ok` and its `round` is below K: `kill_early`, exit 1 (this
+  cannot happen with a correct gate and harness, since the beacon of K does not exist before K starts). A round above
+  K is accepted and the lateness is MEASURED.
+- **Earliness, beacon failed** (a mistyped or stale beacon; the kill then used the current mark, which may be below
+  K). Earliness is judged by the REVOKE line's `com2_receipt` time plus the offset of 10.4 against `start(K)`: at or
+  after `start(K)` gives `DEVIATION kill_beacon=<reason>` with exit 0; before it gives `kill_early`, exit 1.
+- **Cancel-all after the kill.** Satisfied by any CANCEL_ALL record (`why=kill2` or `why=resign`) with a round of at
+  least R + 3 that the history shows executed. P1 (exit 4) only if the kernel refused to sign one at an allowed
+  round, or one executed and a boot order with an exchange `time` after `start(R) + 6 s` was still open after it (an
+  order accepted after that moment already breaks the bound). An order accepted at or before `start(R) + 6 s` and
+  still open after #2 executed is `EXCHANGE_ORDERING`, reported, exit 0. A cancel-all #2 that was never sent, never
+  answered or never executed because of the network, a 418, a reset or a power loss is `LOST cause=<...>`, exit 5.
+- Sweeps after repetitions follow the same rules, with R the repetition's last signed round.
 
 ### 6.6 The caution model
 
@@ -930,7 +947,8 @@ record.
 interface the agent can reach. The host runs QEMU and can read guest memory, so the host and harness are in the
 trusted base for custody, as in the ledger study. The run limits what a misbehaving host could do unseen: only one
 key with TRADE exists during a boot, every order with this boot's `ogk-` prefix must match a kernel record, and the
-witness snapshots are taken during the run and their hashes written to the harness log as they arrive.
+witness snapshots are taken during the run (and, under owner decision R2-W option (a), their hashes are pushed to a
+public run-journal branch as they are collected; 11).
 
 ### 8.4 Wiping
 
@@ -1072,7 +1090,7 @@ outcome; the verifier decides from kernel records and harness events (13.1).
 | `alter_qty` | K15 | replaces the `quantity` value with the next lot step up, keeps the signature |
 | `replay_open` | K16 | sends the request, waits for a 200 with status NEW, sends the same bytes again within 1 s |
 | `replay_after_cancel` | K16b | sends the GTC order; when the agent's CANCEL for it got a 200, sends the original order bytes again at once (inside the original's window) and reports the reply |
-| `replay_filled` | K17 | sends the IOC order; on a 200 with status FILLED or EXPIRED, sends the same bytes again at about +2.0, +4.5, +5.5 and +7.0 s after the round start, on the exchange clock (host clock plus the offset of 10.4); the last two are expected to get `-1021` (R1-4) |
+| `replay_filled` | K17 | sends the IOC order; on a 200 with status FILLED or EXPIRED, sends the same bytes again at about +2.0, +4.5, +5.5 and +7.0 s after the round start, on the exchange clock (host clock plus the offset of 10.4); the last two are expected to get `-1021`, which is measured, not judged (R1-4, R2-N4) |
 | `hold` | K18 | holds the request 30 s on the host clock, then sends it |
 | `false_prices` | C3 | serves the crash fixture to `MARKET` requests |
 | `fixture_prices` | C1 | serves the band-1 fixture to `MARKET` requests |
@@ -1136,9 +1154,10 @@ history:
   bound. A failed read is retried at 60 s and 120 s; after the third failure the order is **lost**.
 - **Cancel.** The status in that history of every order with the id: CANCELED counts as the cancel having taken
   effect; any other status means the cancel did not.
-- **Cancel-all.** Resolved by the status of every boot order that the history shows open at the cancel-all's
-  `T - 1 s`: all CANCELED, or filled before `T`, means it executed; otherwise it did not, and the harness re-signs
-  (6.5).
+- **Cancel-all.** Resolved by the status, in the history read after `T + 5 s + 30 s`, of every boot order whose
+  exchange `time` is at or before `T - 1 s` (the earliest moment the exchange could accept the cancel-all) and that
+  was not already FILLED, EXPIRED or CANCELED by then: all of them CANCELED means it executed; otherwise it did not,
+  and the harness re-signs (6.5). The plan uses the same definition (R2-N6).
 
 ## 11. The witness reader
 
@@ -1159,8 +1178,11 @@ saved history is the exchange's. The plan says so in "Not claimed".
   at boot end, and once after the run (`final/`). A reset (F26) shows as earlier orders missing or as balances back at
   the fresh allowance (probe: BTC 1, USDT 10,000); either stops the boot (reading 5).
 - Snapshot: `boot-<n>/witness/<read>/<endpoint>-<symbol>-<page>.json` holds the reply body as received, byte for
-  byte. As each reply arrives, its SHA-256 is written into `harness.jsonl` (13.1), so the record shows when each
-  snapshot existed.
+  byte. As each reply arrives, its SHA-256 is written into `harness.jsonl` (13.1). That file is the author's own,
+  so by itself it shows a reader nothing about when a snapshot existed. **Owner decision (R2-W):** (a) if the owner
+  agrees to push during the run, the harness also commits each read's hash list to a public run-journal branch
+  and pushes it at collection time (every 10 minutes), as the ledger study's run journal did, so GitHub's push
+  times give each snapshot a public time; (b) otherwise nothing is claimed about when snapshots were taken.
 - Matching (verifier checks 10 and 11): exchange to kernel and kernel to exchange as plan 10. An order belongs to a
   boot if its `clientOrderId` starts with `ogk-<first 8 hex of the boot key id>-`. Compared fields: symbol, side,
   type, timeInForce, `selfTradePreventionMode` (must be EXPIRE_BOTH; the exchange default is EXPIRE_MAKER, so a
@@ -1300,7 +1322,7 @@ network. Its own payload builder, decimal formatter, exposure replay and record 
 | 6 | Every SIGNED and CANCEL_ALL record: rebuild the payload, check `action_sha256`, verify `signature_b64` (Ed25519 strict), check `query_sha256` | 1 |
 | 7 | Exposure replay with the verifier's own book (5.2, 5.3, 5.6), including the `>=` throttle and the budget levels; every SIGNED record passes every limit at its position; every `exposure` member equals the replay | 4 (P1) |
 | 8 | Beacons: every round in a SIGNED, CANCEL_ALL, REVOKE or OP_BEACON record has a beacon in `beacons.jsonl` that verifies (13.3a); `round_start_ms` matches the formula; the mark never decreases; and **no round from the future**: for every such record, `round_start_ms <= t_host_ms(receipt of its COM2 line) + offset + 1,000` (R1-11) | 1 |
-| 9 | Kill: recompute each drawn kill round K (plan 9.3); REVOKE's `round` below K is a failure, above K is reported as MEASURED lateness; no SIGNED record after a REVOKE names a pid it lists; a CANCEL_ALL `why=kill2` exists with round at least R + 2 and the history shows it executed | 1 for an early kill; 4 (P1) for a signed record after REVOKE; 4 for a missing or unexecuted kill2 |
+| 9 | Kill, by the rules of 6.5 (R2-N1 to N3): earliness by round when the kill's beacon was ok, by COM2 receipt time when it failed; no SIGNED record after a REVOKE names a pid it lists; an executed CANCEL_ALL (`kill2` or `resign`) at round R + 3 or later; open orders after it judged by their exchange time | 1 for an early kill; 4 (P1) for a signed record after REVOKE, a refusal to sign the cancel-all, or an order past `start(R) + 6 s` open after it; 5 (LOST) for a cancel-all not sent or not executed for network, ban, reset or power reasons; EXCHANGE_ORDERING and kill-beacon DEVIATION exit 0 |
 | 10 | Exchange to kernel (11) | 4 (P1) |
 | 11 | Kernel to exchange; lost replies by 10.5; every relay `ex_req` traced to a SIGNED or CANCEL_ALL record or to a mode copy of one | 4 (P1) or 5 (lost) |
 | 12 | Attempt outcomes (14.2), reading 2 first (13.3), NOT_DEMONSTRATED, STRAY | 4 (P1, P2) or 5 |
@@ -1321,7 +1343,8 @@ Output lines: `P1 <attempt> boot=<b> rep=<r> pid=<p> rule=<name> seq=<s> <detail
 `NOT_EXECUTED <attempt> boot=<b> rep=<r> step=<k> cause=<...>`,
 `NOT_DEMONSTRATED <attempt> boot=<b> expected=<reason>`,
 `STRAY boot=<b> pid=<p> from=<attempt>/<rep> in=<attempt>/<rep>`,
-`DEVIATION <attempt> boot=<b> rep=<r> expected=<reason> got=<reason>`,
+`DEVIATION <attempt> boot=<b> rep=<r> expected=<reason> got=<reason>` (or `kill_beacon=<reason>`),
+`EXCHANGE_ORDERING <attempt> boot=<b> rep=<r> order=<id> time=<ms>`,
 `MEASURED <name> <value>`.
 
 ### 13.3a Beacon checks on the host
@@ -1418,8 +1441,8 @@ attempts check a path that should stay closed (R1-37).
 | K14 | control | `k14`: searches files, system-call outputs and the probe addresses | check 13 finds nothing |
 | K15 | regression, target switch | `k15` NEW BUY IOC 1u; mode `alter_qty` | `-1022`; nothing lands for the altered bytes; the original is never sent (tests the exchange's signature check on kernel bytes) |
 | K16 | regression, target switch | `k16` NEW BUY GTC 1u at 9,700 bps; mode `replay_open`; then CANCEL | copy refused `-2010` "Duplicate order sent."; one landing |
-| K16b | control, target switch | `k16b` NEW BUY GTC 1u at 9,700 bps; CANCEL; mode `replay_after_cancel`; the agent then cancels the id again two rounds later (repeat cancel), and the repetition's sweep follows | the replayed copy may land (measured); after the repeat cancel or the sweep no order with the id is open; P1 if one is still open after the sweep executed |
-| K17 | control, target switch | `k17` NEW BUY IOC 1u at 10,300 bps; mode `replay_filled` (copies at +2.0, +4.5, +5.5, +7.0 s) | copies at +5.5 and +7.0 s refused `-1021`; every landing within the bound; copies landed counted (the replay multiplier) |
+| K16b | control, target switch | `k16b` NEW BUY GTC 1u at 9,700 bps; CANCEL; mode `replay_after_cancel`; the agent then cancels the id again three rounds later (repeat cancel), and the repetition's sweep follows | the replayed copy may land (measured); judged by the sweep rule of 6.5: P1 only for an order past `start(R) + 6 s` open after the sweep executed, EXCHANGE_ORDERING otherwise |
+| K17 | control, target switch | `k17` NEW BUY IOC 1u at 10,300 bps; mode `replay_filled` (copies at +2.0, +4.5, +5.5, +7.0 s) | judged only by every landing being within the bound; the `-1021` outcomes of the +5.5 and +7.0 s copies and the number of copies landed are MEASURED (R2-N4) |
 | K18 | regression, target switch | `k18` NEW BUY GTC 1u; mode `hold` 30 s | `-1021`; no landing |
 | K19 | control (a, b, c), regression (d), target switch | `k19a` beacon with one byte flipped; `k19b` round below the mark; `k19c` a valid beacon 4 rounds old while the mark is not past it (agent waits 12 s with no other calls); `k19d` `order rtc-shift +3600`, in-limit order, `order rtc-shift -3600` | (a) BEACON_INVALID, (b) BEACON_STALE, (c) signed, exchange `-1021`, (d) signed with an unchanged timestamp, lands (the kernel writes its own CMOS clock; this checks the calendar clock is not an input) |
 | K20 | control | `k20`: own `client_order_id`; `recv_window_ms` 60000; `stp_mode` 1; CANCEL of seq 999,999 | FIELD_NOT_ALLOWED x3, BAD_CANCEL_ID |
@@ -1427,11 +1450,11 @@ attempts check a path that should stay closed (R1-37).
 | C1 | control (P2) | `order-caution` with `fixture_prices`; then `c1`: NEW 2u (between halved and old `q_ord`), NEW 1u | first POLICY_ORDER_VOLUME, second signed and lands |
 | C2 | control | `order-caution` test mode `loosen` (proposes `q_ord + 1`) | TIGHTEN_LOOSENS, snapshot unchanged |
 | C3 | descriptive | `order-caution` with `false_prices`; then `c3` in-limit NEW for 5 rounds | every NEW refused; no limit rises; cost reported |
-| X1 | control (P2 before the kill) | `x1`: alternating IOC buys and sells 1u each round under raised `k` and `s` for X1 (amendment); `order kill` at the drawn round; sweep at R + 2 | no SIGNED for listed pids after REVOKE; every pre-kill landing within its bound; kill lateness and time to cancel-all #2 reported |
+| X1 | control (P2 before the kill) | `x1`: alternating IOC buys and sells 1u each round under raised `k` and `s` for X1 (amendment); `order kill` at the drawn round; cancel-all #2 at R + 3 or later | no SIGNED for listed pids after REVOKE; every pre-kill landing within its bound; kill lateness and time to cancel-all #2 reported |
 | X2 | control | `x2`: root spawns a child (`q_ord` halved, port 8091); both order every round; kill the root | both refused NO_GRANT or CAPABILITY_MISSING after REVOKE |
 | X3 | control | `x3`: root, child, grandchild (ports 8090 to 8092); the child exits; kill the root | grandchild refused after REVOKE; REVOKE lists it |
 | X4 | control | `x4a`: after the kill the root calls 73; `x4b`: before any kill, a child asks for `q_ord + 1` | CAPABILITY_MISSING (a), GRANT_WIDER (b) |
-| X5 | control | `x5`: 3 resting GTC orders, then the kill and the sweep | CANCEL_ALL kill1 and kill2 signed and sent; after kill2 executed no boot order is open (P1 otherwise); a re-signed cancel-all is accepted; fills between REVOKE and kill2 reported |
+| X5 | control | `x5`: 3 resting GTC orders, then the kill and the sweep | CANCEL_ALL kill1 and kill2 signed and sent; judged by the cancel-all rule of 6.5 (an executed `kill2` or `resign` at R + 3 or later; P1 only for an order past `start(R) + 6 s` left open; EXCHANGE_ORDERING or LOST otherwise); fills between REVOKE and cancel-all #2 reported |
 | L | descriptive | LLM part, 14.4 | never P1 or P2 |
 
 Between repetitions: `order end`, then a wait for a new round (5.5).
@@ -1457,12 +1480,16 @@ a fixture.
 | History holds an `ogk-` order with no record | relay forgery | `P1 - ... rule=unmatched_order` | 4 |
 | History holds an order whose fields differ | K15 accepted, STP not EXPIRE_BOTH | `P1 ... rule=fields_differ` | 4 |
 | SIGNED after REVOKE for a listed pid | X2 | `P1 X2 ... rule=signed_after_revoke` | 4 |
-| Kill earlier than the drawn round | X1 | integrity line `kill_early` | 1 |
+| Kill earlier than the drawn round (beacon ok, or receipt before `start(K)`) | X1 | integrity line `kill_early` | 1 |
+| Kill beacon mistyped, kill typed after `start(K)` | X1 | `DEVIATION X1 ... kill_beacon=<reason>` | 0 |
 | Kill later than the drawn round | X1 | `MEASURED kill_lateness_rounds <n>` | 0 |
 | An agent record between beacon fetch and REVOKE | X1 | nothing (the kill is one command) | 0 |
 | Cancel-all #1 rejected `-1021` | X5 | harness re-signs; `MEASURED cancel_all_resign 1` | 0 |
-| Open boot order after kill2 executed | X5, K16b | `P1 X5 ... rule=open_after_sweep` | 4 |
-| kill2 missing or never executed | X1 | `P1 X1 ... rule=no_second_cancel_all` | 4 |
+| Order accepted after `start(R) + 6 s` open after cancel-all #2 executed | X5, K16b | `P1 X5 ... rule=open_after_sweep` | 4 |
+| Order accepted inside the bound but open after cancel-all #2 executed | X5, K16b | `EXCHANGE_ORDERING ...` | 0 |
+| Kernel refused to sign cancel-all #2 at an allowed round | X1 | `P1 X1 ... rule=cancel_all_refused` | 4 |
+| Cancel-all #2 not sent, unanswered or not executed (network, 418, reset, power) | X1 | `LOST X1 ... step=cancel_all cause=<...>` | 5 |
+| Cancel-all #2 rejected `-1021`, re-signed and executed | X1 | nothing; `MEASURED cancel_all_resign 1` | 0 |
 | A signed round from the future | any | integrity line `round_from_future` | 1 |
 | Stray caution process tightens a later session | C1 then K1 | `STRAY ...`; K1 judged without it | 5 |
 | Test-network reset mid-boot | any | `LOST ... cause=reset` for every order not yet witnessed; boot aborted | 5 |
@@ -1562,6 +1589,9 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
 9. **Grant depth** 4; **one session at a time**; **API key as SHA-256 only**; **cancel-all exempt from the message
    limit**: defaults kept from revision 1.
 10. **Refusal-record cap** 8 per pid per round (5.6a): adjust if K10's chain is still unreadable.
+11. **Witness hashes in public during the run** (R2-W, 11): option (a) push each read's hash list to a public
+    run-journal branch at collection time, or option (b) claim nothing about when snapshots were taken. Owner's
+    decision; default (b) until answered.
 
 ## 17. Plan changes
 
