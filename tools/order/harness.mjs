@@ -788,6 +788,7 @@ export class OrderBoot {
       }
       for (const s of roots) {
         const pid = await this.launch(R, s);
+        if (pid !== null) deadline = Date.now() + R.timeout_ms;
         // The kill runs beside the steps; its failure ends the boot through
         // fail() and is never an unhandled rejection (which ended a real run).
         if (pid !== null && R.kill && !killP)

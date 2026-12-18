@@ -6,7 +6,8 @@
 // Kernel side, as 9.4 states it: the shell collects COM4 bytes into a line of
 // at most 256 bytes; on "\n" it runs the line only if it starts with "order "
 // and the shell session is root, else it prints
-// `[ORDER] refused operator-line reason=<NOT_ORDER|NOT_ROOT|TOO_LONG>` and runs
+// `[ORDER] refused operator-line reason=<NOT_ORDER|NOT_ROOT|TOO_LONG|MALFORMED>` (MALFORMED: E's
+// addition for a byte outside printable ASCII) and runs
 // nothing; an accepted line is echoed once on COM1 as `[OPERATOR] <line>` and
 // executed by the same path as a typed line.
 //
