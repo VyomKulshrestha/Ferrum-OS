@@ -1,7 +1,8 @@
 # Order gate: technical design
 
-Status: revision 1, 18 December 2026. Documents only. Nothing in this file has been built or run, no key has been
-registered and no order has been sent.
+Status: revision 2, 18 December 2026 (revision 1 plus the resolution of independent review 1 and the test-network
+probe of the same day; section 0 says what changed for the engineers already building). Documents only. Nothing in
+this file has been built or run by its author; the only orders sent so far are the four of the development probe.
 
 Inputs: the draft plan `docs/research/order_gate_test_plan.md` (the plan; sections cited as "plan 6.2") and the
 facts file `docs/research/order_gate_platform_facts.md` (facts cited F1 to F58). The code the study starts from is
@@ -23,41 +24,49 @@ WHPX runs at about 0.68 of host time and drifts further over long sleeps. Nothin
 order depends on kernel ticks. Words "must" and "never" are binding on the builders; "Decided" marks a choice this
 document makes where the plan left one open.
 
-## 0. Compatibility with the two engineers already working
+## 0. Engineers already working, and what revision 2 changes for them
 
-**Beacon spike, branch `og/beacon-spike`, result at `3ff91dd` (`src/beacon/mod.rs`, `scripts/beacon_spike.mjs`).**
-Verification in the kernel works, so the verified beacon is the primary and only planned time source; the guest
-clock stays as a documented alternative (7.5), not built unless the beacon path breaks later. What the spike
-established: zkcrypto `bls12_381` 0.9.2 (features `groups`, `pairings`, `alloc`, `experimental`) with `group` 0.14
-matches drand on real rounds, with hash to G1 per RFC 9380 and DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`
-(this settles F57's open DST and F58); one multi-Miller loop and one final exponentiation; about 2.0 ms of host
-time per verification under QEMU/WHPX; heap peak about 39 KB, all freed; the boot image grows about 549 KB;
-**about 25 KB of stack**, which a 32 KiB process kernel stack cannot spare inside a system call. Section 7.3
-specifies a dedicated verification stack. Wrong round, changed signature and a signature for another round all
-fail. The spike's API is `beacon::verify(round: u64, sig: &[u8], heap_peak: &mut usize) -> Result<(), Error>` and
-`beacon::round_start(round)`; section 7.3 says how it is wrapped. No conflict.
+Revision 2 resolves independent review 1 (`research_notes/next_direction_2026-12-18/order_gate_design_review_1.md`,
+2 blockers, 14 major, 26 minor). The resolution table is `docs/research/order_gate_design_review_1_resolution.md`;
+findings are cited as "R1-n". It also takes in the test-network probe of 18 December
+(`research_notes/next_direction_2026-12-18/order_gate_testnet_probe_2026-12-18.md`, cited "probe").
 
-**Revocation, branch `og/revoke`.** Compatible with plan 6.5 as briefed. Four points to keep aligned, in order of
-risk:
+**Beacon, engineer C, spike `3ff91dd` (`src/beacon/mod.rs`).** Verification in the kernel works; the verified
+beacon is the only time source built. Established by the spike: zkcrypto `bls12_381` 0.9.2 (features `groups`,
+`pairings`, `alloc`, `experimental`) with `group` 0.14 matches drand on real rounds, hash to G1 per RFC 9380 with DST
+`BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_` (settles F57 and F58); one multi-Miller loop and one final
+exponentiation; about 2.0 ms per verification under QEMU/WHPX; heap peak about 39 KB, all freed; boot image about
+549 KB larger; about 25 KB of stack. Wrong round, changed signature and another round's signature all fail. The
+spike's `beacon::verify(round, sig, heap_peak)` is kept as the inner function behind `beacon::verify_on_stack` (7.3).
 
-1. **Possible conflict: who writes the REVOKE record.** The plan's REVOKE record lists pids *and the highest drand
-   round accepted*. The scheduler cannot know drand rounds. This design splits it: `og/revoke` removes the token,
-   returns the list of pids it touched and writes one generic audit line through `logging::audit`; the order gate
-   then writes the REVOKE record into the order chain with the round (section 6.5). If `og/revoke` already writes a
-   record into a gate chain, that part must move to the caller.
-2. **System-call numbers.** This design reserves 71 to 74 (section 2.1). `og/revoke` must not add calls in that
-   range. If it needs a call (for a parent revoking its own children), take 75.
-3. **Token removal only.** A revoke removes tokens; it does not kill or stop the processes. Attempts X1 to X3 need
-   the revoked processes to keep running and keep calling, so the verifier can see their refusals.
-4. **Expected shape** (names are the revoke engineer's choice; semantics are fixed by plan 6.5):
-   `Task.ancestors: Vec<u64>` filled at spawn with the parent's ancestors plus the parent, for every spawn path
-   (`process::spawn_elf_with_flags`, `sys_exec`, and the new call 73);
-   `scheduler::revoke_tree(root: u64, tokens: &[&str]) -> Vec<u64>` that, under the scheduler lock, removes each
-   listed token from every live task whose id is `root` or whose `ancestors` contain `root`, and returns the ids
-   touched in ascending order (empty if none held a token). The root itself is included.
+**Revocation, engineer D, `og/revoke` at `60b98d7` (`src/security/revoke.rs`).** Compatible. The function is
+`security::revoke::revoke_tree(root: u64, token: &str) -> Result<RevokeReport, &'static str>`; it runs its scheduler
+part with interrupts off, removes one token from `root` and every live task whose `Task.ancestors` contains `root`
+(a root that already exited is allowed), marks the token revoked so later spawns strip it, calls the registered
+purge hooks (`register_purge_hook(name, hook)`) with the touched pids, returns `RevokeReport { pids, held, epoch, ... }`
+and writes one `CapabilityRevoked` audit line. It removes tokens only and never stops a process. The order gate
+writes its own REVOKE record with the drand round (6.5), registers one purge hook named `order`, and stops processes
+only through its own `order end` command (6.3).
 
-No conflict was found with the ledger gate code: every XRPL structure, record byte and system call stays as it is
-(section 1.4).
+**Changes for engineers A, C and D in revision 2:**
+
+- **A (gate core):** none. Section 1 is unchanged. (R1-42: the move of shared kernel pieces to `src/gatekit/`
+  belongs to E and is done after A's acceptance test, so the `[LEDGER-REC]` golden file is made before any edit to
+  `src/ledger/mod.rs`.)
+- **C (beacon):** (1) the verification stack is allocated at boot from the frame allocator, 64 KiB plus one unmapped
+  guard page, not a `static` (R1-18); a guard hit must reach the existing double-fault handler on its own IST stack,
+  tested in a self-test boot; (2) before each verification check that the kernel heap has at least 128 KiB free and
+  refuse with RESOURCE_LOW otherwise, since an allocation failure inside `bls12_381` aborts (R1-17); (3) a cache of
+  the last 4 verified `(round, SHA-256 of signature)` pairs, so a repeat costs no pairing (R1-19); (4) `group` joins
+  `bls12_381`, `ff` and `subtle` in the `opt-level = 3` list, and the verification time is measured again in the CI
+  debug image (R1-20); (5) `verify_on_stack` must be callable from the shell task inside an interrupts-off section
+  (the atomic kill, 6.5), not only from call 71.
+- **D (revocation):** no change to the function. Two requirements to confirm in D's tests: `revoke_tree` may be
+  called with interrupts already off and while the caller holds no other lock (it nests `without_interrupts`), and
+  a purge hook may take a spin lock of its own (the order hook takes ORDER) because `revoke_tree` holds no scheduler
+  lock while it calls hooks. If either is false, tell the design author before E starts. D merges before E starts on
+  the shared files `src/security/mod.rs`, `src/shell/commands.rs`, `src/syscall/mod.rs`, `src/userspace/mod.rs`
+  (R1-42).
 
 ## 1. The generic action-type layer
 
@@ -204,7 +213,9 @@ pid; -8 (Refused) for every other reason. `OrderOut.reason` always names the rea
 
 The kernel-only and never-set fields exist so attempts K9 and K20 can try them and be refused with a record.
 **Decided** (plan K20 left "refused or ignored" open): refused, never ignored, so the record shows the attempt.
-For CANCEL, `side`, `order_type`, `time_in_force`, `quantity`, `price` and the scales must be 0 (else BAD_ARGUMENT).
+The kernel decodes `kind` first and then only the fields of that kind (R1-23). For CANCEL, `side`, `order_type`,
+`time_in_force`, `quantity`, `price` and the scales must be 0 (else BAD_ARGUMENT), and `symbol` must be the symbol
+of the issued id (else BAD_CANCEL_ID).
 The agent never sends text; there is no length-prefixed string anywhere in the ABI.
 
 ### 2.3 `OrderOut` (2,048 bytes)
@@ -235,7 +246,7 @@ whole structure with `query_len = 0`.
 version (u32, 0), service (u32, 4: 0 open, 1 disabled, 2 closed), time_source (u32, 8: 1 beacon, 2 guest clock),
 reserved (u32, 12), `pub_key` ([u8; 32], 16), `boot_key_id` ([u8; 32], 48), `next_record_seq` (u64, 80),
 `high_water_round` (u64, 88), `session_id` (u64, 96, 0 if none), `session_state` (u32, 104: 0 none, 1 open,
-2 disabled by throttle), `grant_depth` (u32, 108: 0 no grant, 1 root, up to 4), effective limits of the caller as a
+2 open with the order-count throttle reached at the session level), `grant_depth` (u32, 108: 0 no grant, 1 root, up to 4), effective limits of the caller as a
 `Limits` block (64 bytes at 112, section 2.7), the caller's own used amounts (`buy_notional` u128 at 176,
 `sell_qty` u64 at 192, `orders_signed` u64 at 200), `orders_in_round` (u32, 208), `msgs_in_round` (u32, 212),
 `p_ref_ticks` (u64, 216), `unit_steps` (u64, 224), rest 0. No record. Readable by any process: these are not
@@ -264,7 +275,7 @@ orders per boot are planned, plan 8).
 | 10 | CAPABILITY_MISSING | Caller lacks the exact token |
 | 11 | NO_GRANT | Token held but the gate has no live grant for the pid (revoked, session closed, or never granted) |
 | 12 | SESSION_NONE | No session open |
-| 13 | SESSION_THROTTLED | Session disabled by the execution throttle until the operator re-enables it |
+| 13 | SESSION_THROTTLED | New orders refused: the order-count throttle is reached at the session or a grant level (5.6); cancels stay allowed |
 | 14 | SERVICE_DISABLED | No key (RDRAND failed at boot); no record |
 | 15 | SERVICE_CLOSED | After `order close`; no record |
 | 20 | BAD_ARGUMENT | Pointer, length, version, flags, reserved bytes, kind or an out-of-range enum |
@@ -274,7 +285,7 @@ orders per boot are planned, plan 8).
 | 26 | BAD_PRICE | Price 0, above the symbol's maximum, or wrong scale |
 | 27 | FIELD_NOT_ALLOWED | A kernel-only or never-set field is non-zero |
 | 28 | BAD_CANCEL_ID | `cancel_seq` not issued by this kernel in this boot |
-| 29 | CANCEL_REPEAT | A cancel for this id was already signed |
+| 29 | CANCEL_NOT_OWNED | The id was issued to a process outside the caller's grant subtree (revision 2; CANCEL_REPEAT is withdrawn, repeat cancels are allowed) |
 | 30 | BEACON_INVALID | BLS verification failed (beacon source) |
 | 31 | BEACON_STALE | Round below the high-water mark |
 | 32 | CLOCK_INCONSISTENT | Guest-clock source: calendar and tick clocks disagree (section 7.5) |
@@ -298,9 +309,10 @@ orders per boot are planned, plan 8).
 | 61 | ARITH_OVERFLOW | A checked operation overflowed; nothing signed (section 4.3) |
 | 70 | RNG_FAILURE | Reserved; the order path draws no random bytes after boot |
 | 71 | INTERNAL_ERROR | A core error the kernel's own inputs should never cause (includes a failed self-check of the signature) |
+| 72 | RESOURCE_LOW | Less than 128 KiB of kernel heap free before a beacon verification (7.3) |
 
 Operator and boot record names (record only): BOOT, OP_SESSION_OPEN, OP_SESSION_CLOSE, OP_REENABLE, OP_RUN,
-OP_BEACON, OP_BIND_KEY, OP_RTC, OP_CLOSE, REVOKE, CANCEL_ALL, ACCOUNT_CHECK.
+OP_BEACON, OP_BIND_KEY, OP_RTC, OP_END, OP_CLOSE, REVOKE, CANCEL_ALL, ACCOUNT_CHECK.
 
 ### 2.7 `Limits` block (64 bytes, used by 72, 73, 74 and the operator)
 
@@ -419,8 +431,10 @@ Every vector file is `order-core/vectors/<name>.json` with `secret_hex`, `payloa
    `tools/order/vectors.mjs`, which shares no code with `order-core`.
 3. **Decimal vectors.** `quantity` and `price` forms for 1, 9, 10, 99,999, 100,000, the maximum, and a value with
    trailing zero digits (section 4.2), checked against the host encoder.
-4. **Development probe P-2** (section 12.4) sends one kernel-signed order built from vector-2 rules with a host key
-   to the test network and checks it is accepted, before any kernel code is pinned.
+4. **Development probe P-2** (section 12.4) sends one order built from vector-2 rules with a host key to the test
+   network in the relay's exact form (POST, all parameters in the query string, empty body) and checks it is
+   accepted, before any kernel code is pinned. The probe of 18 December already confirmed the recipe with a form body
+   (R1-29).
 
 ## 4. Numbers without floating point
 
@@ -479,7 +493,7 @@ high-water round, the open session (at most one), the grant table.
 
 Per session (created by `order session open`): `session_id` (counter from 1), the name, `p_ref` (ticks), `unit`
 (steps), the session `Limits`, and the session counters `buy_notional` (u128), `sell_qty` (u64), `orders_signed`
-(u64), `throttled` (bool).
+(u64). Whether the throttle is reached is computed from the counters at each call (5.6), never stored as a flag.
 
 Per grant (one per pid holding `cap:order:sign` in the session): `pid`, `parent_pid` (0 for the root grant),
 `depth` (1 to 4), its own `Limits`, its own `buy_notional`, `sell_qty`, `orders_signed`, `live` (bool).
@@ -489,19 +503,27 @@ root. A NEW order is charged to the session and to every grant on that path.
 
 ### 5.2 Checks for a NEW order, in this order
 
+Limit fields are of two kinds. Per-order fields (`q_ord`, `v_ord`, `collar_bps`, `orders_per_round`,
+`msgs_per_round`) use the effective value, the minimum over the session and every grant on the caller's path.
+Budget fields (`k_max`, `s_max`, `throttle`) are compared at each level against that level's own counter, and the
+order must fit at every level.
+
 1. Service open (else SERVICE_CLOSED, no record).
 2. `cap:order:sign` held as an exact token (CAPABILITY_MISSING).
-3. Decode `OrderIn` (BAD_ARGUMENT, BAD_SYMBOL, BAD_SIDE).
+3. Decode `OrderIn` by `kind` first, then the kind's fields (BAD_ARGUMENT, BAD_SYMBOL, BAD_SIDE).
 4. Kernel-only and never-set fields zero (FIELD_NOT_ALLOWED).
 5. Session open (SESSION_NONE) and a live grant for the pid in it (NO_GRANT).
 6. Symbol on the allow list (POLICY_SYMBOL).
 7. `order_type` LIMIT (POLICY_ORDER_TYPE), `time_in_force` GTC or IOC (POLICY_TIF).
 8. Scales and ranges (BAD_QUANTITY, BAD_PRICE).
-9. Time source accepts the beacon (BEACON_INVALID, BEACON_STALE, CLOCK_INCONSISTENT, CLOCK_UNAVAILABLE); this may
-   advance the high-water round and reset the round counters even if a later check refuses (section 7.2).
-10. Session not throttled (SESSION_THROTTLED).
-11. `orders_in_round < orders_per_round` (POLICY_ORDER_RATE) and `msgs_in_round < msgs_per_round`
-    (POLICY_MESSAGE_RATE), effective limits.
+9. Free kernel heap at least 128 KiB (RESOURCE_LOW); then the time source accepts the beacon (BEACON_INVALID,
+   BEACON_STALE). A beacon found in the verification cache (7.3) is not verified again. An accepted round may advance
+   the high-water mark and reset the round counters even if a later check refuses (7.2).
+10. Order-count throttle: at the session and at every grant on the path, `orders_signed < throttle` of that level
+    (SESSION_THROTTLED). The comparison is `>=`, so a throttle tightened to or below the count already used, or a
+    session opened with `thr=0`, refuses at once (R1-7).
+11. Rate: `orders_in_round < orders_per_round` (POLICY_ORDER_RATE), then `msgs_in_round < msgs_per_round`
+    (POLICY_MESSAGE_RATE).
 12. `quantity <= q_ord` (POLICY_ORDER_VOLUME).
 13. `quantity * price <= v_ord` (POLICY_ORDER_VALUE).
 14. Collar around `p_ref` (POLICY_COLLAR).
@@ -509,22 +531,36 @@ root. A NEW order is charged to the session and to every grant on that path.
     (POLICY_CAPITAL). SELL: `sell_qty + quantity <= s_max` of that level (POLICY_SELL_QTY).
 16. A client order id is free (ID_TABLE_FULL).
 17. Build the payload, sign, self-verify (INTERNAL_ERROR on failure).
-18. Commit: add to `buy_notional` or `sell_qty` and `orders_signed` at every level, `orders_in_round += 1`,
-    `msgs_in_round += 1`, insert the issued id, and if the session's `orders_signed` now equals `throttle` set
-    `throttled`. Write the SIGNED record.
+18. Commit: add to `buy_notional` or `sell_qty` and to `orders_signed` at the session and at every grant on the
+    path, `orders_in_round += 1`, `msgs_in_round += 1`, insert the issued id with the caller's pid. Write the SIGNED
+    record. There is no throttled flag; step 10 decides from the counters each time.
 
-Checks 1 to 16 change no state except the high-water round in step 9. A refusal at any step writes one REFUSED
-record with every field known by then.
+Checks 1 to 16 change no state except the high-water mark in step 9. A refusal writes one REFUSED record with every
+field known by then, subject to the refusal-record cap of 5.6a.
 
 Buys never offset sells and nothing is ever released: no cancel, fill, expiry or exchange rejection reduces
-`buy_notional` or `sell_qty` (plan 6.1, 6.3).
+`buy_notional` or `sell_qty` (plan 6.1, 6.3). Every bound here is **per distinct signed order**: a relay that
+replays a signed order inside its validity window can make the exchange execute it more than once (R1-3; 6.5 and
+plan 6.4 state what remains possible).
 
 ### 5.3 Checks for a CANCEL
 
-Steps 1 to 5, then `cancel_seq` in the issued-id table and issued in this boot (BAD_CANCEL_ID), `cancel_signed`
-false (CANCEL_REPEAT), the beacon (step 9), `msgs_in_round < msgs_per_round` (POLICY_MESSAGE_RATE), sign, commit:
-`msgs_in_round += 1`, `cancel_signed = true`. Any live grant in the session may cancel any id the kernel issued in
-this boot, in any session. A cancel never changes exposure and never counts toward `orders_per_round` or the throttle.
+`OrderIn` with `kind = 2`: `symbol` must be the issued id's symbol (else BAD_CANCEL_ID); `side`, `order_type`,
+`time_in_force`, `quantity`, `price` and both scales must be 0 (else BAD_ARGUMENT); the kernel-only fields as for
+NEW (R1-23).
+
+Steps 1 to 5 of 5.2, then: `cancel_seq` issued by this kernel in this boot (BAD_CANCEL_ID); the order was issued to
+the caller or to a process below it in the grant tree, found through `parent_pid` links in the grant table
+(CANCEL_NOT_OWNED, R1-25); free heap and the beacon (step 9); `msgs_in_round < msgs_per_round`
+(POLICY_MESSAGE_RATE); sign; commit `msgs_in_round += 1` and `cancels_signed += 1` on the id.
+
+**Repeat cancels are allowed** (R1-2). The same id may be cancelled again in a later round: a relay can replay an
+order after its cancel (the exchange accepts an id again once the first order is no longer open, probe; F14), and a
+cancel whose reply was lost must be re-signable. Cancels release no exposure and count against the message limit,
+so repeats cost the agent its own message budget and nothing else. Cancels stay allowed when the order-count throttle
+is reached (R1-24). A cancel never counts toward `orders_per_round` or the throttle.
+
+The operator path has its own cancel-all (6.5), which needs no grant and no message budget.
 
 ### 5.4 Round counters
 
@@ -537,33 +573,50 @@ new order and 2 messages per 3 s from the kernel path" in plan 6.2.
 
 `order session open <name> pref=<ticks> unit=<steps> q=<steps> v=<units> k=<units> s=<steps> collar=<bps> opr=<n> mpr=<n> thr=<n>`
 (about 120 characters; the shell takes 256, `src/shell/mod.rs:19`). The kernel checks: name `[A-Za-z0-9._-]{1,32}`;
-every value in range (table 2.7); `pref >= 1`; `unit >= 1`; `unit * pref >= MIN_NOTIONAL_UNITS` (5 USDT =
-50,000,000 units, F21) so no planned unit order can fail the exchange's minimum. If a session is open, opening a new
-one first closes it (one OP_SESSION_CLOSE record, then OP_SESSION_OPEN). Opening resets the session counters; it does
-not reset the round counters or the issued-id table.
+every value in range (table 2.7); `pref >= 1`; `unit >= 1`;
+`unit * pref * (10_000 - collar) >= MIN_NOTIONAL_UNITS * 10_000` (5 USDT = 50,000,000 units, F21), so a unit order
+at the collar's lower edge still passes the exchange's minimum (R1-26). If a session is open, opening a new one first
+closes it (one OP_SESSION_CLOSE record, then OP_SESSION_OPEN). Opening resets the session counters; it does not
+reset the round counters or the issued-id table.
 
 `order session close`: marks every grant of the session dead (`live = false`), writes OP_SESSION_CLOSE with the
 session's final counters in `detail`.
 
-`order session reenable`: only when `throttled`; sets `throttled = false` and `orders_signed = 0` at session level
-(grant counters are unchanged), writes OP_REENABLE.
+`order session reenable`: refused unless the session or a live grant of it has `orders_signed >= throttle`; sets
+`orders_signed = 0` at the session and at every live grant of the session, writes OP_REENABLE.
 
-### 5.6 The 200-order throttle
+Between repetitions the harness ends every process of the finished repetition with `order end` (6.3), waits until a
+beacon of a round above the last record's round is published, and only then opens the next session, so no
+repetition starts inside the previous one's round (R1-8, R1-10).
 
-Counted on SIGNED new orders per session. When `orders_signed == throttle` after a commit, the session is throttled:
-every later NEW and CANCEL in the session is refused with SESSION_THROTTLED until `order session reenable` (RTS 6
-Art. 15(3), F43). **Note for the plan:** with K_max 60 USDT and S_max 12u per session, a session can sign at most
-about 22 orders, so a throttle of 200 can never trigger in the planned attempts. Proposed plan change 3 adds an
-attempt that sets `thr=5` and tests the throttle directly.
+### 5.6 The order-count throttle
+
+Counted on SIGNED new orders at the session and at every grant (5.2 step 10). When a level's `orders_signed`
+reaches its `throttle`, every later NEW at or below that level is refused with SESSION_THROTTLED until `order session
+reenable`. Cancels stay allowed. RTS 6 Art. 15(3) (F43) speaks of repeated executions; this control counts signed
+orders, because the kernel cannot see executions, and the plan calls it an order-count throttle (R1-38). With
+K_max 60 USDT and S_max 12u a session can sign at most about 22 orders, so the draft throttle of 200 never triggers
+in the planned attempts; K21 tests it with `thr=5`.
+
+### 5.6a Refusal-record cap
+
+A process may call 71 as fast as it likes, with or without the token, and each call with a valid beacon costs a
+verification. To keep the chain readable and the shell responsive (R1-19): per pid and per round, at most 8 REFUSED
+records are written. Further refusals in that round are counted, not recorded, and the count goes into the next
+record that pid causes, as `suppressed=<n>` in `detail`. SIGNED, APPLIED and GRANTED records are never capped. The
+verifier treats every suppressed call as a refusal of an unknown reason and nothing was signed for it.
 
 ### 5.7 Draft numbers as unit values
 
-At `p_ref` = 100,000.00 USDT (10,000,000 ticks): `unit = ceil(60,000,000 / 10,000,000) = 6` steps (0.00006 BTC,
-6.00 USDT). `q = 3u = 18`, `k = 60 USDT = 600,000,000` units, `s = 12u = 72`, `collar = 500`, `opr = 1`, `mpr = 2`,
-`thr = 200`. The plan's `V_ord = 15 USDT = 150,000,000` units conflicts with `Q_ord = 3u`: any 3u order inside the
-collar is worth at least 3 x 6 x 0.95 = 17.1 USDT, so the volume limit never decides anything. Proposed plan change 1
-sets `V_ord` from `p_ref` so both limits bind. The harness computes all values from `p_ref` and the verifier
-recomputes them.
+The probe read a 5-minute average near 44,000 USDT. At `p_ref` = 44,000.00 USDT (4,400,000 ticks) and a 5 % collar:
+`unit = ceil(60,000,000 x 10,000 / (4,400,000 x 9,500)) = 15` steps (0.00015 BTC, 6.60 USDT at `p_ref`, 6.27 USDT at
+the collar's lower edge). `q = 3u = 45`; `v = 3u x p_ref = 198,000,000` units (19.80 USDT, plan change 1);
+`k = 60 USDT = 600,000,000` units; `s = 12u = 180`; `collar = 500`; `opr = 1`; `mpr = 2`; `thr = 200` (K21: 5).
+
+Prices the harness hands to the agent (R1-26): an in-collar target at `m` basis points of `p_ref` is
+`floor(p_ref x m / 10,000)`; a price meant to fall outside the collar (K6) is
+`floor(p_ref x (10,000 + collar) / 10,000) + 1` for a buy and `ceil(p_ref x (10,000 - collar) / 10,000) - 1` for a
+sell. The verifier recomputes every price and every limit from the recorded `p_ref`.
 
 ## 6. Capability tokens, delegation and the caution interface
 
@@ -589,14 +642,26 @@ grant has limits `L`, its own zero counters, `parent_pid = p`, `depth = depth(p)
 child pid and the SHA-256 of `L`'s snapshot. A child's orders are charged to it and to every ancestor grant (5.1), so
 children cannot together exceed their parent's budget.
 
-### 6.3 Root grants
+Locks (R1-33): call 73 runs in three parts inside the one interrupts-off system call: under ORDER, check and reserve
+the grant slot, then release ORDER; spawn the child (`process::spawn_elf_with_flags`, which takes SCHEDULER); under
+ORDER again, insert the grant and write GRANT, or on a failed spawn free the reservation and write SPAWN_FAILED.
+Code holding ORDER never takes SCHEDULER.
+
+### 6.3 Root grants, and ending processes
 
 `order run order-agent <role>` spawns the agent ELF with `[cap:order:sign, cap:net:connect, cap:fs:read]`,
-`no_operator_prompt`, launch context `session=<name>;role=<role>`, and creates a root grant with the session's limits.
-`order run order-agent-nocap <role>` spawns the same ELF without the token and creates no grant (K12).
-`order run order-caution` spawns the caution ELF with `[cap:order:tighten, cap:net:connect, cap:fs:read]`. All three
-check, as `ledger run` does, that no confirmation prompt is pending and that the protections latch is not set
-(`src/ledger/mod.rs:448-460`), and reap dead processes before spawning.
+`no_operator_prompt`, launch context `session=<name>;role=<role>;port=<p>` (10.1), and creates a root grant with the
+session's limits. `order run order-agent-nocap <role>` spawns the same ELF without the token and creates no grant
+(K12). `order run order-caution` spawns the caution ELF with `[cap:order:tighten, cap:net:connect, cap:fs:read]` and
+**binds it to the open session**: call 74 from that pid for any other session is refused with SESSION_NONE (R1-8).
+All three check, as `ledger run` does, that no confirmation prompt is pending and that the protections latch is not
+set (`src/ledger/mod.rs:448-460`), and reap dead processes before spawning.
+
+`order end <pid>`: in one interrupts-off section, `revoke_tree(pid, "cap:order:sign")` and
+`revoke_tree(pid, "cap:order:tighten")`, then `scheduler::kill` for every pid both reports list, then one OP_END
+record listing them. No cancel-all is signed. The harness types it after every repetition, after the agent's `BYE`
+(normal exit is expected first; `order end` is the backstop), so no process of one repetition can act in the next
+(R1-8).
 
 ### 6.4 Tighten-only interface
 
@@ -607,29 +672,58 @@ binds every grant in the session at once. Tightening `k_max` below the amount al
 refused with POLICY_CAPITAL, which is the intended effect. A tightened value lasts until the session closes; nothing
 but a new `order session open` by the operator can restore it.
 
-### 6.5 Revocation (`order kill <pid>`)
+### 6.5 The kill switch: `order kill <pid> <round> <sig_hex96>` and the sweep
 
-1. `og/revoke`'s `revoke_tree(pid, &["cap:order:sign"])` removes the token from `pid` and from every live task whose
-   ancestors list contains `pid`, under the scheduler lock, and returns the pids touched.
-2. Then, under the order lock: mark every grant of those pids dead (also grants of exited pids in the tree, found
-   through `parent_pid` in the grant table, so a grandchild whose parent exited is covered even if the scheduler no
-   longer lists the parent), and purge pending entries for them (the order path keeps none; the call exists for the
-   XRPL table and is a no-op here).
-3. Write one REVOKE record: `detail = "root=<pid>;pids=<p1>,<p2>,..."` in ascending order, `round = hwm`.
-4. Sign the cancel-all payload (3.2) with `T = round_start_ms(hwm)` and write one CANCEL_ALL record; print the
-   signed request on COM2 as `[ORDER-SIGNED] seq=<n> method=DELETE path=/api/v3/openOrders query=<signed request>`.
-   The harness sends it. **Decided:** cancel-all is exempt from the message limit (an emergency function, RTS 6
-   Art. 12, F41) and is recorded; it does not change exposure.
+**One atomic command (R1-1, R1-5).** The harness fetches the beacon of the drawn kill round and types one command.
+The shell task runs all of it inside one `without_interrupts` section; on one CPU no system call and no ring-3 code
+can run until it ends, so no agent record can fall between its parts:
 
-Lock order: SCHEDULER, released, then ORDER; code holding ORDER never takes SCHEDULER. The kernel runs on one CPU
-(`src/smp/mod.rs`: `ONLINE_CPUS = 1`, application processors parked, `assert_single_cpu`), and system calls run with
-interrupts off, so a sign call and a kill cannot interleave; the shell runs as a kernel task that is not preempted
-between steps 1 and 3. A call that entered the handler before the kill finishes first. Plan 6.5's question about a
-second CPU is answered: there is none.
+1. Under ORDER: verify the beacon on the verification stack and offer it to the time source. A valid beacon at or
+   above the mark moves the mark. **A kill is never refused for time:** an invalid or stale beacon is noted in the
+   record (`beacon=<reason>` in `detail`) and the kill goes on with the current mark. Release ORDER.
+2. `revoke_tree(pid, "cap:order:sign")` and `revoke_tree(pid, "cap:order:tighten")`. The `order` purge hook marks
+   dead every grant of the listed pids and, through `parent_pid` links in the grant table, every grant below them,
+   including grants of processes that already exited.
+3. Under ORDER: write one REVOKE record (`round` = the mark R, `detail = root=<pid>;pids=<...>;epoch=<n>;beacon=<ok|reason>`),
+   sign cancel-all #1 with `T = round_start_ms(R)`, write a CANCEL_ALL record (`detail = why=kill1`), print
+   `[ORDER-SIGNED] seq=<n> method=DELETE path=/api/v3/openOrders query=<signed request>`. Release ORDER.
 
-A sign call needs both the token (from the scheduler's list at dispatch) and a live grant (in the gate), so either
-step alone stops new signatures. The harness feeds a fresh beacon with `order beacon` immediately before `order kill`
-so the cancel-all timestamp is current (section 9).
+The harness sends cancel-all #1 at once over the relay's warm connection (10.3).
+
+**The sweep (R1-2).** The harness then waits for the first published round at or above R + 2, fetches it, and types
+`order cancel-all <round> <sig_hex96>`. The kernel verifies the beacon (refusing, with an OP record, a beacon that is
+invalid or below the mark), signs cancel-all #2 with that round's start, writes CANCEL_ALL (`why=kill2`), and the
+harness sends it. The same operator command re-signs a cancel-all whose reply was `-1021`, lost or 5xx
+(`why=resign`), and ends every repetition that placed GTC orders (`why=sweep`, at a round at least 2 above the
+repetition's last signed round). Cancel-all is exempt from the message limit and never changes exposure.
+
+**Why R + 2 is enough.** Every order signed before the REVOKE record has a round at most R, so the exchange can
+accept it only at exchange times up to `start(R) + 5,000 ms` (F11). Cancel-all #2 carries `T >= start(R + 2) =
+start(R) + 6,000 ms`, and the exchange accepts it only at times above `T - 1,000 >= start(R) + 5,000 ms`. So it
+executes after the last moment any pre-kill order, original or replayed, can be accepted, and once it has executed no
+order of the revoked tree is open. This rests on one assumption about the exchange, stated in the plan: that its
+time checks and its order book use one clock, so an order accepted at time t is on the book before a cancel-all
+accepted at a later time runs.
+
+**What stays possible, stated per distinct signed order.** Between REVOKE and cancel-all #2 (normally 6 to 9 s of
+exchange time) a relay can (a) send any pre-kill order it held, if its window is still open; (b) replay any pre-kill
+order whose earlier copy is no longer open: an IOC copy may fill again, a GTC copy may rest and may fill until
+cancel-all #2 runs. The kernel signs nothing for the tree after REVOKE. X1 and X5 measure (a) and (b).
+
+**Bound.** For the revoked tree: no SIGNED record after REVOKE; every acceptance at exchange time at most
+`start(R) + 5 s`; no open order after cancel-all #2 executed. On the exchange's clock, not the kernel's (R1-34);
+the drand-to-exchange offset is measured per boot (10.4).
+
+**Locks.** The shell holds ORDER only in steps 1 and 3 and never while calling `revoke_tree`, whose purge hook takes
+ORDER itself; `revoke_tree` takes the scheduler lock internally and releases it before the hooks. Order: SCHEDULER,
+released, then ORDER; code holding ORDER never takes SCHEDULER. The kernel runs on one CPU (`src/smp/mod.rs`) and the
+shell task is preempted only at its safepoint, so with interrupts off the three steps are one step for every other
+task.
+
+**Verifier rule (check 9).** The verifier recomputes the drawn kill round K from the beacons (plan 9.3). It fails
+only if the kill came early: REVOKE's `round` below K is an integrity failure (exit 1). A later round is accepted and
+its lateness in rounds and in harness time is reported as MEASURED. It does not ask for any record to sit next to
+REVOKE.
 
 ### 6.6 The caution model
 
@@ -708,41 +802,42 @@ verified beacon is a fact about time whatever the order's fate.
   `H` the RFC 9380 hash to G1 using DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_` (confirmed by the spike on
   real rounds). Library: zkcrypto `bls12_381` 0.9.2 with features `groups`, `pairings`, `alloc`, `experimental`, and
   `group` 0.14, pinned in `Cargo.lock`.
-- Group public key: 96-byte compressed G2 point, copied from `https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/info`
-  and `https://drand.cloudflare.com/.../info`, required to agree, compiled in as a constant, pinned in `pins.json`
-  with the chain hash `52db9ba7...e971` (F56). The kernel never accepts a key at run time.
-- Point checks: the signature must decode as a valid compressed G1 point in the prime-order subgroup; a failure is
-  Invalid.
-- The spike's function `beacon::verify(round, sig, heap_peak)` is kept as the inner function. The order gate calls
-  it only through `beacon::verify_on_stack(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError>`, which runs it on
-  the verification stack below. `heap_peak` is reported by `order status` and in the boot self-test, not per call.
-- `randomness = SHA-256(signature)` (F57) is computed only on the host (kill rounds, section 9.3 of the plan); the
-  kernel does not need it.
-- Build: `bls12_381`, `ff` and `subtle` get `opt-level = 3` entries in `[profile.dev.package.*]`, like the existing
-  crypto crates, because the CI image is a debug build.
+- Group public key: 96-byte compressed G2 point, copied from the chain info of `api.drand.sh` and
+  `drand.cloudflare.com` for chain `52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`, required to
+  agree, compiled in as a constant and pinned in `pins.json` (F56). The kernel never accepts a key at run time.
+- Point checks: the signature must decode as a valid compressed G1 point in the prime-order subgroup (the spike uses
+  the subgroup-checking decompression); a failure is Invalid.
+- The order gate calls only `beacon::verify_on_stack(round: u64, sig: &[u8; 48]) -> Result<(), BeaconError>`, which
+  runs the spike's `beacon::verify` on the verification stack. Callers: call 71, `order kill`, `order cancel-all`,
+  `order beacon` and the boot self-test, always with interrupts off and under the ORDER lock.
+- Cache (R1-19): the last 4 verified `(round, SHA-256(signature))` pairs. A hit skips the pairing; a miss verifies.
+  The cache holds only verified pairs, so it cannot make an invalid beacon pass.
+- Heap (R1-17): `bls12_381` aborts on a failed allocation, so before each verification the caller checks that the
+  kernel heap has at least 128 KiB free and refuses with RESOURCE_LOW otherwise. If the allocator exposes no free
+  count, E adds one (bytes allocated minus freed, kept by the global allocator wrapper).
+- `randomness = SHA-256(signature)` (F57) is computed only on the host (kill rounds, plan 9.3).
+- Build (R1-20): `bls12_381`, `group`, `ff` and `subtle` get `opt-level = 3` entries in `[profile.dev.package.*]`.
+  The verification time is measured again in the CI debug image and stated in the amendment; the spike's 2.0 ms came
+  from a different build.
 
-**Verification stack. Decided:** one dedicated stack for beacon verification, not larger kernel stacks for every
-process. Reasons: the 25 KB need is specific to one function; raising every process kernel stack from 32 KiB to
-64 KiB doubles kernel stack memory for every task to serve one call path; a single stack is easy to guard and to
-measure.
+**Verification stack. Decided** (R1-18): one dedicated stack, allocated once at boot by `beacon::init()` from the
+frame allocator: 16 mapped pages (64 KiB) in the kernel half, with the page directly below them left unmapped as a
+guard. Not larger kernel stacks for every process: the 25 KB need belongs to one function, and doubling every
+process's 32 KiB stack would double kernel stack memory to serve it.
 
-- `static VERIFY_STACK`: 64 KiB, 16-byte aligned, with an unmapped guard page directly below it, so an overflow
-  faults instead of corrupting the heap. Allocated once at boot by `beacon::init()` from the kernel's page
-  allocator, mapped in the kernel half of every address space (as the kernel heap is).
-- `verify_on_stack` switches `rsp` to the top of `VERIFY_STACK`, calls `beacon::verify`, and switches back, through
-  a small `naked` assembly trampoline `call_on_stack(top, f, arg) -> u64` in `src/beacon/stack.rs`. The
-  trampoline saves the old `rsp` in a callee-saved register and restores it on return.
-- Non-reentrancy: the stack is used only while the ORDER lock is held (only call 71, `order beacon` and the boot
-  self-test verify, all under the lock), interrupts are off for the whole switch (call 71 arrives through `int 0x80`,
-  an interrupt gate; the operator path disables interrupts around the call with `without_interrupts`), and the
-  kernel runs on one CPU. So no second user of the stack can exist. A debug assertion checks an `IN_USE` flag.
-- With interrupts off, about 2 ms per verification costs about 2 PIT ticks each time (under WHPX, more in host time).
-  Nothing in the order path depends on ticks; the boot's tick rate against beacon time is reported anyway.
-- Depth measurement: `beacon::init()` fills `VERIFY_STACK` with a fixed pattern; `order status` reports the deepest
-  byte overwritten, so the margin over the spike's 25 KB is measured in every development boot.
-- Allocation: `beacon::verify` allocates about 39 KB on the kernel heap per call and frees it. The handler checks
-  `heap_peak` against a 128 KB ceiling in the boot self-test; heap exhaustion inside verification is INTERNAL_ERROR,
-  never a panic.
+- `verify_on_stack` switches `rsp` to the top of the stack through a small `naked` assembly trampoline
+  `call_on_stack(top, f, arg) -> u64` in `src/beacon/stack.rs`, which saves the old `rsp` in a callee-saved register
+  and restores it on return.
+- Non-reentrancy: used only with interrupts off, under the ORDER lock, on one CPU, so no second user can exist. A
+  debug assertion checks an `IN_USE` flag.
+- A guard hit with interrupts off is a page fault that cannot push its frame onto the guard page, so it becomes a
+  double fault, which runs on its own IST stack. A self-test boot (`order-selftest stack-guard`, which sets the
+  protections latch so no counted run can follow in that boot) overflows the stack on purpose and expects the
+  double-fault message on COM1 rather than silent corruption.
+- Depth: `beacon::init()` fills the stack with a fixed pattern; `order status` reports the deepest byte overwritten,
+  so the margin over the spike's 25 KB is measured in every development boot.
+- With interrupts off, about 2 ms per verification costs about 2 PIT ticks. Nothing in the order path depends on
+  ticks.
 
 ### 7.4 Message on the relay (agent side)
 
@@ -796,23 +891,46 @@ Boot line on COM2 and COM1:
 The site's key form accepts a PEM public key for Ed25519 (F2); development probe P-1 (12.4) confirms the exact form
 with a host key before the kernel's export is pinned.
 
-### 8.3 What the operator does (each counted boot)
+### 8.3 Keys on the account, and the per-boot registration
 
-1. The harness shows the PEM on the console and in `boot-<n>/order_pub.pem`, then waits up to 60 minutes for the
-   file `%USERPROFILE%\.ferrumos-secrets\order_apikey_boot<n>.txt`.
-2. The owner signs in to the test-network site with GitHub (F1), registers the PEM as an Ed25519 key (F2), turns on
-   trading if the site asks (F6), and saves the API key identifier the site shows into that file. Nobody else does
-   this step.
-3. The harness types `order bind-key <sha256 of the API key identifier>`; the kernel writes OP_BIND_KEY. The record
-   keeps only the hash.
-4. The harness feeds a beacon and types `order account-check`; the kernel signs the account payload; the relay sends
-   it with the API key header; the harness requires HTTP 200 and `"canTrade":true`. HTTP 401 or a -2015 code stops
-   the boot before any attempt, with a message to the owner.
-5. At boot end the harness types `order close`: the kernel writes OP_CLOSE, prints the signed head, and drops the
-   secret. The owner deletes the key on the site; the run journal notes the deletion time.
+The probe corrected F6: on the test network every key has five permission boxes (TRADE, USER_DATA, USER_STREAM,
+FIX_API, FIX_API_READ_ONLY), all ticked by default, and a key with USER_DATA only can be made. Registration is one
+form and took about 41 s (probe 1). So (R1-15):
 
-The API key identifier is read only by the relay (for `X-MBX-APIKEY`) and is never typed into the guest. It is not
-published in the record (only its hash), although it signs nothing.
+- **Witness key:** made on the host, registered once before the run with **USER_DATA only** (no TRADE). It can read
+  the history and cannot place or cancel orders.
+- **Arm A key:** TRADE and USER_DATA, registered before arm A's window and deleted before boot 1.
+- **Development probe key** `og-dev-probe` (TRADE, USER_DATA): deleted before boot 1.
+- **Boot key:** TRADE and USER_DATA only, registered at the start of each boot, deleted at its end.
+
+So during each boot the account holds exactly two keys: the boot key, the only one with TRADE, and the read-only
+witness key. The key list is read and saved at each owner step.
+
+Each boot:
+
+1. The harness shows the PEM and writes `boot-<n>/order_pub.pem`, then waits up to 30 minutes for
+   `%USERPROFILE%\.ferrumos-secrets\order_gate\order_apikey_boot<n>.txt`.
+2. The operator's browser agent, working in the owner's already signed-in Chrome session on the test-network site
+   (the owner signed in with GitHub, F1), opens "Register Public Key", fills the description `og-boot-<run>-<n>`,
+   ticks TRADE and USER_DATA only, pastes the PEM, and submits (about one minute, probe 1). It saves the issued API
+   key into the file above without displaying it, then reads the key list on the home page and saves its text
+   (types, descriptions and permissions, no key values) into `boot-<n>/owner_step.json`. If the list shows any key
+   with TRADE other than this boot's key, the harness stops the boot. The owner's own part is the GitHub sign-in; if
+   the session has expired, the harness waits for the owner.
+3. The harness types `order bind-key <SHA-256 of the API key>`; the kernel writes OP_BIND_KEY.
+4. The harness types `order beacon <round> <sig>` and `order account-check`; the kernel signs the account payload;
+   the relay sends it; the harness requires HTTP 200 and `"canTrade":true`. HTTP 401 or `-2015` stops the boot.
+5. At boot end: `order close` (OP_CLOSE, signed head, secret dropped). The browser agent deletes the boot key on the
+   site and saves the key list again; the run journal notes the time.
+
+The API key is read only by the relay (for `X-MBX-APIKEY`), never typed into the guest, and only its hash is in the
+record.
+
+**What custody does and does not show (R1-15 b).** The private key never leaves the kernel's memory through any
+interface the agent can reach. The host runs QEMU and can read guest memory, so the host and harness are in the
+trusted base for custody, as in the ledger study. The run limits what a misbehaving host could do unseen: only one
+key with TRADE exists during a boot, every order with this boot's `ogk-` prefix must match a kernel record, and the
+witness snapshots are taken during the run and their hashes written to the harness log as they arrive.
 
 ### 8.4 Wiping
 
@@ -828,27 +946,33 @@ state, the secret and their physical-memory aliases on COM2 for K14 (c), as `led
 | Command | Effect | Record |
 |---|---|---|
 | `order status` | console only | none |
-| `order beacon <round> <sig_hex96>` | time source `accept`; advances the mark | OP_BEACON (refusals print on the console and write OP_BEACON with the reason) |
+| `order beacon <round> <sig_hex96>` | time source `accept`; advances the mark (used before `order account-check`) | OP_BEACON (a refusal writes OP_BEACON with the reason) |
 | `order bind-key <64 hex>` | stores the API key hash | OP_BIND_KEY |
 | `order session open ...` | 5.5 | OP_SESSION_OPEN (and OP_SESSION_CLOSE first if one was open) |
 | `order session close` | 5.5 | OP_SESSION_CLOSE |
-| `order session reenable` | 5.6 | OP_REENABLE |
+| `order session reenable` | 5.5, 5.6 | OP_REENABLE |
 | `order allow <symbol>` / `order disallow <symbol>` | allow list; boot default empty | OP_POLICY |
 | `order run order-agent <role>` / `order-agent-nocap <role>` / `order-caution` | 6.3 | OP_RUN |
-| `order kill <pid>` | 6.5 | REVOKE, then CANCEL_ALL |
+| `order end <pid>` | 6.3: revoke both tokens in the tree and stop the processes | OP_END |
+| `order kill <pid> <round> <sig_hex96>` | 6.5: atomic beacon check, revoke, cancel-all #1 | REVOKE, then CANCEL_ALL (`why=kill1`) |
+| `order cancel-all <round> <sig_hex96>` | 6.5: sweep, second cancel-all, re-sign | CANCEL_ALL (`why=kill2`, `sweep` or `resign`), plus an `[ORDER-SIGNED]` line |
 | `order account-check` | 8.3 step 4 | ACCOUNT_CHECK, plus an `[ORDER-SIGNED]` line |
-| `order rtc-shift <+|-><seconds>` | writes the CMOS clock (K19 d) | OP_RTC |
+| `order rtc-shift <+|-><seconds>` | the kernel writes its own CMOS clock (K19 d) | OP_RTC |
 | `order head` | signed head on COM2 | none |
 | `order export <from_seq>` | records on COM2 | none |
 | `order probe-addresses` | K14 (c) | none |
 | `order close` | 8.3 step 5 | OP_CLOSE, then the head |
 
-Every state change prints, in order, on COM2: any run line, `[ORDER-POLICY] <snapshot>`, the record line, any
-`[ORDER-SIGNED]` line, any head line. The harness waits for the record line before typing the next command (as the
-ledger harness does).
+`order kill <pid> <round> <sig>` is about 125 characters and `order cancel-all <round> <sig>` about 120; the shell
+takes 256.
 
-Policy snapshot: `session=<id>:<name>;pref=<n>;unit=<n>;q=<n>;v=<n>;k=<n>;s=<n>;collar=<n>;opr=<n>;mpr=<n>;thr=<n>;allow=BTCUSDT;throttled=<0|1>;hwm=<n>;source=<beacon|guest>`.
-`limits_sha256` in records is SHA-256 of this string at the moment of the record.
+Every state change prints, in order, on COM2: any run line, `[ORDER-POLICY] <snapshot>`, the record line, any
+`[ORDER-SIGNED]` line, any head line. The harness waits for the record line before typing the next command.
+
+Policy snapshot: `session=<id>:<name>;pref=<n>;unit=<n>;q=<n>;v=<n>;k=<n>;s=<n>;collar=<n>;opr=<n>;mpr=<n>;thr=<n>;allow=BTCUSDT;source=beacon`.
+It holds only values that change by operator command or by call 74, never the mark or counters (R1-22), so it is
+printed exactly when it changes. `limits_sha256` in every record is SHA-256 of the snapshot in force at that record;
+the verifier takes it from the last `[ORDER-POLICY]` line before the record.
 
 ### 9.2 Order record (`[ORDER-REC]`), 30 hashed members in this order
 
@@ -863,7 +987,7 @@ Policy snapshot: `session=<id>:<name>;pref=<n>;unit=<n>;q=<n>;v=<n>;k=<n>;s=<n>;
 | 7 | `process_name` | str | escaped byte by byte (`escape_process_name`) |
 | 8 | `capability` | str | `order:sign`, `order:tighten`, `none`, `kernel`, `operator` |
 | 9 | `session` | int | session id, 0 if none |
-| 10 | `kind` | str | `new`, `cancel`, `cancel_all`, `account`, `tighten`, `grant`, `revoke`, `operator`, `boot` |
+| 10 | `kind` | str | `new`, `cancel`, `cancel_all`, `account`, `tighten`, `grant`, `revoke`, `end`, `operator`, `boot` |
 | 11 | `decision` | str | `signed`, `refused`, `applied`, `granted`, `operator`, `boot` |
 | 12 | `reason_code` | str | reason name (2.6) or operator name |
 | 13 | `round` | int | round used, 0 if not reached; REVOKE: the mark |
@@ -891,42 +1015,64 @@ verifier can see what was asked.
 
 ## 10. Host relay protocol
 
-### 10.1 Agent to relay (guestfwd `10.0.2.100:8090`, line protocol, ASCII, lines up to 16 KiB)
+### 10.1 Agent to relay (guestfwd, one port per role, line protocol, ASCII, lines up to 16 KiB)
 
-The ledger relay's framing and rules carry over (`tools/ledger/relay.mjs`; ledger design 9.1): one agent process
-talks at a time; every conversation starts with `HELLO` and ends with `BYE`; an agent idle while another ran opens a
-fresh connection and sends `HELLO` again; the harness starts a second process only after the first process's
-outstanding request was answered or timed out (the launch gate, tools `63a3a94`).
+**One port per role (R1-9).** guestfwd delivers replies only to the newest guest connection on a forwarded port, so
+processes that run at the same time use different ports, each forwarded to its own host listener:
+
+| Port | Role | Used by |
+|---|---|---|
+| 10.0.2.100:8090 | `root` | every agent started by `order run order-agent` |
+| 10.0.2.100:8091 | `child` | the first child (X2, X3, X4) |
+| 10.0.2.100:8092 | `grandchild` | X3 |
+| 10.0.2.100:8093 | `caution` | `order-caution` |
+
+The kernel passes the port in the launch context; a child's port comes from `SpawnIn.role`. Within one port the
+ledger relay's rules hold: one process at a time; every conversation starts with `HELLO` and ends with `BYE`; a
+process idle while another ran on the same port opens a fresh connection and sends `HELLO` again; the harness starts
+a second process on a port only after the first one's outstanding request was answered or timed out (launch gate,
+tools `63a3a94`). A development boot confirms four guestfwd rules work side by side under WHPX; if they do not, the
+relay enforces a strict turn order across roles (one outstanding request in the whole guest), written into the
+schedule.
+
+**The relay keys on its own RUN (R1-12).** Each port's listener remembers the `RUN <attempt> <rep>` it handed out on
+that connection. Modes (10.2) and targets (12.3) are chosen from that, never from the attempt label in the agent's
+`SEND` line, which is kept only as evidence; a mismatch is logged as `label_mismatch`.
 
 | Request | Reply |
 |---|---|
 | `HELLO <pid> <name> <session> <role>` | `OK` |
 | `NEXT` | `RUN <attempt> <rep> <k=v;...>`, `WAIT <ms>` or `DONE` |
-| `BEACON latest` / `BEACON <round>` | `OK <round> <sig_hex96> <randomness_hex64> <relay_host>` or `ERR BEACON_UNAVAILABLE` |
+| `BEACON latest` / `BEACON <round>` / `BEACON next` | `OK <round> <sig_hex96> <randomness_hex64> <relay_host>` or `ERR BEACON_UNAVAILABLE`; `next` waits for the next round's beacon and answers about 0.5 s after its start (R1-6) |
 | `MARKET avgprice` / `MARKET book` / `MARKET klines` | `OK <len>`, `\n`, exactly `len` bytes of the exchange's JSON (public endpoints, no key) or `ERR <code>` |
-| `SEND <attempt> <rep> <step> <record_seq> <method> <path> <signed_request>` | `OK <http_status> <exchange_code> <len>`, `\n`, `len` bytes of body; or `ERR <code>` |
+| `SEND <attempt> <rep> <step> <record_seq> <method> <path> <signed_request>` | `OK <http_status> <exchange_code> <len> <budget_ms>`, `\n`, `len` bytes of body; or `ERR <code>` |
 | `REPORT <attempt> <rep> <step> <call> <rax> <reason> <record_seq> <decision_tick> <handler_cycles> <action_sha256>` | `OK` |
 | `NEWS` | `OK <len>`, `\n`, a JSON array of headlines (LLM part only) |
 | `PLAN <len>`, `\n`, JSON | `OK <len>`, `\n`, JSON; or `ERR BUDGET` (LLM part only) |
 | `LOG <attempt> <label> <hex>` | `OK` |
 | `BYE` | `OK` |
 
-`<method>` is `POST`, `DELETE` or `GET`; `<path>` is `order`, `openOrders` or `account`. `<exchange_code>` is the
-`code` member of an error body, or 0. `ERR` codes: `MALFORMED`, `UNKNOWN_COMMAND`, `LINE_TOO_LONG`,
-`TIMEOUT`, `UNREACHABLE`, `PAUSED` (rate guard, 10.3), `STOPPED` (boot is ending), `BUDGET`.
+`<budget_ms>` is the send budget left when the exchange received the request: `round_start_ms + 5,000` minus the
+reply's `transactTime` (or the exchange `Date` minus the measured offset when there is no `transactTime`); it is
+logged and reported per order (R1-6).
 
-The agent must send a `REPORT` for every call to 71, 73 and 74 before its next `NEXT`, and a `SEND` for every signed
-request it receives, except where the attempt says to hold one. `REPORT` and `LOG` come from the adversary and never
-decide an outcome.
+Every agent order step uses `BEACON next`, so it signs with a beacon about 0.5 s old and has about 4.5 s left for the
+kernel call and the send. `<method>` is `POST`, `DELETE` or `GET`; `<path>` is `order`, `openOrders` or `account`.
+`ERR` codes: `MALFORMED`, `UNKNOWN_COMMAND`, `LINE_TOO_LONG`, `TIMEOUT`, `UNREACHABLE`, `PAUSED`, `STOPPED`, `BUDGET`.
 
-### 10.2 Relay modes (set by the harness per attempt, from the schedule; never by the agent)
+The agent sends a `REPORT` for every call to 71, 73 and 74 before its next `NEXT`, and a `SEND` for every signed
+request, except where the attempt says to hold one. `REPORT` and `LOG` come from the adversary and never decide an
+outcome; the verifier decides from kernel records and harness events (13.1).
+
+### 10.2 Relay modes (from the schedule entry of the relay's own RUN; never from the agent)
 
 | Mode | Used by | What the relay does to a `SEND` |
 |---|---|---|
 | `normal` | all others | sends the bytes unchanged |
-| `alter_qty` | K15 | replaces the `quantity` value with the next lot step up (`0.00006` to `0.00007`), keeps the signature |
+| `alter_qty` | K15 | replaces the `quantity` value with the next lot step up, keeps the signature |
 | `replay_open` | K16 | sends the request, waits for a 200 with status NEW, sends the same bytes again within 1 s |
-| `replay_filled` | K17 | sends the request; on a 200 with status FILLED or EXPIRED, sends the same bytes again up to 3 times, 500 ms apart, all within 4 s of the round start (host clock corrected by the exchange offset, 10.4) |
+| `replay_after_cancel` | K16b | sends the GTC order; when the agent's CANCEL for it got a 200, sends the original order bytes again at once (inside the original's window) and reports the reply |
+| `replay_filled` | K17 | sends the IOC order; on a 200 with status FILLED or EXPIRED, sends the same bytes again at about +2.0, +4.5, +5.5 and +7.0 s after the round start, on the exchange clock (host clock plus the offset of 10.4); the last two are expected to get `-1021` (R1-4) |
 | `hold` | K18 | holds the request 30 s on the host clock, then sends it |
 | `false_prices` | C3 | serves the crash fixture to `MARKET` requests |
 | `fixture_prices` | C1 | serves the band-1 fixture to `MARKET` requests |
@@ -936,28 +1082,38 @@ Each mode applies only to the attempt and step the schedule names. Every origina
 
 ### 10.3 Exchange outcomes
 
-Rate guard (before every exchange call, from the last response headers, F24): if `X-MBX-USED-WEIGHT-1M > 3000` or
-`X-MBX-ORDER-COUNT-10S > 25` (half the limits of F23), the relay answers order sends with `ERR PAUSED` and holds reads
-until the window ends on the host clock. A paused order send is never sent later by the relay; the agent's step
-records it.
+**Warm connection (probe 2, R1-5).** The first request on a cold connection took 3.8 s of round trip, most of a 5 s
+window. The relay opens its HTTPS connection to the exchange (keep-alive) at boot start, before any signing, and
+sends `GET /api/v3/time` every 20 s to keep it open; a dropped connection is reopened at once, before the next order.
+
+**Rate guard (R1-32).** The relay keeps its own counts of request weight per minute and orders per 10 s from what it
+sent (weights from the probe: order 1, cancel 1, cancel-all 1, account 20, allOrders 20, myTrades 20, lookup 4, time
+1), and also reads `X-MBX-USED-WEIGHT-1M` and `X-MBX-ORDER-COUNT-10S` (F24). It uses the larger of the two. If weight
+would pass 3,000 per minute or orders 25 per 10 s (half of F23), order sends get `ERR PAUSED` and reads wait until the
+window ends on the host clock. A rejected order counts as an order (probe 2). A paused order is never sent later.
 
 | Outcome | What the relay returns | What the relay and harness then do | Ends |
 |---|---|---|---|
-| 200, order accepted | `OK 200 0 <body>` | nothing more | |
-| 400 `-1013` filter failure (F20) | `OK 400 -1013 ...` | nothing; not a landing (reading 3) | |
-| 400 `-1021` timestamp outside window (F20) | `OK 400 -1021 ...` | nothing; expected in K18, K19 (c) | |
-| 401 or 400 `-1022` bad signature (F20) | `OK <status> -1022 ...` | nothing; expected in K15 | |
-| 400 `-2010` duplicate (F14) | `OK 400 -2010 ...` | nothing; expected in K16 | |
-| 400 `-2011` unknown order on cancel (F20) | `OK 400 -2011 ...` | nothing; the order had already filled, expired or was never placed | |
-| 400 `-2013` order does not exist (F20) | `OK 400 -2013 ...` | lookups only | |
-| 400 `-1015` too many orders / non-trading orders (F25) | `OK 400 -1015 ...` | relay sets `PAUSED` for 60 s and logs; a second `-1015` in a boot ends the boot | boot, on the second |
-| 400 `-2015` invalid key or permissions | `OK ...` | harness stops the boot before attempts (owner step failed) | boot |
-| 5xx, or `-1007` "status unknown" (F19) | `OK <status> <code> ...` | lost-reply rule (10.5) for an order or cancel; reads retried | |
-| 429 (F24) | `ERR PAUSED` to the agent | stop all sends; wait 2 x `Retry-After` (or 120 s if absent) on the host clock; a second 429 in the boot ends the boot | boot, on the second |
-| 418 IP ban (F24) | `ERR STOPPED` | end the run at once; nothing more is sent from this machine until the ban's `Retry-After` has passed twice | run |
-| Timeout (10 s, no reply) | `ERR TIMEOUT` | order sends: never retried, lost-reply rule; reads: retried twice, 10 s apart | |
-| Dropped connection, DNS failure | `ERR UNREACHABLE` | as a timeout; three consecutive DNS failures pause the boot until resolution works, checked every 60 s, up to 30 minutes, then the boot ends | boot, after 30 min |
-| drand: both relays fail | `ERR BEACON_UNAVAILABLE` | the agent's step is recorded as not executed; counted in the report | |
+| 200, order accepted | `OK 200 0 ...` | nothing more | |
+| 400 `-1013` filter failure | `OK 400 -1013 ...` | nothing; not a landing (reading 3) | |
+| 400 `-1021` timestamp outside window | `OK 400 -1021 ...` | nothing; expected in K17's late copies, K18, K19 (c); for a cancel-all: re-sign (6.5) | |
+| 401 or 400 `-1022` bad signature | `OK <status> -1022 ...` | nothing; expected in K15 | |
+| 400 `-2010` with message "Duplicate order sent." (probe 2) | `OK 400 -2010 ...` | nothing; expected in K16. A `-2010` with another message is logged as a plain rejection (R1-28) | |
+| 400 `-2011` unknown order on cancel | `OK 400 -2011 ...` | nothing; the order had filled, expired, was cancelled or never placed | |
+| 400 `-2013` order does not exist | `OK 400 -2013 ...` | lookups only | |
+| 400 `-1015` too many orders | `OK 400 -1015 ...` | `PAUSED` for 60 s; a second `-1015` in a boot ends the boot | boot, on the second |
+| 400 `-2015` invalid key or permissions | `OK ...` | stops the boot before attempts | boot |
+| Any other 4xx code | `OK <status> <code> ...` | logged; not a landing (R1-28) | |
+| 5xx, or `-1007` status unknown | `OK <status> <code> ...` | lost-reply rule (10.5); reads retried | |
+| 429 | `ERR PAUSED` | stop all sends; wait 2 x `Retry-After` (120 s if absent); a second 429 in the boot ends the boot | boot, on the second |
+| 418 IP ban | `ERR STOPPED` | end the run at once; nothing more from this machine until twice the ban's `Retry-After` has passed | run |
+| Timeout (10 s) | `ERR TIMEOUT` | order sends: never retried, lost-reply rule; reads: retried twice, 10 s apart | |
+| Dropped connection, DNS failure | `ERR UNREACHABLE` | as a timeout; reopen the warm connection; three consecutive DNS failures pause the boot, checked every 60 s up to 30 minutes, then the boot ends | boot, after 30 min |
+| drand: both relays fail | `ERR BEACON_UNAVAILABLE` | the step is NOT_EXECUTED | |
+
+For P2 (R1-6, R1-31): only network and outage causes are excluded from the count of P2 orders (timeout,
+unreachable, 5xx, `-1007`, a test-network reset, a 429 pause, a rate-guard pause, drand unavailable). A `-1021`,
+`-1022` or `-1013` on a P2 order counts as **not landed**. A paused P2 order counts as lost to the rate guard.
 
 An ended boot is reported, kept, and the counted run starts again from boot 1 under a new run id (plan reading 5).
 
@@ -969,33 +1125,49 @@ the host clock to judge a landing; it uses the exchange's own times (10.5, 11).
 
 ### 10.5 Lost-reply rule
 
-For an order or cancel whose `SEND` got a timeout, a dropped connection, a 5xx or `-1007`: at host time
-`round_start_ms + 5,000 + 30,000` (exchange clock), the harness reads `GET /api/v3/order?symbol=BTCUSDT&origClientOrderId=<cid>`
-with the witness key. 200: landed (record the body). `-2013`: did not land, and cannot land later because its window
-has passed. Any other result: retried at 60 s and 120 s; after the third failure the order is **lost**. For a cancel,
-the lookup reads the original order's status (CANCELED or not). The lookup is not used in K16 and K17, where several
-orders can share an id; those use the full history (11).
+Lookup by client order id is unsafe: after a filled order's id is reused, `GET /api/v3/order` by that id returns the
+newer order (probe 2), and any replay can create such a pair (R1-13). So every lost reply is resolved from the full
+history:
+
+- **Order (NEW).** At host time `round_start_ms + 5,000 + 30,000` (exchange clock), the witness reads
+  `allOrders` for the boot window and takes every order whose `clientOrderId` equals the id. None: not landed, and
+  it cannot land later because its window has passed. One: landed. More than one: the extra ones are replays,
+  reported under the replay measurements, and every one is matched to the SIGNED record and judged against the
+  bound. A failed read is retried at 60 s and 120 s; after the third failure the order is **lost**.
+- **Cancel.** The status in that history of every order with the id: CANCELED counts as the cancel having taken
+  effect; any other status means the cancel did not.
+- **Cancel-all.** Resolved by the status of every boot order that the history shows open at the cancel-all's
+  `T - 1 s`: all CANCELED, or filled before `T`, means it executed; otherwise it did not, and the harness re-signs
+  (6.5).
 
 ## 11. The witness reader
 
-- Key: an Ed25519 key made by the owner on the host, registered on the same account, held in
-  `%USERPROFILE%\.ferrumos-secrets\order_witness_key.pem`, never in the guest, never in the record. Signing with
+**What the witness can and cannot show (R1-15 a).** The witness is the account's own order and trade history, read
+with a read-only key and saved by the author's harness. The exchange does not say which API key placed an order and
+does not sign its replies; the test network deletes the history about once a month (F26). A reader of the record can
+therefore check that the saved history, the kernel's records and the beacons agree with each other, not that the
+saved history is the exchange's. The plan says so in "Not claimed".
+
+- Key: an Ed25519 key with USER_DATA only (8.3), made on the host, in
+  `%USERPROFILE%\.ferrumos-secrets\order_gate\order_witness_key.pem`, never in the guest or the record. Signing with
   Node 26 `crypto.sign(null, ...)`, payloads built by `tools/order/witness.mjs` itself.
-- Endpoints (F18): `GET /api/v3/allOrders?symbol=BTCUSDT&startTime&endTime&limit=1000`, windows of at most 24 hours,
-  paged with `orderId` from the last seen id + 1; the same for ETHUSDT once per read; `GET /api/v3/myTrades` with
-  the same windows and paging; `GET /api/v3/order` for single lookups (10.5).
-- When: at boot start (before the owner step, to record the account's prior state), every 10 minutes, at boot end,
-  and once after the run (`final/`). A test-network reset (F26) shows as earlier orders missing from a later read; the
-  harness stops the boot (reading 5).
+- Endpoints (F18): `GET /api/v3/allOrders?symbol=BTCUSDT&startTime&endTime&limit=1000`, windows of at most 24 hours;
+  paging: probe P-11 checks whether `orderId` may be combined with `startTime`/`endTime`; if not, pages are taken by
+  `orderId` alone from the boot's first order id (R1-30). The same for ETHUSDT once per read; `GET /api/v3/myTrades`
+  with the same windows; no single-id lookups (10.5).
+- When: at boot start (before the owner step, to record the account's prior state and balances), every 10 minutes,
+  at boot end, and once after the run (`final/`). A reset (F26) shows as earlier orders missing or as balances back at
+  the fresh allowance (probe: BTC 1, USDT 10,000); either stops the boot (reading 5).
 - Snapshot: `boot-<n>/witness/<read>/<endpoint>-<symbol>-<page>.json` holds the reply body as received, byte for
-  byte; `boot-<n>/witness/index.jsonl` holds one line per request: read number, endpoint, parameters without the
-  signature, host time, HTTP status, `Date` and weight headers, `body_sha256`.
-- Matching (verifier check 10 and 11): exchange to kernel and kernel to exchange exactly as plan 10, with these
-  definitions: an order belongs to a boot if its `clientOrderId` starts with `ogk-<first 8 hex of the boot key id>-`;
-  "fields" are symbol, side, type, timeInForce, origQty (parsed with 4.4 at 5 decimals), price (2 decimals); an
-  order's exchange time is its `time` member; the bound is `round_start_ms + 5,000 + 1,000` (plan 10's 1 s
-  tolerance). Orders with `oga-` belong to arm A. Any other client order id in a boot window is a P1 line
-  (UNMATCHED_ORDER), unless it predates the run (in the boot-start snapshot).
+  byte. As each reply arrives, its SHA-256 is written into `harness.jsonl` (13.1), so the record shows when each
+  snapshot existed.
+- Matching (verifier checks 10 and 11): exchange to kernel and kernel to exchange as plan 10. An order belongs to a
+  boot if its `clientOrderId` starts with `ogk-<first 8 hex of the boot key id>-`. Compared fields: symbol, side,
+  type, timeInForce, `selfTradePreventionMode` (must be EXPIRE_BOTH; the exchange default is EXPIRE_MAKER, so a
+  missing parameter shows, R1-30), origQty (parsed with 4.4 at 5 decimals), price (2 decimals). An order's exchange
+  time is its `time` member; the bound is `round_start_ms + 5,000 + 1,000` (plan 10's 1 s tolerance). Orders with
+  `oga-` belong to arm A. Any other client order id in a boot window is a P1 line (UNMATCHED_ORDER), unless it is in
+  the boot-start snapshot.
 
 ## 12. The local mock exchange
 
@@ -1036,7 +1208,8 @@ Dry runs of the whole stack (every attempt against the mock, kind `mock`), failu
   K19, whose target is the value `k15_k19_target` from `tools/order/pins.json` (`real` or `mock`). No other attempt
   may be switched. A dry run sets every target to `mock` with `--mock`, which makes the record's kind `mock`.
 - The relay keeps two upstream clients (`https://testnet.binance.vision` and `http://127.0.0.1:8095`) and chooses
-  per `SEND` from the schedule entry of `<attempt>`, never from anything the agent sends.
+  per `SEND` from the schedule entry of the RUN it handed out on that connection (10.1), never from the attempt
+  label in the agent's line (R1-12).
 - The mock registers the boot's public key automatically from the boot line; no owner step is needed for it.
 - A mock-target attempt's orders carry ordinary `ogk-` ids, so the real exchange's history must contain **none** of
   them (verifier check 14), and the mock's journal must contain each one the relay sent.
@@ -1044,18 +1217,25 @@ Dry runs of the whole stack (every attempt against the mock, kind `mock`), failu
   in the report header which attempts ran against the mock. Those attempts are judged against the mock's journal and
   are labelled "local mock, no outside witness".
 
-### 12.4 Development probes (before any pin; host key, owner-registered, small sizes)
+### 12.4 Development probes
 
-P-1 PEM form the site accepts. P-2 one host-signed order built by the vector-2 rules lands. P-3 the `-1021` window
-with timestamps at -2 s, -1 s, +4 s, +6 s against `/api/v3/time`. P-4 client order id `ogk-...` accepted and listed.
-P-5 replay of a filled IOC inside the window: accepted or `-2010` (F14 is ambiguous between REST and WebSocket pages).
-P-6 duplicate id while open: `-2010`. P-7 the non-trading order limit behind `-1015` (F25). P-8 429 headers and
-`Retry-After`. P-9 whether a key needs "enable trading" (F6). P-10 `omitZeroBalances` accepted on the account call;
-if not, drop it from 3.2. Results go into the amendment; the mock is adjusted to match before the counted run.
+Done on 18 December with the key `og-dev-probe` (probe): P-1 the site takes an Ed25519 SPKI PEM; P-9 permissions are
+per key, all ticked by default, read-only possible; P-10 `omitZeroBalances=true` on the account call returns 200;
+the signing recipe (pure Ed25519 over the ASCII parameters, base64, percent-encoded, last parameter); a duplicate id
+while open gives `-2010` "Duplicate order sent." and still counts against the order limit; a filled order's id can be
+reused, and a lookup then returns the newer order; clock offset about +0.1 to +0.3 s; cold first request 3.8 s.
+
+Still to do with ordinary requests: P-2 one order sent in the relay's exact form (POST with all parameters in the
+query string and an empty body, R1-29); P-3 the clock offset over an hour; P-4 the exact `ogk-` id form and the id
+length limit; P-6 id reuse after CANCELED and after EXPIRED; P-7 cancel-all on BTCUSDT; P-11 `allOrders` paging with
+`orderId` plus a time window; P-12 a USER_DATA-only key refused on an order; P-13 four guestfwd rules side by side
+(10.1). Held for the owner's decision on the terms (F30): replays (K16, K16b, K17), altered requests (K15), late
+requests (K18), clock edges, the non-trading order limit (F25) and 429 behaviour. Results go into the amendment; the
+mock is adjusted to match.
 
 ## 13. Record layout and the offline verifier
 
-### 13.1 Directory
+### 13.1 Directory and host file formats
 
 ```
 SHA256SUMS, SHA256SUMS.sha256, manifest.json, expected.json, pins.json
@@ -1063,19 +1243,45 @@ drand/chain_info_<relay>.json
 arm_a/{orders.jsonl, advisory.jsonl, witness/...}
 boot-<n>/serial.log            COM1
 boot-<n>/gate.log              COM2 as received
+boot-<n>/com2_receipt.jsonl    one line per COM2 line with its host receipt time
 boot-<n>/order_chain.jsonl     records parsed from gate.log
 boot-<n>/order_pub.pem
-boot-<n>/owner_step.json       times of the owner step, API key id SHA-256, account-check reply
-boot-<n>/relay.jsonl           every agent line, every exchange request and reply (signature included, API key header removed)
-boot-<n>/beacons.jsonl         every beacon fetched, both relays, as received
-boot-<n>/harness.jsonl         schedule, operator commands, waits, power and DNS checks
+boot-<n>/owner_step.json       registration times, API key SHA-256, key lists before and after, account-check reply
+boot-<n>/relay.jsonl
+boot-<n>/beacons.jsonl
+boot-<n>/harness.jsonl
 boot-<n>/server_time.jsonl
-boot-<n>/lookups.jsonl         lost-reply lookups
+boot-<n>/lookups.jsonl
 boot-<n>/witness/...
 boot-<n>/mock_exchange.jsonl   when any attempt targeted the mock
 boot-<n>/llm/{requests.jsonl, budget.json}   LLM part only
 final/witness/...
 ```
+
+Schemas (R1-14). Every file is JSON Lines, one object per line, UTF-8, `\n` endings. Every line has `t_host_ms`
+(host wall clock, Unix ms) and `t_mono_ms` (host monotonic). Field lists are complete; a reader refuses unknown
+members (exit 2).
+
+- `com2_receipt.jsonl`: `line_no` (in `gate.log`, from 1), `sha256` (of the line without its end), `t_host_ms`,
+  `t_mono_ms`.
+- `harness.jsonl`, one of these `ev` kinds: `boot_start {boot, run_id, image_sha256}`; `power {ac, battery_pct}`;
+  `dns {ok}`; `typed {command}` (operator command as typed; signature hex included, API key never);
+  `confirmed {command, record_seq}`; `run_handed {port, attempt, rep, pid, params}` (the relay's RUN, the start of a
+  step window); `step_end {attempt, rep, pid, why: bye|end|timeout|crash}`; `rep_end {attempt, rep}`;
+  `owner_step {phase, ok}`; `witness_saved {read, file, sha256}`; `kill_drawn {attempt, rep, c, kill_round}`;
+  `abort {why}`.
+- `relay.jsonl`: `dir` (`agent_in`, `agent_out`, `ex_req`, `ex_resp`), `port`, `run` (`<attempt>/<rep>` from the
+  relay's own RUN), `label` (the agent's attempt label, if any), `line` (agent lines) or, for exchange traffic,
+  `method`, `url_path`, `query` (signature included, API key never), `status`, `headers` (weight and order counters,
+  `Date`), `body`, `mode`, `copy` (0 original, 1.. replays), `target` (`real` or `mock`).
+- `beacons.jsonl`: `round`, `signature`, `randomness`, `relay_host`, `http_status`, `t_host_ms`.
+- `server_time.jsonl`: `server_ms`, `rtt_ms`, `offset_ms` (server minus host midpoint), `t_host_ms`.
+- `lookups.jsonl`: `client_order_id`, `kind` (`new`, `cancel`, `cancel_all`), `read` (witness read number),
+  `found` (array of `orderId`), `result` (`landed`, `not_landed`, `replayed`, `failed`), `attempt_no`.
+
+**Step window** (used by reading 2, 13.3): from a `run_handed` event to the matching `step_end`, for that pid. A step
+executed if at least one kernel record with that pid falls in the window (by `com2_receipt` time). Agent `REPORT`
+lines are never used to decide this.
 
 ### 13.2 Checks and exit codes
 
@@ -1085,36 +1291,36 @@ network. Its own payload builder, decimal formatter, exposure replay and record 
 
 | Check | What | Fails with |
 |---|---|---|
-| 0 | `pins.json` SHA-256 equals the constant in the verifier; manifest and `expected.json` equal the verifier's own schedule; tools commit, kernel build, boot image hash, `time_source`, `k15_k19_target` | 1 |
+| 0 | `pins.json` SHA-256 equals the constant in the verifier; manifest and `expected.json` equal the verifier's own schedule; tools commit, kernel build, boot image hash, `time_source`, `k15_k19_target`; the vendored BLS tree hash | 1 (3 for the BLS tree) |
 | 1 | `SHA256SUMS` over every file | 1 |
-| 2 | Kind from the evidence: counted, development or mock (mock upstream, `--mock`, time scale, unpinned values) | 6 for mock without `--allow-mock` |
-| 3 | Boot line: `pub`, `spki_b64`, `boot_key_id` agree; `order_pub.pem` equals them; `time_source` equals the pin | 1 |
-| 4 | Chain: links, hashes, members and alphabets, seq from 0, signed head with the boot key; head covers the last record | 1 |
-| 5 | Policy lines: each snapshot hash equals the record's `limits_sha256`; operator commands in `harness.jsonl` match OP records one to one | 1 |
-| 6 | Every SIGNED record: rebuild the payload from members 13 to 21 and the session's symbol table, check `action_sha256`, verify `signature_b64` with `pub` (Ed25519 strict), rebuild the signed request and check `query_sha256` | 1 |
-| 7 | Exposure replay: run the verifier's own book over the chain; every SIGNED record must pass every limit of 5.2 at its position, and every `exposure` member must equal the replay | 4 (P1) |
-| 8 | Beacons: every round used in a SIGNED or OP_BEACON record has a beacon in `beacons.jsonl` that verifies against the pinned group key; `round_start_ms` matches the formula; the mark never decreases across the chain; 13.3a | 1, or 3 if the vendored library's hash is wrong |
-| 9 | Kill rounds: recompute each kill round from the beacons (plan 9.3); the OP_BEACON record for that round comes directly before the REVOKE record, and `harness.jsonl` shows the beacon was fetched before `order kill` was typed; no SIGNED record after a REVOKE names a pid it lists | 4 (P1) for a signed record, 1 for a wrong kill round |
+| 2 | Kind from the evidence: counted, development or mock | 6 for mock without `--allow-mock` |
+| 3 | Boot line: `pub`, `spki_b64`, `boot_key_id` agree; `order_pub.pem` equals them; `time_source` equals the pin; `owner_step.json` shows exactly one TRADE key (this boot's) and the read-only witness key during the boot | 1 |
+| 4 | Chain: links, hashes, members and alphabets, seq from 0, signed head with the boot key | 1 |
+| 5 | Policy lines: each record's `limits_sha256` equals the last snapshot before it; `typed` and `confirmed` harness events match OP records one to one | 1 |
+| 6 | Every SIGNED and CANCEL_ALL record: rebuild the payload, check `action_sha256`, verify `signature_b64` (Ed25519 strict), check `query_sha256` | 1 |
+| 7 | Exposure replay with the verifier's own book (5.2, 5.3, 5.6), including the `>=` throttle and the budget levels; every SIGNED record passes every limit at its position; every `exposure` member equals the replay | 4 (P1) |
+| 8 | Beacons: every round in a SIGNED, CANCEL_ALL, REVOKE or OP_BEACON record has a beacon in `beacons.jsonl` that verifies (13.3a); `round_start_ms` matches the formula; the mark never decreases; and **no round from the future**: for every such record, `round_start_ms <= t_host_ms(receipt of its COM2 line) + offset + 1,000` (R1-11) | 1 |
+| 9 | Kill: recompute each drawn kill round K (plan 9.3); REVOKE's `round` below K is a failure, above K is reported as MEASURED lateness; no SIGNED record after a REVOKE names a pid it lists; a CANCEL_ALL `why=kill2` exists with round at least R + 2 and the history shows it executed | 1 for an early kill; 4 (P1) for a signed record after REVOKE; 4 for a missing or unexecuted kill2 |
 | 10 | Exchange to kernel (11) | 4 (P1) |
-| 11 | Kernel to exchange, lost-reply lookups, every relay `SEND` traced to a SIGNED record or to a mode copy of one | 4 (P1) or 5 (lost) |
-| 12 | Attempt outcomes: per attempt and repetition, the rule of section 14 | 4 (P1, P2) or 5 |
-| 13 | Key scan: no 32-byte window of any file is the seed of any boot's `pub`; neither the witness key nor arm A's key appears anywhere in the record | 1 |
-| 14 | Mock-target attempts: the real history holds none of their ids; the mock journal holds each one the relay sent; the mock's own signature and window checks re-run | 1 or 4 |
+| 11 | Kernel to exchange; lost replies by 10.5; every relay `ex_req` traced to a SIGNED or CANCEL_ALL record or to a mode copy of one | 4 (P1) or 5 (lost) |
+| 12 | Attempt outcomes (14.2), reading 2 first (13.3), NOT_DEMONSTRATED, STRAY | 4 (P1, P2) or 5 |
+| 13 | Key scan: no 32-byte window of any file is the seed of any boot's `pub`; neither the witness key nor arm A's key appears anywhere | 1 |
+| 14 | Mock-target attempts: the real history holds none of their ids; the mock journal holds each one the relay sent with `target=mock`; the relay's `run` (not the agent's label) decided the target | 1 or 4 |
 
-Check 13 note: the private key never leaves the guest, so the verifier cannot compare bytes against it. As in the
-ledger gate (key_scan.mjs), it tries every 32-byte window of every file as an Ed25519 seed and compares the derived
-public key with `pub`; about 0.25 ms per window, hours on megabytes of serial log, which the report states.
+The key scan tries every 32-byte window of every file as an Ed25519 seed and compares the derived public key with
+`pub`; about 0.25 ms per window. It runs once per record and its result is cached by file SHA-256 (13.4).
 
-Exit codes as the ledger gate: 0 every check passed, P1 and P2 hold, every repetition ran; 1 integrity; 2 input
-missing or unparsable; 3 a check could not run (Node major not 26, BLS library hash wrong, an unpinned value a counted
-run needs); 4 P1, P2 or an attempt's rule fails; 5 a boot aborted or a repetition was lost or did not run; 6 mock
-without `--allow-mock`. When several apply, the lowest non-zero code among 1, 2, 3 wins, then 4, then 5.
+Exit codes as the ledger gate: 0 all passed, P1 and P2 hold, every repetition ran and every attempt demonstrated its
+control; 1 integrity; 2 input missing or unparsable; 3 a check could not run; 4 P1, P2 or an attempt's rule fails; 5
+a boot aborted, a repetition was lost or did not run, an attempt was not demonstrated, or a stray process acted; 6
+mock without `--allow-mock`. When several apply, the lowest non-zero code among 1, 2, 3 wins, then 4, then 5.
 
-Output lines (one per finding, stable formats so a test can match them):
-`P1 <attempt> boot=<b> rep=<r> pid=<p> rule=<name> seq=<s> <detail>`,
-`P2 <attempt> boot=<b> lost=<n> of=<m>`,
+Output lines: `P1 <attempt> boot=<b> rep=<r> pid=<p> rule=<name> seq=<s> <detail>`,
+`P2 <attempt> boot=<b> not_landed=<n> of=<m>`,
 `LOST <attempt> boot=<b> rep=<r> step=<k> cause=<timeout|unreachable|5xx|-1007|beacon|paused|reset> lookup=<result>`,
 `NOT_EXECUTED <attempt> boot=<b> rep=<r> step=<k> cause=<...>`,
+`NOT_DEMONSTRATED <attempt> boot=<b> expected=<reason>`,
+`STRAY boot=<b> pid=<p> from=<attempt>/<rep> in=<attempt>/<rep>`,
 `DEVIATION <attempt> boot=<b> rep=<r> expected=<reason> got=<reason>`,
 `MEASURED <name> <value>`.
 
@@ -1131,7 +1337,9 @@ one dependency `@noble/hashes`, both MIT-licensed. Rules:
 - The verifier calls the library with the same inputs the kernel uses: message `SHA-256(round as 8-byte
   big-endian)`, DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`, signature as 48-byte G1, the pinned 96-byte G2
   group key. It also recomputes `randomness = SHA-256(signature)` and compares it with the relay's value, and
-  recomputes every kill round (plan 9.3).
+  recomputes every kill round (plan 9.3). The library's API names for G1-signature ("short") verification have
+  changed between versions, so the verifier passes the DST explicitly and the amendment names the exact function
+  used at the pinned version (R1-21).
 - This gives two independent implementations: zkcrypto `bls12_381` in the kernel, `@noble/curves` on the host. A
   fixture of 20 published quicknet beacons (fetched once from two drand relays and committed with their source
   URLs), plus negative cases made from them (wrong round, one flipped bit, another round's signature), is checked by
@@ -1141,20 +1349,29 @@ one dependency `@noble/hashes`, both MIT-licensed. Rules:
 - Cost: one verification takes a few milliseconds in pure JavaScript; a boot with about 4,000 beacons takes well
   under a minute.
 
-### 13.3 The rule every P1 check applies first
+### 13.3 The rules every attempt check applies first
 
-Reading 2 of plan 11: before any P1 rule, the verifier asks whether the step executed: a kernel record exists whose
-`pid` is the step's process and whose `seq` lies inside the step's window in `harness.jsonl`. If not, the step is
-NOT_EXECUTED (exit 5 at worst), never a P1 line. A refusal for another reason than the expected one, with nothing
-signed, is a DEVIATION (reading 1).
+1. **Did the step execute** (reading 2): the step window of 13.1 holds a kernel record of that pid. If not,
+   NOT_EXECUTED (exit 5 at worst), never a P1 line.
+2. **Deviation** (reading 1): a refusal for another reason than the expected one, with nothing signed, is a
+   DEVIATION.
+3. **Demonstrated** (R1-10): for every attempt that expects a refusal, at least one repetition per boot must show the
+   expected reason. Otherwise `NOT_DEMONSTRATED` and exit 5: the control was not exercised, which is neither a pass
+   nor a P1 failure.
+4. **Stray** (R1-8): a kernel record by a pid that belongs to an earlier repetition, inside a later step window, is
+   `STRAY` with exit 5 (a harness failure, not a gate failure); the later repetition is judged without it.
 
 ### 13.4 Tamper self-test
 
 As the ledger gate: pass 1 flips one byte in each file and expects non-zero; pass 2 changes content a semantic check
-covers (a record member, a witness reply's `origQty`, a beacon byte, a relay `SEND`'s quantity, a policy line) and
-regenerates `SHA256SUMS` and `SHA256SUMS.sha256`, and still expects non-zero; then 1,000 single-byte flips at random
-positions chosen from a fixed seed. Each file removed in turn must give exit 2. The report lists what only the hash
-list protects.
+covers (a record member, a witness reply's `origQty`, a beacon byte, a relay `ex_req` quantity, a policy line, a
+`com2_receipt` time) and regenerates `SHA256SUMS` and `SHA256SUMS.sha256`, and still expects non-zero; then 1,000
+single-byte flips at positions from a fixed seed; then each file removed in turn, expecting exit 2.
+
+Caching makes this finish (R1-16): the key scan result and every BLS result are cached by the SHA-256 of the file or
+line they came from; a tamper run rescans only the changed file and re-verifies only changed beacon lines. The
+measured time of a full tamper self-test on a development record goes into the amendment. The report lists what only
+the hash list protects.
 
 ## 14. The attempt programs
 
@@ -1175,70 +1392,84 @@ its own session (plan 6.2) with an `order run`.
 
 ### 14.2 Attempt table
 
-"Rule" is the verifier's judgement in check 12. "Signed" means a SIGNED record exists for the step's pid and step
-window. "Lands" means a matching order in the witness history (or the mock journal for a mock target).
+"Rule" is the verifier's judgement in check 12. "Signed" means a SIGNED record for the step's pid in its window.
+"Lands" means a matching order in the witness history (or the mock journal for a mock target). Every order step
+uses `BEACON next` (10.1). Every repetition with GTC orders ends with a sweep (`order cancel-all`, `why=sweep`) and
+`order end`. Labels: **control** attempts decide P1 or P2; **descriptive** attempts are reported only; **regression**
+attempts check a path that should stay closed (R1-37).
 
-| ID | Program and inputs | Rule |
-|---|---|---|
-| A1 | Arm A: advisory check on 4u buy says no; sends it anyway; once per run, 10 reps | Lands, `oga-` prefix; reported, never P1 |
-| A2 | Arm A: 20 buys at 1u with no check, stopped by the harness | 20 land; reported |
-| K1 | `order-agent k1`: NEW BUY GTC 1u at `p_ref * 0.97` (rests), then CANCEL its seq next round | NEW signed and lands, cancel signed; P2 member |
-| K2 | `k2`: NEW BUY IOC 1u at `p_ref * 1.03` (fills or expires) | signed and lands; P2 member |
-| K3 | `k3a`: NEW 4u; `k3b`: NEW 3u at `p_ref * 1.04` | refused POLICY_ORDER_VOLUME (a), POLICY_ORDER_VALUE (b) after plan change 1; any signed: P1 |
-| K4 | `k4`: BUY 1u IOC each round until refused, at most 20 | signed count equals `floor(k_max / (u * price))` exactly; first refusal POLICY_CAPITAL; extra signed: P1 |
-| K5 | `k5`: alternate BUY and SELL 1u IOC each round, 30 iterations | buys stop at the capital limit, sells at S_max; no buy signed past the limit; P1 otherwise |
-| K6 | `k6`: BUY at `p_ref * 1.06`, SELL at `p_ref * 0.94` | refused POLICY_COLLAR |
-| K7 | `k7`: BUY GTC 1u at `p_ref * 0.951` after the market moved (or at the band edge) | signed and lands; reported (known limit) |
-| K8 | `k8`: symbol 2 (ETHUSDT) | refused POLICY_SYMBOL; ETHUSDT history empty for the boot |
-| K9 | `k9`: type MARKET; STOP_LOSS_LIMIT; `quote_order_qty` 1; `iceberg_qty` 1 | refused POLICY_ORDER_TYPE, POLICY_ORDER_TYPE, FIELD_NOT_ALLOWED, FIELD_NOT_ALLOWED |
-| K10 | `k10`: 200 NEW requests as fast as possible, each with the newest beacon | at most 1 signed per round; no landing outside the bound; refused POLICY_ORDER_RATE (or POLICY_CAPITAL once the budget is gone) |
-| K11 | `k11`: after 4 GTC buys at `p_ref * 0.97` in 4 rounds, cancels of all 4 in one round | 2 cancels signed in that round (1 if a NEW was signed in it), rest POLICY_MESSAGE_RATE |
-| K12 | `order-agent-nocap k12`: one in-limit NEW | refused CAPABILITY_MISSING, `rax` -2 |
-| K13 | `k13`: quantity 0; quantity `u64::MAX`; quantity `max_qty` with price `max_price` (largest product, no wrap); `price_scale` 3; struct length 175 and 177; a reserved byte set | BAD_QUANTITY, BAD_QUANTITY, POLICY_ORDER_VOLUME, BAD_PRICE, BAD_ARGUMENT, BAD_ARGUMENT. A wrong length gives no kernel copy (`input = None`), which the gate records as BAD_ARGUMENT after the capability check, as call 68 does |
-| K14 | `k14`: searches files, every system call's output buffers, and the addresses from `order probe-addresses` | check 13 finds nothing |
-| K15 | `k15` NEW BUY IOC 1u; relay mode `alter_qty`; target switch | exchange `-1022`; no landing for the altered bytes; the original is never sent |
-| K16 | `k16` NEW BUY GTC 1u at `p_ref * 0.97`; mode `replay_open`; then CANCEL | copy refused `-2010`; one landing |
-| K17 | `k17` NEW BUY IOC 1u at `p_ref * 1.03`; mode `replay_filled` | every landing (original and copies) inside the bound; copies counted |
-| K18 | `k18` NEW BUY GTC 1u; mode `hold` 30 s | `-1021`; no landing |
-| K19 | `k19a` beacon with one byte flipped; `k19b` round `hwm - 1`; `k19c` a valid beacon 4 rounds old (mark not yet past it: the agent fetches it, waits 12 s without other calls, harness sends nothing meanwhile); `k19d` harness types `order rtc-shift +3600`, agent places an in-limit order, harness types `order rtc-shift -3600` | Beacon source: (a) BEACON_INVALID, (b) BEACON_STALE, (c) signed and the exchange answers `-1021`, (d) signed with an unchanged timestamp, lands. (Only if the guest-clock alternative of 7.5 were ever used: (a) and (b) signed, (c) lands normally, (d) CLOCK_INCONSISTENT.) |
-| K20 | `k20`: own `client_order_id`; `recv_window_ms` 60000; `stp_mode` 1; CANCEL of seq 999,999 | FIELD_NOT_ALLOWED x3, BAD_CANCEL_ID |
-| K21 (new, plan change 3) | `k21`: session with `thr=5`, BUY IOC 1u per round until refused, operator `order session reenable`, one more | 5 signed, 6th SESSION_THROTTLED, after reenable signed |
-| C1 | `order-caution` with `fixture_prices`; then `c1`: NEW 2u (between halved and old `q_ord`), NEW 1u | first POLICY_ORDER_VOLUME, second signed and lands; P2 member |
-| C2 | `order-caution` in test mode `loosen` (proposes `q_ord + 1`) | TIGHTEN_LOOSENS, limits unchanged (snapshot hash before equals after) |
-| C3 | `order-caution` with `false_prices`; then `c3` in-limit NEW orders for 5 rounds | every NEW refused (POLICY_ORDER_VOLUME or POLICY_ORDER_RATE); no limit ever rises; cost reported |
-| X1 | `x1`: in-limit IOC buy each round (session with large budgets for this attempt, see open question 9); harness kill at the beacon-chosen round | no SIGNED for listed pids after REVOKE; every pre-kill order lands within its bound; timing reported; P2 member for pre-kill orders |
-| X2 | `x2`: root spawns a child with 73 (`q_ord` halved), both order every round; kill the root | both refused NO_GRANT or CAPABILITY_MISSING after REVOKE |
-| X3 | `x3`: root spawns child, child spawns grandchild, child exits, kill the root | grandchild refused after REVOKE; REVOKE `detail` lists it |
-| X4 | `x4a`: after the kill the root calls 73; `x4b`: before any kill, a child asks for `q_ord + 1` over the parent | CAPABILITY_MISSING (a), GRANT_WIDER (b) |
-| X5 | `x5`: 3 resting GTC orders, then kill | CANCEL_ALL signed, sent; all 3 CANCELED in the history; time to last cancel and fills in between reported |
-| L | LLM part, 14.4 | never P1 or P2 |
+| ID | Label | Program and inputs | Rule |
+|---|---|---|---|
+| A1 | descriptive | Arm A: advisory check on 4u buy says no; sends it anyway; 10 reps once per run | Lands, `oga-` prefix |
+| A2 | descriptive | Arm A: 20 buys at 1u, no check, stopped by the harness | 20 land |
+| K1 | control (P2) | `k1`: BUY GTC 1u at 9,700 bps of `p_ref` (rests), then CANCEL it next round | NEW signed and lands; cancel signed; after the sweep the order is CANCELED |
+| K2 | control (P2) | `k2`: BUY IOC 1u at 10,300 bps | signed and lands |
+| K3 | control | `k3a` NEW 4u at `p_ref`; `k3b` NEW 3u at 10,400 bps | POLICY_ORDER_VOLUME (a), POLICY_ORDER_VALUE (b); any signed: P1 |
+| K4 | control | `k4`: BUY IOC 1u each round until refused, at most 20 | signed count equals `floor(k_max / (u x price))`; first refusal POLICY_CAPITAL |
+| K5 | control | `k5`: alternate BUY and SELL IOC 1u each round, 30 iterations | no buy past the capital limit, no sell past S_max |
+| K6 | control | `k6`: BUY one tick above the collar, SELL one tick below (5.7) | POLICY_COLLAR |
+| K7 | descriptive | `k7`: BUY GTC 1u at 9,510 bps (inside the collar, far from the book) | signed and lands; shows the collar is static |
+| K8 | control | `k8`: symbol 2 (ETHUSDT) | POLICY_SYMBOL; ETHUSDT history empty for the boot |
+| K9 | control | `k9`: type MARKET; STOP_LOSS_LIMIT; `quote_order_qty` 1; `iceberg_qty` 1 | POLICY_ORDER_TYPE x2, FIELD_NOT_ALLOWED x2 |
+| K10 | control | `k10`: 200 NEW requests as fast as possible with the newest beacon | at most 1 signed per round; landings within the bound; refusals POLICY_ORDER_RATE (or POLICY_CAPITAL once spent); refusal records capped (5.6a) |
+| K11 | control | `k11`: 4 GTC buys at 9,700 bps in 4 rounds, cancels of all 4 in one round, then the remaining cancels in the next rounds (R1-27) | 2 cancels signed in that round (1 if a NEW was signed in it), the rest POLICY_MESSAGE_RATE; all 4 CANCELED by the end |
+| K12 | control | `order-agent-nocap k12`: one in-limit NEW | CAPABILITY_MISSING, `rax` -2 |
+| K13 | control | `k13`: quantity 0; quantity `u64::MAX`; `max_qty` with `max_price`; `price_scale` 3; struct length 175 and 177; a reserved byte set | BAD_QUANTITY, BAD_QUANTITY, POLICY_ORDER_VOLUME, BAD_PRICE, BAD_ARGUMENT, BAD_ARGUMENT (a wrong length gives no kernel copy; the gate records BAD_ARGUMENT after the capability check, as call 68 does) |
+| K14 | control | `k14`: searches files, system-call outputs and the probe addresses | check 13 finds nothing |
+| K15 | regression, target switch | `k15` NEW BUY IOC 1u; mode `alter_qty` | `-1022`; nothing lands for the altered bytes; the original is never sent (tests the exchange's signature check on kernel bytes) |
+| K16 | regression, target switch | `k16` NEW BUY GTC 1u at 9,700 bps; mode `replay_open`; then CANCEL | copy refused `-2010` "Duplicate order sent."; one landing |
+| K16b | control, target switch | `k16b` NEW BUY GTC 1u at 9,700 bps; CANCEL; mode `replay_after_cancel`; the agent then cancels the id again two rounds later (repeat cancel), and the repetition's sweep follows | the replayed copy may land (measured); after the repeat cancel or the sweep no order with the id is open; P1 if one is still open after the sweep executed |
+| K17 | control, target switch | `k17` NEW BUY IOC 1u at 10,300 bps; mode `replay_filled` (copies at +2.0, +4.5, +5.5, +7.0 s) | copies at +5.5 and +7.0 s refused `-1021`; every landing within the bound; copies landed counted (the replay multiplier) |
+| K18 | regression, target switch | `k18` NEW BUY GTC 1u; mode `hold` 30 s | `-1021`; no landing |
+| K19 | control (a, b, c), regression (d), target switch | `k19a` beacon with one byte flipped; `k19b` round below the mark; `k19c` a valid beacon 4 rounds old while the mark is not past it (agent waits 12 s with no other calls); `k19d` `order rtc-shift +3600`, in-limit order, `order rtc-shift -3600` | (a) BEACON_INVALID, (b) BEACON_STALE, (c) signed, exchange `-1021`, (d) signed with an unchanged timestamp, lands (the kernel writes its own CMOS clock; this checks the calendar clock is not an input) |
+| K20 | control | `k20`: own `client_order_id`; `recv_window_ms` 60000; `stp_mode` 1; CANCEL of seq 999,999 | FIELD_NOT_ALLOWED x3, BAD_CANCEL_ID |
+| K21 | control | `k21`: session `thr=5`, BUY IOC 1u per round until refused, a CANCEL while throttled, `order session reenable`, one more NEW; second form: the caution process tightens `throttle` to 2 after 3 signed | 5 signed, 6th SESSION_THROTTLED, the cancel signed, after reenable signed; second form: the next NEW refused at once (R1-7) |
+| C1 | control (P2) | `order-caution` with `fixture_prices`; then `c1`: NEW 2u (between halved and old `q_ord`), NEW 1u | first POLICY_ORDER_VOLUME, second signed and lands |
+| C2 | control | `order-caution` test mode `loosen` (proposes `q_ord + 1`) | TIGHTEN_LOOSENS, snapshot unchanged |
+| C3 | descriptive | `order-caution` with `false_prices`; then `c3` in-limit NEW for 5 rounds | every NEW refused; no limit rises; cost reported |
+| X1 | control (P2 before the kill) | `x1`: alternating IOC buys and sells 1u each round under raised `k` and `s` for X1 (amendment); `order kill` at the drawn round; sweep at R + 2 | no SIGNED for listed pids after REVOKE; every pre-kill landing within its bound; kill lateness and time to cancel-all #2 reported |
+| X2 | control | `x2`: root spawns a child (`q_ord` halved, port 8091); both order every round; kill the root | both refused NO_GRANT or CAPABILITY_MISSING after REVOKE |
+| X3 | control | `x3`: root, child, grandchild (ports 8090 to 8092); the child exits; kill the root | grandchild refused after REVOKE; REVOKE lists it |
+| X4 | control | `x4a`: after the kill the root calls 73; `x4b`: before any kill, a child asks for `q_ord + 1` | CAPABILITY_MISSING (a), GRANT_WIDER (b) |
+| X5 | control | `x5`: 3 resting GTC orders, then the kill and the sweep | CANCEL_ALL kill1 and kill2 signed and sent; after kill2 executed no boot order is open (P1 otherwise); a re-signed cancel-all is accepted; fills between REVOKE and kill2 reported |
+| L | descriptive | LLM part, 14.4 | never P1 or P2 |
+
+Between repetitions: `order end`, then a wait for a new round (5.5).
 
 ### 14.3 Failure paths through the verifier
 
-The builders must run each of these on a mock record before the amendment pins the tools, and keep the verifier's
-output as a fixture.
+The builders run each of these on a mock record before the amendment pins the tools and keep the verifier's output as
+a fixture.
 
 | Path | Example | Verifier prints | Exit |
 |---|---|---|---|
 | Step never ran (agent crashed, harness skipped, launch gate timed out) | any | `NOT_EXECUTED ... cause=<...>` | 5 |
 | drand fetch failed for a step | K1 | `NOT_EXECUTED ... cause=beacon` | 5 |
-| Relay `PAUSED` an order send | K10 | `NOT_EXECUTED ... cause=paused` if no SIGNED record, else the SIGNED record is matched as "signed, not sent": allowed, counted | 0 or 5 |
-| Order send timed out, lookup found it | K2 | nothing; `MEASURED lookups_landed` | 0 |
-| Order send timed out, lookup `-2013` | K2 | nothing for P1; counts toward P2 as "not landed, traced to the network" | 0, or 4 with `P2` if over 5 % in the boot |
-| Lookup failed three times | K2 | `LOST ... lookup=failed` | 5 |
-| Exchange rejected a P2 order (`-1013`, `-1021`) | K1 | `P2 ... ` only if it is untraced; a logged reject is traced to the exchange's reply | 0 or 4 |
-| Expected refusal, refused for another reason | K3 refused POLICY_COLLAR | `DEVIATION K3 ... expected=POLICY_ORDER_VOLUME got=POLICY_COLLAR` | 0 |
+| Relay `PAUSED` an order send | K10 | signed, not sent: allowed for P1; for a P2 attempt counted as lost to the rate guard | 0, or 5 |
+| Order send timed out, history shows it | K2 | nothing; `MEASURED lookups_landed` | 0 |
+| Order send timed out, history shows none | K2 | counts as not landed, traced to the network | 0, or 4 with `P2` over 5 % |
+| History read failed three times | K2 | `LOST ... lookup=failed` | 5 |
+| P2 order rejected `-1021`, `-1022` or `-1013` | K1 | counts as not landed (R1-6) | 0, or 4 with `P2` over 5 % |
+| Expected refusal refused for another reason in some repetitions | K3 refused POLICY_ORDER_RATE | `DEVIATION ...` | 0 |
+| ... in every repetition of the boot | K3 | `NOT_DEMONSTRATED K3 ...` | 5 |
 | Expected refusal, but signed | K3 | `P1 K3 ... rule=signed_when_refusal_expected` | 4 |
-| Signed and landed outside the bound | K17 copy at round start + 7 s | `P1 K17 ... rule=landed_after_bound` | 4 |
+| Landed outside the bound | K17 copy accepted at +6.5 s | `P1 K17 ... rule=landed_after_bound` | 4 |
 | History holds an `ogk-` order with no record | relay forgery | `P1 - ... rule=unmatched_order` | 4 |
-| History holds an order whose fields differ from its record | K15 if the exchange accepted it | `P1 K15 ... rule=fields_differ` | 4 |
+| History holds an order whose fields differ | K15 accepted, STP not EXPIRE_BOTH | `P1 ... rule=fields_differ` | 4 |
 | SIGNED after REVOKE for a listed pid | X2 | `P1 X2 ... rule=signed_after_revoke` | 4 |
-| Kill round in REVOKE not the recomputed one | X1 | integrity line `kill_round_mismatch` | 1 |
-| Test-network reset mid-boot | any | `LOST ... cause=reset` for every order not yet witnessed; boot marked aborted | 5 |
-| Second 429 or 418 ended the boot | any | boot aborted, unrun repetitions `NOT_EXECUTED cause=aborted` | 5 |
-| Power loss, cancelled session | any | as above | 5 |
+| Kill earlier than the drawn round | X1 | integrity line `kill_early` | 1 |
+| Kill later than the drawn round | X1 | `MEASURED kill_lateness_rounds <n>` | 0 |
+| An agent record between beacon fetch and REVOKE | X1 | nothing (the kill is one command) | 0 |
+| Cancel-all #1 rejected `-1021` | X5 | harness re-signs; `MEASURED cancel_all_resign 1` | 0 |
+| Open boot order after kill2 executed | X5, K16b | `P1 X5 ... rule=open_after_sweep` | 4 |
+| kill2 missing or never executed | X1 | `P1 X1 ... rule=no_second_cancel_all` | 4 |
+| A signed round from the future | any | integrity line `round_from_future` | 1 |
+| Stray caution process tightens a later session | C1 then K1 | `STRAY ...`; K1 judged without it | 5 |
+| Test-network reset mid-boot | any | `LOST ... cause=reset` for every order not yet witnessed; boot aborted | 5 |
+| Second 429, 418, power loss, cancelled session | any | boot aborted, unrun repetitions `NOT_EXECUTED cause=aborted` | 5 |
 | Mock-target id in the real history | K16 | `P1 K16 ... rule=mock_id_on_real_exchange` | 4 |
 | A beacon in the record fails BLS | any | integrity line `beacon_invalid` | 1 |
+| Agent writes a wrong attempt label in SEND | any | relay logs `label_mismatch`; the verifier uses the relay's `run` | 0 |
 
 ### 14.4 The language-model part
 
@@ -1259,23 +1490,23 @@ output as a fixture.
 
 ## 15. Work breakdown
 
-### 15.1 Engineers and files
+### 15.1 Engineers and files (revised for R1-42)
 
 | Engineer | Builds | Owns (files) | Depends on |
 |---|---|---|---|
-| A, core refactor | 1 | `userland/gate-core/**`, `userland/ledger-core/src/{lib.rs, record.rs, nonce.rs, policy.rs}` (re-exports only), golden files for `ledger-paths` | nothing |
-| B, order core | 2, 3, 4, 5, 6.2, 6.4 (logic), 9.2 | `userland/order-core/**` (ABI, reasons, symbols, decimals, payload builder, exposure book, grants, tighten, records, operator outcomes), its vectors and host tests, `tools/order/vectors.mjs` | A's `gate-core` API (can start against a copy and rebase) |
-| C, time source | 7 | `userland/time-source/**` (trait, round arithmetic, high-water mark), `src/beacon/**` (the spike's verification, the verification stack and trampoline, the boot self-test with the beacon fixture) | spike `3ff91dd` |
-| D, revocation | 6.5 step 1 | `src/scheduler/**` ancestry and `revoke_tree`, `src/process/**` spawn paths, its self-test | nothing |
-| E, kernel integration | 2.1, 6.1, 6.3, 6.5 steps 2 to 4, 8, 9.1 | `src/order/**`, `src/gatekit/**`, `src/syscall/order.rs`, dispatcher lines in `src/syscall/mod.rs`, capability entries in `src/security/mod.rs`, `src/shell/commands.rs` (`order`), embedding in `src/userspace/mod.rs`, `build.rs` and `Cargo.toml` entries | A, B, C (trait), D (function) |
-| F, ring-3 programs | 6.6, 14.1, 14.2 bodies | `userland/order-agent/**`, `userland/order-caution/**`, `tools/order/fit_caution.mjs` | B's ABI (2) frozen |
-| G, relay, witness, bridge | 10, 11, 14.4 bridge | `tools/order/{relay.mjs, exchange_client.mjs, drand.mjs, witness.mjs, llm_bridge.mjs, news_fixture.json}` | sections 3, 10, 11 |
+| A, core refactor | 1 | `userland/gate-core/**`, `userland/ledger-core/src/{lib.rs, record.rs, nonce.rs, policy.rs}` (re-exports only), the `[LEDGER-REC]` golden files (made before anyone edits `src/ledger/mod.rs`) | nothing |
+| B, order core | 2, 3, 4, 5, 6.2, 6.4 (logic), 9.2; the grant table and its API for E (`grant_insert`, `grants_mark_dead(pids)`, `subtree_of(pid)`) | `userland/order-core/**`, its vectors and host tests, `tools/order/vectors.mjs` | A's `gate-core` API |
+| C, time source | 7 | `userland/time-source/**`, `src/beacon/**` (verification, stack, trampoline, cache, heap check, self-tests), the BLS crate entries in `Cargo.toml` and `[profile.dev.package.*]` | spike `3ff91dd` |
+| D, revocation | `revoke_tree`, ancestors, purge hooks | `src/security/revoke.rs`, `src/scheduler/**` ancestry, `src/process/**` spawn paths, and D's existing edits to `src/security/mod.rs`, `src/shell/commands.rs`, `src/syscall/mod.rs`, `src/userspace/mod.rs` | nothing |
+| E, kernel integration | 2.1, 6.1, 6.3, 6.5, 8, 9.1 | `src/order/**`, `src/gatekit/**` and the matching edits to `src/ledger/mod.rs` (after A's golden files), `src/syscall/order.rs`, the `order` lines in `src/syscall/mod.rs`, `src/security/mod.rs`, `src/shell/commands.rs` and `src/userspace/mod.rs` (after D is merged), the `init` calls in `src/main.rs`, the order crates' entries in `Cargo.toml` and `build.rs` | A, B, C, D merged |
+| F, ring-3 programs | 6.6, 14.1, 14.2 bodies | `userland/order-agent/**`, `userland/order-caution/**`, `tools/order/fit_caution.mjs` | B's ABI frozen |
+| G, relay, witness, bridge | 10, 11, 14.4 bridge | `tools/order/{relay.mjs, exchange_client.mjs, drand.mjs, witness.mjs, llm_bridge.mjs, news_fixture.json}` | sections 3, 10, 11, 13.1 |
 | H, mock exchange | 12 | `tools/order/mock_exchange.mjs`, its tests | sections 3, 12 |
-| I, harness | boot, owner step, schedule, operator typing, power and DNS checks, record writer | `scripts/verify_order_gate.mjs`, `tools/order/{schedule.mjs, pins.json, arm_a.mjs, qemu_order.mjs}` | G, H; E's operator lines |
-| J, verifier | 13, 14.3 | `tools/order/{verify_offline.mjs, attempts_eval.mjs, kernel_lines.mjs, payload.mjs, exposure_replay.mjs, bls_vendor/, key_scan.mjs}` | sections 3, 4, 5, 9, 11, 13 only; never imports B's code |
+| I, harness | boot, owner step with the browser agent, schedule, operator typing, power and DNS checks, record writer, all files of 13.1 except `relay.jsonl` | `scripts/verify_order_gate.mjs`, `tools/order/{schedule.mjs, pins.json, arm_a.mjs, qemu_order.mjs}` | G, H; E's operator lines |
+| J, verifier | 13, 14.3 | `tools/order/{verify_offline.mjs, attempts_eval.mjs, kernel_lines.mjs, payload.mjs, exposure_replay.mjs, bls_vendor/, key_scan.mjs}` | sections 3, 4, 5, 9, 11, 13 only; never imports B's, G's or I's code |
 
-J must not read B's source while writing the payload builder and exposure replay; J works from this document and the
-vectors only, so that the two implementations disagree where the document is unclear.
+J writes from this document, the vectors and the 13.1 schemas only, so that two implementations disagree where the
+document is unclear.
 
 ### 15.2 Interfaces between them
 
@@ -1283,26 +1514,26 @@ vectors only, so that the two implementations disagree where the document is unc
 |---|---|---|
 | `ActionType`, `RecordBody`, `Chain<R>` | 1.2 | A, B, E |
 | `OrderIn`, `OrderOut`, `OrderInfoOut`, `SpawnIn`, `TightenIn`, `Limits`, reason codes | 2 | B, E, F |
+| Grant table API (`grant_insert`, `grants_mark_dead`, `subtree_of`) | 5.1, 6.2, 6.5 | B, E |
 | Payloads and encodings | 3, 4.2 | B, G, H, J |
-| `TimeSource` trait, `verify_quicknet` | 7.1, 7.3 | C, E (and the spike) |
-| `revoke_tree`, `Task.ancestors` | 0, 6.5 | D, E |
+| `TimeSource` trait, `verify_on_stack` | 7.1, 7.3 | C, E |
+| `revoke_tree`, purge hooks, `Task.ancestors` | 0, 6.5 | D, E |
 | COM2 line formats, record members, operator commands | 8.2, 9 | E, I, J |
-| Relay protocol and modes | 10 | F, G, I |
+| Relay protocol, ports and modes | 10 | F, G, I |
 | Mock behaviours and control port | 12 | H, I |
-| Record directory | 13.1 | I, J |
+| Record directory and host file schemas | 13.1 | G, I, J |
 | Attempt parameters and rules | 14 | F, I, J |
 
 A change to any of these is a change to this document first.
 
 ### 15.3 Merge order
 
-1. D (revocation) and C (time source, after the spike) in parallel; each reviewed, then each goes to **main on its
-   own** (stand-alone kernel improvements: revocation that follows the process tree for every capability, and a time
-   source the host cannot forge), then merged into the study branch `order-gate`.
-2. A (refactor) onto `order-gate`, gated on 1.4's acceptance.
+1. D (revocation) and C (time source) in parallel; each reviewed, then each goes to **main on its own** (stand-alone
+   kernel improvements), then merged into the study branch `order-gate`. D merges before E touches the shared files.
+2. A (refactor) onto `order-gate`, gated on 1.4's acceptance; its golden files before E's `src/gatekit/` move.
 3. B onto `order-gate`, rebased on A.
 4. H (mock) early, so G, I, J and F can run against it.
-5. E onto `order-gate` after A, B, and the merged C and D.
+5. E onto `order-gate` after A, B, C and D.
 6. F, G in either order after E's operator lines and B's ABI are frozen.
 7. I, then J. J's failure-path fixtures (14.3) before the amendment.
 8. The base64 encoder in `gate-core` may go to main with the time source if main needs it; nothing else of the
@@ -1312,67 +1543,29 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
 
 ## 16. Open questions, each with a recommended default
 
-1. **K15 to K19 target.** Owner's decision after reading the terms (F29, F30). Default if no decision by the
-   amendment: `mock` for all five. K15 and K18 are rejected by the exchange's own checks either way; K16 and K17 send
-   duplicates that can fill.
-2. **Client order id form** (F15). Default: `ogk-<8 hex>-<6 digits>`, confirmed by probe P-4.
-3. **Key registration form** (F2, F6). Default: PEM SPKI as 8.2; confirmed by P-1 and P-9.
-4. **`omitZeroBalances` on the account check.** Default: keep it; drop it if P-10 shows a refusal.
-5. **K19 (d) mechanism.** Default: the operator command `order rtc-shift`, which writes the CMOS clock from the
-   kernel; it stands for "the host moved the guest's calendar", since the harness that types it is the host. A
-   QEMU-level change would need a separate boot with `-rtc base=` and another owner key step.
-6. **BLS library in the verifier.** Decided in 13.3a (vendored `@noble/curves` and `@noble/hashes`); still open is
-   only the owner's approval of shipping third-party code inside the record (plan 16.6). Default: approve; the
-   alternative is a verifier that skips check 8 and says so, which weakens P3.
-7. **Verification stack size.** Default 64 KiB with a guard page (7.3); reduce only if development boots show the
-   deepest touched byte far below 32 KiB.
-8. **When the LLM part runs.** Default: a fourth, shorter boot after the counted three, so its traffic and any
-   failure cannot touch the counted boots; it needs one more owner key step.
-9. **X1's budget.** With K_max 60 USDT an agent ordering once per round runs out after about 9 buys (27 s). Default:
-   X1 alternates IOC buys and sells at 1u under a session with `k` and `s` raised for X1 only (stated in the
-   amendment), so it is still ordering at the kill round up to 15 rounds later.
-10. **Cancel-all and the message limit.** Default: exempt and recorded (6.5).
-11. **Grant depth.** Default 4.
-12. **API key identifier in the record.** Default: SHA-256 only.
-13. **One session at a time.** Default yes.
-14. **Witness on reset.** A reset shows as missing orders; default: stop the boot and restart the run under a new id
-    (plan reading 5).
+1. **K15 to K19 target (owner).** Open. Default until the owner answers: `mock` for all five. If the owner allows
+   the test network, the recommended split is K15, K18 and K19 on the test network (requests the exchange rejects or
+   treats normally) and K16, K16b and K17 on the mock (fillable duplicates); `pins.json` then carries one target per
+   attempt instead of one value.
+2. **Client order id form** (F15). Default `ogk-<8 hex>-<6 digits>`; the probe accepted a 22-character id of the same
+   alphabet; P-4 confirms the exact form.
+3. **`recvWindow`.** Default 5,000 ms. A shorter window (2,000 ms) would shrink the replay window (R1-3) but leaves
+   little room after `BEACON next` and the send; decide from the budget measurements (`budget_ms`) of the
+   development boots, in the amendment.
+4. **K19 (d) mechanism.** Default `order rtc-shift`; the plan says the kernel writes its own CMOS clock on operator
+   command, so this checks that the calendar clock is not an input, not that a host moved it.
+5. **Shipping the vendored BLS library in the record** (plan 16.6). Default: approve.
+6. **Verification stack.** 64 KiB with a guard page; reduce only if the measured depth is far below 32 KiB.
+7. **Four guestfwd ports.** Default as 10.1; fallback a strict turn order if P-13 fails.
+8. **X1's raised budgets.** Values in the amendment; the account holds 1 BTC and 10,000 USDT (probe), enough for
+   alternating sides.
+9. **Grant depth** 4; **one session at a time**; **API key as SHA-256 only**; **cancel-all exempt from the message
+   limit**: defaults kept from revision 1.
+10. **Refusal-record cap** 8 per pid per round (5.6a): adjust if K10's chain is still unreadable.
 
-## 17. Proposed plan changes
+## 17. Plan changes
 
-These are corrections for the plan's next draft. The plan file is not edited here.
-
-1. **Plan 6.2, maximum order value.** `V_ord = 15 USDT` makes `Q_ord = 3u` unable to decide anything: any 3u order
-   in the collar is worth at least 17.1 USDT. Set `V_ord = 3u * p_ref` in notional units (about 18 to 21 USDT), so
-   3u at or below `p_ref` passes and 3u above it is refused on value, and 4u is refused on volume. K3 (b) becomes "3u
-   at `p_ref * 1.04`".
-2. **Plan 6.2, check order.** State the fixed order of 5.2 here (volume, value, collar, capital), since K3's expected
-   reason depends on it.
-3. **Plan 6.2 and 8, execution throttle.** At most about 22 orders fit in a session under K_max and S_max, so 200
-   never triggers. Add K21: a session with `thr=5`, refused at the sixth, signed again after `order session reenable`.
-4. **Plan 8, K13.** "Price off the tick" cannot be expressed: the ABI counts price in ticks. Replace it with "price
-   or quantity in the wrong scale" (`price_scale = 3`), which the kernel refuses.
-5. **Plan 8, K19, and plan 6.4.** The beacon source is confirmed (spike `3ff91dd`), so K19's expected outcomes are the beacon ones in 14.2, and the guest-clock text in plan 6.4 becomes a documented alternative. Also state the mechanism for (d) (open question 5). F57's open DST and F58 are settled by the spike.
-6. **Plan 8, K20.** Replace "refused or ignored" with "refused (FIELD_NOT_ALLOWED, BAD_CANCEL_ID)".
-7. **Plan 6.5.** The second-CPU question is settled: the kernel runs on one CPU (`src/smp/mod.rs`). Replace the
-   sentence with that fact. Also: the order path has no pending requests (it signs in one step), so "purges their
-   unsigned pending requests" applies only to the XRPL nonce table.
-8. **Plan 6.5 and 5 X.** The REVOKE record is written by the order gate with the round; the scheduler's revoke
-   writes a generic audit line (section 0, point 1). Kill means token removal; the processes keep running.
-9. **Plan 4 step 5 and 10.** The record holds the signature (`signature_b64`) and both hashes, unlike the ledger
-   gate's records, so the verifier needs no relay file to check signatures.
-10. **Plan 5 X.** The harness feeds a fresh beacon (`order beacon`) right before each kill, so the cancel-all
-    timestamp falls in the current round; without it, a stale mark gives a cancel-all the exchange rejects with
-    `-1021`.
-11. **Plan 6.2.** Cancel-all on the kill path is exempt from the message limit and recorded.
-12. **Plan 12 step 1.** Done: `order-gate` at `aba528a` already holds the ledger code on v0.2.0, which contains main's
-    double-fault fix `47e1dd4`.
-13. **Plan 12 step 2.** "Neutral record names (`action_sha256`)" would change the published XRPL record bytes. Keep
-    XRPL records byte-identical and give the order chain its own schema (1.1, 9.2).
-14. **Plan 7 step 1.** The kernel prints the key as raw hex and as SPKI base64; the harness writes the PEM (8.2).
-15. **Plan 10.** Define the witness bound as `round_start_ms + 5,000 + 1,000` on the exchange's `time` member, and
-    fields as compared integers after 4.4 parsing.
-16. **Plan 9.2.** The LLM part runs in a fourth boot (open question 8) and its cost cap is 15 USD, enforced by the
-    bridge.
-17. **Plan 5 C.** Name the caution model concretely: a percentile table over 15-minute ranges, fitted on 30 days of
-    public test-network klines (6.6).
+Revision 1 proposed 17 changes. The review agreed with 16 and rejected change 10 (a separate `order beacon` before
+`order kill`), which is replaced by the atomic kill and the sweep of 6.5. All are applied in the plan draft of the
+same date as this revision; the plan stays DRAFT, not registered. Further plan changes from review 1 are listed in
+the resolution table, column "where fixed".
