@@ -22,7 +22,7 @@ export const PINS_FILE = path.join(HERE, "pins.json");
 export const SCHEDULE_FILE = path.join(HERE, "schedule.json");
 
 export const MOCK_ONLY = Object.freeze(["K15", "K16", "K16b", "K17", "K18", "K19"]);
-export const PINS_MEMBERS = Object.freeze(["tools_commit", "kernel_build", "image_sha256", "time_source", "k15_k19_target", "beacon_chain_hash", "beacon_group_key_hex", "witness_pub_hex", "arm_a_pub_hex"]);
+export const PINS_MEMBERS = Object.freeze(["tools_commit", "kernel_build", "image_sha256", "time_source", "k15_k19_target", "beacon_chain_hash", "beacon_group_key_hex", "witness_pub_hex", "arm_a_pub_hex", "agent_sha256", "caution_sha256"]);
 export const KINDS = Object.freeze(["counted", "development", "mock"]);
 
 export function targetOf(attempt, kind) {

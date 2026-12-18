@@ -111,7 +111,7 @@ export class FakeKernelGuest {
     fs.mkdirSync(this.bootDir, { recursive: true });
     this.com1("FerrumOS booting (fake guest)");
     await sleep(this.faults.bootDelayMs ?? 50);
-    const line = `[ORDER] boot pub=${this.pubHex} spki_b64=${this.spki} boot_key_id=${this.bootKeyId} kernel_build=${this.kernelBuild} time_source=beacon beacon_chain=52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`;
+    const line = `[ORDER] boot pub=${this.pubHex} spki_b64=${this.spki} boot_key_id=${this.bootKeyId} kernel_build=${this.kernelBuild} time_source=beacon beacon_chain=52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971 image=${this.faults.image ?? "study"} agent_sha256=${this.faults.agentSha ?? "a".repeat(64)} caution_sha256=${this.faults.cautionSha ?? "c".repeat(64)}`;
     this.com1(line);
     this.com2(line);
     this.record({ process_name: "kernel", capability: "kernel", kind: "boot", decision: "boot", reason_code: "BOOT" });

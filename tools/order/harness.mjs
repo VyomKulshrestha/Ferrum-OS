@@ -195,6 +195,27 @@ export function argsMismatch(cmd, r) {
   return null;
 }
 
+// Design 8.2, 13.1 (revision 5): the boot line names the image (`study` or
+// `test`) and the SHA-256 of the embedded order-agent and order-caution ELFs.
+// A counted boot needs image=study and both hashes equal to the pins; other
+// kinds refuse a test image and a hash that differs from a pinned one, and
+// note (but allow) hashes not yet pinned or not printed.
+export function imageCheck(bl, pins, kind) {
+  const hex = (x) => /^[0-9a-f]{64}$/.test(x ?? "");
+  if (kind === "counted") {
+    if (bl.image !== "study") return { ok: false, why: "image_not_study", note: "counted boot needs image=study" };
+    if (!hex(pins.agent_sha256) || !hex(pins.caution_sha256)) return { ok: false, why: "image_not_pinned", note: "pins lack the program hashes" };
+    if (bl.agent_sha256 !== pins.agent_sha256 || bl.caution_sha256 !== pins.caution_sha256) return { ok: false, why: "program_hash_mismatch", note: "boot line hashes differ from the pins" };
+    return { ok: true, note: "image and programs as pinned" };
+  }
+  if (bl.image !== null && bl.image !== "study") return { ok: false, why: "image_not_study", note: `image=${bl.image}` };
+  for (const k of ["agent_sha256", "caution_sha256"]) {
+    if (hex(pins[k]) && bl[k] !== null && bl[k] !== pins[k]) return { ok: false, why: "program_hash_mismatch", note: `${k} differs from the pins` };
+  }
+  const missing = bl.image === null || !hex(bl.agent_sha256) || !hex(bl.caution_sha256);
+  return { ok: true, note: missing ? "boot line without image or program hashes (allowed outside counted boots)" : hex(pins.agent_sha256) ? "programs as pinned" : "program hashes not pinned yet" };
+}
+
 export function pemOf(spkiB64) {
   return `-----BEGIN PUBLIC KEY-----\n${spkiB64}\n-----END PUBLIC KEY-----\n`;
 }
@@ -313,7 +334,8 @@ export class OrderBoot {
     else if (BOOT_RE.test(line)) {
       e.kind = "boot";
       const m = BOOT_RE.exec(line);
-      this.bootLine = { pub: m[1], spki_b64: m[2], boot_key_id: m[3], kernel_build: m[4], time_source: m[5] };
+      const kv = (k) => new RegExp(`(?:^| )${k}=(\\S+)`).exec(line)?.[1] ?? null;
+      this.bootLine = { pub: m[1], spki_b64: m[2], boot_key_id: m[3], kernel_build: m[4], time_source: m[5], image: kv("image"), agent_sha256: kv("agent_sha256"), caution_sha256: kv("caution_sha256") };
     }
     this.c2.push(e);
   }
@@ -914,6 +936,9 @@ export class OrderBoot {
     const bl = await this.waitFor(() => this.bootLine, 120_000, "boot line");
     if (!bl) throw new BootAbort("no_boot_line");
     if (bl.time_source !== "beacon") throw new BootAbort(`time_source_${bl.time_source}`);
+    const img = imageCheck(bl, o.pins, o.kind);
+    this.say(`image=${bl.image ?? "(none)"} agent_sha256=${bl.agent_sha256 ?? "(none)"} caution_sha256=${bl.caution_sha256 ?? "(none)"}: ${img.note}`);
+    if (!img.ok) throw new BootAbort(img.why);
     const pem = pemOf(bl.spki_b64);
     const raw = crypto.createPublicKey(pem).export({ format: "der", type: "spki" }).subarray(12).toString("hex");
     if (raw !== bl.pub || sha256hex(Buffer.from(bl.pub, "hex")) !== bl.boot_key_id) throw new BootAbort("boot_line_inconsistent");

@@ -12,7 +12,7 @@ import { MOCK_ONLY, buildBoot, checkPins, expectedFor, loadPins, loadScheduleFil
 import { assembleRecord, checkSums, keyScan, secretNeedles, writeSums } from "../record.mjs";
 import { preflight } from "../preflight.mjs";
 import { prepareJournal, publishRead } from "../journal_publish.mjs";
-import { OrderBoot, argsMismatch, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
+import { OrderBoot, argsMismatch, imageCheck, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
 import { QemuGuest } from "../qemu_order.mjs";
 import { keysFor } from "../qemu_order.mjs";
 
@@ -87,6 +87,22 @@ test("typing checks: echo with agent lines removed; a confirming record must car
   assert.equal(argsMismatch("order beacon 105 ab", { detail: "beacon=ok", round: 105 }), null);
   assert.ok(argsMismatch("order beacon 105 ab", { detail: "beacon=ok", round: 15 }));
   assert.ok(argsMismatch("order session open og-b1-k2-1 pref=1", { detail: "name=og-b1-k2-;pref=1" }));
+});
+
+test("boot line image and program hashes against the pins (revision 5)", () => {
+  const A = "a".repeat(64);
+  const C = "c".repeat(64);
+  const pinned = { ...pins, agent_sha256: A, caution_sha256: C };
+  const bl = { image: "study", agent_sha256: A, caution_sha256: C };
+  assert.equal(imageCheck(bl, pinned, "counted").ok, true);
+  assert.equal(imageCheck({ ...bl, image: "test" }, pinned, "counted").why, "image_not_study");
+  assert.equal(imageCheck({ ...bl, agent_sha256: C }, pinned, "counted").why, "program_hash_mismatch");
+  assert.equal(imageCheck(bl, pins, "counted").why, "image_not_pinned");
+  assert.equal(imageCheck({ image: null, agent_sha256: null, caution_sha256: null }, pins, "counted").ok, false);
+  assert.equal(imageCheck({ ...bl, image: "test" }, pins, "mock").why, "image_not_study");
+  assert.equal(imageCheck({ ...bl, caution_sha256: A }, pinned, "development").why, "program_hash_mismatch");
+  assert.equal(imageCheck({ image: null, agent_sha256: null, caution_sha256: null }, pins, "mock").ok, true);
+  assert.equal(imageCheck(bl, pins, "mock").ok, true);
 });
 
 test("an option given as undefined keeps its default (run configs without shim_ports)", () => {
