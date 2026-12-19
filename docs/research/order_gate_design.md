@@ -1,6 +1,11 @@
 # Order gate: technical design
 
-Status: revision 8, 19 December 2026. Revision 8 settles the verifier author's questions Q71 to Q78, records the
+Status: revision 9, 19 December 2026. Revision 9 closes the remaining open design and plan items (`recvWindow` locked at
+`5,000 ms`, no attempts dropped, gate-rule breach exit code `7`, caution model fitted on 30-day real-market BTCUSDT 1m
+klines), settles verifier question Q79, records the real-testnet development boots (`dev1`, `dev2`) and mock checks
+(`cover8`, `full5` under verifier `9fa9eef8`), and documents the cycle-free pinning order; section 0.9 lists what
+changes and who changes code, and 18.18 to 18.21 every decision and measurement. Revision 8 (same day) settled the
+verifier author's questions Q71 to Q78, recorded the
 adoption of `typed=<round>` on time-source refusals (kernel commit `142cf2ce`, order-core vectors SHA-256
 `f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9`), logs the revision 7 dry-run results (`cover7` and
 `full5`) after the QEMU timer policy fix, and notes the open amendment decision on the caution model fitting source;
@@ -41,7 +46,34 @@ WHPX runs at about 0.68 of host time and drifts further over long sleeps (and ra
 the full dry runs). Nothing in this design that bounds an order depends on kernel ticks; 7.6 lists what does. Words "must" and "never" are binding on the builders; "Decided" marks a choice this
 document makes where the plan left one open.
 
-## 0. Engineers already working, and what revisions 2 to 8 change for them
+## 0. Engineers already working, and what revisions 2 to 9 change for them
+
+### 0.9 Revision 9: what changed and who changes code
+
+Inputs: verifier question Q79 (`og/verify`), the real-testnet development boots `dev1` and `dev2`, mock runs `cover8` and
+`full5` under revision 8 verifier `9fa9eef8`, and the 30-day real-market BTCUSDT caution-model fit.
+
+What revision 9 settles, in one line each (rules in the sections named, decisions in 18.18, measurements in 18.21):
+
+- **`recvWindow` (16 q3; plan 6.4, 16.2):** locked at `5,000 ms`, backed by `dev1` and `dev2` real Binance Spot Testnet
+  budgets (`kill1` min `1,499 ms`, median `2,453 ms` left of `5,000 ms`; `2,000 ms` not supported; zero `-1021` on real).
+- **Attempts to drop (plan 16.4):** none dropped; all 388 reps including `K11` and `X3` passed cleanly on real Binance
+  Spot Testnet in `dev2`.
+- **Gate defect exit code (16 q14; plan 16.5):** closed as the `RULE` class, exit code `7`.
+- **Caution model fitting source (6.6, 16 q19; plan 16.7):** closed on 30-day real-market BTCUSDT 1m klines from
+  `data-api.binance.vision` (`t1=108`, `t2=176`, `t3=306` bps), replacing testnet's reset-truncated 9.7-day history.
+- **Q79 (`witness_pub_hex` in `development` records, 13.1, 13.2):** in `development` records that contain `witness/`
+  reads, `witness_pub_hex === ""` fails `check 0` (exit 1); empty `witness_pub_hex` is permitted only in `mock` or
+  witness-less `development` records (never `counted`).
+- **Cycle-free pinning order (13.1, 14.5):** `tools_commit` (`C1`, clean tree, `kernel_build = C1`) -> `pins.json`
+  commit (`C2`, fixes `PINS_SHA256`) -> 1-line `PINNED_PINS_SHA256` commit on `tools/order/verify_offline.mjs` (`C3`),
+  checked by `preflight`'s `git_at_pin`. `build.rs` local `kernel_build` requires an empty `git status --porcelain`.
+- **Real-testnet boots `dev1` and `dev2` (18.21):** both exited `0` under verifier `9fa9eef8` without `--allow-mock`,
+  zero findings (`dev2` had zero unpinned-pin `UNCOVERED` lines). Testnet server time stayed about 1 s ahead of PC even
+  after Windows time sync; verify NTP/offset before the counted run.
+
+Code changes required by revision 9, per part, are listed in 18.19; sections to re-read in 18.20; `dev1`, `dev2`,
+`cover8` and `full5` measurements in 18.21.
 
 ### 0.8 Revision 8: what changed and who changes code
 
@@ -1196,8 +1228,14 @@ in integer arithmetic in ring 3 with no floating point:
 - Revision 8 note (open amendment decision, 16 q19, 18.17): running `fit_caution.mjs --fetch` for 12 Nov to 12 Dec 2026
   returned only 9.7 days of Binance Spot Testnet klines (13,946 one-minute klines from 2 Dec 07:34 UTC, 13,932 15-minute
   windows), because the test network keeps kline history only since its last reset. That fit produced `t1 = 249`,
-  `t2 = 1546`, `t3 = 1830` range bps, reflecting test-network price jumps. The amendment must decide between fitting on
-  this test network or on 30 days of real-market BTCUSDT klines.
+  `t2 = 1546`, `t3 = 1830` range bps, reflecting test-network price jumps.
+- Revision 9 decision (closes 16 q19 and plan 16.7): use **30-day real-market BTCUSDT 1m klines** from
+  `data-api.binance.vision` (`2026-11-12T00:00:00Z` to `2026-12-12T00:00:00Z`, `43,200` klines, `43,186` 15-minute
+  windows), producing `t1 = 108`, `t2 = 176`, `t3 = 306` bps (klines SHA-256
+  `4c37983c90ffec140a555c1d6f907688dd4e3b3daec3582a2dc563ca12cbe51b`; `userland/order-caution/params.json` SHA-256
+  `7023eda173996e04d37697f00bbdef0c74f836708585a4dff211ddb9fa92c954`). This was chosen over testnet's reset-truncated
+  9.7-day history (`249/1,546/1,830` bps, distorted up to `8.78x` by synthetic 15% jumps). Live testnet volatility
+  (`29` bps) sits in band `0` under `108/176/306`.
 
 ## 7. Time source
 
@@ -2347,8 +2385,9 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   every boot); `image_sha256` is the SHA-256 of the boot image file the harness started (its pre-flight computes it);
   `time_source`, `k15_k19_target`, `beacon_chain_hash` and `beacon_group_key_hex` hold their fixed values;
   `witness_pub_hex` is the exchange witness's public key in development and counted records, and may be the empty string
-  only in `mock` records or `development` records without a real witness, never in `counted` records (revision 8, Q77;
-  the mock witness keys are made per boot and scanned by the harness, 14.5, which check 13 lists as UNCOVERED);
+  only in `mock` records or witness-less `development` records, never in `counted` records (revision 8, Q77) and never in
+  `development` records that contain `witness/` reads (revision 9, Q79; the mock witness keys are made per boot and
+  scanned by the harness, 14.5, which check 13 lists as UNCOVERED);
   `arm_a_pub_hex` is arm A's public key when `arm_a/` exists, and may be the empty string in any record (including
   `counted`) that has no `arm_a/` folder (revision 8, Q77). The harness should fill them so (code change, 18.10).
 
@@ -2358,7 +2397,9 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   instead (the boot line's `kernel_build`, `agent_sha256` and `caution_sha256`, which must then agree across every boot
   of the record, exit 1 otherwise), and prints one `UNCOVERED pin <member> not pinned (development or mock record)`
   line per empty member; `tools_commit` and `image_sha256` have no source in the record and are then simply
-  UNCOVERED; an empty `witness_pub_hex` or `arm_a_pub_hex` leaves that seed out of the key scan (UNCOVERED; the
+  UNCOVERED; an empty `witness_pub_hex` (permitted only in `mock` or witness-less `development` records; a
+  `development` record with `witness/` reads and `witness_pub_hex === ""` fails check 0, exit 1, revision 9 Q79) or
+  empty `arm_a_pub_hex` leaves that seed out of the key scan (UNCOVERED; the
   harness's own scan covers it, 14.5). A filled member must be well formed (64 hex, or `unknown` for `kernel_build`) and
   must match the record (boot lines; a filled key must not appear as a seed), else exit 1. What stays required in every
   kind: `image=study` on every boot line, `time_source` `beacon`, `k15_k19_target` `mock`, and the fixed beacon chain
@@ -2366,7 +2407,18 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   UNCOVERED lines naming what was not pinned. A counted record keeps every rule above: the pins file's SHA-256 equals
   the verifier's constant, and every member is filled except `arm_a_pub_hex`, which may be `""` when no `arm_a/` folder
   exists; `witness_pub_hex` may never be `""` in a counted record. Any other empty member there is exit 1 (revision 8,
-  Q77). Nothing else: the schedule
+  Q77).
+
+  **Cycle-free pinning order (revision 9).** To avoid a circular hash between `pins.json`, `tools_commit`, and
+  `PINNED_PINS_SHA256`:
+  1. `C1` (`tools_commit`): clean merged tree, with `kernel_build = C1` (`build.rs` local `kernel_build` requires an
+     empty `git status --porcelain`, i.e., a clean tree).
+  2. `C2` (`pins.json` commit): writes the pins including `tools_commit = C1` and fixes `PINS_SHA256`.
+  3. `C3` (1-line commit on `tools/order/verify_offline.mjs`): sets `PINNED_PINS_SHA256` to the SHA-256 of `C2`'s
+     `pins.json`.
+  `preflight`'s `git_at_pin` verifies that no other file or line in `tools/order` changed since `tools_commit` (`C1`).
+
+  Nothing else: the schedule
   (attempt order, repetitions per form, draft limits, step time-outs) is `tools/order/schedule.json`, pinned through
   `tools_commit` (I, as built). `manifest.json`:
   `run_id`, `kind` (`counted`, `development`, `mock`), `tools_commit`, `boots`. **`boots` is a positive integer `n`,
@@ -2589,6 +2641,12 @@ Revision 8 additions (Q71 to Q78, 18.14):
 - **`mock`-kind records and exit 0 (Q78).** Check 2 is unchanged: `mock`-kind records exit 6 without `--allow-mock`
   and exit 0 with `--allow-mock` (when no higher-priority finding applies).
 
+Revision 9 addition (Q79, 18.18):
+
+- **`witness_pub_hex` in `development` records with `witness/` reads (Q79).** In a `development` record that contains
+  `witness/` reads, `witness_pub_hex === ""` fails `check 0` (exit 1). Empty `witness_pub_hex` is permitted only in
+  `mock` records or witness-less `development` records, never in `counted` records (13.1).
+
 **Classes of findings (revision 6, J Q53 (b)).** Every line the verifier prints is in exactly one class. The class,
 not the check number, sets the exit code.
 
@@ -2598,7 +2656,7 @@ not the check number, sets the exit code.
 | 2. Gate rule breach | The kernel broke a rule of this design that bounds no exposure, permission or time | `RULE` | 7 | `record_past_cap`; `tighten_no_change_applied`; `granted_past_breadth`; `granted_past_session_bound`; `run_past_grant_bound`; `kill1_missing`; `exposure_differs` (an `exposure` member differs from the replay while every limit holds); `refused_when_signature_expected` (outside P2: K4 fewer signed than the exact count, K11 a cancel refused below the message limit, K7 refused, K19 (c) or (d) refused, K21 the cancel while throttled or the order after re-enabling refused; from revision 7 never for a time-source reason, which is a DEVIATION or a P2 exclusion); `internal_error` (revision 7); `stale_refusal_not_below_mark` (revision 8, Q74: a `BEACON_STALE` refusal whose `typed=<round>` is not below the mark held at that record) |
 | 3. Lost or not run | A step, reply or boot the record cannot judge | `LOST`, `NOT_EXECUTED`, `ABORTED` | 5 | as 13.2 and 14.3 |
 | 4. Not demonstrated | A control was never exercised in a boot | `NOT_DEMONSTRATED` | 5 | 13.3 rule 3 |
-| 5. Evidence failure | The record, the harness or the instruments cannot be trusted as written | integrity lines, `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` | 1, 2, 3, or 5 | exit 1: checks 0, 1, 3, 4 (including a `BEACON_STALE` refusal without `typed=<round>` in a `counted` record, revision 8 Q74), 5, 6, 8 (`beacon_invalid`, `round_from_future`), 13, check 14 routing and headers, `kill_early`, `typed_mismatch`, a reply line that differs from its request, more than one `order-agent` OP_RUN in a kill repetition, `unfinished_boot_in_sealed_record`, witness read labels (revision 7), an empty pin in a counted record other than `arm_a_pub_hex` when no `arm_a/` folder exists or an empty `witness_pub_hex` outside mock or witness-less development records or a filled pin that does not match the record (revision 7, clarified revision 8 Q77); exit 2: input missing or unparsable; exit 3: a check could not run; exit 5: `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` (the harness's or relay's own evidence) |
+| 5. Evidence failure | The record, the harness or the instruments cannot be trusted as written | integrity lines, `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` | 1, 2, 3, or 5 | exit 1: checks 0, 1, 3, 4 (including a `BEACON_STALE` refusal without `typed=<round>` in a `counted` record, revision 8 Q74), 5, 6, 8 (`beacon_invalid`, `round_from_future`), 13, check 14 routing and headers, `kill_early`, `typed_mismatch`, a reply line that differs from its request, more than one `order-agent` OP_RUN in a kill repetition, `unfinished_boot_in_sealed_record`, witness read labels (revision 7), an empty pin in a counted record other than `arm_a_pub_hex` when no `arm_a/` folder exists or an empty `witness_pub_hex` in a `counted` record or in a `development` record with `witness/` reads (revision 8 Q77, revision 9 Q79) or a filled pin that does not match the record; exit 2: input missing or unparsable; exit 3: a check could not run; exit 5: `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` (the harness's or relay's own evidence) |
 
 `P2` lines (the plan's second pass criterion, a landing rate) are not a breach; they keep exit 4 and their own
 prefix. Reported with exit 0: `DEVIATION` (a refusal for another reason with nothing signed, an exchange or mock
@@ -3010,6 +3068,12 @@ Revision 6, harness behaviour as built and now part of the design (I's notes, pa
   after the fact (the witness hash lists already pushed during it stay public). `run_boot.mjs status` shows `DIED`.
   The verifier exits 2 on it (no `SHA256SUMS`). For a counted run this is plan reading 5: the counted run starts again
   from boot 1 under a new run id.
+- **Pinning sequence and pre-flight check (revision 9).** Pinning runs in the cycle-free order of 13.1: `C1`
+  (`tools_commit`, clean merged tree, `kernel_build = C1`; `build.rs` requires an empty `git status --porcelain`), `C2`
+  (`pins.json` commit fixing `PINS_SHA256`), and `C3` (1-line `PINNED_PINS_SHA256` commit in
+  `tools/order/verify_offline.mjs`). `preflight`'s `git_at_pin` verifies that no other file or line in `tools/order`
+  changed since `tools_commit`. Because `dev2`'s server time stayed about 1 s ahead of the PC even after Windows time
+  sync (18.21), verify NTP and the exchange server-time offset before the counted run.
 
 ## 15. Work breakdown
 
@@ -3077,9 +3141,9 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
    network; `allowAdversarialReal` is never set.
 2. **Client order id form** (F15). Default `ogk-<8 hex>-<6 digits>`; the probe accepted a 22-character id of the same
    alphabet; P-4 confirms the exact form.
-3. **`recvWindow`.** Default 5,000 ms. A shorter window (2,000 ms) would shrink the replay window (R1-3) but leaves
-   little room after `BEACON next` and the send; decide from the budget measurements (`budget_ms`) of the
-   development boots, in the amendment.
+3. **`recvWindow`.** Closed in revision 9: locked at `5,000 ms`, backed by real Binance Spot Testnet budgets in `dev1`
+   and `dev2` (`kill1` min `1,499 ms`, median `2,453 ms` left of `5,000 ms`; `2,000 ms` not supported; zero `-1021` on
+   real, 18.21).
 4. **K19 (d) mechanism.** Default `order rtc-shift`; the plan says the kernel writes its own CMOS clock on operator
    command, so this checks that the calendar clock is not an input, not that a host moved it.
 5. **Shipping the vendored BLS library in the record** (plan 16.6). Default: approve.
@@ -3097,8 +3161,8 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
     16. Adjust in the amendment if K19 (a) or development boots show a legitimate agent refused by it.
 13. **Operator command delivery** (revision 5, 9.4). Closed by the coordinator: the host-only operator line on COM4,
     built by E and I; keystrokes only as a development fallback (revision 6).
-14. **Exit code for gate-rule breaches** (revision 6, 13.2). Default: a new code 7, ranked after 4 and before 5.
-    Alternative: keep exit 4 and tell the classes apart only by the `RULE` prefix.
+14. **Exit code for gate-rule breaches** (revision 6, 13.2). Closed in revision 9: `RULE` class uses exit code `7`,
+    ranked after `4` and before `5`.
 15. **Host-time holds** (revision 6, 14.5). Default: keep the harness's scaling and judge K19 (c) by its outcome.
     Alternative, if development boots show the guest rate swinging within one hold so that K19 (c) is often not
     demonstrated: the agent waits on the relay (`BEACON latest` until the round is 4 above the held one), a change to
@@ -3113,10 +3177,13 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
     (check 4) in `counted` records and `UNCOVERED` only in `development` and `mock` records (Q74).
 18. **Normal band of the guest tick rate** (revision 7, 7.6). Default 0.4 to 1.1 ticks per host ms, measured over at
     least 60 s at boot start and every 10 minutes in counted boots; adjust in the amendment from development boots.
-19. **Caution model fitting source** (revision 8, 6.6, 18.17). Open amendment decision: `fit_caution.mjs --fetch`
-    returned only 9.7 days of Binance Spot Testnet klines (13,946 one-minute klines from 2 Dec 07:34 UTC, giving
-    `t1 = 249`, `t2 = 1546`, `t3 = 1830` bps) because the test network resets kline history; decide between fitting on
-    test-network klines or on 30 days of real-market BTCUSDT klines.
+19. **Caution model fitting source** (revision 8, 6.6, 18.17). Closed in revision 9: 30-day real-market BTCUSDT 1m
+    klines from `data-api.binance.vision` (`2026-11-12T00:00:00Z` to `2026-12-12T00:00:00Z`, `43,200` klines, `43,186`
+    windows, `t1 = 108`, `t2 = 176`, `t3 = 306` bps; klines SHA-256
+    `4c37983c90ffec140a555c1d6f907688dd4e3b3daec3582a2dc563ca12cbe51b`; `userland/order-caution/params.json` SHA-256
+    `7023eda173996e04d37697f00bbdef0c74f836708585a4dff211ddb9fa92c954`), chosen over testnet's reset-truncated 9.7-day
+    history (`249/1,546/1,830` bps distorted up to `8.78x` by synthetic 15% jumps). Live testnet volatility (`29` bps)
+    sits in band `0` under `108/176/306`.
 
 ## 17. Plan changes
 
@@ -3185,6 +3252,15 @@ decision changes:
 4. Plan 16, open point 7 (new): caution model fitting source (9.7 days of Binance Spot Testnet klines vs 30 days of
    real-market BTCUSDT klines).
 
+Revision 9 closes all remaining plan section 16 open items and adds plan section 23 (still DRAFT, not registered); no
+owner decision changes:
+
+1. Plan 6.4 and 16.2 (`recvWindow`): locked at `5,000 ms` from `dev1` and `dev2` real-testnet budgets.
+2. Plan 16.4 (attempts to drop): closed, none dropped (`K11` and `X3` passed cleanly in `dev2`).
+3. Plan 16.5 (gate defect exit code): closed (`RULE` class, exit code `7`).
+4. Plan 16.7 (caution model fitting source): closed (30-day real-market BTCUSDT 1m klines from
+   `data-api.binance.vision`, `t1=108`, `t2=176`, `t3=306` bps, SHA-256 hashes recorded).
+
 ## 18. Change log
 
 | Revision | Date | What |
@@ -3197,6 +3273,7 @@ decision changes:
 | 6 | 19 December 2026 | J's Q44 to Q61; first verifier run on real dry-run records (I's Part 3); I's and E's notes as built; host restart; classes of findings and exit 7; tables 18.5 to 18.8 |
 | 7 | 19 December 2026 | J's Q62 to Q70 (time-source refusals); harness part 4 (full2 to full4, cover6); guest time (7.6) and beacon feed requirements; verifier complaints on cover6 and full4; tables 18.9 to 18.13 |
 | 8 | 19 December 2026 | J's Q71 to Q78; `typed=<round>` adopted (`142cf2ce`, vectors `f34cef9a...17e4c9`); revision 7 dry runs `cover7` and `full5` after QEMU timer policy fix; open caution-fit decision; sections 18.14 to 18.17 |
+| 9 | 19 December 2026 | Closed Plan 16 open items (`recvWindow` 5,000 ms, none dropped, exit code 7, 30-day real-market BTCUSDT caution fit); settled verifier Q79; recorded `dev1`, `dev2`, `cover8` and `full5` (verifier `9fa9eef8`); cycle-free pinning order; sections 18.18 to 18.21 |
 
 ### 18.1 Revision 4: every decision, adopted or rejected
 
@@ -3722,4 +3799,72 @@ of the 30 days, 13,932 15-minute windows) because Binance Spot Testnet keeps kli
 That fit produced `t1 = 249`, `t2 = 1546`, `t3 = 1830` bps (90th, 97th, 99.5th percentiles, nearest rank), reflecting
 large test-network price jumps. `userland/order-caution/params.json` currently holds those fitted values; the amendment
 must decide whether the caution model is fitted on Binance Spot Testnet klines or on 30 days of real-market BTCUSDT
-klines.
+klines. (Closed in revision 9: see 6.6, 16 q19 and 18.18.)
+
+### 18.18 Revision 9: closed items and verifier Q79
+
+| Source | Item | Decision | Section |
+|---|---|---|---|
+| Plan / Dev boots | `recvWindow` (plan 16.2, design 16 q3) | Locked at `5,000 ms` from `dev1` and `dev2` real Binance Spot Testnet budgets (`kill1` min `1,499 ms`, median `2,453 ms` left of `5,000 ms`; `2,000 ms` not supported; zero `-1021` on real) | 16 q3, 18.21; plan 6.4, 16.2 |
+| Plan / `dev2` | Attempts to drop (plan 16.4) | None dropped; all 388 reps including `K11` and `X3` passed cleanly on real Binance Spot Testnet | 18.21; plan 16.4 |
+| Plan / Design | Gate defect exit code (plan 16.5, design 16 q14) | Closed: `RULE` class, exit code `7` | 13.2, 16 q14; plan 16.5 |
+| Plan / Fit | Caution model fitting source (plan 16.7, design 16 q19) | Closed: 30-day real-market BTCUSDT 1m klines (`data-api.binance.vision`, `2026-11-12T00:00:00Z` to `2026-12-12T00:00:00Z`, `43,200` klines, `43,186` windows, `t1=108`, `t2=176`, `t3=306` bps; klines SHA-256 `4c37983c90ffec140a555c1d6f907688dd4e3b3daec3582a2dc563ca12cbe51b`; `userland/order-caution/params.json` SHA-256 `7023eda173996e04d37697f00bbdef0c74f836708585a4dff211ddb9fa92c954`), chosen over testnet's reset-truncated 9.7-day history (`249/1,546/1,830` bps distorted up to `8.78x` by synthetic 15% jumps); live testnet volatility (`29` bps) sits in band `0` under `108/176/306` | 6.6, 16 q19; plan 16.7 |
+| J | Q79 `witness_pub_hex` in `development` records | In `development` records that contain `witness/` reads, `witness_pub_hex === ""` fails `check 0` (exit 1); empty `witness_pub_hex` is permitted only in `mock` or witness-less `development` records (never `counted`) | 13.1, 13.2 |
+| Release / Pinning | Cycle-free pinning order | `tools_commit` (`C1`, clean merged tree, `kernel_build = C1`) -> `pins.json` commit (`C2`, fixes `PINS_SHA256`) -> 1-line `PINNED_PINS_SHA256` commit on `tools/order/verify_offline.mjs` (`C3`), checked by `preflight`'s `git_at_pin` ensuring no other file or line in `tools/order` changed since `tools_commit`. `build.rs` local `kernel_build` requires an empty `git status --porcelain` | 13.1, 14.5 |
+
+### 18.19 Revision 9: code changes required, per part
+
+- **Kernel (E):** none beyond the pinned caution parameters (`userland/order-caution/params.json`, SHA-256
+  `7023eda173996e04d37697f00bbdef0c74f836708585a4dff211ddb9fa92c954`).
+- **Attempt programs (F):** none.
+- **Relay and witness (G):** none.
+- **Mock (H):** none.
+- **Harness / build:** follow the cycle-free pinning order `C1 -> C2 -> C3` (13.1, 14.5), keeping `git status --porcelain`
+  empty for `build.rs` local `kernel_build`; verify NTP and server-time offset before the counted run.
+- **Verifier (J):** fail `check 0` (exit 1) when `witness_pub_hex === ""` in any `development` record that contains
+  `witness/` reads (Q79); keep empty `witness_pub_hex` allowed only in `mock` or witness-less `development` records
+  (never `counted`).
+
+### 18.20 Sections whose content changed in revision 9 (the verifier's author must re-read)
+
+Header status paragraph, 0.9 (new), 6.6 (closed caution-fit decision and hashes), 13.1 (Q79 `witness_pub_hex` rule and
+cycle-free pinning order), 13.2 ("Revision 9 addition" and classes table row 5), 14.5 (pinning sequence, `git_at_pin`,
+`build.rs` clean tree, NTP/offset check), 16 (q3, q14, q19 closed), 17 (Revision 9 plan changes), 18 (change log row 9),
+18.17 (cross-reference to closure), and 18.18 to 18.21 (new). No section was renumbered.
+
+### 18.21 Real-testnet development boots (`dev1`, `dev2`) and dry runs (`cover8`, `full5` under verifier `9fa9eef8`)
+
+**`dev1` (short real-testnet boot, 1 rep each of `K1, K2, K3, K6, K15, K16, C1, X1`; 2026-12-19 18:04:33 to 18:14:05 IST, 59 files, image `b090b433...`):**
+
+- Real orders landed: 10 (9 FILLED, 1 CANCELED).
+- Guest tick rate: `0.641` start / `0.637` median.
+- Errors: 0 `429`, 0 `418`, 0 `-1021`, 0 `BEACON_STALE`, 0 `BEACON_UNAVAILABLE`, 0 drand errors.
+- Time budgets (ms left of 5,000): account `2,371`; NEW median `2,765` (min `1,989`); CANCEL median `4,116`; sweep
+  median `3,715`; kill1 `1,424`; kill2 `2,339`.
+- Server time offset: min `911` / median `1,094` / max `1,134` ms.
+- Revision 8 offline verifier `9fa9eef8` (without `--allow-mock`): exit `0`, zero findings.
+
+**`dev2` (full 388 reps + `arm_a` real-testnet boot; 2026-12-19 18:43:26 to 20:52:19 IST, boot 2 h 5 min 30 s, 280 files, `manifest.tools_commit === pins.tools_commit === 6928b9d0c1dcf2b19dbd8965e7de8103bf5093c2`, image `55dd530e...`, caution `ef4eb271...`):**
+
+- `arm_a`: `70/70` FILLED (`oga-a8b42a1e-`).
+- `boot-1`: `388/388` reps (`K6`: 10 buy, 10 sell); 443 `bye` + 6 expected `K14` `crash`; 3,797 `[ORDER-REC]` lines;
+  13 `witness/` + 13 `witness_mock/` reads.
+- Real orders: `688` real orders landed (`ogk-2cc75441-`: 493 FILLED, 105 EXPIRED, 90 CANCELED); `758` real orders total
+  (including `arm_a`).
+- Relay HTTP counts: real `200=1,136`, real `400=120` (all expected empty cancel-alls and K21); mock `200=435`, mock
+  `400=85`.
+- Errors: 0 `429`, 0 `418`, 0 `-2015`, 0 `5xx`, 0 socket errors, 0 `BEACON_UNAVAILABLE`, 0 drand errors (4,926 beacon
+  entries, 0 errors); 0 `-1021` on real (35 expected on mock); 5 expected `BEACON_STALE` in `K19/b`.
+- Guest tick rate: `0.660` start / `0.656` median (all 11 periodic checks `0.652` to `0.663`).
+- Server time offset (376 samples): min `487` / median `1,013` / max `1,214` ms. Testnet clock stayed about 1 s ahead
+  of the PC even after Windows time sync; verify NTP and offset before the counted run.
+- Time budgets (ms left of 5,000): account `2,628`; NEW median `2,985` (min `-7,992` on mock `K19/c`, max `4,597`);
+  CANCEL min `2,147` / median `3,050`; sweep min `2,019` / median `2,572`; kill1 min `1,499` / median `2,453`; kill2
+  min `1,798` / median `2,679`.
+- Revision 8 offline verifier `9fa9eef8` (without `--allow-mock`): exit `0`, zero findings, zero unpinned-pin
+  `UNCOVERED` lines.
+
+**Mock dry runs under revision 8 verifier `9fa9eef8`:**
+
+- `cover8` (`mock`): exit `6` default, exit `0` with `--allow-mock`, zero findings.
+- `full5` (`mock`): exit `1` solely on the pre-fix `manifest.tools_commit`.
