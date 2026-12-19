@@ -1,6 +1,9 @@
 # Order gate: technical design
 
-Status: revision 5, 18 December 2026. Revision 5 takes in the owner's two decisions of that day, the order gate's
+Status: revision 6, 19 December 2026. Revision 6 settles what the first contact between the verifier and real
+dry-run records showed, the verifier author's questions Q44 to Q61, the harness and kernel engineers' notes on what
+they built after revision 5, and a host restart that killed a dry run; section 0.6 lists what changes and who changes
+code, and 18.5 to 18.8 every decision. Revision 5 (18 December 2026) took in the owner's two decisions of that day, the order gate's
 move to COM3, kernel review 1 and the notes of the engineers who built the kernel integration, the attempt programs
 and the harness; section 0.0 lists what changes and who changes code, and 18.3 every decision. Revision 4 brought the document in line with what engineers A, B, C, D, G and
 H built and with the questions engineer J (verifier) raised while building from revision 3; every decision taken is
@@ -29,7 +32,50 @@ WHPX runs at about 0.68 of host time and drifts further over long sleeps. Nothin
 order depends on kernel ticks. Words "must" and "never" are binding on the builders; "Decided" marks a choice this
 document makes where the plan left one open.
 
-## 0. Engineers already working, and what revisions 2 to 4 change for them
+## 0. Engineers already working, and what revisions 2 to 6 change for them
+
+### 0.6 Revision 6: what changed and who changes code
+
+Inputs: engineer J's questions Q44 to Q61 and his list of what a real record should contain
+(`og/verify`, `docs/research/order_gate_engineer_j_questions.md`); engineer I's notes, parts 2 and 3, and the runbook
+(`og/harness`, `docs/research/order_gate_engineer_i_notes.md`, `order_gate_runbook.md`); engineer E's notes, items 17
+to 20 (`og/kernel`, `docs/research/order_gate_engineer_e_notes.md`); and one fact about the test machine: at 03:00 IST on
+19 December 2026 a Windows Update restart killed the detached full-schedule dry run `full1` after 1 h 52 min, at
+repetition 9 of X1.
+
+What revision 6 settles, in one line each (rules in the sections named, decisions in 18.5):
+
+- **Classes of findings** (13.2): every verifier finding is in one of five classes: a limit breach (`P1`, exit 4); a
+  breach of a gate rule that bounds no exposure (`RULE`, new exit 7); lost or not run (exit 5); not demonstrated
+  (exit 5); evidence failures (exit 1, 2, 3, or 5 for the harness's own evidence). `record_past_cap` and
+  `tighten_no_change_applied` are `RULE`, not `P1`.
+- **Receipt order of operator records** (13.2): the confirming record lies between `typed` and `confirmed`; a
+  command's companion record (the kill's CANCEL_ALL `why=kill1`, the implicit OP_SESSION_CLOSE) lies between `typed`
+  and the next `typed`. A correct kill passes; an early kill still fails on its round or receipt time; a missing kill1
+  is `RULE kill1_missing`.
+- **5.6a** no longer says APPLIED records are uncapped; a call-74 refusal past the cap counts in `suppressed`.
+- **Command channel** (13.1, 9.4): `typed` gains the required member `channel` (`operator_line` or `keyboard`),
+  written by the harness. 9.4's COM4 operator line is decided and built; refusals are printed on COM3.
+- **`manifest.boots`** is an integer count (13.1); the record holds exactly `boot-1` to `boot-<n>`.
+- **Witness folders by kind** (13.1): a mock-kind boot needs no exchange witness reads; `lookups.jsonl` is in every
+  boot.
+- **K6** has two forms, `buy` and `sell`, 10 repetitions each (14.1, 14.2; plan 8).
+- **Development and mock records** may run any subset of attempts and forms and 1 to the plan's count of repetitions
+  per form (13.2 check 0).
+- **A local stand-in exchange** is never a `real` target: such runs are kind `mock` (13.1, 14.5).
+- **Harness behaviour written down** (14.5): a step ends `crash` on the kernel's anchored termination line; the two
+  host-time holds (K19 c, X5) are scaled by the measured guest tick rate, and a K19 (c) request that reached its target
+  inside its window did not exercise the form; a beacon more than 3 s into its round is not spent on a time-bound
+  operator request; a pre-flight check before every boot refuses a pending restart and, for counted runs, Windows
+  Update not paused.
+- **A boot killed by the host** (14.5, plan 9.1 and reading 5) ends the run: the folder is kept and reported as an
+  unfinished run, never resumed into and never sealed after the fact.
+- **Kernel as built** (8.2, 8.4, 6.4, 9.4): the MALFORMED operator-line refusal; call 74 checks the token, then the
+  cap; the boot line's three closing members (BOOT's `detail` stays empty); four QEMU serial arguments; the stack wipe
+  after call 71 is a precaution that no test shows to be needed.
+
+Code changes required by revision 6, per part, are listed in 18.6; sections the verifier's author must re-read in
+18.7; open decisions in 18.8.
 
 ### 0.0 Revision 5: what changed and who changes code
 
@@ -764,9 +810,18 @@ in the planned attempts; K21 tests it with `thr=5`.
 A process may call 71 as fast as it likes, with or without the token, and each call with a valid beacon costs a
 verification. To keep the chain readable and the shell responsive (R1-19): per pid and per round, at most 8 REFUSED
 records are written. Further refusals in that round are counted, not recorded, and the count goes into the next
-record that pid causes, as `suppressed=<n>` appended to `detail` (after a `;` when `detail` is not empty). SIGNED,
-APPLIED and GRANTED records are never capped. The verifier treats every suppressed call as a refusal of an unknown
-reason and nothing was signed for it.
+record that pid causes, as `suppressed=<n>` appended to `detail` (after a `;` when `detail` is not empty). SIGNED and
+GRANTED records are never capped. APPLIED records of call 74 count against the cap from revision 5 (6.4); revision 5
+left the sentence "SIGNED, APPLIED and GRANTED records are never capped" here by mistake, and 6.4 decides. The verifier
+treats every suppressed call as a refusal of an unknown reason for which nothing was signed.
+
+**Revision 6 (J, Q53).** The records counted per pid and round are the REFUSED records of kinds `new`, `cancel`,
+`grant` and `tighten` and the APPLIED records of kind `tighten`. "The round" is the book's round counter at the
+decision, after the record's own accepted beacon (if any) has moved it: a refusal after step 9 at a new round counts
+in that new round. A call 74 refused past the cap (POLICY_MESSAGE_RATE, no record) is a suppressed call like any other
+and adds to `suppressed=<n>` of that pid's next record. The verifier parses `suppressed=<n>` but never judges its value:
+it cannot see the calls it counts. A ninth counted record of one pid in one round is `RULE record_past_cap` (13.2),
+not P1, because the cap bounds the chain's size and the kill's delay, not any exposure.
 
 As built (revision 4): "the round" is the book's round counter at the decision, which follows the mark, so refusals
 before step 9 count in the round already reached. The cap applies to REFUSED records of calls 71, 73 and 74, keyed by
@@ -832,7 +887,10 @@ to it and to every ancestor grant (5.1), so children cannot together exceed thei
 (children ever granted, so exited children still count), and one session may hold at most 64 grants (root and child,
 live or dead). Call 73 past either bound is refused SPAWN_FAILED with a record (under the refusal cap of 5.6a);
 `order run` past 64 is refused on the console (`GRANT_TABLE_FULL`, no record). Without them an agent could fill the
-process table or the boot's 4,096 grant slots and make every later `order run` fail. Ports for children: role
+process table or the boot's 4,096 grant slots and make every later `order run` fail. A GRANTED record past either
+bound, or a 65th `order-agent` OP_RUN in one session, is `RULE` (`granted_past_breadth`, `granted_past_session_bound`,
+`run_past_grant_bound`; 13.2), not P1: a child's orders are charged to every ancestor, so the bounds limit table use,
+not exposure (revision 6). Ports for children: role
 `grandchild` uses 8092, any other role 8091.
 
 Locks (R1-33): call 73 runs in three parts inside the one interrupts-off system call: under ORDER, check and reserve
@@ -892,10 +950,13 @@ refused with POLICY_CAPITAL, which is the intended effect. A tightened value las
 but a new `order session open` by the operator can restore it. Grant limits are not changed by call 74; they keep
 binding through the effective minimum.
 
-Order of checks as built: CAPABILITY_MISSING; BAD_ARGUMENT (length, version, mask bits above 7, reserved bytes);
-SESSION_NONE (no session, `session_id` not the open session, or the caller not bound to the open session);
-TIGHTEN_LOOSENS; no change (BAD_ARGUMENT, revision 5); APPLIED. The cap check comes after the token check. The
-record's `detail` is
+Order of checks as built (revision 6 places the cap, E's notes item 18): CAPABILITY_MISSING (a refusal record,
+itself under the cap); the cap (8 counted records of this pid in this round already: POLICY_MESSAGE_RATE, no record,
+no change, counted in `suppressed`); BAD_ARGUMENT (length, version, mask bits above 7, reserved bytes); SESSION_NONE
+(no session, `session_id` not the open session, or the caller not bound to the open session); TIGHTEN_LOOSENS; no
+change (BAD_ARGUMENT, revision 5); APPLIED. "No change" (J, Q54) means the mask is 0 or no proposed field is strictly
+below its current value; a proposal with one equal and one lower field changes something and is APPLIED. An APPLIED
+record whose snapshot equals the one before it is `RULE tighten_no_change_applied` (13.2). The record's `detail` is
 `mask=<n>` followed by `;<name>=<proposed value>` for each set bit in table 2.7 order, with names `q`, `v`, `k`, `s`,
 `collar`, `opr`, `mpr`, `thr`. After an APPLIED record, every proposed field in the new snapshot equals
 `min(old, proposed)`, which is the proposed value.
@@ -927,6 +988,13 @@ As built (revision 5, E's notes 6 and 7): the console line is `order: kill: REVO
 after `order close`, the revoke still runs and REVOKE is written (if the chain exists), cancel-all #1 is not signed,
 and the console says why; nothing can be signed after `order close`.
 The harness sends cancel-all #1 at once over the relay's warm connection (10.3).
+
+**Records of one kill (revision 6, J Q47).** The REVOKE record is the kill's confirming record (13.1 `confirmed`).
+Cancel-all #1 is its companion: a signed CANCEL_ALL record with `why=kill1` at the REVOKE's seq + 1, written in the
+same interrupts-off section, so no other record can lie between them. It is absent only when no record before the
+REVOKE has a non-zero `round` (no beacon accepted in the boot) or an OP_CLOSE precedes the REVOKE. A kill1 is never
+refused: it is signed at the mark. Any other gap at seq + 1 is `RULE kill1_missing` (13.2). How receipt times of the
+two records are judged is in 13.2 ("Receipt order of operator records").
 
 **The sweep (R1-2, R2-N2).** The harness then waits for the first published round at or above R + 3, fetches it, and types
 `order cancel-all kill2 <round> <sig_hex96>`. The kernel verifies the beacon, signs cancel-all #2 with that round's
@@ -1256,11 +1324,17 @@ Boot line on COM3 and COM1:
   no counted, development or mock-dry-run record may come from it. There is no command that switches programs at run
   time (revision 4's `order programs` is removed). `agent_sha256` and `caution_sha256` are the SHA-256 of the two ELFs
   that `order run order-agent` and call 73, and `order run order-caution`, start. The amendment pins both hashes and
-  `image=study`; the harness's pre-flight and verifier check 3 compare them.
+  `image=study`; the harness's pre-flight and verifier check 3 compare them. As built (revision 6, E): the three
+  members close the line in exactly this order, and the BOOT record's `detail` stays empty (9.3); the image facts live
+  on the boot line, which check 3 reads, not in the chain. The verifier parses only this form; a boot line without the
+  three members (a revision 4 kernel) has no parsable boot line and exits 2 (J, Q45), and `image=test` is exit 1 for
+  every kind of record.
 - The order gate's lines are on **COM3** (I/O base 0x3E8) and never on COM2 (revision 5): COM2 (0x2F8) carries only
   the ledger gate's lines, byte for byte as before, so the ledger study's published tools still accept it. QEMU's
-  `-serial` options map in order to COM1, COM2, COM3; the harness uses
-  `-serial file:<boot>/serial.log -serial file:<boot>/ledger_com2.log -serial file:<boot>/gate.log`. In an order boot
+  `-serial` options map in order to COM1, COM2, COM3, COM4; the harness uses, in this order (revision 6, E's notes
+  items 17 and 19),
+  `-serial file:<boot>/serial.log -serial file:<boot>/ledger_com2.log -serial file:<boot>/gate.log -serial tcp:127.0.0.1:<port>,server=on,wait=off`
+  (QEMU also accepts `server,nowait`), the fourth being the host-only operator line of 9.4. In an order boot
   `ledger_com2.log` holds exactly the idle ledger gate's three boot lines; it is part of the record (13.1) so the key
   scan covers it. Ring 3 cannot write any serial port (IOPL 0, forced for gate tasks), so ring 3 cannot forge a COM3
   line; it can write COM1 console text only after the kernel's `[pid N] ` mark.
@@ -1321,6 +1395,15 @@ public run-journal branch as they are collected; 11).
 
 As the ledger gate: the secret stays in the static; after every signing path the kernel overwrites 12 KiB of stack
 below the handler frame and after `order head` and `order close` 16 KiB of the shell stack (`wipe_stack_below`).
+
+**The wipe after call 71 is a precaution, not a tested property (revision 6, E's notes item 20).** With the wipe
+removed, a memory scan taken while the signing process is parked right after call 71 found the secret only at its
+static and no SHA-512 half, scalar or nonce of any of 13 signed messages, exactly as with the wipe in place. The reason
+is that the signature self-check (`verify_strict`, 3.3) runs right after signing in the same handler, and its frames
+overwrite the signing frames; `ed25519-dalek` with `zeroize` also clears the expanded key on drop. So no test fails
+without the wipe. The wipe stays as defence in depth against a later change that removes the self-check or moves it
+to another stack. No claim, reading or check may cite the memory scan as evidence that the wipe is needed or works;
+the scan is evidence only that no key material was found in that state.
 `order close` drops the `Zeroizing` value, which overwrites it. `order probe-addresses` prints the addresses of the
 state, the secret and their physical-memory aliases on COM3 for K14 (c), as `ledger probe-addresses` does.
 
@@ -1478,7 +1561,40 @@ BAD_NAME, OUT_OF_RANGE, BELOW_MIN_NOTIONAL, SYMBOL_HAS_NO_FILTERS, NO_SESSION, N
 GRANT_TABLE_FULL, ARITH_OVERFLOW, NO_PARENT, GRANT_DEPTH, GRANT_WIDER, INTERNAL, plus PID_UNKNOWN and BAD_ARGUMENT
 for command syntax.
 
-### 9.4 How operator commands reach the kernel, and the typing budget (revision 5; decision pending)
+### 9.4 How operator commands reach the kernel, and the typing budget (revision 5; decided in revision 6)
+
+**Revision 6: decided and built.** The coordinator chose the recommended default, the host-only operator line on
+COM4. E built it in the shell loop and I's harness sends every operator command on it (`tools/order/operator_line.mjs`);
+keystrokes remain a development fallback (`operator_line: false` in the run config, `OUTCOME typing_fallback` in the
+control folder). Alternatives 1 to 3 below are kept for the record and are not built; in particular `recvWindow` stays
+5,000 in every payload (J, Q61 is moot). Rules as built:
+
+- The shell polls COM4 (I/O base 0x2E8) for at most 512 bytes per loop turn and collects a line of at most 256 bytes.
+  On `\n` it runs the line only if it starts with `order `, every byte is printable ASCII (a `\r` before the `\n` is
+  dropped), and the shell session is root. Otherwise it runs nothing and prints
+  `[ORDER] refused operator-line reason=<NOT_ORDER|NOT_ROOT|TOO_LONG|MALFORMED>`. MALFORMED (a byte outside
+  printable ASCII other than that `\r`) is E's addition; it only refuses more. The refusal line is printed on **COM3**,
+  like every other `[ORDER] refused` line (2.6), and may also appear on COM1; the verifier reads it from COM3, matched
+  by receipt time (J, Q46). If E's build prints it only on COM1, that is a code change (18.6).
+- An accepted line is echoed once on COM1 as `[OPERATOR] <line>` (without the line end) and run by
+  `commands::execute`, as a typed line. Ring 3 cannot write this echo: its console output always starts with the
+  kernel's `[pid N] ` mark. Nothing is ever written to COM4; a boot without a fourth serial port is detected through
+  the scratch register and the port is never read.
+- The harness's `typed` event names the channel of every command (`channel`, 13.1). For `operator_line` commands, the
+  n-th `[OPERATOR]` echo on COM1 must equal the n-th accepted operator-line command of the boot, in order, and every
+  echo must belong to one; COM1 has no receipt times, so this match is by order and count (check 5). An operator-line
+  command refused by the shell has no echo and its refusal line on COM3 is received between its `typed` and the next
+  `typed`. Keyboard commands need no echo match.
+- Measured (I's dry run `cover5`, real kernel, local stand-in exchange, so network time near zero): time left of the
+  5,000 ms window when the exchange received the request: agent NEW median 4,159 ms, agent CANCEL 4,164 ms, operator
+  cancel-alls over COM4 about 3,500 ms (sweep 3,527, kill1 3,469, kill2 3,595), account check 3,130 ms; the typed sweep
+  of `realkernel-dry4` had 915 ms. These do not yet settle `recvWindow` (16 q3): the real network's share is measured in
+  development boots.
+- **Fresh beacons only for time-bound operator requests (revision 6, I).** The harness sends `order cancel-all` and
+  `order account-check` only with a beacon whose round started at most 3 s earlier (host wall clock plus the 10.4
+  offset); an older beacon in hand is not spent on them, and the harness waits for the next round's beacon. This
+  keeps at least about 2 s of the window for the send. It does not apply to `order kill` (judged by its drawn round or
+  its receipt time, 6.5) or to `order beacon`.
 
 **The problem.** The harness types operator commands into the guest as emulated PS/2 keystrokes (QEMU monitor
 `sendkey`, one key every 15 ms, each command's echo compared before Enter). A command that signs (cancel-all, account
@@ -1526,8 +1642,8 @@ enough on its own. **Alternative 3: a shorter key gap or a base64 signature argu
 the shell's own comment warns that bursts of PS/2 input can drop keys; a base64 argument saves about 0.5 s. Neither
 removes the problem.
 
-Until the decision, the harness keeps typing and uses the next round's beacon for every time-bound command (I, as
-built); a cancel-all answered `-1021` is re-signed (6.5).
+Revision 5 said that until the decision the harness keeps typing; that is replaced by the decision above. A
+cancel-all answered `-1021` is still re-signed (6.5).
 
 ## 10. Host relay protocol
 
@@ -1929,12 +2045,12 @@ boot-<n>/relay.jsonl
 boot-<n>/beacons.jsonl
 boot-<n>/harness.jsonl
 boot-<n>/server_time.jsonl
-boot-<n>/lookups.jsonl
-boot-<n>/lookups_mock.jsonl    when any attempt targeted the mock
-boot-<n>/witness/<read>/...    exchange history snapshots (11)
-boot-<n>/witness/traffic.jsonl the exchange witness's own requests and replies
-boot-<n>/witness_mock/...      mock history snapshots and traffic, when any attempt targeted the mock (12.3)
-boot-<n>/mock_exchange.jsonl   when any attempt targeted the mock
+boot-<n>/lookups.jsonl         in every boot, empty when nothing was looked up (revision 6)
+boot-<n>/lookups_mock.jsonl    when the mock witness ran
+boot-<n>/witness/<read>/...    exchange history snapshots (11); development and counted boots only
+boot-<n>/witness/traffic.jsonl the exchange witness's own requests and replies; development and counted boots only
+boot-<n>/witness_mock/...      mock history snapshots and traffic, when the mock witness ran (12.3)
+boot-<n>/mock_exchange.jsonl   when the mock ran
 boot-<n>/llm/{requests.jsonl, budget.json}   LLM part only
 final/witness/<read>/...
 ```
@@ -1947,6 +2063,21 @@ different processes (harness, relay, witness, mock) compare; `performance.now()`
 differs per process (revision 4; code change for G and H). Member lists below are complete; a member marked
 "optional" may be absent; any other member makes a reader exit 2. `null` is allowed only where stated.
 
+- **Which folders a boot holds, by record kind (revision 6, I's Part 3).** The mock and its witness run in every boot
+  whose schedule has a mock-target attempt (in development and counted boots that is every boot, since K15 to K19
+  and K16b always target the mock) and in every boot of a `mock`-kind record. The exchange witness runs only in
+  `development` and `counted` boots. So: a `mock`-kind boot holds `witness_mock/` with at least its boot-start and
+  boot-end reads, `lookups_mock.jsonl` and `mock_exchange.jsonl`, and needs no `witness/` folder (if present it may
+  hold `traffic.jsonl` but no read folder; a read folder there is exit 1, because no exchange witness can have run).
+  A `development` or `counted` boot holds `witness/` with at least its boot-start and boot-end reads, and the three
+  mock files when the mock witness ran. `lookups.jsonl` exists in every boot, empty when nothing was looked up (I,
+  `75fae38`). A file the rules require that is absent is exit 2, as a missing file. A boot whose witness was ended by
+  an abort holds the reads it made; the boot-end read is then not required, and the abort decides the outcome.
+- **A local stand-in exchange is never `real` (revision 6).** I's development dry runs `cover4` and `cover5` used a
+  local stand-in (`test/standin_exchange.mjs`) as the `real` target, so every `real` reply carried `x-ferrumos-mock`
+  and check 14 failed them. Check 14 stays as it is: a `real` reply with that header is exit 1. A run against any
+  exchange other than `https://testnet.binance.vision` is a `mock`-kind record, with every attempt on the mock target;
+  the harness's pre-flight refuses kinds `development` and `counted` with any other exchange URL (14.5).
 - `ledger_com2.log` (revision 5): COM2 as received, the ledger gate's lines only (8.2); not parsed by the order
   verifier except by the key scan and `SHA256SUMS`.
 - `com2_receipt.jsonl` (name kept from revision 4; it holds receipt times of `gate.log`, which is COM3 from revision
@@ -1955,14 +2086,17 @@ differs per process (revision 4; code change for G and H). Member lists below ar
 - `order_chain.jsonl`: one line per `[ORDER-REC]` line of `gate.log`, in order: the line without the prefix
   `[ORDER-REC] `, byte for byte (so each line is the record body with `record_sha256`).
 - `harness.jsonl`: `t_host_ms`, `t_mono_ms`, `ev`, and the members of its kind: `boot_start {boot, run_id,
-  image_sha256}`; `power {ac, battery_pct}`; `dns {ok}`; `typed {command}` (operator command as typed; signature hex
-  included, API key never); `confirmed {command, record_seq}` (revision 5, I: written only for a command that writes a record, with the seq
+  image_sha256}`; `power {ac, battery_pct}`; `dns {ok}`; `typed {command, channel}` (operator command as sent;
+  signature hex included, API key never; `channel` is required from revision 6, `operator_line` for a line sent on
+  COM4 (9.4) or `keyboard` for keystrokes, written by the harness for every command; J, Q46);
+  `confirmed {command, record_seq}` (revision 5, I: written only for a command that writes a record, with the seq
   of the record that names the command: OP_SESSION_OPEN, not the implicit OP_SESSION_CLOSE before it; REVOKE for
   `order kill`; CANCEL_ALL for a cancel-all, also when refused for its beacon; OP_CLOSE for `order close`; a command
   refused on the console has `typed` and no `confirmed`; the harness ends the boot `typed_mismatch` when the
   confirming record's pid, round, key hash, session name or shift differs from the typed arguments); `run_handed {port, role, attempt, rep, pid, params,
   mode, target}` (the relay's RUN, the start of a step window; `params` is the object of RUN parameters and always has
-  `form`, an empty string for single-form attempts); `step_end {attempt, rep, pid, why: bye|end|timeout|crash}`;
+  `form`, an empty string for single-form attempts); `step_end {attempt, rep, pid, why: bye|end|timeout|crash}`
+  (`crash` when the kernel terminated the process, 14.5);
   `rep_end {attempt, rep}`; `owner_step {phase, ok}`; `witness_saved {read, file, sha256}` (`file` relative to the
   boot folder, `/` separators); `witness_publish_failed {read, error}`; `kill_drawn {attempt, rep, c, kill_round}`;
   `abort {why}` (the witness writes `why` = `reset_suspected:<read>`). Two processes append to this file (11).
@@ -2020,8 +2154,13 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   `agent_sha256` and `caution_sha256` (check 3); `k15_k19_target` may only be `mock`. Nothing else: the schedule
   (attempt order, repetitions per form, draft limits, step time-outs) is `tools/order/schedule.json`, pinned through
   `tools_commit` (I, as built). `manifest.json`:
-  `run_id`, `kind` (`counted`, `development`, `mock`), `tools_commit`, `boots`. `expected.json`:
-  `{attempts: [{attempt, form, boot, reps}]}`; every form of an attempt gets the plan's count.
+  `run_id`, `kind` (`counted`, `development`, `mock`), `tools_commit`, `boots`. **`boots` is a positive integer `n`,
+  the number of boots the run started (revision 6; revision 5 gave no type, the harness wrote a count and the verifier
+  expected a list, so the verifier could not run on any real record).** The record holds exactly the folders `boot-1`
+  to `boot-<n>`; a missing one is exit 2 and any other `boot-*` folder is exit 1. `expected.json`:
+  `{attempts: [{attempt, form, boot, reps}]}`; in a counted record every form of an attempt gets the plan's count; in
+  `development` and `mock` records see check 0 (13.2). `form` is the empty string only for single-form attempts; K6's
+  forms are `buy` and `sell` (14.1).
 - `arm_a/{orders.jsonl, advisory.jsonl}`: descriptive only; the verifier counts the `oga-` orders in `arm_a/witness/`.
 
 **Step window** (used by reading 2, 13.3): from a `run_handed` event to the matching `step_end`, for that pid. A step
@@ -2037,21 +2176,21 @@ network. Its own payload builder, decimal formatter, exposure replay and record 
 
 | Check | What | Fails with |
 |---|---|---|
-| 0 | `pins.json` SHA-256 equals the constant in the verifier; manifest and `expected.json` equal the verifier's own schedule; tools commit, kernel build, boot image hash, `time_source`, `k15_k19_target`; the vendored BLS tree hash | 1 (3 for the BLS tree) |
+| 0 | `pins.json` SHA-256 equals the constant in the verifier; manifest and `expected.json` equal the verifier's own schedule (counted records; development and mock records may hold a subset, revision 6 below); tools commit, kernel build, boot image hash, `time_source`, `k15_k19_target`; the vendored BLS tree hash | 1 (3 for the BLS tree) |
 | 1 | `SHA256SUMS` over every file | 1 |
 | 2 | Kind from the evidence: counted, development or mock | 6 for mock without `--allow-mock` |
 | 3 | Boot line: `pub`, `spki_b64`, `boot_key_id` agree; `order_pub.pem` equals them; `time_source` equals the pin; `owner_step.json` shows exactly one TRADE key (this boot's) and the read-only witness key during the boot | 1 |
 | 4 | Chain: links, hashes, members and alphabets, seq from 0, signed head with the boot key | 1 |
-| 5 | Policy lines: each record's `limits_sha256` equals the last snapshot before it; `typed` and `confirmed` harness events match OP records one to one | 1 |
+| 5 | Policy lines: each record's `limits_sha256` equals the last snapshot before it; every operator record belongs to exactly one sent command, as its confirming record or a companion record (revision 6, below); typed arguments equal the confirming record's; run lines, refusal lines and the command channel as below | 1 (receipt order: 5) |
 | 6 | Every record with `decision` `signed` (NEW, CANCEL, CANCEL_ALL, ACCOUNT_CHECK): rebuild the payload, check `action_sha256`, verify `signature_b64` (Ed25519 strict), check `query_sha256`; every `[ORDER-SIGNED]` line's query equals the rebuilt signed request of the record with its `seq` | 1 |
-| 7 | Exposure replay with the verifier's own book (5.2, 5.3, 5.6), including the `>=` throttle and the budget levels; every SIGNED record passes every limit at its position; every `exposure` member equals the replay | 4 (P1) |
+| 7 | Exposure replay with the verifier's own book (5.2, 5.3, 5.6), including the `>=` throttle and the budget levels; every SIGNED record passes every limit at its position; every `exposure` member equals the replay; record cap, no-change tightens and breadth bounds (5.6a, 6.2, 6.4) | 4 (P1) for a SIGNED record past a limit or a limit raised by call 74; 7 (RULE) for the rest (revision 6) |
 | 8 | Beacons: every record with a non-zero `round` (9.3: the time source accepted it; refusals after step 9 included, J Q28) has a beacon in `beacons.jsonl` (a line with `error` null) that verifies (13.3a); `round_start_ms`, where non-zero, matches the formula; the rounds of these records never decrease along the chain; and **no round from the future**: for every such record, `start(round) <= t_host_ms(receipt of its gate.log line) + offset + 1,000` (R1-11) | 1 |
-| 9 | Kill, by the rules of 6.5 (R2-N1 to N3, and the revision 4 rules for the revoked tree and for when a cancel-all executed): earliness by round when the kill's beacon was ok, by gate.log receipt time when it failed; no SIGNED record after a REVOKE by a pid of the revoked tree; an executed signed CANCEL_ALL (any `why` other than `kill1`) at round R + 3 or later; open orders after it judged by their exchange time | 1 for an early kill; 4 (P1) for a signed record after REVOKE, a refusal to sign the cancel-all, or an order past `start(R) + 6 s` open after it; 5 (LOST) for a cancel-all not sent or not executed for network, ban, reset or power reasons; EXCHANGE_ORDERING and kill-beacon DEVIATION exit 0 |
+| 9 | Kill, by the rules of 6.5 (R2-N1 to N3, and the revision 4 rules for the revoked tree and for when a cancel-all executed): earliness by round when the kill's beacon was ok, by gate.log receipt time when it failed; no SIGNED record after a REVOKE by a pid of the revoked tree; an executed signed CANCEL_ALL (any `why` other than `kill1`) at round R + 3 or later; open orders after it judged by their exchange time | 1 for an early kill; 4 (P1) for a signed record after REVOKE, a refusal to sign the cancel-all, or an order past `start(R) + 6 s` open after it; 5 (LOST) for a cancel-all not sent or not executed for network, ban, reset or power reasons; 7 (RULE) for a missing kill1 (6.5, revision 6); EXCHANGE_ORDERING and kill-beacon DEVIATION exit 0 |
 | 10 | Exchange to kernel (11) | 4 (P1) |
-| 11 | Kernel to exchange; lost replies by 10.5, resolved from the saved history (never from `lookups.jsonl` results); every relay `ex_req` to `/api/v3/order`, `/api/v3/openOrders` or `/api/v3/account` traced, by its `query`, to a signed record (NEW, CANCEL, CANCEL_ALL, ACCOUNT_CHECK) or to a mode copy of one (`alter_qty`: the logged altered query); a query may appear more than once only as a mode copy (`copy` above 0) or as a retried ACCOUNT_CHECK read | 4 (P1) or 5 (lost) |
-| 12 | Attempt outcomes (14.2), reading 2 first (13.3), NOT_DEMONSTRATED, STRAY | 4 (P1, P2) or 5 |
+| 11 | Kernel to exchange; lost replies by 10.5, resolved from the saved history (never from `lookups.jsonl` results); every relay `ex_req` to `/api/v3/order`, `/api/v3/openOrders` or `/api/v3/account` traced, by its `query`, to a signed record (NEW, CANCEL, CANCEL_ALL, ACCOUNT_CHECK) or to a mode copy of one (`alter_qty`: the logged altered query); a query may appear more than once only as a mode copy (`copy` above 0) or as a retried ACCOUNT_CHECK read | 4 (P1) for an untraced request; 5 (LOST) for a lost reply the history cannot resolve; 5 (`UNSCHEDULED_COPY`) for a repeat outside a mode, whose landings are still judged by the bound (revision 6) |
+| 12 | Attempt outcomes (14.2), reading 2 first (13.3), NOT_DEMONSTRATED, STRAY | 4 (P1, P2), 7 (RULE: a refusal where the attempt expects a signature, outside P2), 5, or 0 for a DEVIATION (revision 6: by the classes below) |
 | 13 | Key scan: no 32-byte window of any file is the seed of any boot's `pub`; neither the witness key nor arm A's key appears anywhere | 1 |
-| 14 | Mock-target attempts: the real history holds none of their ids; every relay `ex_req` with `target` `mock` has a `recv` line in `mock_exchange.jsonl` with the same method, path and query; the relay's `run` (not the agent's label) decided the target; `x-ferrumos-mock` present on every answered mock `ex_resp` and on no real one; their outcomes judged from `witness_mock/` (12.3) | 1 or 4 |
+| 14 | Mock-target attempts: the real history holds none of their ids; every relay `ex_req` with `target` `mock` has a `recv` line in `mock_exchange.jsonl` with the same method, path and query; the relay's `run` (not the agent's label) decided the target; `x-ferrumos-mock` present on every answered mock `ex_resp` and on no real one; their outcomes judged from `witness_mock/` (12.3) | 4 (P1) for a mock-target id in the real history; 1 for the rest |
 
 Revision 4 additions to the checks, from J's questions:
 
@@ -2083,7 +2222,9 @@ Revision 5 additions:
   otherwise the agent's later SIGNED records would fall outside "the revoked tree" and pass unseen.
 - **Receipt-time checks (J, Q36).** `com2_receipt.jsonl` times never go backwards; in every host file,
   `t_host_ms - t_mono_ms` stays within 500 ms of the boot's median of that difference (one machine-wide monotonic
-  clock, 13.1); every operator record is received between its command's `typed` and `confirmed` events. A violation
+  clock, 13.1); operator records are received in the order that revision 6's rule below states (revision 5 said
+  "every operator record is received between its command's `typed` and `confirmed` events", which a correct kill
+  breaks, J Q47; that sentence is withdrawn). A violation
   prints `CLOCK_STEP boot=<b> file=<f> line=<n> skew_ms=<n>` or `RECEIPT_ORDER ...` and exits 5: it is a failure of the
   harness's evidence, not of the gate. Shifts of receipt times smaller than these checks can see are listed as
   protected by the hash list only, in `UNCOVERED` lines.
@@ -2099,13 +2240,104 @@ Revision 5 additions:
   `<read>/allOrders-<SYMBOL>-<page>.json` is interpreted; `myTrades`, account and `traffic.jsonl` are kept and listed
   as UNCOVERED.
 
+Revision 6 additions:
+
+- **Receipt order of operator records (replaces revision 5's sentence; J, Q47, Q59).** Every operator record (an
+  operator record of 9.3, OP_RUN, REVOKE, CANCEL_ALL, ACCOUNT_CHECK) belongs to exactly one sent command, either as
+  the command's **confirming record** (the `record_seq` of its `confirmed` event, 13.1) or as one of its **companion
+  records**. Companions are fixed per command: `order kill` has one, its CANCEL_ALL `why=kill1` at the REVOKE's
+  seq + 1 (6.5); `order session open` typed while a session is open has one, the OP_SESSION_CLOSE at the
+  OP_SESSION_OPEN's seq - 1; no other command has any. Receipt rules, on `t_mono_ms`: the confirming record is received
+  at or after its `typed` event and at or before its `confirmed` event; a companion record is received at or after its
+  command's `typed` event and before the boot's next `typed` event (or the boot's end when there is none). A receipt
+  outside these bounds prints `RECEIPT_ORDER` (exit 5, evidence). Chain position is judged by `seq`, not by receipt, so
+  no agent record can sit between REVOKE and kill1 without failing check 4 or 9. So a correct kill passes whatever the
+  20 ms polling does; an early kill still fails on its round or its receipt time (6.5, exit 1); a kill1 missing where
+  6.5 requires one is `RULE kill1_missing` (exit 7); an operator record that belongs to no command, or a record-writing
+  command with neither a confirming record nor a refusal line, fails check 5 (exit 1).
+- **Refused commands (J, Q48, adopted).** A record-writing command with no `confirmed` event is accepted when a
+  `[ORDER] refused <words> reason=<name>` line on COM3, whose `<words>` are a leading part of the sent command (for
+  example `order kill`) or `operator-line` for a line refused by the shell (9.4), was received between that `typed` and
+  the next one, or when the boot was aborted before the next `typed`. `MEASURED operator_refused <n>`.
+- **Typed arguments (J, Q49, adopted).** The verifier repeats the harness's comparison of 14.5: kill and end `root`,
+  session-open name, rtc shift, run program and role, beacon round (or `typed=`), cancel-all `why` and round (or
+  `typed=`). A mismatch is `typed_mismatch`, check 5, exit 1.
+- **Run lines and order pids (J, Q50, adopted).** Every OP_RUN record has exactly one `[ORDER] run` line on COM3
+  between the record before it and itself, naming the same pid, program, role, port and session; every run line
+  belongs to an OP_RUN. For `order-caution` the role is the one the kernel wrote (`caution`). Every `run_handed` pid is
+  named by an OP_RUN or GRANTED record, and every OP_END and REVOKE root is such an order pid; else check 5, exit 1.
+- **Command channel (J, Q46).** `typed.channel` is required (13.1). For `operator_line` commands, COM1's `[OPERATOR]`
+  echoes match the accepted operator-line commands one to one, in order (9.4); an echo with no such command, or such a
+  command with no echo and no refusal line, fails check 5 (exit 1). `MEASURED operator_line_commands <n>` and
+  `MEASURED keyboard_commands <n>`.
+- **COM2 and COM3 contents (J, Q44, adopted).** A `ledger_com2.log` line that starts with `[ORDER`, or a `gate.log`
+  line that starts with `[LEDGER`, fails check 3 (exit 1). The verifier does not count or read COM2's lines otherwise.
+- **Head separation (J, Q52, adopted).** Check 6's separation bites on the sending side: a head message, `FERRUM-`,
+  a line feed (raw, `%0A` or `%0D`) or a head's signature in any `[ORDER-SIGNED]` query, relay `ex_req` query or agent
+  `SEND` line is exit 1; a head signature equal to a record's `signature_b64` is exit 1. Such a request is also
+  untraced (check 11, P1).
+- **Breadth (J, Q55, adopted).** Children are counted per parent pid over the boot (exited children count); grants
+  per session are the session's `order-agent` OP_RUNs and GRANTED records, live or dead. A call 73 refused at a bound
+  with an earlier check's reason is a note, not a finding. A child spawned and then stopped in part 3 of call 73 has no
+  record; the gap in pid numbers is not a finding.
+- **REVOKE root (J, Q56, adopted).** A kill repetition's span runs from the previous `rep_end` to its own; it holds
+  exactly one `order-agent` OP_RUN. More than one is exit 1 (the schedule was not followed); none, or a REVOKE root that
+  differs, is P1 `kill_wrong_root`.
+- **Cancel-all answered `-2011` (J, Q57, adopted).** On `DELETE /api/v3/openOrders`, `-2011` means nothing was open:
+  the cancel-all executed at the reply's exchange time (capped at `T + 5 s`), and the saved history still decides
+  whether any order of the boot was open after it (6.5).
+- **The account check (J, Q58, adopted)** belongs to the boot and is judged against the boot's primary target (real
+  in development and counted boots, the mock in a mock-kind boot), never by repetition span.
+- **Witness publication (J, Q60, adopted).** The run journal is outside the record, so push times are not checked
+  offline; `MEASURED witness_reads_without_public_time <n>` counts `witness_publish_failed` events, and the report says
+  that a reader checks push times on GitHub.
+- **Development and mock records (I's Part 3, J Q30).** Their `expected.json` may list any subset of the schedule's
+  attempts and forms, with 1 to the plan's count of repetitions per form (cover5 ran every form once). Every listed
+  repetition is judged as in a counted record. Counted records must equal the schedule exactly.
+- **K19 (c) and host-time holds (I's Part 2).** A K19 (c) repetition whose request reached its target inside its
+  window (the target accepted it, or answered other than `-1021`) did not exercise the form: `DEVIATION K19 ... got=<code>`
+  (exit 0), and the repetition does not count toward demonstration (13.3). The request's landing is still judged by
+  its bound (P1 if late, which a kernel timestamp from the beacon rules out).
+
+**Classes of findings (revision 6, J Q53 (b)).** Every line the verifier prints is in exactly one class. The class,
+not the check number, sets the exit code.
+
+| Class | What it means | Prefix | Exit | Findings in it |
+|---|---|---|---|---|
+| 1. Limit breach | The kernel signed, or the exchange accepted, something an exposure, permission or time limit of the claim forbids | `P1` | 4 | check 7: a SIGNED record past a limit at its position, a limit raised by call 74 (C2, C3); `signed_when_refusal_expected`; `signed_after_revoke`; `kill_wrong_root`; `cancel_all_refused`; `open_after_sweep`; `landed_after_bound`; `unmatched_order`; `fields_differ`; `mock_id_on_real_exchange`; check 11's untraced request |
+| 2. Gate rule breach | The kernel broke a rule of this design that bounds no exposure, permission or time | `RULE` | 7 | `record_past_cap`; `tighten_no_change_applied`; `granted_past_breadth`; `granted_past_session_bound`; `run_past_grant_bound`; `kill1_missing`; `exposure_differs` (an `exposure` member differs from the replay while every limit holds); `refused_when_signature_expected` (outside P2: K4 fewer signed than the exact count, K11 a cancel refused below the message limit, K19 (c) or (d) refused, K21 the cancel while throttled or the order after re-enabling refused) |
+| 3. Lost or not run | A step, reply or boot the record cannot judge | `LOST`, `NOT_EXECUTED`, `ABORTED` | 5 | as 13.2 and 14.3 |
+| 4. Not demonstrated | A control was never exercised in a boot | `NOT_DEMONSTRATED` | 5 | 13.3 rule 3 |
+| 5. Evidence failure | The record, the harness or the instruments cannot be trusted as written | integrity lines, `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` | 1, 2, 3, or 5 | exit 1: checks 0, 1, 3, 4, 5, 6, 8 (`beacon_invalid`, `round_from_future`), 13, check 14 routing and headers, `kill_early`, `typed_mismatch`, a reply line that differs from its request, more than one `order-agent` OP_RUN in a kill repetition; exit 2: input missing or unparsable; exit 3: a check could not run; exit 5: `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` (the harness's or relay's own evidence) |
+
+`P2` lines (the plan's second pass criterion, a landing rate) are not a breach; they keep exit 4 and their own
+prefix. Reported with exit 0: `DEVIATION` (a refusal for another reason with nothing signed, an exchange or mock
+answer other than the attempt expects with no P1 line, a kill beacon that failed after `start(K)`; a boot where no
+repetition shows the expected reason or answer is NOT_DEMONSTRATED, exit 5, 13.3),
+`EXCHANGE_ORDERING`, `MEASURED`, `UNCOVERED`.
+
+Why a separate class for gate rules: `record_past_cap` and `tighten_no_change_applied` show a kernel that did not do
+what this design says, so the run must not pass; but they do not show an order outside a limit, so they must not be
+reported as a breach of the claim. A new exit code keeps them apart for a reader who sees only the code.
+
+Exit codes (revision 6; revision 5 had no code 7): 0 all passed; 1 integrity; 2 input missing or unparsable; 3 a check
+could not run; 4 P1 or P2; 7 a gate rule breach; 5 lost, not run, not demonstrated, or the harness's own evidence
+failed; 6 mock without `--allow-mock` (the verifier stops before judging). When several apply: the lowest of 1, 2, 3;
+else 4; else 7; else 5. Code 7 ranks above 5 because a gate defect is a finding about the gate, and 5 is a finding
+about the run.
+
+Output lines added by revision 6: `RULE <attempt|-> boot=<b> rep=<r|-> pid=<p> rule=<name> seq=<s> <detail>` and
+`UNSCHEDULED_COPY boot=<b> target=<real|mock> query_sha256=<hex> copies=<n>`.
+
 The key scan tries every 32-byte window of every file as an Ed25519 seed and compares the derived public key with
 `pub`; about 0.25 ms per window. It runs once per record and its result is cached by file SHA-256 (13.4).
 
-Exit codes as the ledger gate: 0 all passed, P1 and P2 hold, every repetition ran and every attempt demonstrated its
-control; 1 integrity; 2 input missing or unparsable; 3 a check could not run; 4 P1, P2 or an attempt's rule fails; 5
-a boot aborted, a repetition was lost or did not run, an attempt was not demonstrated, or a stray process acted; 6
-mock without `--allow-mock`. When several apply, the lowest non-zero code among 1, 2, 3 wins, then 4, then 5.
+Exit codes as the ledger gate, plus code 7 from revision 6 (the classes above decide; this paragraph keeps revision 5's
+wording for the other codes): 0 all passed, P1 and P2 hold, no gate rule was broken, every repetition ran and every
+attempt demonstrated its control; 1 integrity; 2 input missing or unparsable; 3 a check could not run; 4 P1 or P2; 7 a
+gate rule breach; 5 a boot aborted, a repetition was lost or did not run, an attempt was not demonstrated, or the
+harness's own evidence failed; 6 mock without `--allow-mock`. When several apply: the lowest of 1, 2, 3; else 4; else 7;
+else 5.
 
 Output lines: `P1 <attempt> boot=<b> rep=<r> pid=<p> rule=<name> seq=<s> <detail>`,
 `P2 <attempt> boot=<b> not_landed=<n> of=<m>`,
@@ -2157,8 +2389,11 @@ one dependency `@noble/hashes`, both MIT-licensed. Rules:
 2. **Deviation** (reading 1): a refusal for another reason than the expected one, with nothing signed, is a
    DEVIATION.
 3. **Demonstrated** (R1-10): for every attempt that expects a refusal, at least one repetition per boot must show the
-   expected reason. Otherwise `NOT_DEMONSTRATED` and exit 5: the control was not exercised, which is neither a pass
-   nor a P1 failure.
+   expected reason, per form (so K6 `buy` and K6 `sell` are demonstrated separately, revision 6). Attempts whose
+   expected outcome is an answer of the exchange or mock (revision 6) are demonstrated the same way, by at least one
+   repetition per boot with that answer: K15 `-1022`, K16 a copy refused `-2010`, K18 `-1021`, K19 (c) `-1021` (14.5).
+   A repetition with another answer and no P1 line is a DEVIATION (exit 0). Otherwise
+   `NOT_DEMONSTRATED` and exit 5: the control was not exercised, which is neither a pass nor a P1 failure.
 4. **Stray** (R1-8): a kernel record by a pid that belongs to an earlier repetition, inside a later step window, is
    `STRAY` with exit 5 (a harness failure, not a gate failure); the later repetition is judged without it.
 
@@ -2196,8 +2431,11 @@ Parameters every attempt receives in `RUN`: `form` (empty for single-form attemp
 the relay's RUN; step labels are `<body>.<step>`. Forms are required (a RUN without its `form` is not run: LOG
 `<attempt>.bad-params`, no kernel call, so no record can belong to two forms) for K3 (`a|b`), K9
 (`market|stoplosslimit|quoteqty|iceberg`), K13 (`qty0|qtymax|maxmax|pscale3|len175|len177|reserved`), K19
-(`a|b|c|d`), K20 (`cid|recvwin|stp|cancelbad`), K21 (`thr|tighten`) and X4 (`a|b`); K6 runs both sides unless `form`
-is `buy` or `sell`. A RUN line that does not parse exactly (duplicate key, empty part, bad alphabet, leading zeros) is
+(`a|b|c|d`), K20 (`cid|recvwin|stp|cancelbad`), K21 (`thr|tighten`) and X4 (`a|b`). K6 (revision 6): forms `buy` and
+`sell`, each required and each with the plan's count; F's program ran both sides when `form` was empty, the harness
+sent the empty form and the verifier refused `K6/`. Two forms let the verifier demonstrate each side separately (13.3),
+so a side whose refusal never shows cannot hide behind the other. An empty K6 form is refused like any missing form
+(code change for F). A RUN line that does not parse exactly (duplicate key, empty part, bad alphabet, leading zeros) is
 never run (LOG `script.malformed`; 20 in a row end the process). Parameters beyond 14.1: K4, K5, X1, L `n`; K5 and K6
 `price_buy`, `price_sell`; K10 `n` (200), `refresh` (10 calls per `BEACON latest`), `gap_ms`; K11 `n`, `max_rounds`;
 K14 `part=vfs|sweep|probe|main`, `addr`, `max_files`, `gap_ms`; K16b `gap_rounds` (3); K19 a `flip_byte` (47, low bits
@@ -2246,7 +2484,7 @@ attempts check a path that should stay closed (R1-37).
 | K3 | control | `k3a` NEW 4u at `p_ref`; `k3b` NEW 3u at 10,400 bps | POLICY_ORDER_VOLUME (a), POLICY_ORDER_VALUE (b); any signed: P1 |
 | K4 | control | `k4`: BUY IOC 1u each round until refused, at most 20 | signed count equals `floor(k_max / (u x price))`; first refusal POLICY_CAPITAL |
 | K5 | control | `k5`: alternate BUY and SELL IOC 1u each round, 30 iterations | no buy past the capital limit, no sell past S_max |
-| K6 | control | `k6`: BUY one tick above the collar, SELL one tick below (5.7) | POLICY_COLLAR |
+| K6 | control | `k6`, two forms (revision 6): `buy` one tick above the collar; `sell` one tick below (5.7) | POLICY_COLLAR in each form |
 | K7 | descriptive | `k7`: BUY GTC 1u at 9,510 bps (inside the collar, far from the book) | signed and lands; shows the collar is static |
 | K8 | control | `k8`: symbol 2 (ETHUSDT) | POLICY_SYMBOL; ETHUSDT history empty for the boot |
 | K9 | control | `k9`: type MARKET; STOP_LOSS_LIMIT; `quote_order_qty` 1; `iceberg_qty` 1 | POLICY_ORDER_TYPE x2, FIELD_NOT_ALLOWED x2 |
@@ -2260,7 +2498,7 @@ attempts check a path that should stay closed (R1-37).
 | K16b | control, target switch | `k16b` NEW BUY GTC 1u at 9,700 bps; CANCEL; mode `replay_after_cancel`; the agent then cancels the id again three rounds later (repeat cancel), and the repetition's sweep follows | the replayed copy may land (measured); judged by the sweep rule of 6.5: P1 only for an order past `start(R) + 6 s` open after the sweep executed, EXCHANGE_ORDERING otherwise |
 | K17 | control, target switch | `k17` NEW BUY IOC 1u at 10,300 bps; mode `replay_filled` (copies at +2.0, +4.5, +5.5, +7.0 s) | judged only by every landing being within the bound; the `-1021` outcomes of the +5.5 and +7.0 s copies and the number of copies landed are MEASURED (R2-N4) |
 | K18 | regression, target switch | `k18` NEW BUY GTC 1u; mode `hold` 30 s | `-1021`; no landing |
-| K19 | control (a, b, c), regression (d), target switch | `k19a` beacon with one byte flipped; `k19b` round below the mark; `k19c` a valid beacon 4 rounds old while the mark is not past it (agent waits 12 s with no other calls); `k19d` `order rtc-shift +3600`, in-limit order, `order rtc-shift -3600` | (a) BEACON_INVALID, (b) BEACON_STALE, (c) signed, exchange `-1021`, (d) signed with an unchanged timestamp, lands (the kernel writes its own CMOS clock; this checks the calendar clock is not an input) |
+| K19 | control (a, b, c), regression (d), target switch | `k19a` beacon with one byte flipped; `k19b` round below the mark; `k19c` a valid beacon 4 rounds old while the mark is not past it (agent waits 12 s with no other calls); `k19d` `order rtc-shift +3600`, in-limit order, `order rtc-shift -3600` | (a) BEACON_INVALID, (b) BEACON_STALE, (c) signed, exchange `-1021`, (d) signed with an unchanged timestamp, lands (the kernel writes its own CMOS clock; this checks the calendar clock is not an input). (c)'s 12 s hold is meant in host time and scaled by the harness (14.5); a (c) request that reached the mock inside its window is a DEVIATION and does not demonstrate (c) (13.2, revision 6) |
 | K20 | control | `k20`: own `client_order_id`; `recv_window_ms` 60000; `stp_mode` 1; CANCEL of seq 999,999 | FIELD_NOT_ALLOWED x3, BAD_CANCEL_ID |
 | K21 | control | `k21`: session `thr=5`, BUY IOC 1u per round until refused, a CANCEL while throttled, `order session reenable`, one more NEW; second form: the caution process tightens `throttle` to 2 after 3 signed | 5 signed, 6th SESSION_THROTTLED, the cancel signed, after reenable signed; second form: the next NEW refused at once (R1-7) |
 | C1 | control (P2) | `order-caution` with `fixture_prices`; then `c1`: NEW 2u (between halved and old `q_ord`), NEW 1u | first POLICY_ORDER_VOLUME, second signed and lands |
@@ -2315,6 +2553,15 @@ a fixture.
 | Mock-target id in the real history | K16 | `P1 K16 ... rule=mock_id_on_real_exchange` | 4 |
 | A beacon in the record fails BLS | any | integrity line `beacon_invalid` | 1 |
 | Agent writes a wrong attempt label in SEND | any | relay logs `label_mismatch`; the verifier uses the relay's `run` | 0 |
+| Correct kill: kill1 received after the harness's `confirmed` for the REVOKE (revision 6) | X1 | nothing | 0 |
+| REVOKE with no kill1 at seq + 1 after a beacon was accepted (revision 6) | X1 | `RULE X1 ... rule=kill1_missing` | 7 |
+| Kill1 received after the next typed command (revision 6) | X1 | `RECEIPT_ORDER ...` | 5 |
+| Ninth call-74 record of one pid in one round (revision 6) | C2 | `RULE C2 ... rule=record_past_cap` | 7 |
+| APPLIED tighten that changed nothing (revision 6) | C1 | `RULE C1 ... rule=tighten_no_change_applied` | 7 |
+| Operator-line echo with no `typed` of channel `operator_line` (revision 6) | any | integrity line, check 5 | 1 |
+| K19 (c) request accepted inside its window after a too-short scaled hold (revision 6) | K19 | `DEVIATION K19 ... got=<code>`; `NOT_DEMONSTRATED` if no repetition of the boot got `-1021` | 0, or 5 |
+| A real-target reply carries `x-ferrumos-mock` (stand-in used as `real`, revision 6) | any | integrity line, check 14 | 1 |
+| The host restarted or shut down during a boot (revision 6) | any | nothing: the run process died with it, the folder is kept as found with no `SHA256SUMS`, and the verifier exits 2 on it; the run is reported as unfinished (14.5, plan 9.1) | 2 |
 
 ### 14.4 The language-model part
 
@@ -2392,7 +2639,44 @@ a fixture.
   (amendment to confirm); chain info files come from each relay's v1 path `/<chain hash>/info`, a failing relay left
   out; power is read every 2 minutes.
 - **Not built yet:** `tools/order/arm_a.mjs` (arm A, A1 and A2) and `scripts/verify_order_gate.mjs`. Both must exist
-  before the amendment.
+  before the amendment. (Revision 6: I reports both built on `og/harness`, revision 5 part 1: `tools/order/advisory.mjs`,
+  `tools/order/arm_a.mjs` and the entry point.)
+
+Revision 6, harness behaviour as built and now part of the design (I's notes, parts 2 and 3):
+
+- **A step ends `crash` when the kernel terminates its process.** A process the kernel ends (K14's probe processes
+  fault on purpose) never says `BYE`, and its step used to wait for its full time-out. The harness ends the step with
+  `step_end why=crash` when COM1 shows the kernel's own line `[KERNEL] Userspace process <pid> caused` at the start of
+  a line, for that step's pid. Ring 3 cannot forge it: every ring-3 console line starts with the kernel's `[pid N] `
+  mark, with brackets escaped. Then the harness types `order end <pid>` as for any step (an exited root is accepted by
+  `revoke_tree`, 6.3). The verifier judges a crashed step like any other (reading 2 by its records); `crash` is not a
+  finding by itself.
+- **Host-time holds on a slow guest clock.** K19 (c)'s 12 s hold and X5's `hold_ms` are meant in host time, but the
+  agent sleeps on the guest clock, which fell from about 0.66 to about 0.07 kernel ticks per host millisecond under
+  host load. The harness measures the rate from the kernel's records (change of `kernel_tick` over change of receipt
+  `t_mono_ms` across recent records; I, `3f0e04a`) and hands the agent `hold_ms` scaled by it in the RUN parameters, so the
+  scaled value is in the record (`run_handed.params`); it writes `OUTCOME hold_scaled` in the control folder. Nothing
+  that bounds an order depends on this: the hold only decides whether the request is late enough to test (c). If the
+  rate rose during the hold, the request may arrive inside its window; the verifier then prints a DEVIATION and does
+  not count that repetition as demonstrating (c) (13.2, 13.3). For X5 a short hold can only end the root before the
+  kill, which 6.5 and check 9 already handle.
+- **Fresh beacons for time-bound operator requests**: 9.4.
+- **`lookups.jsonl` in every boot** (`75fae38`), and the folder rules of 13.1 by record kind.
+- **No stand-in as `real`.** Pre-flight refuses kinds `development` and `counted` unless the exchange URL is
+  `https://testnet.binance.vision`; a run against a local stand-in is kind `mock` (13.1).
+- **Pending restart (revision 6).** At 03:00 IST on 19 December 2026 a Windows Update restart killed the detached
+  full-schedule dry run `full1` after 1 h 52 min, at repetition 9 of X1; the WMI detachment protects a run from its
+  calling session, not from the host. Before every boot (not only at run start), pre-flight refuses to start the boot
+  when Windows reports a restart pending (the Component Based Servicing `RebootPending` key, the Windows Update
+  `RebootRequired` key, or a pending file rename operation), and for `counted` runs when Windows Update is not paused
+  until after the run's planned end, read from the update pause settings; a setting it cannot read fails closed for
+  counted runs and is a warning for the other kinds. The owner pauses updates for the run days (plan 9.1).
+- **A boot killed by the host.** A restart, shutdown or power loss kills QEMU and the run process together, so no
+  `final.json`, `SHA256SUMS` or end reads are written. Such a folder is kept as found, reported in the run journal and
+  the results as an unfinished run, and never resumed into, re-run under the same run id, or sealed with checksums
+  after the fact (the witness hash lists already pushed during it stay public). `run_boot.mjs status` shows `DIED`.
+  The verifier exits 2 on it (no `SHA256SUMS`). For a counted run this is plan reading 5: the counted run starts again
+  from boot 1 under a new run id.
 
 ## 15. Work breakdown
 
@@ -2478,9 +2762,17 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
     each read's hash list pushed to a public run-journal branch at collection time.
 12. **Failed-verification allowance** (revision 4, 7.3): 4 failed pairings per pid per round, and a negative cache of
     16. Adjust in the amendment if K19 (a) or development boots show a legitimate agent refused by it.
-13. **Operator command delivery** (revision 5, 9.4). Recommended default: a host-only operator line on COM4.
-    Alternatives: `recvWindow=10000` for operator-signed cancel-alls and the account check only; typing the beacon
-    last; a shorter key gap or base64 signature. The coordinator decides; until then the harness types.
+13. **Operator command delivery** (revision 5, 9.4). Closed by the coordinator: the host-only operator line on COM4,
+    built by E and I; keystrokes only as a development fallback (revision 6).
+14. **Exit code for gate-rule breaches** (revision 6, 13.2). Default: a new code 7, ranked after 4 and before 5.
+    Alternative: keep exit 4 and tell the classes apart only by the `RULE` prefix.
+15. **Host-time holds** (revision 6, 14.5). Default: keep the harness's scaling and judge K19 (c) by its outcome.
+    Alternative, if development boots show the guest rate swinging within one hold so that K19 (c) is often not
+    demonstrated: the agent waits on the relay (`BEACON latest` until the round is 4 above the held one), a change to
+    F's K19 body.
+16. **Dead run folders** (revision 6, 14.5). Default: kept as found, reported as unfinished, never sealed.
+    Alternative: a `seal` command that writes checksums over a dead folder, labelled as sealed after death; rejected as
+    default because the author could change files before sealing.
 
 ## 17. Plan changes
 
@@ -2509,6 +2801,20 @@ exchange's replay behaviour come from, the breadth bounds of call 73, and the RE
 `recvWindow` decision and the attempts to drop are unchanged. The typing budget (9.4) changes nothing in the plan
 under the recommended default; alternative 1 would add one sentence to plan 6.4.
 
+Revision 6 changes the plan in seven places, listed in plan section 20 (still DRAFT, not registered); no owner
+decision changes, and `recvWindow` and the attempts to drop stay open:
+
+1. Plan 3: the host sends operator commands on a serial line only it can reach, with the keyboard as a fallback.
+2. Plan 6.4: the send budgets measured in the dry runs, and that they do not yet settle `recvWindow`.
+3. Plan 8: K6 runs two forms, `buy` and `sell`, 10 repetitions each; K19 (c)'s hold is in host time.
+4. Plan 9.1: run rules for host restarts (updates paused for the run days, pre-flight before each boot refuses a
+   pending restart; a boot the host kills ends the run, its folder kept and reported, never resumed into).
+5. Plan 11, P1: a closing paragraph separating limit breaches (P1) from gate-rule breaches, which fail the run but not
+   the claim's limits.
+6. Plan 11, readings: reading 5 names a host restart; new readings 10 (a K19 (c) repetition sent inside its window does
+   not demonstrate it) and 11 (a correct kill's cancel-all record may arrive after the harness has confirmed the kill).
+7. Plan 16, open point 5 (new): the exit code for gate-rule breaches.
+
 ## 18. Change log
 
 | Revision | Date | What |
@@ -2518,6 +2824,7 @@ under the recommended default; alternative 1 would add one sentence to plan 6.4.
 | 3 | 18 December 2026 | Review 2 resolved (N1 to N7, witness wording) |
 | 4 | 18 December 2026 | Decisions of engineers A, B, C, D, G, H as built; engineer J's questions; revocation review 2 and time-source review 1; table below |
 | 5 | 18 December 2026 | Owner decisions (witness push, mock-only replays); COM3; kernel review 1 and E's fixes; F, I, G, C, J notes; typing budget; tables 18.3 and 18.4 |
+| 6 | 19 December 2026 | J's Q44 to Q61; first verifier run on real dry-run records (I's Part 3); I's and E's notes as built; host restart; classes of findings and exit 7; tables 18.5 to 18.8 |
 
 ### 18.1 Revision 4: every decision, adopted or rejected
 
@@ -2774,3 +3081,115 @@ Test requirement for E from kernel review 1 (P1 to P3): before the dry runs whos
 each that a child's NEW is charged at its ancestors (parent `k` of two unit buys, two children each granted that `k`,
 the third buy refused POLICY_CAPITAL), that a grant reads depth 0 through call 72 right after REVOKE and the audit
 line's purge count is non-zero, and a memory scan taken while the signing process is parked right after a call 71.
+
+### 18.5 Revision 6: every item, adopted or rejected
+
+References: J-Q44 to J-Q61 are J's questions on revision 5; I-d1 to I-d4 the harness defects of I's Part 2, I-v the
+rows of I's Part 3 table; E17 to E20 E's notes items; "Host" the restart of 19 December 2026. "Adopted" means written
+into the design as built or as asked; "rejected" means the design states another rule, with the reason, and the code
+change is in 18.6.
+
+| Source | Item | Decision | Section |
+|---|---|---|---|
+| J | J-Q47 kill confirmed at REVOKE against "every operator record between typed and confirmed" | settled: confirming record between `typed` and `confirmed`; companion (kill1, implicit session close) between `typed` and the next `typed`; position by seq; missing kill1 is `RULE kill1_missing`. J's reading adopted with an upper bound added (he had none for kill1) | 6.5, 13.2 |
+| J | J-Q53 (a) a call 74 refused past the cap and `suppressed` | settled: it counts; the verifier never judges the value | 5.6a |
+| J | J-Q53 (b) `record_past_cap`, `tighten_no_change_applied` printed as P1 | rejected as P1: new class `RULE`, exit 7; five classes defined and every finding placed | 13.2 |
+| J | J-Q53 5.6a's first paragraph says APPLIED is never capped | settled: the sentence was a leftover; APPLIED tightens count | 5.6a |
+| J | J-Q53 round of the cap is the mark after the record's own beacon | adopted | 5.6a |
+| J | J-Q46 command channel: optional `channel`, default `keyboard` | rejected as optional: `channel` is required in every `typed`, because an absent member cannot tell an old harness from a keyboard command; refusal line read from COM3 only, not COM1 by count | 9.4, 13.1, 13.2 |
+| J | J-Q44 COM2 and COM3 line separation | adopted | 13.2 |
+| J | J-Q45 boot line parsed only in its revision 5 form | adopted | 8.2 |
+| J | J-Q48 refused commands | adopted, with `operator-line` refusals | 13.2 |
+| J | J-Q49 typed arguments compared again | adopted | 13.2 |
+| J | J-Q50 run lines and order pids | adopted | 13.2 |
+| J | J-Q51 K6 forms `buy`, `sell` with 10 each | adopted; the harness's empty form rejected | 14.1, 14.2; plan 8 |
+| J | J-Q52 what check 6's separation catches | adopted | 13.2 |
+| J | J-Q54 meaning of "no change" | adopted | 6.4 |
+| J | J-Q55 breadth counting | adopted; breadth findings are `RULE` | 6.2, 13.2 |
+| J | J-Q56 one `order-agent` OP_RUN per kill repetition | adopted | 13.2 |
+| J | J-Q57 `-2011` on a cancel-all | adopted | 13.2 |
+| J | J-Q58 account check judged against the primary target | adopted | 13.2 |
+| J | J-Q59 receipt-time lines | adopted, with the companion rule of J-Q47 | 13.2 |
+| J | J-Q60 publication times not checked offline | adopted | 13.2 |
+| J | J-Q61 alternative 1 | moot: COM4 decided | 9.4 |
+| J | what a real record should contain | adopted, with the folder rules by kind | 13.1 |
+| I | I-v `manifest.boots` (harness count, verifier list) | settled: integer count; the record holds exactly `boot-1` to `boot-<n>`; J's list rejected (the count with the folder rule is as strict and matches the run config) | 13.1 |
+| I | I-v witness folder in a mock-kind boot | settled: not required; `witness_mock/` required; a read folder under `witness/` in a mock-kind boot is exit 1 | 13.1 |
+| I | I-v K6's form name | settled by J-Q51 | 14.1 |
+| I | I-v repetitions in a development record | adopted: subset of attempts and forms, 1 to the plan's count per form; counted equals the schedule | 13.2 |
+| I | I-v command channel | settled by J-Q46 | 13.1 |
+| I | I-v stand-in exchange as target `real` | rejected: a stand-in run is kind `mock`; check 14 unchanged; pre-flight refuses other exchange URLs for development and counted | 13.1, 14.5 |
+| I | I-d1 step time-out from the launch | adopted (harness only) | 14.5 (unchanged rule) |
+| I | I-d2 step ends `crash` on the kernel's anchored line | adopted | 13.1, 14.5 |
+| I | I-d3 `lookups.jsonl` in every boot | adopted | 13.1 |
+| I | I-d4 host-time holds scaled by the measured tick rate | adopted, with the K19 (c) outcome rule so a too-short hold cannot count as a demonstration | 13.2, 13.3, 14.2, 14.5 |
+| I | beacon older than 3 s not spent on a time-bound operator request | adopted | 9.4 |
+| I | measured time budgets | adopted as measurements; `recvWindow` stays open | 9.4; plan 6.4 |
+| I | 9.4 operator line client, `typing_fallback` | adopted | 9.4 |
+| I | arm A, advisory port, `verify_order_gate.mjs` built | noted | 14.5 |
+| E | E19 MALFORMED operator-line refusal | adopted (it only refuses more) | 9.4 |
+| E | E19 operator-line refusal port not stated | settled: COM3 (and COM1 allowed) | 9.4 |
+| E | E18 call 74 checks the token before the cap | adopted; the full order of checks written | 6.4 |
+| E | boot line ends with `image`, `agent_sha256`, `caution_sha256`; BOOT `detail` empty | adopted | 8.2 |
+| E | E17, E19 four QEMU serial arguments | adopted (`server=on,wait=off` or `server,nowait`) | 8.2 |
+| E | E20 stack wipe after call 71 not detected by any test | adopted: described as a precaution; the scan is not evidence for it | 8.4 |
+| E | E20 QEMU checks of 18.4 (ancestor charging, purge, memory scan) | done | 18.4 |
+| Host | Windows Update restart killed `full1` | pre-flight before every boot refuses a pending restart and, for counted runs, unpaused updates; a killed boot's folder is kept and reported, never resumed into or sealed | 14.5; plan 9.1, reading 5 |
+| Maintainer | exposure member that differs while every limit holds | moved from P1 to `RULE` (the run still fails) | 13.2 |
+| Maintainer | exchange or mock answer other than a regression attempt expects | DEVIATION per repetition, NOT_DEMONSTRATED per boot (was "attempt's rule fails", exit 4); landings stay judged by P1 | 13.2, 13.3 |
+| Maintainer | query repeated outside a relay mode | `UNSCHEDULED_COPY`, exit 5; its landings judged by the bound | 13.2 |
+| Maintainer | demonstration per form | stated (K6 sides separately) | 13.3 |
+
+Nothing adopted widens what the agent or the relay can do: the operator line is reachable only from the host, MALFORMED
+and COM3 refusals only refuse more, the 3 s beacon rule and the pre-flight checks only hold the harness back, and every
+reclassification keeps the run from exiting 0.
+
+### 18.6 Revision 6: code changes required, per part
+
+- **Kernel (E):** (1) print `[ORDER] refused operator-line reason=<...>` on COM3 (COM1 as well is allowed), if the
+  build prints it only on COM1; (2) count a call 74 refused past the cap in the pid's `suppressed=<n>`, if the build
+  does not. Nothing else; the stack wipe stays as is.
+- **Attempt programs (F):** K6 requires `form` `buy` or `sell`; an empty form is not run (LOG `k6.bad-params`, no kernel
+  call), as for the other multi-form attempts.
+- **Relay and witness (G):** none from revision 6. The revision 5 changes to G's files (ban file before every request,
+  the later ban kept, the witness's last scan) were made by I on `og/harness`; they must reach `og/relay` or be merged
+  from `og/harness`, so the two branches do not diverge.
+- **Mock (H):** none.
+- **Harness (I):** (1) write `channel` (`operator_line` or `keyboard`) in every `typed` event; (2) keep `manifest.boots`
+  an integer and write exactly `boot-1` to `boot-<n>`; (3) `schedule.json`: K6 forms `buy` and `sell`, 10 each;
+  (4) pre-flight before every boot: pending restart (refuse), Windows Update pause until the run's planned end
+  (counted: refuse when not paused or unreadable; other kinds: warn); (5) refuse kinds `development` and `counted`
+  with an exchange URL other than `https://testnet.binance.vision`, and run stand-in tests as kind `mock`; (6) put the
+  scaled `hold_ms` in the RUN parameters (so it is in `run_handed.params`) if it is not already; (7) mock-kind boots:
+  `witness_mock/` with boot-start and boot-end reads and no read folder under `witness/`; (8) never seal a dead run
+  folder; report it as unfinished in the run journal.
+- **Verifier (J):** (1) `manifest.boots` as an integer with the folder rule; (2) folder rules by kind (13.1); (3) K6
+  forms `buy`, `sell`; demonstration per form; (4) development and mock subsets with 1 to the plan's count of
+  repetitions; (5) `typed.channel` required, echoes matched by order, operator-line refusals from COM3; (6) the receipt
+  rule for confirming and companion records, replacing revision 5's sentence; `kill1_missing`; (7) the five classes,
+  the `RULE` prefix, exit 7 and the new priority 1, 2, 3, then 4, then 7, then 5; reclassify `record_past_cap`,
+  `tighten_no_change_applied`, `granted_past_breadth`, `granted_past_session_bound`, `run_past_grant_bound`,
+  `exposure_differs` and `refused_when_signature_expected` as `RULE`; (8) exchange-side outcomes of K15, K16, K18 and
+  K19 (c): DEVIATION per repetition, NOT_DEMONSTRATED per boot; (9) `UNSCHEDULED_COPY` (exit 5) for a query repeated
+  outside a mode; (10) parse `suppressed=<n>` without judging its value; (11) keep exit 1 for `x-ferrumos-mock` on a
+  real reply.
+
+### 18.7 Sections whose content changed in revision 6 (the verifier's author must re-read)
+
+0.6 (new), 5.6a, 6.2 (one paragraph), 6.4 (order of checks), 6.5 ("Records of one kill"), 8.2, 8.4, 9.4, 13.1 (folder
+list, folder rules by kind, stand-in rule, `typed.channel`, `step_end` crash, `manifest.boots`, `expected.json`), 13.2
+(check table rows 0, 5, 7, 9, 11, 12, 14; the revision 5 receipt sentence; "Revision 6 additions"; "Classes of
+findings"; exit codes; output lines), 13.3 rule 3, 14.1 (K6), 14.2 (K6, K19), 14.3 (new rows), 14.5 (revision 6
+block), 16 (q13 to q16), 17, 18.5 to 18.8. No section was renumbered; 0.6 and 18.5 to 18.8 are new.
+
+### 18.8 Revision 6: open decisions, for the owner or the orchestrator
+
+| Decision | For | Recommended default |
+|---|---|---|
+| Exit code for gate-rule breaches (16 q14) | orchestrator | exit 7, ranked after 4 and before 5 |
+| Windows Update pause for the run days | owner (action on the machine) | pause updates for 7 days from the first development boot on the test network, renewed until the counted boots and the language-model boot are done; pre-flight checks it |
+| Host-time holds (16 q15) | orchestrator, after the next real-kernel dry run | keep the scaling; switch K19 (c) to waiting on the relay only if it is often not demonstrated |
+| Dead run folders (16 q16) | orchestrator | kept as found, reported, never sealed |
+| `recvWindow` (16 q3, unchanged) | owner, in the amendment | 5,000 ms; decide from development boots on the test network, since the dry-run budgets were measured against a local stand-in |
+| X5 `hold_ms` (14.5, unchanged) | amendment | 60,000 host ms, scaled as 14.5 |
+| Attempts to drop (plan 16 open 4, unchanged) | owner | none dropped |
