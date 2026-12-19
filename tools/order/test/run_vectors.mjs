@@ -16,7 +16,7 @@ import { replayBoot } from "../exposure_replay.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VECTOR_FILES = {
-  "verifier_vectors.json": "b26c6bf93db24852bb579906274b7bfdc6e1511dd1147443687e70f9ad128172",
+  "verifier_vectors.json": "f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9",
   "rfc8032_keys.json": "1a87580cb23519050a194644bddeb68f01f9d2c448f7208cbafd89caa938ab46",
 };
 
@@ -153,6 +153,9 @@ function scenario(s, kid, ok) {
     const reason = e.reason ?? (e.ok ? "OK" : e.error ?? "");
     const decision = reason === "SIGNED" ? "signed" : reason === "APPLIED" ? "applied" : reason === "GRANTED" ? "granted" : "refused";
     const exp = e.exposure ?? null;
+    if (decision === "refused" && (reason === "BEACON_INVALID" || reason === "BEACON_STALE")) {
+      ok("scenarios", e.detail === `typed=${st.round}`, `${s.name}: ${reason} detail '${e.detail ?? ""}' vs 'typed=${st.round}'`);
+    }
     if (st.op === "root_grant") push(base({ pid: BigInt(st.pid), reason_code: "OP_RUN", detail: "program=order-agent;role=root;port=8090", exposure: exp }));
     else if (st.op === "caution") push(base({ pid: BigInt(st.pid), reason_code: "OP_RUN", detail: "program=order-caution;role=caution;port=8093", exposure: exp }));
     else if (st.op === "reenable") push(base({ reason_code: "OP_REENABLE", exposure: exp }));
@@ -161,9 +164,9 @@ function scenario(s, kid, ok) {
       const cid = e.client_seq ? clientOrderId(kid, e.client_seq) : "";
       if (cid) issued.set(Number(e.client_seq), cid);
       push(base({ pid: BigInt(st.pid), kind: "new", decision, reason_code: reason, round: BigInt(e.round_used ?? 0), client_order_id: cid, symbol: st.symbol ?? "BTCUSDT",
-        side: st.side ?? "BUY", order_type: st.order_type ?? "LIMIT", time_in_force: st.tif ?? "GTC", quantity: BigInt(st.qty ?? 0), price: BigInt(st.price ?? 0), exposure: exp, _expect: st }));
+        side: st.side ?? "BUY", order_type: st.order_type ?? "LIMIT", time_in_force: st.tif ?? "GTC", quantity: BigInt(st.qty ?? 0), price: BigInt(st.price ?? 0), detail: e.detail ?? "", exposure: exp, _expect: st }));
     } else if (st.op === "cancel") {
-      push(base({ pid: BigInt(st.pid), kind: "cancel", decision, reason_code: reason, round: BigInt(e.round_used ?? 0), client_order_id: issued.get(Number(st.seq)) ?? "", symbol: issued.has(Number(st.seq)) ? "BTCUSDT" : "", exposure: exp, _expect: st }));
+      push(base({ pid: BigInt(st.pid), kind: "cancel", decision, reason_code: reason, round: BigInt(e.round_used ?? 0), client_order_id: issued.get(Number(st.seq)) ?? "", symbol: issued.has(Number(st.seq)) ? "BTCUSDT" : "", detail: e.detail ?? "", exposure: exp, _expect: st }));
     } else if (st.op === "tighten") {
       const detail = `mask=${st.mask};` + LF.map((f) => `${f}=${st.limits[f]}`).join(";");
       if (e.session_limits) for (const f of LF) snap.limits[f] = BigInt(e.session_limits[f]);
@@ -177,6 +180,7 @@ function scenario(s, kid, ok) {
   }
   const rp = replayBoot(recs.map(({ rec, snap }) => ({ rec, snap })), { bootKeyIdHex: kid });
   for (const f of rp.p1) ok("scenarios", false, `${s.name}: seq ${f.seq} the replay says ${f.rule}${f.detail ? " " + f.detail : ""}`);
+  if (rp.staleUnchecked) ok("scenarios", false, `${s.name}: ${rp.staleUnchecked} BEACON_STALE refusal(s) missing typed=<round>`);
   for (const n of rp.notes) ok("scenarios", false, `${s.name}: refusal ${n}`);
   // Exposure members: only where the vector gives one.
   const want = new Map(recs.filter((x) => x.rec.exposure !== null).map((x) => [x.rec.seq, x.rec.exposure]));

@@ -437,8 +437,8 @@ The verifier follows revision 7 (18.10, verifier items 1 to 9, and the adopted 1
 - **`typed=<round>` on time-source refusals (16 q17, adopted):** a BEACON_STALE refusal whose `typed` round is not below
   the mark held at that record is `RULE stale_refusal_not_below_mark` (exit 7); checked ones are counted in
   `MEASURED stale_refusals_checked`; a BEACON_STALE refusal without `typed` is listed as UNCOVERED with its count. B's
-  regenerated vectors are not yet in: the vector files are still `b26c6bf9...` and `1a87580c...`, and run_vectors will
-  take the new SHA-256 and any `typed` cases when they arrive.
+  regenerated `verifier_vectors.json` (`f34cef9a...`, with `typed=1200` and `typed=1199` in scenario `time`) is now
+  pinned in `run_vectors.mjs` and checked for `typed=<round>`; `rfc8032_keys.json` remains `1a87580c...`.
 
 ## Questions on design revision 7
 
