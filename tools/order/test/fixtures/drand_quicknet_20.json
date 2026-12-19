@@ -1,0 +1,110 @@
+{
+ "source": "fetched 2026-12-18 by engineer J (og/verifier) from https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/<round> and https://drand.cloudflare.com/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/<round>; both relays returned identical signature and randomness for every round. Engineer C fixture (og/time-source) did not exist at the time.",
+ "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+ "public_key": "83cf0f2896adee7eb8b5f01fcad3912212c437e0073e911fb90022d3e760183c8c4b450b6a0a6c3ac6a5776a2d1064510d1fec758c921cc22b0e17e63aaf4bcb5ed66304de9cf809bd274ca73bab4af5a6e9c76a4bc09e76eae8991ef5ece45a",
+ "genesis_time": 1692803367,
+ "period": 3,
+ "scheme": "bls-unchained-g1-rfc9380",
+ "beacons": [
+  {
+   "round": 1,
+   "signature": "b55e7cb2d5c613ee0b2e28d6750aabbb78c39dcc96bd9d38c2c2e12198df95571de8e8e402a0cc48871c7089a2b3af4b",
+   "randomness": "1466a6cd24e327188770752f6134001c64d6efcc590ccc26b721611ad96f165a"
+  },
+  {
+   "round": 2,
+   "signature": "b6b6a585449b66eb12e875b64fcbab3799861a00e4dbf092d99e969a5eac57dd3f798acf61e705fe4f093db926626807",
+   "randomness": "5782d6987841c654515a0e72b2d1ebb4e741234042c37cb19608ae50d93fb60c"
+  },
+  {
+   "round": 1000000,
+   "signature": "83ad29e4c409f9470fc2ef02f90214df49e02b441a1a241a82d622d9f608ef98fd8b11a029f1bee9d9e83b45088abe72",
+   "randomness": "b22aad4794f7451896f7a371aa46106fd84d919f3f569acd5b2fddf1d1440af3"
+  },
+  {
+   "round": 20000000,
+   "signature": "96892582a33552a7b67ba44ef09c3ccd535bbebe760c93ecf45be8958d0c0f06390c6d19d7bf492eb806af7eef6b125c",
+   "randomness": "f39c98df5525968e6622e0c63edb3d1f9c5607cf780db78abdded36e4b3dba95"
+  },
+  {
+   "round": 34932800,
+   "signature": "a317742dda95613f734c2e631d2f7f7172ad8baa4c6e146761088c01181880174bd65b2fae0039728208ea7325085db9",
+   "randomness": "a33103dcc0b330fcd7a33c58eafd93dc56c9377ac473200e8d74b5d436633b77"
+  },
+  {
+   "round": 34932801,
+   "signature": "a97209f68f24abcc0f21d0cb58a0cc3dc291a354fd5a13061d1d99efa0dc0d6976c9e38b3dac05df3632787659abc400",
+   "randomness": "c17e2a482ea30a9a62f6962807a59a6563b56660f9371510f1756d95f1f530b4"
+  },
+  {
+   "round": 34932802,
+   "signature": "800888b42da1402bace17fe957f1f895c7f90de573864265a475aa171e04b66a36b42227c83d48618abc5c75fed65d4d",
+   "randomness": "1cc771d136b692f8607c6520b0359903fdb26dbae54a8a010864465545808b12"
+  },
+  {
+   "round": 34932803,
+   "signature": "ad9041c768b32d1a5eff7e98b5e2b685df9674fb5063b7cb46a2c596bb9fde1cee3a9bb44c28463a85b04454f1698e7c",
+   "randomness": "ce846b3e88538721d1dc7fdfc2341f210412f848419c17c563e147edf463b25d"
+  },
+  {
+   "round": 34932804,
+   "signature": "931201afbdeb7363222f9ccd38847ce96359ff74e3a211d8cb8988c6d0e1ea49a6dc065681e13d8cbbc1b616553dd17f",
+   "randomness": "e71df2cfed413da3e0696ddbd5f3e5f50440827c58e47d258dac0896410aeab2"
+  },
+  {
+   "round": 34932805,
+   "signature": "ac7c0249f15eca7a12cf95704987adc43b674282303b4b4061f648c8950688d7fc8a006d14a81db1bf2efbf6c9122284",
+   "randomness": "7b8042f2df090df7a58fb60d41bc1463f3af1904998847270673dd57e9cba518"
+  },
+  {
+   "round": 34932806,
+   "signature": "a404b2a406293109274c56b55224d07e9c20ea18e7a14e2e6e8ef27b662ff0794272c5686e028c8a2c6f2b2bd2b100c4",
+   "randomness": "bed55419635e569f59fa8404e969ead47837da060ac63d31448bef69bd9bb4e8"
+  },
+  {
+   "round": 34932807,
+   "signature": "b06a17c007bee5c1dad8cd142be030486adaea948222ef2d647cd078a99d592bf603c1ca35d141c3e86b1ec218105af0",
+   "randomness": "9d258b3c01889d46e6390982c5c6791ec530091043c023285998e6b1efecab1d"
+  },
+  {
+   "round": 34932808,
+   "signature": "b6258578d1fd2a1ec0835550896e55cbeecd02ef125017254b2af6a945bfd8b00cc0fa4aedf8c60051cf34054b2492bb",
+   "randomness": "8e2c17b6a11c0fbb385327496f0175768397f5713459fdc40425387ee8a42165"
+  },
+  {
+   "round": 34932809,
+   "signature": "91e36bfae56a5d1d4e5654f14fb00853d31b66d6e2f965c02f4ccac5477d48b98f0a12290abdb67cbfdfb2f98f44b366",
+   "randomness": "6b18485311ef22ebd4c485796339e19613a9a73532a231b365eb9c6a4bf579dd"
+  },
+  {
+   "round": 34932810,
+   "signature": "a5c1ac9df05b0939fd710bbb3d79cd73abc0ab84123cb9d29dffbcf281bcdb0fda6fd971bda6b7f71a13d757728000a1",
+   "randomness": "795a6aaf9cf85f0b91a3645aa5171e9faded100fad00b697283697f2a3c45345"
+  },
+  {
+   "round": 34932811,
+   "signature": "a9af8c045217e1764a1a171420d6431338b2dd8c53e6658525716c744256e371c1e10e0941c20709bc130a10bcf87759",
+   "randomness": "85b8708f44e729bc62e1a6ba5759b3c1b46b2d916b17f2ed9d0d0a559567ed55"
+  },
+  {
+   "round": 34932812,
+   "signature": "8b347a0a7551e883b5b10f8f74b3f681636e71e954ba1b35c6229cc72b35d470c681fba9bdbcda3f5bdef0c9a7b3da07",
+   "randomness": "bc15eb93c95d6f38a5808973fe7bee4750f3508d038b6763457dd20cddec11f8"
+  },
+  {
+   "round": 34932813,
+   "signature": "8eebf86be7732da644e5e0eab3a0847e2eaa128c66557a435a39e73a4dafc6d3f0c1c288be8124f26e89fd7e0f18e358",
+   "randomness": "dae50d1a5b62f4d49022f37b8c8bf4b47bf2c52ca172a56ff07011704ae1701a"
+  },
+  {
+   "round": 34932814,
+   "signature": "a48c79b0c5ad55edb6d82295245dfc76c1f550205e676ad559da7343537b40ac03946027ded17d24e8974cfd764b07b9",
+   "randomness": "ff67dff6ca7b44b9ff78dc2a26871064177485f1f544266faa09d5c4f969ef28"
+  },
+  {
+   "round": 34932815,
+   "signature": "a463bb7d4ab74ac57b80944e3d46bc6fd5db56800d1e672f43d99be4796f5720d2570836d2488c16f671c592fa33528b",
+   "randomness": "d9236fb2a784c9d8deade502053df67fc810e946641fcf728a35d438d9836124"
+  }
+ ]
+}
