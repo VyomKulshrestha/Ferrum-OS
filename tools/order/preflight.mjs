@@ -194,8 +194,23 @@ export async function preflight(opts) {
       try {
         gitOut(o.repo, ["merge-base", "--is-ancestor", tc, "HEAD"]);
         ancestor = true;
-        same = gitOut(o.repo, ["diff", "--name-only", tc, "HEAD", "--", "tools/order", ":(exclude)tools/order/pins.json"]) === "";
-      } catch {}
+        const otherChanged = gitOut(o.repo, ["diff", "--name-only", tc, "HEAD", "--", "tools/order", ":(exclude)tools/order/pins.json", ":(exclude)tools/order/verify_offline.mjs"]);
+        if (otherChanged === "") {
+          const voChanged = gitOut(o.repo, ["diff", "--name-only", tc, "HEAD", "--", "tools/order/verify_offline.mjs"]);
+          if (voChanged === "") {
+            same = true;
+          } else {
+            const diff = gitOut(o.repo, ["diff", "-U0", tc, "HEAD", "--", "tools/order/verify_offline.mjs"]);
+            const lines = diff.split(/\r?\n/).filter((l) => (l.startsWith("+") && !l.startsWith("+++")) || (l.startsWith("-") && !l.startsWith("---")));
+            const removed = lines.filter((l) => l.startsWith("-"));
+            const added = lines.filter((l) => l.startsWith("+"));
+            const pinLine = /^[+-](?:export\s+)?const\s+PINNED_PINS_SHA256\s*=\s*(?:null|"[0-9a-f]{64}");?\s*$/;
+            same = lines.length > 0 && removed.length <= 1 && added.length <= 1 && lines.every((l) => pinLine.test(l));
+          }
+        }
+      } catch {
+        same = false;
+      }
       check("git_at_pin", /^[0-9a-f]{7,40}$/.test(tc) && ancestor && same, `tools_commit ${tc}: ancestor=${ancestor} tools_unchanged=${same}`);
     }
   } catch (e) {

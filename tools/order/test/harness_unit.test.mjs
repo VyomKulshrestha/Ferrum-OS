@@ -374,3 +374,69 @@ test("journal hook: each read's hash list is committed and pushed to a local bar
   assert.match(log, /witness r001-boot-start/);
   await assert.rejects(publishRead({ dir, branch: "run-journal/test", prefix: "run1/boot-1", read: "../x", files }), /bad read name/);
 });
+
+test("preflight git_at_pin allows only pins.json and 1-line PINNED_PINS_SHA256 change in verify_offline.mjs", async () => {
+  const repo = tmp("gap");
+  const root = tmp("gap-runs");
+  const g = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim();
+  const commit = (msg) => {
+    g("add", "-A");
+    g("commit", "-q", "-m", msg);
+    return g("rev-parse", "HEAD");
+  };
+  g("init", "-q");
+  g("config", "user.email", "t@t");
+  g("config", "user.name", "t");
+  fs.mkdirSync(path.join(repo, "tools", "order"), { recursive: true });
+  const pinsPath = path.join(repo, "tools", "order", "pins.json");
+  const voPath = path.join(repo, "tools", "order", "verify_offline.mjs");
+  const otherPath = path.join(repo, "tools", "order", "other.mjs");
+  fs.writeFileSync(pinsPath, JSON.stringify({ ...pins, tools_commit: "" }, null, 2) + "\n");
+  fs.writeFileSync(voPath, "export const PINNED_PINS_SHA256 = null;\nexport const X = 1;\n");
+  fs.writeFileSync(otherPath, "export const A = 1;\n");
+  const tc = commit("base");
+
+  const checkGap = async (pinsFile) => {
+    const res = await preflight({
+      kind: "counted", repo, runsRoot: root, pinsFile, banFile: path.join(root, "ban.json"),
+      exchangeUrl: "http://127.0.0.1:9", drandRelays: [{ host: "none", base: "http://127.0.0.1:9", form: "v2" }],
+      minFreeMemMb: 1, minFreeDiskMb: 1,
+      probe: { power: async () => ({ ac: true, battery_pct: 100 }), freeMem: () => 9999, freeDisk: () => 99999, restart: () => ({ pending: false, found: [], pfro: false, pause_until_ms: Date.now() + 86_400_000, pause_readable: true }) },
+    });
+    return res.checks.find((c) => c.name === "git_at_pin");
+  };
+
+  // Case 1: tools_commit == HEAD -> pass
+  const pf1 = path.join(root, "pins_tc.json");
+  fs.writeFileSync(pf1, JSON.stringify({ ...pins, tools_commit: tc }, null, 2) + "\n");
+  assert.equal((await checkGap(pf1)).ok, true, "tools_commit == HEAD");
+
+  // Case 2: Only tools/order/pins.json changed after tools_commit -> pass
+  fs.writeFileSync(pinsPath, JSON.stringify({ ...pins, tools_commit: tc }, null, 2) + "\n");
+  commit("pin pins.json");
+  assert.equal((await checkGap(pf1)).ok, true, "only pins.json changed");
+
+  // Case 3: pins.json + exact 1-line PINNED_PINS_SHA256 change (export const form) -> pass
+  const pinHex = "a".repeat(64);
+  fs.writeFileSync(voPath, `export const PINNED_PINS_SHA256 = "${pinHex}";\nexport const X = 1;\n`);
+  const c3 = commit("pin verifier");
+  assert.equal((await checkGap(pf1)).ok, true, "pins.json + 1-line PINNED_PINS_SHA256");
+
+  // Case 4a: Extra line in verify_offline.mjs -> FAIL
+  fs.writeFileSync(voPath, `export const PINNED_PINS_SHA256 = "${pinHex}";\nexport const X = 2;\n`);
+  commit("extra edit in verify_offline.mjs");
+  assert.equal((await checkGap(pf1)).ok, false, "extra line in verify_offline.mjs");
+
+  // Case 4b: Non-PINNED_PINS_SHA256 edit relative to c3 -> FAIL
+  const pfC3 = path.join(root, "pins_c3.json");
+  fs.writeFileSync(pfC3, JSON.stringify({ ...pins, tools_commit: c3 }, null, 2) + "\n");
+  assert.equal((await checkGap(pfC3)).ok, false, "non-PINNED_PINS_SHA256 edit in verify_offline.mjs");
+
+  // Case 5: Edit to another tools/order/* file -> FAIL
+  fs.writeFileSync(otherPath, "export const A = 2;\n");
+  const c5prev = g("rev-parse", "HEAD");
+  commit("edit other.mjs");
+  const pfC5 = path.join(root, "pins_c5.json");
+  fs.writeFileSync(pfC5, JSON.stringify({ ...pins, tools_commit: c5prev }, null, 2) + "\n");
+  assert.equal((await checkGap(pfC5)).ok, false, "edit to other tools/order file");
+});
