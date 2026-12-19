@@ -343,8 +343,9 @@ export async function runFromControl(ctl, hooks = {}) {
     const folders = fs.existsSync(runDir) ? fs.readdirSync(runDir).filter((f) => /^boot-/.test(f)).sort() : [];
     const want = boots.map((_, i) => `boot-${i + 1}`).sort();
     if (folders.join(",") !== want.join(",")) say(`OUTCOME record_boot_folders folders=${folders.join(",") || "none"} boots_started=${boots.length}`);
-    const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: pins.pins.tools_commit, boots: boots.length };
-    const pinsBytes = cfg.kind === "counted" ? pins.bytes : Buffer.from(JSON.stringify(filledPins(pins.pins, { repo: cfg.repo ?? REPO, image: cfg.image, bootLines, kind: cfg.kind, witnessKeyFile: cfg.witness?.key_file, armAKeyFile: cfg.kind === "mock" ? path.join(ctl, "arm_a_mock_key.pem") : cfg.arm_a?.key_file, armA: fs.existsSync(path.join(runDir, "arm_a")) }), null, 2) + "\n");
+    const effectivePins = cfg.kind === "counted" ? pins.pins : filledPins(pins.pins, { repo: cfg.repo ?? REPO, image: cfg.image, bootLines, kind: cfg.kind, witnessKeyFile: cfg.witness?.key_file, armAKeyFile: cfg.kind === "mock" ? path.join(ctl, "arm_a_mock_key.pem") : cfg.arm_a?.key_file, armA: fs.existsSync(path.join(runDir, "arm_a")) });
+    const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: effectivePins.tools_commit, boots: boots.length };
+    const pinsBytes = cfg.kind === "counted" ? pins.bytes : Buffer.from(JSON.stringify(effectivePins, null, 2) + "\n");
     const asm = assembleRecord({ runDir, pinsBytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
     say(`record: ${asm.status}, ${asm.files} files${asm.hits.length ? `, KEY FOUND in ${asm.hits.map((h) => `${h.file} (${h.what})`).join(", ")}` : ""}`);
     const bad = boots.find((b) => b.status !== "completed");
