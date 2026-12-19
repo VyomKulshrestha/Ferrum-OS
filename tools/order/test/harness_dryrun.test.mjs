@@ -22,7 +22,17 @@ test("dry run on the mock: K2, K1, K3 (two forms), K15, K21 (reenable on LOG), C
   for (const f of ["SHA256SUMS", "SHA256SUMS.sha256", "manifest.json", "expected.json", "pins.json"]) assert.ok(fs.existsSync(path.join(r.runDir, f)), f);
   for (const f of ["serial.log", "gate.log", "com2_receipt.jsonl", "order_chain.jsonl", "order_pub.pem", "owner_step.json", "relay.jsonl", "beacons.jsonl", "harness.jsonl", "server_time.jsonl", "lookups_mock.jsonl", "mock_exchange.jsonl", "witness_mock/traffic.jsonl"]) assert.ok(fs.existsSync(path.join(r.boot, f)), f);
   assert.ok(checkSums(r.runDir).ok);
-  assert.equal(fs.readFileSync(path.join(r.runDir, "pins.json")).toString("hex"), fs.readFileSync(new URL("../pins.json", import.meta.url)).toString("hex"));
+  // Revision 7 (13.1): a mock record pins what ran; fixed members as the tools file.
+  const rp = JSON.parse(fs.readFileSync(path.join(r.runDir, "pins.json"), "utf8"));
+  const tp = JSON.parse(fs.readFileSync(new URL("../pins.json", import.meta.url), "utf8"));
+  assert.deepEqual(Object.keys(rp), Object.keys(tp));
+  for (const k of ["time_source", "k15_k19_target", "beacon_chain_hash", "beacon_group_key_hex"]) assert.equal(rp[k], tp[k], k);
+  assert.match(rp.tools_commit, /^[0-9a-f]{40}$/);
+  assert.equal(rp.agent_sha256, "a".repeat(64));
+  assert.equal(rp.caution_sha256, "c".repeat(64));
+  assert.equal(rp.kernel_build, "f".repeat(40));
+  assert.equal(rp.witness_pub_hex, "");
+  assert.equal(rp.arm_a_pub_hex, "");
   const manifest = JSON.parse(fs.readFileSync(path.join(r.runDir, "manifest.json"), "utf8"));
   assert.deepEqual(manifest, { run_id: "dry1", kind: "mock", tools_commit: "", boots: 1 });
   const exp = JSON.parse(fs.readFileSync(path.join(r.runDir, "expected.json"), "utf8"));

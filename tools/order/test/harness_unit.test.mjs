@@ -13,7 +13,7 @@ import { MOCK_ONLY, buildBoot, checkPins, expectedFor, loadPins, loadScheduleFil
 import { assembleRecord, checkSums, keyScan, secretNeedles, writeSums } from "../record.mjs";
 import { preflight, TEST_NETWORK_URL } from "../preflight.mjs";
 import { prepareJournal, publishRead } from "../journal_publish.mjs";
-import { OrderBoot, argsMismatch, imageCheck, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
+import { BootAbort, OrderBoot, argsMismatch, imageCheck, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
 import { QemuGuest, qemuArgs } from "../qemu_order.mjs";
 import { FakeKernelGuest } from "./fake_kernel_guest.mjs";
 import { OperatorRefused } from "../operator_line.mjs";
@@ -180,6 +180,54 @@ test("a beacon in hand more than 3 s after its round start is not used for a tim
   assert.equal(asked.length, 2);
   assert.ok(Date.now() - (1692803367000 + (got.round - 1) * 3000) <= 3000);
   assert.ok(b.outcomes.some((o) => o.kind === "beacon_too_old"));
+});
+
+test("tick-rate check (design 7.6): band 0.4 to 1.1; a counted boot outside it at start is not run, two periodic misses end it; other kinds warn", () => {
+  const mk = (kind, rate) => {
+    const b = new OrderBoot({ runDir: tmp("tick"), controlDir: tmp("tickc"), kind });
+    b.tickAll = Array.from({ length: 30 }, (_, i) => ({ t: i * 5_000, k: Math.round(i * 5_000 * rate) }));
+    return b;
+  };
+  let b = mk("counted", 0.067);
+  assert.ok(Math.abs(b.rateOver(Infinity) - 0.067) < 0.001);
+  assert.throws(() => b.checkRate(b.rateOver(Infinity), "boot_start"), (e) => e instanceof BootAbort && /^guest_clock_rate:0\.067$/.test(e.why));
+  b = mk("counted", 0.067);
+  assert.equal(b.checkRate(0.067, "periodic"), false);
+  assert.ok(!b.stopReq); // one miss: not ended
+  assert.equal(b.checkRate(0.66, "periodic"), true); // back inside: count reset
+  b.checkRate(0.067, "periodic");
+  assert.ok(!b.stopReq);
+  b.checkRate(0.067, "periodic");
+  assert.equal(b.stopReq?.why, "guest_clock_rate:0.067");
+  b = mk("counted", 0.66);
+  assert.equal(b.checkRate(b.rateOver(Infinity), "boot_start"), true);
+  for (const kind of ["development", "mock"]) {
+    b = mk(kind, 0.067);
+    assert.equal(b.checkRate(0.067, "boot_start"), false);
+    b.checkRate(0.067, "periodic");
+    b.checkRate(0.067, "periodic");
+    assert.ok(!b.stopReq, kind);
+    assert.ok(b.outcomes.some((o) => o.kind === "guest_tick_rate" && /OUTSIDE/.test(o.detail)));
+  }
+  // Under 60 s of records: unmeasured; a counted boot then refuses at start.
+  b = new OrderBoot({ runDir: tmp("tick2"), controlDir: tmp("tick2c"), kind: "counted" });
+  b.tickAll = [{ t: 0, k: 0 }, { t: 30_000, k: 20_000 }];
+  assert.equal(b.rateOver(Infinity), null);
+  assert.throws(() => b.checkRate(null, "boot_start"), /guest_clock_rate:unmeasured/);
+});
+
+test("fresh round before a kill (design 6.5, revision 7): the newest round when it is above the one in hand, never below K", async () => {
+  const b = new OrderBoot({ runDir: tmp("fk"), controlDir: tmp("fkc") });
+  const inHand = { ok: true, round: 100, sig: "a" };
+  b.feed = { get: async () => ({ ok: true, round: 103, sig: "n" }) };
+  assert.equal((await b.freshKillBeacon(inHand, 100)).round, 103);
+  b.feed = { get: async () => ({ ok: true, round: 100, sig: "n" }) };
+  assert.equal((await b.freshKillBeacon(inHand, 100)).sig, "a");
+  b.feed = { get: async () => ({ ok: true, round: 99, sig: "n" }) };
+  assert.equal((await b.freshKillBeacon(inHand, 100)).round, 100, "never an earlier round");
+  b.feed = { get: async () => ({ ok: false }) };
+  assert.equal((await b.freshKillBeacon(inHand, 100)).round, 100);
+  assert.ok(b.outcomes.some((o) => o.kind === "kill_fresh_round") && b.outcomes.some((o) => o.kind === "kill_fresh_round_unavailable"));
 });
 
 test("an option given as undefined keeps its default (run configs without shim_ports)", () => {

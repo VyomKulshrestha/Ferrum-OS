@@ -41,7 +41,7 @@ async function setup(name) {
       guestFactory: ({ bootDir, hostPorts }) => new FakeKernelGuest({ bootDir, ports: hostPorts }),
       exchangeUrl: `http://127.0.0.1:${port}`, banFile: path.join(root, "ban.json"), drandRelays: [{ host: "fake", base: `http://127.0.0.1:${dport}`, form: "v2" }],
       witnessKeyFile, witnessApiKeyFile, registrationDir: reg, registrationTimeoutMs: 60_000, deleteTimeoutMs: 20_000,
-      shimPorts: { root: 0, child: 0, grandchild: 0, caution: 0 }, witnessStopMs: 120_000, cmdTimeoutMs: 8_000,
+      shimPorts: { root: 0, child: 0, grandchild: 0, caution: 0 }, witnessStopMs: 120_000, cmdTimeoutMs: 8_000, tickMinSpanMs: 1_000,
       probe: { power: async () => ({ ac: true, battery_pct: 100 }), freeDisk: () => 99_999 },
       ...extra,
     });

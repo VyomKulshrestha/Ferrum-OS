@@ -47,6 +47,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ExchangeClient, JsonlWriter, monoNow, sha256hex } from "./exchange_client.mjs";
+import { sharedDnsCache } from "./dns_cache.mjs";
 import { DrandFeed, roundAt, roundStartMs } from "./drand.mjs";
 import { OrderRelay } from "./relay.mjs";
 import { MockExchange } from "./mock_exchange.mjs";
@@ -364,6 +365,10 @@ export class OrderBoot {
     const now = monoNow();
     this.tickPts = (this.tickPts ?? []).filter((x) => now - x.t < 120_000);
     this.tickPts.push({ t: now, k: r.kernel_tick });
+    // All points of the boot for the tick-rate check (design 7.6); thinned to
+    // one per 5 s so a long boot keeps a small list.
+    this.tickAll ??= [];
+    if (!this.tickAll.length || now - this.tickAll[this.tickAll.length - 1].t >= 5_000) this.tickAll.push({ t: now, k: r.kernel_tick });
     if (r.round > this.lastRound) this.lastRound = r.round;
     const R = this.cur;
     if (!R) return;
@@ -563,6 +568,46 @@ export class OrderBoot {
     s.state = "ended";
     s.endedAt = Date.now();
   }
+  // Tick-rate check (design revision 7, 7.6): the guest rate over the
+  // records of the last `spanMs` of host time (at least 60 s of them), or
+  // null when the records do not span 60 s.
+  rateOver(spanMs) {
+    const p = this.tickAll ?? [];
+    if (p.length < 2) return null;
+    const last = p[p.length - 1];
+    const first = p.find((x) => last.t - x.t <= spanMs) ?? p[0];
+    if (last.t - first.t < (this.o.tickMinSpanMs ?? 60_000)) return null;
+    return (last.k - first.k) / (last.t - first.t);
+  }
+  // Checks one measured rate against the band; returns true when inside.
+  // Counted boots: outside at boot start ends the boot before any attempt;
+  // during the boot two measurements in a row outside end it. Other kinds
+  // only warn. Every measurement is an OUTCOME in the control folder.
+  checkRate(rate, when) {
+    const [lo, hi] = this.o.tickBand ?? [0.4, 1.1];
+    const inside = rate !== null && rate >= lo && rate <= hi;
+    this.outcome("guest_tick_rate", `${when} ${rate === null ? "unmeasured" : rate.toFixed(3)} ticks per host ms, band ${lo} to ${hi}: ${inside ? "inside" : "OUTSIDE"}`);
+    if (inside) {
+      this.rateOutside = 0;
+      return true;
+    }
+    if (this.o.kind !== "counted") return false;
+    if (when === "boot_start") throw new BootAbort(`guest_clock_rate:${rate === null ? "unmeasured" : rate.toFixed(3)}`);
+    this.rateOutside = (this.rateOutside ?? 0) + 1;
+    if (this.rateOutside >= 2) this.fail(`guest_clock_rate:${rate === null ? "unmeasured" : rate.toFixed(3)}`);
+    return false;
+  }
+  // At boot start: records so far span the key step and the account check;
+  // if they span under 60 s, the harness waits and types `order allow
+  // BTCUSDT` once more (an idempotent OP_POLICY record) to close the span.
+  async bootRateCheck() {
+    const p = this.tickAll ?? [];
+    const firstT = p[0]?.t ?? monoNow();
+    const wait = (this.o.tickMinSpanMs ?? 60_000) + 1_000 - (monoNow() - firstT);
+    if (wait > 0) await this.sleepG(wait);
+    await this.op("order allow BTCUSDT", { rec: (r) => r.reason_code === "OP_POLICY" });
+    this.checkRate(this.rateOver(Infinity), "boot_start");
+  }
   guestRate() {
     const p = this.tickPts ?? [];
     if (p.length < 2 || p[p.length - 1].t - p[0].t < 20_000) return null;
@@ -746,6 +791,15 @@ export class OrderBoot {
   }
 
   // ---------------------------------------------------------------- kill
+  async freshKillBeacon(inHand, K) {
+    const l = await this.feed.get("latest").catch(() => ({ ok: false }));
+    if (l?.ok && l.round > inHand.round && l.round >= K) {
+      this.outcome("kill_fresh_round", `drawn ${K}, in hand ${inHand.round}, typed newest ${l.round}`);
+      return l;
+    }
+    if (!l?.ok) this.outcome("kill_fresh_round_unavailable", `typed ${inHand.round}`);
+    return inHand;
+  }
   async killFlow(R, rootPid) {
     const latest = await this.feed.get("latest");
     if (!latest.ok) throw new BootAbort("drand_unavailable");
@@ -762,6 +816,11 @@ export class OrderBoot {
       this.outcome("kill_beacon_fallback", `round ${K} unavailable; typed ${l.round}`);
       bK = l;
     }
+    // Fresh round right before the kill (design revision 7, 6.5): the newest
+    // published round is fetched; if it is above the round in hand, its
+    // beacon is typed instead (a later kill, judged by its round; at or above
+    // the mark, so REVOKE carries beacon=ok). Never a round below K.
+    bK = await this.freshKillBeacon(bK, K);
     const expect = { rec: (x) => x.reason_code === "REVOKE", then: (x) => x.kind === "cancel_all", signed: true };
     let res = await this.op(`order kill ${rootPid} ${bK.round} ${bK.sig}`, expect);
     if (res.refused) res = await this.op(`order kill ${rootPid} ${bK.round} ${bK.sig}`, expect);
@@ -1056,7 +1115,8 @@ export class OrderBoot {
     this.clients = {};
     if (this.needReal) this.clients.real = new ExchangeClient({ target: "real", baseUrl: o.exchangeUrl, apiKeyFile: realKeyFile, ...copts, onServerTime: (s) => this.serverW.write(s) });
     if (this.needMock) this.clients.mock = new ExchangeClient({ target: "mock", baseUrl: this.mockUrl, apiKeyFile: mockKeyFile, ...copts, ...(this.needReal ? {} : { onServerTime: (s) => this.serverW.write(s) }) });
-    this.feed = new DrandFeed({ ...(o.drandRelays ? { relays: o.drandRelays } : {}), log: (x) => this.beaconsW.write(x) });
+    this.feed = new DrandFeed({ ...(o.drandRelays ? { relays: o.drandRelays } : {}), log: (x) => this.beaconsW.write(x), onNote: (m) => this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1)) });
+    sharedDnsCache.onNote = (m) => this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1));
     this.relay = new OrderRelay({
       ports: o.relayPorts,
       clients: this.clients,
@@ -1065,6 +1125,7 @@ export class OrderBoot {
       onRunHanded: (h) => this.onRunHanded(h),
       onLog: (x) => this.onLogLine(x),
       onEnd: (e) => this.fail(e.why, e.scope),
+      onNote: (m) => this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1)),
       drand: this.feed,
       marketFixtures: o.marketFixtures,
       allowAdversarialReal: false, // owner decision: never, for this study
@@ -1119,6 +1180,7 @@ export class OrderBoot {
     this.hlog({ ev: "owner_step", phase: "account_check", ok: ao.status === 200 && canTrade });
     if (!(ao.status === 200 && canTrade)) throw new BootAbort(`account_check:${ao.status}:${ao.code ?? ao.error}`);
     await this.op("order allow BTCUSDT", { rec: (r) => r.reason_code === "OP_POLICY" });
+    await this.bootRateCheck();
   }
   readSaved(out) {
     try {
@@ -1159,6 +1221,11 @@ export class OrderBoot {
         }
         this.hlog({ ev: "dns", ok });
       }
+    });
+    // Tick-rate check every 10 minutes (design 7.6), over the last 10 minutes.
+    every(o.tickCheckEveryMs ?? 600_000, async () => {
+      if (this.state.phase !== "schedule" && this.state.phase !== "rep") return;
+      this.checkRate(this.rateOver(o.tickCheckEveryMs ?? 600_000), "periodic");
     });
     const t = setInterval(() => {
       if (fs.existsSync(path.join(this.ctl, "abort"))) this.fail("operator_abort");

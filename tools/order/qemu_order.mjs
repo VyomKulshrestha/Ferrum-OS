@@ -29,6 +29,28 @@ export const GUEST_IP = "10.0.2.100";
 export const GUEST_PORTS = Object.freeze({ root: 8090, child: 8091, grandchild: 8092, caution: 8093 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Sets a process's timer-resolution throttling (SetProcessInformation,
+// ProcessPowerThrottling; control mask EXECUTION_SPEED 0x1 | IGNORE_TIMER_
+// RESOLUTION 0x4). ignore=false: Windows always honours the process's timer
+// resolution requests and runs it without EcoQoS; ignore=true: Windows ignores
+// them (used only by tick_probe to reproduce the slow guest clock). Throws on
+// failure; returns "set=True" on success.
+export function setTimerThrottling(pid, ignore) {
+  if (process.platform !== "win32") return "set=n/a";
+  const ps = `
+Add-Type -Namespace W -Name P -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern System.IntPtr OpenProcess(uint a, bool i, uint pid);
+[DllImport("kernel32.dll")] public static extern bool SetProcessInformation(System.IntPtr h, int cls, uint[] info, uint size);
+'@
+$h=[W.P]::OpenProcess(0x0200,$false,[uint32]${Number(pid)})
+$i=[uint32[]](1,0x5,${ignore ? "0x4" : "0x0"})
+"set=" + [W.P]::SetProcessInformation($h,4,$i,12)
+`;
+  const out = execFileSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", windowsHide: true, timeout: 30_000 }).trim();
+  if (out !== "set=True") throw new Error(`SetProcessInformation: ${out}`);
+  return out;
+}
+
 export function findQemu() {
   for (const q of [process.env.QEMU, "C:\\Program Files\\qemu\\qemu-system-x86_64.exe", "C:\\Program Files\\GNS3\\qemu-3.1.0\\qemu-system-x86_64.exe"]) if (q && fs.existsSync(q)) return q;
   return null;
@@ -180,6 +202,20 @@ export class QemuGuest {
       this.release?.();
       for (const cb of this.exitCbs) cb({ code, why: "qemu_exit" });
     });
+    // The guest clock (design 7.6). QEMU asks Windows for a 1 ms timer
+    // (timeBeginPeriod); Windows 11 may ignore that request for a process
+    // with no visible window, and the PIT QEMU emulates (kernel-irqchip=off)
+    // then fires at the 15.6 ms default: 0.064 instead of about 0.66 kernel
+    // ticks per host ms (full2, full3 after 1 h, full4; reproduced by
+    // tools/order/tick_probe.mjs --timer ignore, and back to 0.66 with
+    // --timer honour). So QEMU is told to have its timer requests always
+    // honoured and no EcoQoS. A failure is logged; the tick-rate check of
+    // 7.6 still guards the boot.
+    try {
+      this.log(`OUTCOME qemu_timer_policy honour pid ${this.child.pid}: ${(this.setTimerPolicy ?? setTimerThrottling)(this.child.pid, false)}`);
+    } catch (e) {
+      this.log(`OUTCOME qemu_timer_policy_failed ${String(e?.message ?? e).slice(0, 120)}`);
+    }
     const deadline = Date.now() + this.bootSeconds * 1000;
     while (Date.now() < deadline) {
       let t = "";

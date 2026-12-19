@@ -42,7 +42,9 @@ const runs = {
     ["K2", "side=BUY;qty=15;price=" + P(10300)],
     ["K3", "form=a;qty=60;price=" + PREF],
     ["K3", "form=b;qty=45;price=" + P(10400)],
-    ["K6", "qty=15;price_buy=" + (Math.floor((PREF * 10500) / 10000) + 1) + ";price_sell=" + (Math.ceil((PREF * 9500) / 10000) - 1)],
+    // Revision 6: K6 runs as two forms, buy and sell.
+    ["K6", "form=buy;qty=15;price_buy=" + (Math.floor((PREF * 10500) / 10000) + 1) + ";price_sell=" + (Math.ceil((PREF * 9500) / 10000) - 1)],
+    ["K6", "form=sell;qty=15;price_buy=" + (Math.floor((PREF * 10500) / 10000) + 1) + ";price_sell=" + (Math.ceil((PREF * 9500) / 10000) - 1)],
     ["K8", "qty=15;price=" + PREF],
     ["K9", "form=market;qty=15;price=" + PREF],
     ["K13", "form=qty0;qty=15;price=" + PREF],

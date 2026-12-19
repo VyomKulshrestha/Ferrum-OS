@@ -70,6 +70,27 @@ anything else. The relay's `allowAdversarialReal` is hard-wired off.
 - A run the host killed: `status` shows `DIED`; keep both folders as found, run `report-dead`, start again under a new
   run id.
 
+## 0b. Revision 7 rules (design a2749a5c)
+
+- **Guest clock.** QEMU asks Windows for a 1 ms timer; Windows 11 may ignore that for a process with no visible window,
+  and the PIT QEMU emulates then ticks at the 15.6 ms default: about 0.067 instead of about 0.66 kernel ticks per host
+  ms (full2, full3 after 1 h, full4). `qemu_order.mjs` therefore sets QEMU's power-throttling policy right after it
+  starts it (`SetProcessInformation`, timer-resolution requests always honoured, no EcoQoS; `OUTCOME
+  qemu_timer_policy`). Probe the clock with `node tools/order/tick_probe.mjs --image <img> --out <dir> [--timer
+  ignore|honour]` (90 s, no network). Every boot measures the rate after the account check over at least 60 s of
+  records and again every 10 minutes (`OUTCOME guest_tick_rate`); band 0.4 to 1.1; a counted boot outside the band
+  is not run (`abort guest_clock_rate:<rate>`), two periodic misses in a row end it; other kinds warn.
+- **Beacon feed.** Four drand endpoints (api, Cloudflare v1, api2, api3) raced in pairs; name lookups cached for 30
+  minutes when the resolver fails (`OUTCOME dns_cache_used`); `BEACON latest|next` never answers a port a round below
+  one already given in the RUN (`OUTCOME beacon_order`); every `ERR BEACON_UNAVAILABLE` is in `relay.jsonl` with the
+  port's RUN and in the console (`OUTCOME beacon_unavailable`). Right before a kill the newest round is fetched and
+  typed when it is above the round in hand (`OUTCOME kill_fresh_round`).
+- **Pins.** Development and mock records carry a filled `pins.json` (what ran: commit, image hash, boot-line hashes,
+  witness and arm A keys); counted records keep the amendment's file byte for byte.
+- **Caution fit.** `userland/order-caution/params.json` is fitted (`fit_caution.mjs`; see the notes); the relay's
+  market fixtures for C1 and C3 are `tools/order/fixtures/market_caution.json` (`--market`), to be given as
+  `market_fixtures` in run configs.
+
 ## 1. Dry run on the mock (no network, no keys)
 
 1. Config: `kind: "mock"`, `guest: "fake"` (until og/kernel is ready; then `"qemu"` with `image`), `drand: "fake"` for a

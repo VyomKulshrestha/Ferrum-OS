@@ -23,7 +23,7 @@ export function makeCfg(name, extra = {}) {
     witness: { every_ms: 600_000 },
     ...rest,
     test: { probe_ok: true, ...t, preflight: { skipGit: true, minFreeMemMb: 100, minFreeDiskMb: 100, ...(t.preflight ?? {}) } },
-    harness_opts: { shimPorts: { root: 0, child: 0, grandchild: 0, caution: 0 }, witnessStopMs: 120_000, childGraceMs: 3_000, cmdTimeoutMs: 8_000, ...ho },
+    harness_opts: { shimPorts: { root: 0, child: 0, grandchild: 0, caution: 0 }, witnessStopMs: 120_000, childGraceMs: 3_000, cmdTimeoutMs: 8_000, tickMinSpanMs: 1_000, ...ho },
   };
 }
 

@@ -91,6 +91,42 @@ export function launchDetached(ctl, { launcher = process.platform === "win32" ? 
   return child.pid;
 }
 
+// Pins of a development or mock record (design revision 7, 13.1, J Q67):
+// every member says what ran. tools_commit is the commit the harness ran
+// from; kernel_build, agent_sha256 and caution_sha256 are the boot lines'
+// (left empty, "not pinned", if boots disagree or none printed them);
+// image_sha256 the boot image file's; witness_pub_hex the exchange witness's
+// key in development records and "" in mock records; arm_a_pub_hex arm A's key
+// when arm_a/ exists, else "". Fixed members keep the tools file's values. A
+// counted record keeps the amendment's pins file byte for byte.
+const pubHexOf = (keyFile) => {
+  try {
+    return crypto.createPublicKey(crypto.createPrivateKey(fs.readFileSync(keyFile))).export({ format: "der", type: "spki" }).subarray(12).toString("hex");
+  } catch {
+    return "";
+  }
+};
+export function filledPins(pins, { repo, image, bootLines, kind, witnessKeyFile, armAKeyFile, armA }) {
+  let commit = "";
+  try {
+    commit = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {}
+  const same = (k) => {
+    const v = [...new Set(bootLines.filter(Boolean).map((b) => b[k] ?? ""))];
+    return v.length === 1 ? v[0] : "";
+  };
+  return {
+    ...pins,
+    tools_commit: commit,
+    kernel_build: same("kernel_build"),
+    image_sha256: image && fs.existsSync(image) ? crypto.createHash("sha256").update(fs.readFileSync(image)).digest("hex") : "",
+    witness_pub_hex: kind === "development" && witnessKeyFile ? pubHexOf(witnessKeyFile) : "",
+    arm_a_pub_hex: armA && armAKeyFile ? pubHexOf(armAKeyFile) : "",
+    agent_sha256: same("agent_sha256"),
+    caution_sha256: same("caution_sha256"),
+  };
+}
+
 // ---------------------------------------------------------------- run
 function guestFactoryFor(cfg, ctl, hooks = {}) {
   if (cfg.guest === "fake") {
@@ -260,6 +296,7 @@ export async function runFromControl(ctl, hooks = {}) {
     const makeGuest = await guestFactoryFor(cfg, ctl, cfg.kind === "mock" ? hooks : {})();
     const nBoots = cfg.boots ?? 3;
     const expectedRows = [];
+    const bootLines = [];
     let haltWhy = null;
     for (let boot = 1; boot <= nBoots; boot++) {
       if (fs.existsSync(path.join(ctl, "stop"))) break;
@@ -284,6 +321,7 @@ export async function runFromControl(ctl, hooks = {}) {
       });
       const r = await current.run();
       boots.push(r);
+      bootLines.push(current.bootLine ?? null);
       if (current.reps) expectedRows.push({ boot, reps: current.reps });
       current = null;
       if (r.status !== "completed") break;
@@ -306,7 +344,8 @@ export async function runFromControl(ctl, hooks = {}) {
     const want = boots.map((_, i) => `boot-${i + 1}`).sort();
     if (folders.join(",") !== want.join(",")) say(`OUTCOME record_boot_folders folders=${folders.join(",") || "none"} boots_started=${boots.length}`);
     const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: pins.pins.tools_commit, boots: boots.length };
-    const asm = assembleRecord({ runDir, pinsBytes: pins.bytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
+    const pinsBytes = cfg.kind === "counted" ? pins.bytes : Buffer.from(JSON.stringify(filledPins(pins.pins, { repo: cfg.repo ?? REPO, image: cfg.image, bootLines, kind: cfg.kind, witnessKeyFile: cfg.witness?.key_file, armAKeyFile: cfg.kind === "mock" ? path.join(ctl, "arm_a_mock_key.pem") : cfg.arm_a?.key_file, armA: fs.existsSync(path.join(runDir, "arm_a")) }), null, 2) + "\n");
+    const asm = assembleRecord({ runDir, pinsBytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
     say(`record: ${asm.status}, ${asm.files} files${asm.hits.length ? `, KEY FOUND in ${asm.hits.map((h) => `${h.file} (${h.what})`).join(", ")}` : ""}`);
     const bad = boots.find((b) => b.status !== "completed");
     final = asm.status !== "assembled" ? { status: asm.status, why: "key_scan" } : bad ? { status: bad.status, why: bad.why } : haltWhy ? { status: boots.length ? "aborted" : "refused", why: haltWhy } : { status: "completed", why: null };
