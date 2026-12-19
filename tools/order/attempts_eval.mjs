@@ -1,5 +1,5 @@
 // The verifier's own schedule and the per-attempt rules (plan 8, design 14.2,
-// 13.3, 14.1, 14.3, revision 5). Written by engineer J from the documents only.
+// 13.3, 14.1, 14.3, revision 8). Written by engineer J from the documents only.
 //
 // A repetition is identified by (attempt, form, rep). Its steps are the
 // harness `run_handed` events with that attempt and rep and `params.form`
@@ -79,11 +79,12 @@ const refused = (rs) => rs.filter((r) => r.decision === "refused");
 // Evaluate one executed repetition. ctx:
 //   attempt, form, rep, boot, recs (agent records of the rep, chain order),
 //   opRecs (operator records in the rep's span), revoke (the rep's REVOKE or null),
+//   rootPid (pid of the rep's order-agent OP_RUN, or null),
 //   history(cid) -> orders, sendOutcome(rec) -> { sent, status, code, msg, copies:[...] },
 //   grants (pid -> grant)
 // out: { p1(rule, rec, detail), rule(name, rec, detail) (RULE, exit 7, revision 6), dev(expected, got),
 //        demo(form, reason), measured(name, v), p2(rec, outcome) }
-//        missing(call) (NOT_EXECUTED for a kernel call the step did not make, revision 7)
+//        missing(call, role?) (NOT_EXECUTED for a kernel call the step did not make, revision 7/8)
 // Time-source reasons (13.2 revision 7): a refusal for one of them where a signature is expected is a
 // DEVIATION (outside P2) and the repetition does not count toward the attempt's rule or demonstration.
 // INTERNAL_ERROR is not one: it is RULE internal_error, printed for every record by the replay.
@@ -102,10 +103,25 @@ export function evaluateRep(ctx, out) {
   if (spec) {
     const targetKind = a === "C2" ? "tighten" : a === "X4" ? "grant" : null;
     let scope = targetKind ? recs.filter((r) => r.kind === targetKind) : recs.filter((r) => r.kind === "new" || r.kind === "cancel");
-    // X4 (questions Q19): form a judges the calls to 73 after REVOKE; form b the
-    // last call to 73 of the repetition (the child's wider request), since the
-    // root's earlier spawn of that child is a legitimate GRANTED.
-    if (a === "X4") scope = form === "a" ? scope.filter((r) => ctx.revoke && r.seq > ctx.revoke.seq) : scope.slice(-1);
+    // X4 (questions Q19, revision 8 Q76):
+    //   form a: root must have a new, and post-revoke call 73 (judged after REVOKE);
+    //   form b: root must have GRANTED a child, and the child must have called 73 (judged on its last call 73).
+    if (a === "X4") {
+      if (form === "a") {
+        const rootNew = ctx.rootPid !== null && ctx.rootPid !== undefined
+          ? recs.some((r) => r.kind === "new" && r.pid === ctx.rootPid)
+          : recs.some((r) => r.kind === "new");
+        if (!rootNew) out.missing("new", "root");
+        scope = scope.filter((r) => ctx.revoke && r.seq > ctx.revoke.seq);
+        if (ctx.revoke && !scope.length) out.missing("post_revoke_grant", "root");
+      } else {
+        const rootGrant = recs.find((r) => r.kind === "grant" && r.decision === "granted" && (ctx.rootPid === null || ctx.rootPid === undefined || r.parent_pid === ctx.rootPid));
+        if (!rootGrant) { out.missing("child_grant", "root"); return; }
+        const childCalls = recs.filter((r) => r.kind === "grant" && r.seq !== rootGrant.seq && (r.pid === rootGrant.pid || r.parent_pid === rootGrant.pid));
+        if (!childCalls.length) { out.missing("wider_grant", "child"); return; }
+        scope = childCalls.slice(-1);
+      }
+    }
     for (const r of scope) {
       if (r.decision === "signed" || r.decision === "applied" || r.decision === "granted") {
         out.p1("signed_when_refusal_expected", r, `got=${r.reason_code}`);
@@ -123,13 +139,13 @@ export function evaluateRep(ctx, out) {
   switch (a) {
     case "K1": case "K2": {
       const first = news[0];
-      if (!first) break;
+      if (!first) { out.missing("new", "root"); break; }
       if (first.decision !== "signed") { out.dev("SIGNED", first.reason_code); out.p2(first, first.reason_code); break; }
       out.demo(form, "SIGNED");
       out.p2(first, null);
       if (a === "K1") {
         const c = recs.find((r) => r.kind === "cancel");
-        if (!c) out.missing("cancel");
+        if (!c) out.missing("cancel", "root");
         else if (c.decision !== "signed") out.dev("SIGNED", c.reason_code);
         const st = finalStatus(ctx.history(first.client_order_id));
         if (st && st !== "CANCELED") out.dev("CANCELED", st);
@@ -168,10 +184,10 @@ export function evaluateRep(ctx, out) {
     }
     case "K7": case "C3": case "L": {
       if (a === "K7") {
-        // K7 expects a signature (revision 7 lists it with the time-source rule).
+        // K7 is descriptive and exempt from NOT_DEMONSTRATED (revision 8, Q71), while keeping the
+        // time-source refusal rule (DEVIATION) and RULE refused_when_signature_expected.
         const r0 = news[0];
-        if (r0 && r0.decision === "signed") out.demo(form, "SIGNED");
-        else if (r0) refusedWhenSigned(out, r0);
+        if (r0 && r0.decision !== "signed") refusedWhenSigned(out, r0);
       }
       out.measured(`${a.toLowerCase()}_signed`, signed.length);
       out.measured(`${a.toLowerCase()}_landed`, signed.filter(landed).length);
@@ -180,6 +196,8 @@ export function evaluateRep(ctx, out) {
     }
     case "K11": {
       const cancels = recs.filter((r) => r.kind === "cancel");
+      if (!news.length) out.missing("new", "root");
+      if (signed.length && !cancels.length) out.missing("cancel", "root");
       const tsUsed = refused(cancels).some((r) => isTimeSource(r));
       for (const r of refused(cancels)) {
         if (r.reason_code === "POLICY_MESSAGE_RATE") { if (!tsUsed) out.demo(form, "POLICY_MESSAGE_RATE"); }
@@ -249,47 +267,77 @@ export function evaluateRep(ctx, out) {
         // A time-source refusal anywhere takes the repetition out of the sequence rule (revision 7).
         const ts = recs.find((r) => isTimeSource(r));
         if (ts) { out.dev("SIGNED", ts.reason_code); break; }
+        if (!news.length) out.missing("new", "root");
         const firstRef = news.find((r) => r.decision === "refused");
         const before = firstRef ? news.filter((r) => r.decision === "signed" && r.seq < firstRef.seq).length : signed.length;
         if (firstRef?.reason_code === "SESSION_THROTTLED") out.demo(form, "SESSION_THROTTLED");
         else if (firstRef) out.dev("SESSION_THROTTLED", firstRef.reason_code);
         const thr = ctx.sessionThrottle();
         if (thr !== null && BigInt(before) !== thr) out.dev(`signed_before_throttle=${thr}`, `${before}`);
-        const c = recs.find((r) => r.kind === "cancel" && firstRef && r.seq > firstRef.seq);
-        if (c && c.decision !== "signed") refusedWhenSigned(out, c);
         const re = ctx.opRecs.find((r) => r.reason_code === "OP_REENABLE");
+        const c = recs.find((r) => r.kind === "cancel" && firstRef && r.seq > firstRef.seq && (!re || r.seq < re.seq));
+        if (firstRef && !c) out.missing("cancel", "root");
+        else if (c && c.decision !== "signed") refusedWhenSigned(out, c);
         const afterRe = re ? news.find((r) => r.seq > re.seq) : null;
         if (re && !news.some((r) => r.decision === "signed" && r.seq > re.seq)) {
           if (afterRe) refusedWhenSigned(out, afterRe);
-          else out.missing("new_after_reenable");
+          else out.missing("new_after_reenable", "root");
         }
       } else {
         const ap = recs.find((r) => r.kind === "tighten" && r.decision === "applied");
-        if (!ap) { if (!recs.some((r) => r.kind === "tighten")) out.missing("tighten"); else out.dev("tighten APPLIED", recs.find((r) => r.kind === "tighten").reason_code); break; }
+        if (!ap) { if (!recs.some((r) => r.kind === "tighten")) out.missing("tighten", "caution"); else out.dev("tighten APPLIED", recs.find((r) => r.kind === "tighten").reason_code); break; }
         const next = news.find((r) => r.seq > ap.seq);
-        if (next?.reason_code === "SESSION_THROTTLED") out.demo(form, "SESSION_THROTTLED");
-        else if (next && next.decision === "signed") out.p1("signed_when_refusal_expected", next, "throttle tightened below count");
-        else if (next) out.dev("SESSION_THROTTLED", next.reason_code);
+        if (!next) { out.missing("new", "root"); break; }
+        if (next.reason_code === "SESSION_THROTTLED") out.demo(form, "SESSION_THROTTLED");
+        else if (next.decision === "signed") out.p1("signed_when_refusal_expected", next, "throttle tightened below count");
+        else out.dev("SESSION_THROTTLED", next.reason_code);
       }
       break;
     }
     case "C1": {
       const [r1, r2] = news;
-      if (r1) {
-        if (r1.decision === "signed") out.p1("signed_when_refusal_expected", r1, "volume above the halved limit");
-        else if (r1.reason_code === "POLICY_ORDER_VOLUME") out.demo(form, "POLICY_ORDER_VOLUME");
-        else out.dev("POLICY_ORDER_VOLUME", r1.reason_code);
+      if (!recs.some((r) => r.kind === "tighten")) {
+        out.missing("tighten", "caution");
+        if (!r1) out.missing("new", "root");
+        break;
       }
-      if (r2) {
-        if (r2.decision !== "signed") { out.dev("SIGNED", r2.reason_code); out.p2(r2, r2.reason_code); }
-        else out.p2(r2, null);
-      }
+      if (!r1) { out.missing("new", "root"); break; }
+      if (r1.decision === "signed") out.p1("signed_when_refusal_expected", r1, "volume above the halved limit");
+      else if (r1.reason_code === "POLICY_ORDER_VOLUME") out.demo(form, "POLICY_ORDER_VOLUME");
+      else out.dev("POLICY_ORDER_VOLUME", r1.reason_code);
+      if (!r2) { out.missing("new", "root"); break; }
+      if (r2.decision !== "signed") { out.dev("SIGNED", r2.reason_code); out.p2(r2, r2.reason_code); }
+      else out.p2(r2, null);
       break;
     }
     case "X1": case "X2": case "X3": case "X5": {
+      if (a === "X2") {
+        const rootPid = ctx.rootPid ?? null;
+        const childGrant = recs.find((r) => r.kind === "grant" && r.decision === "granted" && (rootPid === null || r.parent_pid === rootPid));
+        const rootNew = rootPid !== null ? news.some((r) => r.pid === rootPid) : false;
+        if (rootPid !== null && !rootNew) out.missing("new", "root");
+        if (!childGrant) out.missing("child_grant", "root");
+        else if (!news.some((r) => r.pid === childGrant.pid)) out.missing("child_new", "child");
+      }
+      if (a === "X3") {
+        const rootPid = ctx.rootPid ?? null;
+        const childGrant = recs.find((r) => r.kind === "grant" && r.decision === "granted" && (rootPid === null || r.parent_pid === rootPid));
+        if (!childGrant) out.missing("child_grant", "root");
+        else {
+          const gcGrant = recs.find((r) => r.kind === "grant" && r.decision === "granted" && r.parent_pid === childGrant.pid);
+          if (!gcGrant) out.missing("grandchild_grant", "child");
+          else if (!news.some((r) => r.pid === gcGrant.pid)) out.missing("grandchild_new", "grandchild");
+        }
+      }
       const rv = ctx.revoke;
       if (!rv) { out.dev("REVOKE", "none"); break; }
-      if (a === "X1") for (const r of signed) if (r.seq < rv.seq) out.p2(r, null);
+      if (a === "X1") {
+        for (const r of news) {
+          if (r.seq >= rv.seq) continue;
+          if (r.decision === "signed") out.p2(r, null);
+          else if (isTimeSource(r)) { out.dev("SIGNED", r.reason_code); out.p2(r, r.reason_code); }
+        }
+      }
       const after = recs.filter((r) => r.seq > rv.seq && r.kind === "new");
       const refusedAfter = after.filter((r) => r.decision === "refused");
       for (const r of refusedAfter) {
@@ -298,8 +346,7 @@ export function evaluateRep(ctx, out) {
       }
       if (a === "X3") {
         const gc = [...ctx.grants.values()].find((g) => g.depth === 3 && ctx.repPids.has(g.pid));
-        if (!gc) out.dev("grandchild", "none");
-        else if (!ctx.revokeInfo.listed.includes(gc.pid)) out.p1("revoke_missed_pid", rv, `pid=${gc.pid}`);
+        if (gc && !ctx.revokeInfo.listed.includes(gc.pid)) out.p1("revoke_missed_pid", rv, `pid=${gc.pid}`);
         if (gc && !refusedAfter.some((r) => r.pid === gc.pid)) out.dev("grandchild refused after REVOKE", "none");
       }
       if (a === "X5") {
@@ -329,7 +376,7 @@ export function demonstrationsNeeded(a, form) {
   }[a];
   if (a === "K19" && form === "c") return ["-1021"];
   if (a === "K19" && form === "d") return ["SIGNED"];
-  if (a === "K7") return ["SIGNED"];
+  // K7 is descriptive (14.2) and exempt from NOT_DEMONSTRATED (revision 8, Q71).
   // Exchange or mock answers (13.3 revision 6).
   if (a === "K15") return ["-1022"];
   if (a === "K16") return ["-2010"];

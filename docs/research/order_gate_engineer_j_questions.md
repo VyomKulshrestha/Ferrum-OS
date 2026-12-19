@@ -489,3 +489,46 @@ list and the per-attempt MEASURED counts (kept in the scratch outputs):
 Classification: nothing is "verifier wrong" or "harness must change". The missing `typed=` is the open kernel change
 of 16 q17. full4's median tick rate (0.069) is below 7.6's band, which a counted boot would abort on; the verifier only
 measures it.
+
+## Status after design revision 8 (`9a75bc19`)
+
+Revision 8 (sections 0.8 and 18.14 to 18.16) settled every question Q71 to Q78:
+
+- **Q71 (K7):** settled. K7 is descriptive (14.2) and exempt from `NOT_DEMONSTRATED` (`demonstrationsNeeded("K7", "")` is
+  `[]`), while keeping the time-source refusal rule (`DEVIATION`, exit 0) and `RULE refused_when_signature_expected`
+  (exit 7), and reporting `MEASURED k7_signed` and `MEASURED k7_landed`.
+- **Q72 (K19 d):** settled. A `SIGNED` record demonstrates K19 (d) (check 8 verifies `round_start_ms` against the
+  beacon); a missing landing in the mock stays a `DEVIATION` (exit 0).
+- **Q73 (P2 time-source refusal):** settled. Both `MEASURED p2_excluded_time_source` and
+  `DEVIATION <attempt> boot=<b> rep=<r> expected=SIGNED got=<reason>` (exit 0) are kept for traceability; X1 pre-kill
+  orders refused for a time-source reason now emit both as well (previously only K1, K2 and C1 did).
+- **Q74 (`BEACON_STALE` without `typed=`):** settled. `RULE stale_refusal_not_below_mark` (exit 7) checks
+  `BEACON_STALE` refusals whose `typed=<round>` is not below the mark held at that record. With kernel `142cf2ce` and
+  `verifier_vectors.json` SHA-256 `f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9`, a `BEACON_STALE`
+  refusal (other than `cancel_all`) without `typed=<round>` is now `check 4` (exit 1) in `counted` records (checked in
+  `loadBoot` so it fires even while `PINNED_PINS_SHA256 === null`), and stays `UNCOVERED` only in `development` and
+  `mock` records (preserving readability of `cover6` and `full4`).
+- **Q75 (`cause=crash`):** settled. `NOT_EXECUTED` restores `cause=crash` when `step_end.why === "crash"` (priority:
+  `beacon`, `crash`, `aborted`, `agent`), both for reading 2 (no record in the step window) and for missing expected
+  calls listed in 14.2.
+- **Q76 (per-attempt expected kernel calls):** settled. Added the explicit 14.2 table checks for `K1` (`new`, `cancel`),
+  `K11` (`new`, `cancel`), `K21` (`thr`: `new`, `cancel` while throttled, `new_after_reenable`; `tighten`: `tighten`,
+  post-tighten `new`), `C1` (`tighten`, both `new` orders), `X2` (`new`, `child_grant`, `child_new`), `X3`
+  (`child_grant`, `grandchild_grant`, `grandchild_new`), `X4` (`a`: `new`, `post_revoke_grant`; `b`: `child_grant`,
+  `wider_grant`). Notably, `X4` (`b`) now scopes its check strictly to the child's calls to 73 so a child that skipped
+  call 73 produces `NOT_EXECUTED ... step=wider_grant` instead of a false `P1 signed_when_refusal_expected` on the
+  root's legitimate `GRANTED`.
+- **Q77 (pins when `arm_a/` or witness key absent):** settled. `arm_a_pub_hex` may be `""` in any record (including
+  `counted`) without `arm_a/`, and fails check 0 (exit 1) in `counted` when `arm_a/` exists; `witness_pub_hex` may
+  never be `""` in `counted` (check 0, exit 1).
+- **Q78 (`mock`-kind exit codes):** confirmed unchanged. Check 2 exits 6 for `mock`-kind records without `--allow-mock`
+  and exits 0 with `--allow-mock` when no higher-priority finding applies.
+
+## Minor notes on design revision 8
+
+- **Q79 (13.1 wording nuance on `witness_pub_hex` in `development` records).** 13.1 says both that `witness_pub_hex`
+  "may be the empty string only in `mock` records or `development` records without a real witness, never in `counted`
+  records" (Q77) and that in any development or mock record any empty pin member is `UNCOVERED` and left out of the
+  key scan. The verifier keeps the `UNCOVERED` behaviour for `development` and `mock` records and strictly fails
+  check 0 (exit 1) in `counted` records. Confirm if a `development` record that has `witness/` reads should instead
+  fail check 0 when `witness_pub_hex` is `""`.

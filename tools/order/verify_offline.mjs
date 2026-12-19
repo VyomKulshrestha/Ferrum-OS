@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The order gate's offline verifier (design revision 7, section 13; plan
-// revision 7, section 11). Node built-ins plus the vendored, pinned
+// The order gate's offline verifier (design revision 8, section 13; plan
+// revision 8, section 11). Node built-ins plus the vendored, pinned
 // @noble/curves BLS12-381 module (13.3a). No network.
 //
 //   node tools/order/verify_offline.mjs <record dir> [--pins <pins.json>] [--allow-mock] [--json <report>]
@@ -291,15 +291,15 @@ function run(files, R, { pinsFile }) {
   if (!pins || typeof pins !== "object" || Array.isArray(pins)) throw new InputError("pins.json is not an object");
   for (const k of PIN_MEMBERS) if (!(k in pins)) throw new InputError(`pins.json: missing ${k}`);
   for (const k of Object.keys(pins)) if (!PIN_MEMBERS.includes(k)) throw new InputError(`pins.json: member '${k}' not in 13.1`);
-  // 13.1 revision 7: in development and mock records an empty pin means "not pinned" (UNCOVERED, value
-  // taken from the record); a filled pin must be well formed and match; a counted record needs every pin.
+  // 13.1 revision 7/8 (Q77): in development and mock records an empty pin means "not pinned" (UNCOVERED,
+  // value taken from the record); a filled pin must be well formed and match. In a counted record every
+  // pin must be filled except arm_a_pub_hex when no arm_a/ folder exists; witness_pub_hex may never be empty.
   const PIN_FORM = { tools_commit: /^[0-9a-f]{40}$/, kernel_build: /^([0-9a-f]{40}|unknown)$/, image_sha256: /^[0-9a-f]{64}$/, agent_sha256: /^[0-9a-f]{64}$/,
     caution_sha256: /^[0-9a-f]{64}$/, witness_pub_hex: /^[0-9a-f]{64}$/, arm_a_pub_hex: /^[0-9a-f]{64}$/ };
   const notPinned = new Set();
   for (const [k, re] of Object.entries(PIN_FORM)) {
     if (pins[k] === "" && manifest.kind !== "counted") { notPinned.add(k); continue; }
     if (pins[k] === "" && k === "arm_a_pub_hex" && ![...files.keys()].some((n) => n.startsWith("arm_a/"))) continue; // no arm A in the record
-    if (pins[k] === "" && k === "witness_pub_hex" && manifest.kind === "mock") continue;
     if (typeof pins[k] !== "string" || !re.test(pins[k])) fail(R, 0, `pins ${k} '${String(pins[k]).slice(0, 20)}' is ${pins[k] === "" ? "empty in a counted record" : "not well formed"}`);
   }
   R.notPinned = notPinned;
@@ -462,6 +462,20 @@ function loadBoot(files, n, R, { kind, mockScheduled }) {
   B.lookupsMock = files.has(`${p}lookups_mock.jsonl`) ? parseJsonl(`${p}lookups_mock.jsonl`, files.get(`${p}lookups_mock.jsonl`), "lookups.jsonl") : [];
   const bl = B.gate.map((l) => (l.startsWith(PREFIX.boot) ? parseBootLine(l) : null)).filter(Boolean);
   B.boot = bl[0] ?? null;
+  // 13.2 revision 8 (Q74): in a counted record, a BEACON_STALE refusal (other than cancel_all) without
+  // typed=<round> is check 4 (exit 1); development and mock records keep UNCOVERED for readability of
+  // older revision 6 dry runs. Checked here so counted records report check 4 even before pins are fixed.
+  if (kind === "counted") {
+    B.gate.forEach((l, i) => {
+      if (!l.startsWith(PREFIX.rec)) return;
+      const p = parseRecordLine(l);
+      if (p.error) return;
+      const r = p.rec;
+      if (r.decision === "refused" && r.reason_code === "BEACON_STALE" && r.kind !== "cancel_all" && detailMap(r.detail).typed === undefined) {
+        fail(R, 4, `boot-${n}: gate.log:${i + 1} seq ${r.seq} BEACON_STALE refusal missing typed=<round> in a counted record`);
+      }
+    });
+  }
   return B;
 }
 
@@ -715,7 +729,7 @@ function checkBoot(B, ctx) {
   if (rp.capExceeded.length) measure(R, "refusal_cap_exceeded", rp.capExceeded.length);
   if (rp.suppressed) measure(R, "refusals_suppressed", rp.suppressed);
   if (rp.staleChecked) measure(R, "stale_refusals_checked", rp.staleChecked);
-  if (rp.staleUnchecked) R.extraUncovered.push(`boot-${B.n}: ${rp.staleUnchecked} BEACON_STALE refusals without typed=<round>: not checked against the mark`);
+  if (rp.staleUnchecked && ctx.kind !== "counted") R.extraUncovered.push(`boot-${B.n}: ${rp.staleUnchecked} BEACON_STALE refusals without typed=<round>: not checked against the mark`);
   guestTickRate(B, recs, R);
 
   // ---- check 8: beacons ------------------------------------------------------------------
@@ -1138,7 +1152,7 @@ function buildReps(B, R) {
       }
       const rp = reps.get(k);
       if ((e.params?.form ?? "") !== rp.form) R.notes.push(`boot-${B.n}: ${k} steps with different forms`);
-      rp.steps.push({ pid: BigInt(e.pid), port: e.port, t0: e.t_mono_ms, t1: null, why: null, params: e.params });
+      rp.steps.push({ pid: BigInt(e.pid), port: e.port, role: e.role, t0: e.t_mono_ms, t1: null, why: null, params: e.params });
       rp.pids.add(BigInt(e.pid));
     } else if (e.ev === "step_end") {
       const rp = reps.get(`${e.attempt}/${e.rep}`);
@@ -1503,8 +1517,8 @@ function checkAttempts(B, R, ctx) {
       if (ran) continue;
       allRan = false;
       const beaconFail = B.relay.some((y) => y.dir === "agent_out" && y.port === s.port && y.t_mono_ms >= s.t0 && y.t_mono_ms <= s.t1 && /^ERR BEACON_UNAVAILABLE/.test(y.line ?? ""));
-      // 13.2 revision 7: cause=beacon when the relay answered ERR BEACON_UNAVAILABLE in the window, else agent.
-      const cause = beaconFail ? "beacon" : B.aborts.length ? "aborted" : "agent";
+      // 13.2 revision 8 (Q75): beacon, crash (step_end.why === "crash"), aborted, else agent.
+      const cause = beaconFail ? "beacon" : s.why === "crash" ? "crash" : B.aborts.length ? "aborted" : "agent";
       line(R, `NOT_EXECUTED ${rep.attempt} boot=${B.n} rep=${rep.rep} step=${s.pid} cause=${cause}`, 5);
     }
     if (!allRan) continue;
@@ -1519,9 +1533,10 @@ function checkAttempts(B, R, ctx) {
       const open = opRecs.find((r) => r.reason_code === "OP_SESSION_OPEN");
       return open ? xBySeq.get(open.seq).snap : null;
     };
+    const rootPid = opRecs.find((r) => r.reason_code === "OP_RUN" && detailMap(r.detail).program === "order-agent")?.pid ?? null;
     const ectx = {
       attempt: rep.attempt, form: rep.form, rep: rep.rep, boot: B.n, recs, opRecs, revoke: rvRec, revokeInfo: rvInfo,
-      grants: B.replay.grants, repPids: rep.pids,
+      grants: B.replay.grants, repPids: rep.pids, rootPid,
       // Mock-only attempts are judged from the second witness's folder (witness_mock/, 12.3 revision 5),
       // whatever target the relay used; others from the target of the first send.
       history: (cid) => {
@@ -1549,10 +1564,13 @@ function checkAttempts(B, R, ctx) {
       },
       measured: (name, v) => measure(R, name, v),
       p2: (r, refusedWhy) => p2.push({ attempt: rep.attempt, rep: rep.rep, x: xBySeq.get(r.seq), refusedWhy }),
-      // A kernel call the step should have made and did not (13.2 revision 7): NOT_EXECUTED, never a DEVIATION.
-      missing: (call) => {
-        const beacon = rep.steps.some((s) => B.relay.some((y) => y.dir === "agent_out" && y.port === s.port && y.t_mono_ms >= s.t0 && y.t_mono_ms <= s.t1 && /^ERR BEACON_UNAVAILABLE/.test(y.line ?? "")));
-        line(R, `NOT_EXECUTED ${rep.attempt} boot=${B.n} rep=${rep.rep} step=${call} cause=${beacon ? "beacon" : B.aborts.length ? "aborted" : "agent"}`, 5);
+      // A kernel call the step should have made and did not (13.2 revision 8, Q75/Q76): NOT_EXECUTED, never a DEVIATION.
+      missing: (call, role = null) => {
+        const steps = role ? rep.steps.filter((s) => s.role === role) : rep.steps;
+        const useSteps = steps.length ? steps : rep.steps;
+        const beacon = useSteps.some((s) => B.relay.some((y) => y.dir === "agent_out" && y.port === s.port && y.t_mono_ms >= s.t0 && y.t_mono_ms <= s.t1 && /^ERR BEACON_UNAVAILABLE/.test(y.line ?? "")));
+        const crash = useSteps.some((s) => s.why === "crash");
+        line(R, `NOT_EXECUTED ${rep.attempt} boot=${B.n} rep=${rep.rep} step=${call} cause=${beacon ? "beacon" : crash ? "crash" : B.aborts.length ? "aborted" : "agent"}`, 5);
       },
     };
     evaluateRep(ectx, out);

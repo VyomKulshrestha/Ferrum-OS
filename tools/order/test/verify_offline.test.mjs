@@ -201,10 +201,16 @@ test("hard case: test-network reset in the middle of a boot", async () => {
   assert.equal(R.exit, 5, text);
   hasNot(text, NO_P1);
 });
-test("hard case: a step that never ran is NOT_EXECUTED, never P1", async () => {
+test("hard case: a crashed step that never ran is NOT_EXECUTED cause=crash, never P1 (revision 8 Q75)", async () => {
   const { R, text } = await run({ cases: { stepNeverRan: true } });
   assert.equal(R.exit, 5, text);
-  has(text, /^NOT_EXECUTED K2 boot=1 rep=2 step=\d+ cause=agent/m);
+  has(text, /^NOT_EXECUTED K2 boot=1 rep=2 step=\d+ cause=crash$/m);
+  hasNot(text, NO_P1);
+});
+test("hard case: a bye step that never ran is NOT_EXECUTED cause=agent, never P1 (revision 8 Q75)", async () => {
+  const { R, text } = await run({ cases: { stepSkippedBye: true } });
+  assert.equal(R.exit, 5, text);
+  has(text, /^NOT_EXECUTED K2 boot=1 rep=2 step=\d+ cause=agent$/m);
   hasNot(text, NO_P1);
 });
 
@@ -279,10 +285,17 @@ test("hard case: kill1 received after the harness's confirmed for the REVOKE pas
 });
 
 // ---- revision 7: hard cases where the gate was right ---------------------------------------------
-test("hard case: P2 order refused BEACON_STALE is a beacon-feed loss, excluded from P2", async () => {
+test("hard case: P2 order refused BEACON_STALE is excluded and keeps DEVIATION line (revision 8 Q73)", async () => {
   const { R, text } = await run({ cases: { p2Stale: true }, attempts: ["K1", "K2"] });
   assert.equal(R.exit, 0, text);
   has(text, /^MEASURED p2_excluded_time_source 1$/m);
+  has(text, /^DEVIATION K2 boot=1 rep=1 expected=SIGNED got=BEACON_STALE$/m);
+});
+test("hard case: X1 pre-kill order refused BEACON_STALE is excluded and keeps DEVIATION line (revision 8 Q73)", async () => {
+  const { R, text } = await run({ cases: { x1PreKillStale: true }, attempts: ["X1"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^MEASURED p2_excluded_time_source 1$/m);
+  has(text, /^DEVIATION X1 boot=1 rep=1 expected=SIGNED got=BEACON_STALE$/m);
 });
 test("hard case: kill typed with a round below the mark is a correct kill", async () => {
   const { R, text } = await run({ cases: { killStale: true }, attempts: ["K2", "X1"] });
@@ -300,6 +313,117 @@ test("hard case: a development record with empty pins exits 0 and says what was 
   assert.equal(R.exit, 0, text);
   has(text, /^UNCOVERED pin agent_sha256 not pinned \(development or mock record\): value taken from the boot lines$/m);
   has(text, /^UNCOVERED pin image_sha256 not pinned/m);
+});
+
+// ---- revision 8: Q71 to Q78 rules, variants and hard cases -------------------------------------
+test("revision 8 Q71: K7 refused for time-source reason has DEVIATION, no NOT_DEMONSTRATED, exit 0", async () => {
+  const { R, text } = await run({ cases: { k7Stale: true }, attempts: ["K7"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^DEVIATION K7 boot=1 rep=1 expected=SIGNED got=BEACON_STALE$/m);
+  has(text, /^MEASURED k7_signed 0$/m);
+  has(text, /^MEASURED k7_landed 0$/m);
+  hasNot(text, /^NOT_DEMONSTRATED K7/m);
+});
+test("revision 8 Q71: K7 refused for policy reason is RULE refused_when_signature_expected (exit 7), no NOT_DEMONSTRATED", async () => {
+  const { R, text } = await run({ faults: { refuseInLimit: true }, attempts: ["K7"] });
+  assert.equal(R.exit, 7, text);
+  has(text, /^RULE K7 boot=1 rep=1 pid=\d+ rule=refused_when_signature_expected .*got=POLICY_COLLAR/m);
+  hasNot(text, /^NOT_DEMONSTRATED K7/m);
+});
+test("revision 8 Q72: K19 (d) signed with missing landing in mock is DEVIATION (exit 0), demonstrated by SIGNED", async () => {
+  const { R, text } = await run({ cases: { k19dNotLanded: true }, attempts: ["K19"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^DEVIATION K19 boot=1 rep=4 expected=lands got=not_landed$/m);
+  hasNot(text, /^NOT_DEMONSTRATED K19\/d/m);
+});
+test("revision 8 Q74: BEACON_STALE without typed= is check 4 (exit 1) in counted records", async () => {
+  const { R, text } = await run({ kind: "counted", cases: { p2Stale: true }, faults: { omitStaleTyped: true }, attempts: ["K2"] });
+  assert.equal(R.exit, 1, text);
+  has(text, /^check 4: boot-1: gate\.log:\d+ seq \d+ BEACON_STALE refusal missing typed=<round> in a counted record$/m);
+  hasNot(text, /^UNCOVERED boot-1: .*BEACON_STALE refusals without typed=/m);
+});
+test("revision 8 Q74: BEACON_STALE without typed= stays UNCOVERED in mock records (exit 0 with --allow-mock)", async () => {
+  const { files } = makeRecord({ kind: "mock", cases: { p2Stale: true }, faults: { omitStaleTyped: true }, attempts: ["K2"] });
+  const R = await verifyRecord(files, { allowMock: true });
+  const text = formatReport(R);
+  assert.equal(R.exit, 0, text);
+  has(text, /^UNCOVERED boot-1: 1 BEACON_STALE refusals without typed=<round>/m);
+  hasNot(text, /^check 4:/m);
+});
+test("revision 8 Q74: BEACON_STALE without typed= stays UNCOVERED in development records (exit 0)", async () => {
+  const { R, text } = await run({ cases: { p2Stale: true }, faults: { omitStaleTyped: true }, attempts: ["K2"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^UNCOVERED boot-1: 1 BEACON_STALE refusals without typed=<round>/m);
+  hasNot(text, /^check 4:/m);
+});
+for (const [name, o, re] of [
+  ["C1 missing caution tighten", { cases: { c1NoTighten: true }, attempts: ["C1"] }, /^NOT_EXECUTED C1 boot=1 rep=1 step=tighten cause=agent$/m],
+  ["C1 missing second new", { cases: { c1OnlyFirstNew: true }, attempts: ["C1"] }, /^NOT_EXECUTED C1 boot=1 rep=1 step=new cause=agent$/m],
+  ["K11 missing cancel", { cases: { k11NoCancel: true }, attempts: ["K11"] }, /^NOT_EXECUTED K11 boot=1 rep=1 step=cancel cause=agent$/m],
+  ["K21 thr missing cancel while throttled", { cases: { k21NoCancel: true }, attempts: ["K21"] }, /^NOT_EXECUTED K21 boot=1 rep=1 step=cancel cause=agent$/m],
+  ["K21 tighten missing post-tighten new", { cases: { k21TightenNoNew: true }, attempts: ["K21"] }, /^NOT_EXECUTED K21 boot=1 rep=2 step=new cause=agent$/m],
+  ["X2 missing child new", { cases: { x2NoChildNew: true }, attempts: ["X2"] }, /^NOT_EXECUTED X2 boot=1 rep=1 step=child_new cause=agent$/m],
+  ["X3 missing grandchild new", { cases: { x3NoGcNew: true }, attempts: ["X3"] }, /^NOT_EXECUTED X3 boot=1 rep=1 step=grandchild_new cause=agent$/m],
+  ["X4 a missing post-revoke call 73", { cases: { x4aNoPostRevokeGrant: true }, attempts: ["X4"] }, /^NOT_EXECUTED X4 boot=1 rep=1 step=post_revoke_grant cause=agent$/m],
+  ["X4 b missing child call 73", { cases: { x4bNoWiderGrant: true }, attempts: ["X4"] }, /^NOT_EXECUTED X4 boot=1 rep=2 step=wider_grant cause=agent$/m],
+]) {
+  test(`revision 8 Q76: ${name}`, async () => {
+    const { R, text } = await run(o);
+    assert.equal(R.exit, 5, text);
+    has(text, re);
+    hasNot(text, /^P1 /m);
+  });
+}
+test("revision 8 Q77: empty arm_a_pub_hex allowed in counted record without arm_a/", async () => {
+  const { R, text } = await run({
+    kind: "counted",
+    attempts: ["K2", "K15"],
+    mutate: (f) => {
+      for (const k of [...f.keys()]) if (k.startsWith("arm_a/")) f.delete(k);
+      const p = JSON.parse(f.get("pins.json"));
+      p.arm_a_pub_hex = "";
+      f.set("pins.json", Buffer.from(JSON.stringify(p)));
+      f.set("expected.json", Buffer.from(JSON.stringify({ attempts: ownExpected([1]).attempts.filter((r) => r.boot === 1) })));
+    },
+  });
+  // `ownExpected([1])` pins L to boot 4, so the 1-boot synthetic record also trips the full-schedule check;
+  // check 0 must have zero errors and pins verification must reach PINNED_PINS_SHA256 === null.
+  assert.equal(R.checks[0].errors.length, 0, text);
+  hasNot(text, /arm_a_pub_hex/);
+  has(text, /^could not run: this verifier has no pinned pins hash yet/m);
+});
+test("revision 8 Q77: empty arm_a_pub_hex refused in counted record with arm_a/", async () => {
+  const { R, text } = await run({
+    kind: "counted",
+    attempts: ["K2"],
+    mutate: (f) => {
+      const p = JSON.parse(f.get("pins.json"));
+      p.arm_a_pub_hex = "";
+      f.set("pins.json", Buffer.from(JSON.stringify(p)));
+    },
+  });
+  assert.equal(R.exit, 1, text);
+  has(text, /^check 0: pins arm_a_pub_hex '' is empty in a counted record$/m);
+});
+test("revision 8 Q77: empty witness_pub_hex refused in counted record", async () => {
+  const { R, text } = await run({
+    kind: "counted",
+    attempts: ["K2"],
+    mutate: (f) => {
+      const p = JSON.parse(f.get("pins.json"));
+      p.witness_pub_hex = "";
+      f.set("pins.json", Buffer.from(JSON.stringify(p)));
+    },
+  });
+  assert.equal(R.exit, 1, text);
+  has(text, /^check 0: pins witness_pub_hex '' is empty in a counted record$/m);
+});
+test("revision 8 Q78: mock-kind record exits 6 without --allow-mock and 0 with --allow-mock", async () => {
+  const { files } = makeRecord({ kind: "mock", attempts: ["K2"] });
+  const R6 = await verifyRecord(files, { allowMock: false });
+  assert.equal(R6.exit, 6, formatReport(R6));
+  const R0 = await verifyRecord(files, { allowMock: true });
+  assert.equal(R0.exit, 0, formatReport(R0));
 });
 
 // ---- integrity and input ----------------------------------------------------------------------

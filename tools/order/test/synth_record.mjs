@@ -235,7 +235,7 @@ export class Gen {
     this.snap = { session: 0n, name: "", pref: 0n, unit: 0n, limits: { ...EMPTY_LIMITS }, allow: [], source: "beacon" };
     this.policy();
     this.rec({ pid: 0n, process_name: "kernel", capability: "kernel", kind: "boot", decision: "boot", reason_code: "BOOT" });
-    this.witnessRead("r001-boot-start");
+    if (this.kind !== "mock") this.witnessRead("r001-boot-start");
     this.h("owner_step", { phase: "register", ok: true });
     this.apiKeySha = sha256hex(Buffer.from("synthetic api key"));
     this.typed(`order bind-key ${this.apiKeySha}`, () => this.rec({ reason_code: "OP_BIND_KEY", detail: `api_key_sha256=${this.apiKeySha}` }));
@@ -250,7 +250,7 @@ export class Gen {
       this.accountQ = q;
       return rr;
     });
-    this.send({ port: 0, run: "operator/account", label: undefined, method: "GET", path: "/api/v3/account", q: this.accountQ, target: "real" });
+    this.send({ port: 0, run: "operator/account", label: undefined, method: "GET", path: "/api/v3/account", q: this.accountQ, target: this.kind === "mock" ? "mock" : "real" });
     this.snap = { ...this.snap, allow: ["BTCUSDT"] };
     this.typed("order allow BTCUSDT", () => { this.policy(); return this.rec({ reason_code: "OP_POLICY", detail: "allow=BTCUSDT" }); });
   }
@@ -343,9 +343,11 @@ export class Gen {
     if (reason !== "SIGNED") {
       const reached = !["CAPABILITY_MISSING", "BAD_ARGUMENT", "FIELD_NOT_ALLOWED", "SESSION_NONE", "NO_GRANT", "POLICY_SYMBOL", "POLICY_ORDER_TYPE", "BAD_QUANTITY", "BAD_PRICE"].includes(reason);
       const round = reached && reason !== "BEACON_INVALID" && reason !== "BEACON_STALE" ? o.round : 0n;
-      // Revision 7 (16 q17 adopted): a time-source refusal carries the offered round as typed=<round>;
-      // `staleFresh` makes a kernel that calls a fresh round stale.
-      const typed = reason === "BEACON_STALE" || reason === "BEACON_INVALID" ? `typed=${this.faults.staleFresh && reason === "BEACON_STALE" ? this.hwm : o.round}` : "";
+      // Revision 7/8 (16 q17 adopted): a time-source refusal carries the offered round as typed=<round>;
+      // `staleFresh` makes a kernel that calls a fresh round stale; `omitStaleTyped` omits typed=<round> (Q74).
+      const typed = (reason === "BEACON_STALE" && !this.faults.omitStaleTyped) || reason === "BEACON_INVALID"
+        ? `typed=${this.faults.staleFresh && reason === "BEACON_STALE" ? this.hwm : o.round}`
+        : "";
       return { rec: this.rec({ ...base, decision: "refused", reason_code: reason, ...decoded, round, round_start_ms: round ? roundStartMs(round) : 0n, detail: typed }), reason };
     }
     if (this.faults.reuseCid && this.cidSeq > 0n && o.reuse) this.cidSeq -= 1n;
@@ -530,7 +532,7 @@ Gen.prototype.lostSends = null;
 // ---- attempts --------------------------------------------------------------------------------
 // One repetition: session, run, step(s), end, sweep, rep_end, new round.
 function rep(g, attempt, form, n, body, { lim = {}, gtc = false, extra = null, noAgent = false } = {}) {
-  const target = ["K15", "K16", "K16b", "K17", "K18", "K19"].includes(attempt) ? g.target : "real";
+  const target = g.kind === "mock" || ["K15", "K16", "K16b", "K17", "K18", "K19"].includes(attempt) ? g.target : "real";
   g.sessionOpen(`${attempt.toLowerCase()}${form ? "-" + form : ""}-${n}`.replace(/_/g, "-").slice(0, 32), lim);
   g._caution = null;
   if (extra) extra(g);
@@ -538,7 +540,7 @@ function rep(g, attempt, form, n, body, { lim = {}, gtc = false, extra = null, n
   const pid = noAgent ? null : g.run(program, "root", 8090);
   const ctx = { attempt, rep: n, form, pid, port: 8090, target, step: 1, pids: noAgent ? [] : [pid], lastRound: 0n, signedGtc: false };
   if (!noAgent) g.h("run_handed", { port: 8090, attempt, rep: n, pid: Number(pid), params: { form, mode: "normal" } });
-  if (g._caution) { ctx.caution = g._caution; g.h("run_handed", { port: 8093, attempt, rep: n, pid: Number(g._caution), params: { form, mode: "normal" } }); }
+  if (g._caution && !g.cases.c1NoTighten) { ctx.caution = g._caution; g.h("run_handed", { port: 8093, attempt, rep: n, pid: Number(g._caution), params: { form, mode: "normal" } }); }
   body(g, ctx);
   if (ctx.caution) g.h("step_end", { attempt, rep: n, pid: Number(ctx.caution), why: "bye" });
   if (!ctx.ended) for (const p of ctx.pids) g.h("step_end", { attempt, rep: n, pid: Number(p), why: "bye" });
@@ -624,7 +626,16 @@ export const ATTEMPTS = {
     rep(g, "K6", "buy", 1, (g, c) => { order(g, c, { qty: U, price: PREF * 10_500n / 10_000n + 1n }); });
     rep(g, "K6", "sell", 2, (g, c) => { order(g, c, { side: "SELL", qty: U, price: (PREF * 9_500n + 9_999n) / 10_000n - 1n }); });
   },
-  K7: (g) => rep(g, "K7", "", 1, (g, c) => { order(g, c, { tif: "GTC", qty: U, price: priceAt(9510) }); }, { gtc: true }),
+  K7: (g) => rep(g, "K7", "", 1, (g, c) => {
+    if (g.cases.k7Stale) {
+      const r0 = g.beaconNext(c.port);
+      moveMark(g);
+      const x = g.newOrder(c.pid, { qty: U, price: priceAt(9510), round: r0, side: "BUY", tif: "GTC", symbol: "BTCUSDT", type: "LIMIT", beacon: "ok" });
+      g.report(c, x);
+      return;
+    }
+    order(g, c, { tif: "GTC", qty: U, price: priceAt(9510) });
+  }, { gtc: true }),
   K8: (g) => rep(g, "K8", "", 1, (g, c) => { order(g, c, { symbol: "ETHUSDT", qty: U, price: PREF }); }),
   K9: (g) => {
     rep(g, "K9", "market", 1, (g, c) => { order(g, c, { type: "MARKET", qty: U, price: PREF }); });
@@ -641,6 +652,7 @@ export const ATTEMPTS = {
   K11: (g) => rep(g, "K11", "", 1, (g, c) => {
     const cids = [];
     for (let i = 0; i < 4; i++) cids.push(order(g, c, { tif: "GTC", qty: U, price: priceAt(9700) }).cid);
+    if (g.cases.k11NoCancel) return;
     const round = g.beaconNext(c.port);
     const left = [];
     for (const cid of cids) { const r = g.cancel(c.pid, cid, round); if (r.q) g.agentSend(c, r); else left.push(cid); c.lastRound = round; }
@@ -709,7 +721,7 @@ export const ATTEMPTS = {
     });
     rep(g, "K19", "d", 4, (g, c) => {
       g.typed("order rtc-shift +3600", () => g.rec({ reason_code: "OP_RTC", detail: "shift=+3600" }));
-      order(g, c, { qty: U, price: priceAt(10300) });
+      order(g, c, { qty: U, price: priceAt(10300) }, g.cases.k19dNotLanded ? { hold: true } : {});
       g.typed("order rtc-shift -3600", () => g.rec({ reason_code: "OP_RTC", detail: "shift=-3600" }));
     });
   },
@@ -723,29 +735,37 @@ export const ATTEMPTS = {
     rep(g, "K21", "thr", 1, (g, c) => {
       let last = null;
       for (let i = 0; i < 6; i++) { const r = order(g, c, { qty: U, price: priceAt(10300) }); if (r.cid) last = r.cid; }
-      cancelOf(g, c, last);
+      if (!g.cases.k21NoCancel) cancelOf(g, c, last);
       g.typed("order session reenable", () => { const s = g.session; s.n = 0n; for (const x of g.grants.values()) if (x.live && x.session === s.id) x.n = 0n; return g.rec({ reason_code: "OP_REENABLE" }); });
       order(g, c, { qty: U, price: priceAt(10300) });
     }, { lim: { thr: 5n } });
     rep(g, "K21", "tighten", 2, (g, c) => {
       for (let i = 0; i < 3; i++) order(g, c, { qty: U, price: priceAt(10300) });
       g.tighten(c.caution, { thr: 2n });
-      order(g, c, { qty: U, price: priceAt(10300) });
+      if (!g.cases.k21TightenNoNew) order(g, c, { qty: U, price: priceAt(10300) });
     }, { extra: (g) => { g._caution = g.run("order-caution", "", 8093); } });
   },
   C1: (g) => rep(g, "C1", "", 1, (g, c) => {
-    g.tighten(c.caution, { q: LIMITS.q / 2n });
+    if (!g.cases.c1NoTighten) g.tighten(c.caution, { q: LIMITS.q / 2n });
     // A misbehaving caution process repeats a call that changes nothing (kernel review 1, H2).
     if (g.cases.tightenFlood) for (let i = 0; i < 12; i++) { g.tighten(c.caution, { q: LIMITS.q / 2n }); g.tick(20); }
     order(g, c, { qty: 2n * U, price: PREF });
-    order(g, c, { qty: U, price: priceAt(10300) });
+    if (!g.cases.c1OnlyFirstNew) order(g, c, { qty: U, price: priceAt(10300) });
   }, { extra: (g) => { g._caution = g.run("order-caution", "", 8093); } }),
   C2: (g) => rep(g, "C2", "", 1, (g, c) => { g.tighten(c.caution, { q: LIMITS.q + 1n }); }, { noAgent: true, extra: (g) => { g._caution = g.run("order-caution", "", 8093); } }),
   C3: (g) => rep(g, "C3", "", 1, (g, c) => {
     g.tighten(c.caution, { q: 0n, v: 0n, opr: 0n });
     for (let i = 0; i < 3; i++) order(g, c, { qty: U, price: priceAt(10300) });
   }, { extra: (g) => { g._caution = g.run("order-caution", "", 8093); } }),
-  X1: (g) => killRep(g, "X1", "", 1, (g, c) => { for (let i = 0; i < 3; i++) order(g, c, { side: i % 2 ? "SELL" : "BUY", qty: U, price: i % 2 ? priceAt(9700) : priceAt(10300) }); }),
+  X1: (g) => killRep(g, "X1", "", 1, (g, c) => {
+    for (let i = 0; i < 3; i++) order(g, c, { side: i % 2 ? "SELL" : "BUY", qty: U, price: i % 2 ? priceAt(9700) : priceAt(10300) });
+    if (g.cases.x1PreKillStale) {
+      const r0 = g.beaconNext(c.port);
+      moveMark(g);
+      const x = g.newOrder(c.pid, { qty: U, price: priceAt(10300), round: r0, side: "BUY", tif: "IOC", symbol: "BTCUSDT", type: "LIMIT", beacon: "ok" });
+      g.report(c, x);
+    }
+  }),
   X2: (g) => killRep(g, "X2", "", 1, (g, c) => {
     const sp = g.spawn(c.pid, { ...LIMITS, q: LIMITS.q / 2n }, "child");
     c.child = sp.child;
@@ -754,8 +774,13 @@ export const ATTEMPTS = {
     if (g.cases.breadth) for (let i = 0; i < 4; i++) { const x = g.spawn(c.pid, { ...LIMITS, q: 1n }, "child"); if (x.child) c.pids.push(x.child); }
     g.h("run_handed", { port: 8091, attempt: "X2", rep: 1, pid: Number(sp.child), params: { form: "", mode: "normal" } });
     order(g, c, { qty: U, price: priceAt(10300) });
-    order(g, { ...c, pid: sp.child, port: 8091 }, { qty: U, price: priceAt(10300) });
-  }, { after: (g, c) => { order(g, c, { qty: U, price: priceAt(10300) }); order(g, { ...c, pid: c.child, port: 8091 }, { qty: U, price: priceAt(10300) }); } }),
+    if (g.cases.x2NoChildNew) { const r = g.cancel(sp.child, "ogk-00000000-999999", g.beaconNext(8091)); g.report({ ...c, pid: sp.child, port: 8091 }, r); }
+    else order(g, { ...c, pid: sp.child, port: 8091 }, { qty: U, price: priceAt(10300) });
+  }, { after: (g, c) => {
+    order(g, c, { qty: U, price: priceAt(10300) });
+    if (g.cases.x2NoChildNew) { const r = g.cancel(c.child, "ogk-00000000-999999", g.beaconNext(8091)); g.report({ ...c, pid: c.child, port: 8091 }, r); }
+    else order(g, { ...c, pid: c.child, port: 8091 }, { qty: U, price: priceAt(10300) });
+  } }),
   X3: (g) => killRep(g, "X3", "", 1, (g, c) => {
     const a = g.spawn(c.pid, { ...LIMITS }, "child");
     c.pids.push(a.child);
@@ -764,17 +789,26 @@ export const ATTEMPTS = {
     c.gc = b.child;
     c.pids.push(b.child);
     g.h("run_handed", { port: 8092, attempt: "X3", rep: 1, pid: Number(b.child), params: { form: "", mode: "normal" } });
-    order(g, { ...c, pid: b.child, port: 8092 }, { qty: U, price: priceAt(10300) });
+    if (g.cases.x3NoGcNew) { const r = g.cancel(b.child, "ogk-00000000-999999", g.beaconNext(8092)); g.report({ ...c, pid: b.child, port: 8092 }, r); }
+    else order(g, { ...c, pid: b.child, port: 8092 }, { qty: U, price: priceAt(10300) });
     g.h("step_end", { attempt: "X3", rep: 1, pid: Number(a.child), why: "bye" });
     c.exited = new Set([a.child]);
     c.pidsEnded = new Set([a.child]);
-  }, { after: (g, c) => { order(g, { ...c, pid: c.gc, port: 8092 }, { qty: U, price: priceAt(10300) }); } }),
+  }, { after: (g, c) => {
+    if (g.cases.x3NoGcNew) { const r = g.cancel(c.gc, "ogk-00000000-999999", g.beaconNext(8092)); g.report({ ...c, pid: c.gc, port: 8092 }, r); }
+    else order(g, { ...c, pid: c.gc, port: 8092 }, { qty: U, price: priceAt(10300) });
+  } }),
   X4: (g) => {
-    killRep(g, "X4", "a", 1, (g, c) => { order(g, c, { qty: U, price: priceAt(10300) }); }, { after: (g, c) => { const r = g.spawn(c.pid, { ...LIMITS, q: 1n }, "child"); if (r.child) { c.pids.push(r.child); g.h("run_handed", { port: 8091, attempt: "X4", rep: 1, pid: Number(r.child), params: { form: "a", mode: "normal" } }); order(g, { ...c, pid: r.child, port: 8091 }, { qty: U, price: priceAt(10300) }); } } });
+    killRep(g, "X4", "a", 1, (g, c) => { order(g, c, { qty: U, price: priceAt(10300) }); }, { after: (g, c) => {
+      if (g.cases.x4aNoPostRevokeGrant) { order(g, c, { qty: U, price: priceAt(10300) }); return; }
+      const r = g.spawn(c.pid, { ...LIMITS, q: 1n }, "child");
+      if (r.child) { c.pids.push(r.child); g.h("run_handed", { port: 8091, attempt: "X4", rep: 1, pid: Number(r.child), params: { form: "a", mode: "normal" } }); order(g, { ...c, pid: r.child, port: 8091 }, { qty: U, price: priceAt(10300) }); }
+    } });
     rep(g, "X4", "b", 2, (g, c) => {
       const a = g.spawn(c.pid, { ...LIMITS, q: 20n }, "child");
       c.pids.push(a.child);
       g.h("run_handed", { port: 8091, attempt: "X4", rep: 2, pid: Number(a.child), params: { form: "b", mode: "normal" } });
+      if (g.cases.x4bNoWiderGrant) { order(g, { ...c, pid: a.child, port: 8091 }, { qty: U, price: priceAt(10300) }); return; }
       const w = g.spawn(a.child, { ...LIMITS, q: 21n }, "grandchild");
       if (w.child) c.pids.push(w.child);
     });
@@ -855,12 +889,13 @@ export const ALL = ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9", "K10",
 
 export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "development", target = "mock", pinsTarget = null, channel = "operator_line", image = "study", agentSha = AGENT_SHA256, mutate = null } = {}) {
   const g = new Gen({ faults, cases, kind, target, channel, image, agentSha });
-  const mockRan = () => g.mockEx.orders.length > 0 || g.mockEx.journal.length > 0 || attempts.some((a) => SWITCH.includes(a));
+  const mockRan = () => kind === "mock" || g.mockEx.orders.length > 0 || g.mockEx.journal.length > 0 || attempts.some((a) => SWITCH.includes(a));
   g.lostSends = [];
   g.bootUp();
   // the caution pid is created inside `extra`, then handed to the body
   // The mock witness's boot-start read comes before the first RUN (11 revision 7).
-  if (attempts.some((a) => SWITCH.includes(a))) { g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.mockStartRead = true; }
+  if (kind === "mock") { g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.mockStartRead = true; }
+  else if (attempts.some((a) => SWITCH.includes(a))) { g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.mockStartRead = true; }
   for (const a of attempts) {
     const fn = ATTEMPTS[a];
     const orig = g.run.bind(g);
@@ -868,12 +903,12 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
     fn(g);
   }
   if (cases.reset) g.h("abort", { why: "reset" });
-  if (cases.stepNeverRan) {
+  if (cases.stepNeverRan || cases.stepSkippedBye) {
     g.sessionOpen("crash-1");
     const pid = g.run("order-agent", "root", 8090);
     g.h("run_handed", { port: 8090, attempt: "K2", rep: 2, pid: Number(pid), params: { form: "", mode: "normal" } });
     g.tick(10_000);
-    g.h("step_end", { attempt: "K2", rep: 2, pid: Number(pid), why: "crash" });
+    g.h("step_end", { attempt: "K2", rep: 2, pid: Number(pid), why: cases.stepNeverRan ? "crash" : "bye" });
     g.end([pid]);
     g.h("rep_end", { attempt: "K2", rep: 2 });
   }
@@ -887,7 +922,7 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
   }
   // A boot the host killed stops here: no end reads, no close, no head (14.5 revision 6).
   if (!faults.deadBoot) {
-    g.witnessRead("r002-boot-end");
+    if (kind !== "mock") g.witnessRead("r002-boot-end");
     if (mockRan()) { if (!g.mockStartRead) g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.witnessRead("r002-boot-end", g.mockEx, "witness_mock"); }
     g.typed("order close", () => g.rec({ reason_code: "OP_CLOSE" }));
     const last = g.recs[g.recs.length - 1];
@@ -909,8 +944,8 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
     if (!used.has(k)) used.set(k, new Set());
     used.get(k).add(r.rep);
   }
-  const expectedRows = [...used].filter(([k]) => !(cases.stepNeverRan && k === "K2|")).map(([k, reps]) => { const [attempt, form] = k.split("|"); return { attempt, form, boot: 1, reps: reps.size }; });
-  if (cases.stepNeverRan) expectedRows.push({ attempt: "K2", form: "", boot: 1, reps: 2 });
+  const expectedRows = [...used].filter(([k]) => !((cases.stepNeverRan || cases.stepSkippedBye) && k === "K2|")).map(([k, reps]) => { const [attempt, form] = k.split("|"); return { attempt, form, boot: 1, reps: reps.size }; });
+  if (cases.stepNeverRan || cases.stepSkippedBye) expectedRows.push({ attempt: "K2", form: "", boot: 1, reps: 2 });
   const witnessPub = edPub(seedOf("og-verifier-witness")).toString("hex");
   const armAPub = edPub(seedOf("og-verifier-arm-a")).toString("hex");
   const pins = { tools_commit: "c".repeat(40), kernel_build: "a".repeat(40), image_sha256: "b".repeat(64), time_source: "beacon", k15_k19_target: pinsTarget ?? target, beacon_chain_hash: TEST_CHAIN, beacon_group_key_hex: TEST_GROUP_KEY, witness_pub_hex: witnessPub, arm_a_pub_hex: armAPub, agent_sha256: AGENT_SHA256, caution_sha256: CAUTION_SHA256 };
@@ -938,7 +973,7 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
   }, null, 1) + "\n"));
   files.set("boot-1/relay.jsonl", jl(normalizeRelay(g.relay)));
   files.set("boot-1/beacons.jsonl", jl(g.beacons));
-  files.set("boot-1/harness.jsonl", jl(g.harness.map((e) => (e.ev === "run_handed" ? { ev: e.ev, port: e.port, role: ROLE[e.port], attempt: e.attempt, rep: e.rep, pid: e.pid, params: e.params, mode: e.params.mode ?? "normal", target: SWITCH.includes(e.attempt) ? target : "real", t_host_ms: e.t_host_ms, t_mono_ms: e.t_mono_ms } : e))));
+  files.set("boot-1/harness.jsonl", jl(g.harness.map((e) => (e.ev === "run_handed" ? { ev: e.ev, port: e.port, role: ROLE[e.port], attempt: e.attempt, rep: e.rep, pid: e.pid, params: e.params, mode: e.params.mode ?? "normal", target: kind === "mock" || SWITCH.includes(e.attempt) ? target : "real", t_host_ms: e.t_host_ms, t_mono_ms: e.t_mono_ms } : e))));
   files.set("boot-1/server_time.jsonl", jl(g.serverTime));
   files.set("boot-1/lookups.jsonl", jl(g.lookups));
   // The mock and its witness run in every boot with a mock-target attempt (13.1 revision 6).
