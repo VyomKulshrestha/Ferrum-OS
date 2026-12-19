@@ -321,3 +321,87 @@ appears in the record is a finding for I. Likely first mismatches, by class: exi
 schema does not list (report the member); exit 1 in check 3 for pins hashes before the amendment pins them; check 5
 for the run-line, refusal-line and channel readings Q46 to Q50; exit 5 lines from the receipt-time checks if the
 harness's 20 ms polling ever reorders lines.
+
+## Status after design revision 6 (`b4a56938`)
+
+The verifier follows revision 6 (18.6, verifier items 1 to 11):
+
+- **Classes and exit codes.** Exit priority 1, 2, 3, then 4, then 7, then 5, then 6. `RULE` lines (exit 7):
+  `record_past_cap`, `tighten_no_change_applied`, `granted_past_breadth`, `granted_past_session_bound`,
+  `run_past_grant_bound`, `kill1_missing`, `exposure_differs` (was a check 7 failure, exit 4), and
+  `refused_when_signature_expected` (K4 fewer signed than the exact count, K11 a cancel refused other than by the
+  message limit, K19 (c) and (d) refused, K21 the cancel while throttled and the order after re-enabling).
+- **Inputs.** `manifest.boots` is a positive integer; `boot-1` to `boot-<n>` must exist (exit 2) and any other `boot-*`
+  folder fails check 0 (exit 1). A folder without `SHA256SUMS` is reported as an unfinished run (exit 2), and so is a
+  sealed record holding a boot with no OP_CLOSE, no head and no abort (Q62). Folder rules by kind: a development or
+  counted boot needs at least two exchange-witness reads (one when aborted); a mock-kind boot may hold no read folder
+  under `witness/` (exit 1); `mock_exchange.jsonl`, `lookups_mock.jsonl` and two `witness_mock/` reads are required in
+  every boot whose `expected.json` rows include a mock-only attempt, and in every mock-kind boot.
+- **Counted records** list every missing schedule row (`counted record lacks K6/sell boot 1`) before any boot is read.
+- **Check 5.** `typed.channel` is required (`keyboard` or `operator_line`); echoes are matched by order; an
+  operator-line refusal is read only from COM3. Receipt rules on `t_mono_ms`: the confirming record between `typed`
+  and `confirmed`, companion records (kill1 at seq + 1, the implicit OP_SESSION_CLOSE at seq - 1) between `typed` and
+  the next `typed`.
+- **Check 9.** `RULE kill1_missing` when the record at REVOKE's seq + 1 is not a signed CANCEL_ALL `why=kill1`, after a
+  beacon was accepted and with no OP_CLOSE before the REVOKE.
+- **Check 11.** A query repeated with `copy` 0 is `UNSCHEDULED_COPY boot=<b> target=<t> query_sha256=<hex> copies=<n>`
+  (exit 5), no longer P1 `duplicate_send`.
+- **Check 12.** K15 `-1022`, K16 `-2010`, K18 `-1021` and K19 (c) `-1021` are demonstrated per boot (NOT_DEMONSTRATED
+  otherwise); another answer is a DEVIATION. K19 (c) is no longer demonstrated by its SIGNED record alone.
+
+## Questions on design revision 6
+
+- **Q62 A dead boot in a sealed record.** 14.5 covers only the unsealed folder (no `SHA256SUMS`, exit 2). A record that
+  was sealed anyway, or a boot folder copied in from a dead run, would hold a boot with no OP_CLOSE, no head and no
+  abort. Revision 5 of this verifier failed it in check 4 ("no signed head", exit 1). Reading now: it is an
+  unfinished run, exit 2 with that message, so both cases are reported the same way. If the design wants such a seal
+  to be an integrity failure (exit 1), say so.
+- **Q63 `refused_when_signature_expected` and beacon refusals. A literal reading can fail a correct gate.** Case: in
+  K11 the relay serves the agent a beacon that is below the mark by then, the kernel refuses a cancel
+  `BEACON_STALE` as it must, and a literal reading prints `RULE ... refused_when_signature_expected` (exit 7) against a
+  gate that followed 7.2. The verifier keeps refusals for a time-source reason (`BEACON_*`, `CLOCK_*`, `RESOURCE_LOW`,
+  `INTERNAL_ERROR`) as DEVIATION in K4, K11 and K21, and makes every other reason a RULE. For K19 (c) and (d) it applies
+  the rule to every reason, since the form exists to show a signature with that beacon; a harness that let the mark
+  move past the (c) beacon would then make a correct gate exit 7. The design should name the reasons that count.
+- **Q64 Receipt rules on `t_mono_ms`.** 13.2 revision 6 says the rules are on `t_mono_ms`; revision 5 of this verifier
+  used `t_host_ms`. Changed. The kill1 rule's upper bound is the next `typed` event (or the last time in the boot).
+- **Q65 Which reads are boot-start and boot-end.** 13.1 requires both, but read folders are named `r<NNN>[-label]` and
+  no label is fixed. The verifier requires at least two reads (one when the boot was aborted) and cannot tell whether
+  the last one was taken at the boot's end. A fixed label (`-boot-start`, `-boot-end`) would make the rule exact.
+- **Q66 When the mock files are required.** "When the mock witness ran" cannot be seen from the record if the files
+  are missing; the verifier requires them in every boot whose `expected.json` rows include K15 to K19 or K16b, and in
+  every mock-kind boot.
+- **Q67 Blank pins in development records. Design unclear.** cover1 to cover5 have `tools_commit`, `kernel_build`,
+  `image_sha256`, `agent_sha256`, `caution_sha256`, `witness_pub_hex` and `arm_a_pub_hex` all empty. The verifier fails
+  check 0 and check 3 on them (exit 1), and with empty witness and arm A keys the key scan cannot look for those two
+  seeds. Reading: a development record pins what it ran (the boot line gives the kernel build and both program
+  hashes, pre-flight knows the image hash); only the pins file's own SHA-256 stays unpinned until the amendment.
+- **Q68 UNSCHEDULED_COPY scope.** Counted per target and exact query, `copy` 0 only, account reads excluded (a retried
+  account read is allowed by check 11); one line per query.
+- **Q69 A K19 (c) request never sent** (no `ex_req`): DEVIATION `got=not_sent`, not demonstrated.
+- **Q70 A refused CANCEL_ALL `why=kill1`.** 6.5 says kill1 is never refused; the verifier treats a refused one at
+  seq + 1 like a missing one (`RULE kill1_missing`).
+
+## The harness's revision 5 records read with the revision 6 verifier (data only, folders not edited)
+
+Folders in `C:/Users/marcu/Videos/og-runs-harness/`. cover1, cover4 and cover5 stop at input (exit 2 for the missing
+`channel`, plus exit 1 lines in check 0); full1 exits 2 as an unfinished run (no `SHA256SUMS`, killed by the 03:00
+restart); full2 was still running and was not judged. To reach the later checks, cover5 was loaded into memory and patched there
+(channel from the COM1 echoes, pins from the boot line, K6's empty form named `buy`) and resealed in memory; nothing was
+written to disk. Differences, classified:
+
+| Difference | Seen in | Class |
+|---|---|---|
+| `typed` events have no `channel` member | cover1, cover4, cover5 | harness must change per revision 6 (18.6 I-1) |
+| `expected.json` and `run_handed.params.form` give K6 the empty form | cover1, cover4, cover5 | harness and programs must change (18.6 I-3, F) |
+| `pins.json` members blank (tools commit, kernel build, image hash, program hashes, witness and arm A keys) | cover1, cover4, cover5 | design unclear for development records (Q67); the verifier fails them |
+| every `real` reply carries `x-ferrumos-mock` (local stand-in used as `real` in a development record) | cover4, cover5 (152 replies in cover5) | harness must change per revision 6 (stand-in runs are kind `mock`, 18.6 I-5) |
+| `manifest.boots` is the integer 1 and the record holds only `boot-1` | cover5 | matches revision 6 |
+| `lookups.jsonl` present; two `witness/` and two `witness_mock/` reads | cover5 | matches revision 6 |
+| no `SHA256SUMS` | full1 (dead), full2 (running) | as designed: unfinished, exit 2 |
+
+With those patched, the copy of cover5 gave no other finding: 182 `[OPERATOR]` echoes matched 182 operator-line
+commands in order, every operator record had its command and receipt order, the chain, signatures, replay, beacons,
+kills (5 cancel-alls #2 executed), sweeps (7), witness match and mock routing passed, and no P1, RULE, DEVIATION,
+LOST or NOT_DEMONSTRATED line was printed (162 refusals suppressed under the cap, not judged). No difference was
+classified "verifier wrong".

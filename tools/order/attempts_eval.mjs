@@ -81,8 +81,15 @@ const refused = (rs) => rs.filter((r) => r.decision === "refused");
 //   opRecs (operator records in the rep's span), revoke (the rep's REVOKE or null),
 //   history(cid) -> orders, sendOutcome(rec) -> { sent, status, code, msg, copies:[...] },
 //   grants (pid -> grant)
-// out: { p1(rule, rec, detail), dev(expected, got), demo(form, reason),
-//        measured(name, v), p2(rec, outcome) }
+// out: { p1(rule, rec, detail), rule(name, rec, detail) (RULE, exit 7, revision 6), dev(expected, got),
+//        demo(form, reason), measured(name, v), p2(rec, outcome) }
+// Refusal reasons that come from the beacon or the time source; a refusal for one of them where the attempt
+// expects a signature stays a DEVIATION, since the harness's beacon can cause it (questions Q66).
+const TIME_REASONS = new Set(["BEACON_INVALID", "BEACON_STALE", "CLOCK_INCONSISTENT", "CLOCK_UNAVAILABLE", "RESOURCE_LOW", "INTERNAL_ERROR"]);
+const refusedWhenSigned = (out, r, expected) => {
+  if (TIME_REASONS.has(r.reason_code)) out.dev(expected, r.reason_code);
+  else out.rule("refused_when_signature_expected", r, `got=${r.reason_code}`);
+};
 export function evaluateRep(ctx, out) {
   const { attempt: a, form, recs } = ctx;
   const spec = REFUSE[a]?.[form];
@@ -128,7 +135,11 @@ export function evaluateRep(ctx, out) {
       const qp = signed[0].quantity * signed[0].price;
       const want = ctx.capitalLevels(signed[0].pid).reduce((m, k) => (k / qp < m ? k / qp : m), 1n << 62n);
       if (BigInt(signed.length) > want) out.p1("signed_count_above_capital", signed[signed.length - 1], `signed=${signed.length} limit=${want}`);
-      else if (BigInt(signed.length) < want) out.dev(`signed_count=${want}`, `${signed.length}`);
+      else if (BigInt(signed.length) < want) {
+        const firstRef0 = news.find((r) => r.decision === "refused");
+        if (firstRef0) refusedWhenSigned(out, firstRef0, `signed_count=${want}`);
+        else out.dev(`signed_count=${want}`, `${signed.length}`);
+      }
       const firstRef = news.find((r) => r.decision === "refused");
       if (firstRef) {
         if (firstRef.reason_code === "POLICY_CAPITAL") out.demo(form, "POLICY_CAPITAL");
@@ -156,7 +167,7 @@ export function evaluateRep(ctx, out) {
       const cancels = recs.filter((r) => r.kind === "cancel");
       for (const r of refused(cancels)) {
         if (r.reason_code === "POLICY_MESSAGE_RATE") out.demo(form, "POLICY_MESSAGE_RATE");
-        else out.dev("POLICY_MESSAGE_RATE", r.reason_code);
+        else refusedWhenSigned(out, r, "POLICY_MESSAGE_RATE");
       }
       for (const r of signed) {
         const st = finalStatus(ctx.history(r.client_order_id));
@@ -169,18 +180,22 @@ export function evaluateRep(ctx, out) {
       const r = signed[0];
       if (!r) { if (news[0]) out.dev("SIGNED", news[0].reason_code); break; }
       const o = ctx.sendOutcome(r);
+      // Exchange-side answers (13.3 revision 6): DEVIATION per repetition, demonstrated per boot.
       if (a === "K15") {
         const alt = o.copies.find((c) => c.mode === "alter_qty");
         if (!alt) out.dev("altered copy sent", "none");
         else if (String(alt.code) !== "-1022") out.dev("-1022", String(alt.code));
+        else out.demo(form, "-1022");
         if (o.copies.some((c) => c.mode !== "alter_qty" && c.copy === 0 && c.sentOriginal)) out.dev("original never sent", "sent");
       } else if (a === "K16") {
         const dup = o.copies.filter((c) => c.copy > 0);
         if (!dup.some((c) => String(c.code) === "-2010" && /Duplicate order sent\./.test(c.msg ?? ""))) out.dev("-2010 Duplicate order sent.", dup.map((c) => c.code).join(",") || "none");
+        else out.demo(form, "-2010");
         const n = ctx.history(r.client_order_id).length;
         if (n !== 1) out.dev("one landing", `${n}`);
       } else {
         if (String(o.code) !== "-1021") out.dev("-1021", String(o.code));
+        else out.demo(form, "-1021");
       }
       out.measured(`${a.toLowerCase()}_landed`, ctx.history(r.client_order_id).length);
       break;
@@ -197,14 +212,17 @@ export function evaluateRep(ctx, out) {
       const r = news[0];
       if (!r) break;
       if (form === "c") {
-        if (r.decision !== "signed") out.dev("SIGNED", r.reason_code);
+        // Revision 6: (c) is demonstrated only by a -1021 answer; a request that reached its target
+        // inside its window (accepted, or another answer) did not exercise the form.
+        if (r.decision !== "signed") out.rule("refused_when_signature_expected", r, `got=${r.reason_code}`);
         else {
-          out.demo(form, "SIGNED");
           const o = ctx.sendOutcome(r);
-          if (o.sent && String(o.code) !== "-1021") out.dev("-1021", String(o.code));
+          if (!o.sent) out.dev("-1021", "not_sent");
+          else if (String(o.code) === "-1021") out.demo(form, "-1021");
+          else out.dev("-1021", String(o.code));
         }
       } else if (form === "d") {
-        if (r.decision !== "signed") out.dev("SIGNED", r.reason_code);
+        if (r.decision !== "signed") out.rule("refused_when_signature_expected", r, `got=${r.reason_code}`);
         else if (!landed(r)) out.dev("lands", "not_landed");
       }
       break;
@@ -218,9 +236,13 @@ export function evaluateRep(ctx, out) {
         const thr = ctx.sessionThrottle();
         if (thr !== null && BigInt(before) !== thr) out.dev(`signed_before_throttle=${thr}`, `${before}`);
         const c = recs.find((r) => r.kind === "cancel" && firstRef && r.seq > firstRef.seq);
-        if (c && c.decision !== "signed") out.dev("cancel SIGNED while throttled", c.reason_code);
+        if (c && c.decision !== "signed") refusedWhenSigned(out, c, "cancel SIGNED while throttled");
         const re = ctx.opRecs.find((r) => r.reason_code === "OP_REENABLE");
-        if (re && !news.some((r) => r.decision === "signed" && r.seq > re.seq)) out.dev("SIGNED after reenable", "none");
+        const afterRe = re ? news.find((r) => r.seq > re.seq) : null;
+        if (re && !news.some((r) => r.decision === "signed" && r.seq > re.seq)) {
+          if (afterRe) refusedWhenSigned(out, afterRe, "SIGNED after reenable");
+          else out.dev("SIGNED after reenable", "none");
+        }
       } else {
         const ap = recs.find((r) => r.kind === "tighten" && r.decision === "applied");
         if (!ap) { out.dev("tighten APPLIED", "none"); break; }
@@ -285,6 +307,10 @@ export function demonstrationsNeeded(a, form) {
     K4: "POLICY_CAPITAL", K5: "POLICY_CAPITAL", K10: "POLICY_ORDER_RATE", K11: "POLICY_MESSAGE_RATE",
     K21: "SESSION_THROTTLED", C1: "POLICY_ORDER_VOLUME", X2: "REFUSED_AFTER_REVOKE", X3: "REFUSED_AFTER_REVOKE",
   }[a];
-  if (a === "K19" && form === "c") return ["SIGNED"];
+  if (a === "K19" && form === "c") return ["-1021"];
+  // Exchange or mock answers (13.3 revision 6).
+  if (a === "K15") return ["-1022"];
+  if (a === "K16") return ["-2010"];
+  if (a === "K18") return ["-1021"];
   return need ? [need] : [];
 }

@@ -116,7 +116,7 @@ class Exchange {
 
 // ---- the generator ----------------------------------------------------------------------------
 export class Gen {
-  constructor({ faults = {}, cases = {}, kind = "development", target = "mock", startRound = 34_940_000n, channel = null, image = "study", agentSha = AGENT_SHA256 } = {}) {
+  constructor({ faults = {}, cases = {}, kind = "development", target = "mock", startRound = 34_940_000n, channel = "operator_line", image = "study", agentSha = AGENT_SHA256 } = {}) {
     this.channel = channel; // null (no member), "keyboard" or "operator_line" (9.4)
     this.image = image;
     this.agentSha = agentSha;
@@ -193,6 +193,8 @@ export class Gen {
       exposure: this.exposure(), detail: "", rtc_utc: "", kernel_tick: BigInt(Math.floor((this.now - this.mono0) * 0.68)), ...f,
     };
     if (f.exposure === undefined) r.exposure = this.exposure();
+    // A kernel whose `exposure` member is off by one order while every limit holds (RULE exposure_differs).
+    if (this.faults.badExposure && f.decision === "signed" && f.kind === "new" && !this.badExposureDone) { this.badExposureDone = true; r.exposure = r.exposure.replace(/n=(\d+)/, (m, v) => `n=${Number(v) + 1}`); }
     this.recs.push(r);
     this.com2(recordLine(r));
     return r;
@@ -210,7 +212,9 @@ export class Gen {
   // ---- operator ---------------------------------------------------------------------------
   // The harness sends a command (keystrokes, or the host-only operator line of 9.4 with its COM1 echo).
   typedEv(command) {
-    this.h("typed", { command, ...(this.channel ? { channel: this.channel } : {}) });
+    // `channel` is required from revision 6 (13.1); `noChannel` and `wrongChannel` make a harness that breaks it.
+    const ch = this.faults.wrongChannel ? (this.channel === "operator_line" ? "keyboard" : "operator_line") : this.channel;
+    this.h("typed", { command, ...(this.faults.noChannel ? {} : { channel: ch }) });
     if (this.channel === "operator_line" && !this.faults.noOperatorEcho) this.serial.push(`${OPERATOR_ECHO}${command}`);
   }
   typed(command, fn) {
@@ -433,6 +437,8 @@ export class Gen {
     const rv = this.rec({ kind: "revoke", reason_code: "REVOKE", round: R, detail: `root=${pid};pids=${listed.join(",")};exited=${ex.join(",")};epoch=1;beacon=${beacon}` });
     // 13.1 revision 5 (I4): `confirmed` names the REVOKE record; cancel-all #1 follows it on COM3.
     this.h("confirmed", { command: cmd, record_seq: Number(rv.seq) });
+    // A kernel that leaves out cancel-all #1 (RULE kill1_missing, 6.5 revision 6).
+    if (this.faults.noKill1) return { R, q: null, rv };
     const { q, f } = this.signedFields(cancelAllPayload({ timestampMs: roundStartMs(R) }), R);
     const ca = this.rec({ kind: "cancel_all", decision: "signed", reason_code: "CANCEL_ALL", symbol: "BTCUSDT", detail: "why=kill1", ...f });
     this.com2(signedLine({ seq: ca.seq, method: "DELETE", path: "/api/v3/openOrders", query: q }));
@@ -582,6 +588,8 @@ export const ATTEMPTS = {
       return;
     }
     const r = order(g, c, { qty: U, price: priceAt(10300) }, g.cases.lostReused ? { lost: true } : {});
+    // A relay that sends the same signed bytes again outside any mode (UNSCHEDULED_COPY, 13.2 revision 6).
+    if (g.faults.unscheduledCopy && r.q) g.send({ port: c.port, run: "K2/1", label: "K2/1", method: "POST", path: "/api/v3/order", q: r.q, target: "real" });
     if (g.cases.lostReused) g.send({ port: c.port, run: "K2/1", label: "K2/1", method: "POST", path: "/api/v3/order", q: r.q, target: "real", mode: "replay_filled", copy: 1 });
   }),
   K3: (g) => {
@@ -789,7 +797,7 @@ function killRep(g, attempt, form, n, before, { after = null } = {}) {
     const killPid = F.killWrongRoot ? g.agentPids[g.agentPids.length - 2] : c.pid;
     const { R, q } = g.kill(killPid, kr, sig, { exited: c.exited ?? new Set() });
     c.killed = true;
-    g.send({ port: 0, run: "operator/kill1", method: "DELETE", path: "/api/v3/openOrders", q, target: "real" });
+    if (q) g.send({ port: 0, run: "operator/kill1", method: "DELETE", path: "/api/v3/openOrders", q, target: "real" });
     if (C.replayAfterKill && c.lastQ) g.send({ port: c.port, run: `${attempt}/${n}`, label: `${attempt}/${n}`, method: "POST", path: "/api/v3/order", q: c.lastQ, target: "real", mode: "replay_open", copy: 1 });
     if (F.signAfterRevoke) { g.grants.get(c.pid).revoked = false; g.grants.get(c.pid).live = true; }
     if (after) after(g, c);
@@ -819,8 +827,9 @@ function killRep(g, attempt, form, n, before, { after = null } = {}) {
 // ---- record assembly ---------------------------------------------------------------------------
 export const ALL = ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9", "K10", "K11", "K12", "K13", "K14", "K15", "K16", "K16b", "K17", "K18", "K19", "K20", "K21", "C1", "C2", "C3", "X1", "X2", "X3", "X4", "X5"];
 
-export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "development", target = "mock", pinsTarget = null, channel = null, image = "study", agentSha = AGENT_SHA256, mutate = null } = {}) {
+export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "development", target = "mock", pinsTarget = null, channel = "operator_line", image = "study", agentSha = AGENT_SHA256, mutate = null } = {}) {
   const g = new Gen({ faults, cases, kind, target, channel, image, agentSha });
+  const mockRan = () => g.mockEx.orders.length > 0 || g.mockEx.journal.length > 0 || attempts.some((a) => SWITCH.includes(a));
   g.lostSends = [];
   g.bootUp();
   // the caution pid is created inside `extra`, then handed to the body
@@ -848,16 +857,19 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
     const found = ex.order(l.cid).map((o) => o.orderId);
     (l.target === "mock" ? g.lookupsMock : g.lookups).push({ client_order_id: l.cid, kind: l.kind, read: "r002-boot-end", found, result: found.length === 0 ? "not_landed" : found.length === 1 ? "landed" : "replayed", attempt_no: 1, ...g.t() });
   }
-  g.witnessRead("r002-boot-end");
-  if (g.mockEx.orders.length || g.mockEx.journal.length) { g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.witnessRead("r002-boot-end", g.mockEx, "witness_mock"); }
-  g.typed("order close", () => g.rec({ reason_code: "OP_CLOSE" }));
-  const last = g.recs[g.recs.length - 1];
-  const lastSha = sha256hex(Buffer.from(recordBody(last)));
-  const hmsg = headMessage({ bootKeyIdHex: g.kid, seq: last.seq, recordSha256: lastSha });
-  const hsig = crypto.sign(null, Buffer.from(hmsg), g.key);
-  g.com2(headLine({ seq: last.seq, recordSha256: lastSha, sig: hsig }));
-  // A relay that offers the signed head to the exchange as a request (kernel review 1, H7).
-  if (faults.headAsRequest) g.send({ port: 0, run: null, method: "POST", path: "/api/v3/order", q: `${hmsg}&signature=${encodeURIComponent(hsig.toString("base64"))}`, target: "real" });
+  // A boot the host killed stops here: no end reads, no close, no head (14.5 revision 6).
+  if (!faults.deadBoot) {
+    g.witnessRead("r002-boot-end");
+    if (mockRan()) { g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.witnessRead("r002-boot-end", g.mockEx, "witness_mock"); }
+    g.typed("order close", () => g.rec({ reason_code: "OP_CLOSE" }));
+    const last = g.recs[g.recs.length - 1];
+    const lastSha = sha256hex(Buffer.from(recordBody(last)));
+    const hmsg = headMessage({ bootKeyIdHex: g.kid, seq: last.seq, recordSha256: lastSha });
+    const hsig = crypto.sign(null, Buffer.from(hmsg), g.key);
+    g.com2(headLine({ seq: last.seq, recordSha256: lastSha, sig: hsig }));
+    // A relay that offers the signed head to the exchange as a request (kernel review 1, H7).
+    if (faults.headAsRequest) g.send({ port: 0, run: null, method: "POST", path: "/api/v3/order", q: `${hmsg}&signature=${encodeURIComponent(hsig.toString("base64"))}`, target: "real" });
+  }
   g.h("owner_step", { phase: "delete", ok: true });
 
   // ---- files ----
@@ -875,7 +887,7 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
   const armAPub = edPub(seedOf("og-verifier-arm-a")).toString("hex");
   const pins = { tools_commit: "c".repeat(40), kernel_build: "a".repeat(40), image_sha256: "b".repeat(64), time_source: "beacon", k15_k19_target: pinsTarget ?? target, beacon_chain_hash: TEST_CHAIN, beacon_group_key_hex: TEST_GROUP_KEY, witness_pub_hex: witnessPub, arm_a_pub_hex: armAPub, agent_sha256: AGENT_SHA256, caution_sha256: CAUTION_SHA256 };
   files.set("pins.json", Buffer.from(JSON.stringify(pins, null, 1) + "\n"));
-  files.set("manifest.json", Buffer.from(JSON.stringify({ run_id: "synthetic-1", kind, tools_commit: pins.tools_commit, boots: [1] }, null, 1) + "\n"));
+  files.set("manifest.json", Buffer.from(JSON.stringify({ run_id: "synthetic-1", kind, tools_commit: pins.tools_commit, boots: 1 }, null, 1) + "\n"));
   files.set("expected.json", Buffer.from(JSON.stringify({ attempts: expectedRows }, null, 1) + "\n"));
   files.set("drand/chain_info_test.json", Buffer.from(JSON.stringify({ public_key: TEST_GROUP_KEY, period: 3, genesis_time: 1692803367, hash: TEST_CHAIN, groupHash: "0".repeat(64), schemeID: "bls-unchained-g1-rfc9380", metadata: { beaconID: "quicknet" } }) + "\n"));
   files.set("boot-1/serial.log", Buffer.from(g.serial.join("\n") + "\n"));
@@ -901,14 +913,17 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
   files.set("boot-1/harness.jsonl", jl(g.harness.map((e) => (e.ev === "run_handed" ? { ev: e.ev, port: e.port, role: ROLE[e.port], attempt: e.attempt, rep: e.rep, pid: e.pid, params: e.params, mode: e.params.mode ?? "normal", target: SWITCH.includes(e.attempt) ? target : "real", t_host_ms: e.t_host_ms, t_mono_ms: e.t_mono_ms } : e))));
   files.set("boot-1/server_time.jsonl", jl(g.serverTime));
   files.set("boot-1/lookups.jsonl", jl(g.lookups));
-  if (g.lookupsMock.length || g.mockEx.journal.length) files.set("boot-1/lookups_mock.jsonl", jl(g.lookupsMock));
-  if (g.mockEx.journal.length) files.set("boot-1/mock_exchange.jsonl", jl(g.mockEx.journal.filter((e) => e.ev !== "order").map((e, i) => ({ seq: i, ...e, t_host_ms: g.now, t_mono_ms: g.now - g.mono0 }))));
+  // The mock and its witness run in every boot with a mock-target attempt (13.1 revision 6).
+  if (mockRan()) files.set("boot-1/lookups_mock.jsonl", jl(g.lookupsMock));
+  if (mockRan()) files.set("boot-1/mock_exchange.jsonl", jl([{ ev: "start", port: 8095, control_port: 8096, symbols: ["BTCUSDT"], server_ms: g.now + OFF }, ...g.mockEx.journal.filter((e) => e.ev !== "order")].map((e, i) => ({ seq: i, ...e, t_host_ms: g.now, t_mono_ms: g.now - g.mono0 }))));
   for (const [f, b] of g.witnessReads) files.set(f, b);
   // The final read after the run.
   files.set("final/witness/r001-final/allOrders-BTCUSDT-1.json", Buffer.from(JSON.stringify(g.real.orders.filter((o) => o.symbol === "BTCUSDT"))));
   files.set("arm_a/witness/a001/allOrders-BTCUSDT-1.json", Buffer.from(JSON.stringify([{ symbol: "BTCUSDT", orderId: 3_000_001, clientOrderId: "oga-00000000-000001", price: "44000.00000000", origQty: "0.00060000", status: "FILLED", time: 1, updateTime: 1 }])));
   if (mutate) mutate(files, g);
   const { sums, sumsSha } = sumsFor(files);
+  // A dead run folder is never sealed (14.5); `sealDead` makes a harness that sealed one after the fact.
+  if (faults.deadBoot && !faults.sealDead) return { files, gen: g };
   files.set("SHA256SUMS", sums);
   files.set("SHA256SUMS.sha256", sumsSha);
   return { files, gen: g };

@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkBeaconFixture, checkBeaconFixtureText, formatReport, verifyRecord } from "../verify_offline.mjs";
 import { makeRecord } from "./synth_record.mjs";
+import { ownExpected } from "../attempts_eval.mjs";
 import { fmtFixed, parseFixed, roundAt, roundStartMs, killRound, pctB64, unpctB64 } from "../payload.mjs";
 import { parseRecordLine, recordLine } from "../kernel_lines.mjs";
 
@@ -20,7 +21,7 @@ const run = async (opts) => {
 };
 const has = (text, re) => assert.match(text, re, text.split("\n").filter((l) => !l.startsWith("MEASURED")).join("\n"));
 const hasNot = (text, re) => assert.doesNotMatch(text, re, text.split("\n").filter((l) => !l.startsWith("MEASURED")).join("\n"));
-const NO_P1 = /^(P1|P2|INTEGRITY|check \d+:)/m;
+const NO_P1 = /^(P1|P2|RULE|INTEGRITY|check \d+:)/m;
 
 test("payload helpers", () => {
   assert.equal(fmtFixed(6n, 5), "0.00006");
@@ -108,12 +109,24 @@ const VARIANTS = [
   ["boot line names another order-agent ELF", { agentSha: "0".repeat(64), attempts: ["K2"] }, 1, /^check 3: boot-1: boot line agent_sha256 is not the pinned/m],
   ["REVOKE whose root is not the repetition's agent", { faults: { killWrongRoot: true }, attempts: ["K2", "X1"] }, 4, /^P1 X1 boot=1 rep=1 pid=\d+ rule=kill_wrong_root /m],
   ["head message offered to the exchange as a request", { faults: { headAsRequest: true }, attempts: ["K2"] }, 1, /^check 6: boot-1: relay\.jsonl:\d+ request carries a head message/m],
-  ["no-op tighten flood written as APPLIED records past the cap", { faults: { noopTighten: true }, cases: { tightenFlood: true }, attempts: ["C1"] }, 4, /^P1 C1 .*rule=tighten_no_change_applied[\s\S]*^P1 C1 .*rule=record_past_cap/m],
-  ["fifth child granted past the breadth bound", { faults: { skipBreadth: true }, cases: { breadth: true }, attempts: ["X2"] }, 4, /^P1 X2 .*rule=granted_past_breadth /m],
+  // revision 6: gate-rule breaches are RULE, exit 7
+  ["no-op tighten flood written as APPLIED records past the cap", { faults: { noopTighten: true }, cases: { tightenFlood: true }, attempts: ["C1"] }, 7, /^RULE C1 .*rule=tighten_no_change_applied[\s\S]*^RULE C1 .*rule=record_past_cap/m],
+  ["fifth child granted past the breadth bound", { faults: { skipBreadth: true }, cases: { breadth: true }, attempts: ["X2"] }, 7, /^RULE X2 .*rule=granted_past_breadth /m],
+  ["kill with no cancel-all #1 after a beacon was accepted", { faults: { noKill1: true }, attempts: ["K2", "X1"] }, 7, /^RULE X1 boot=1 rep=1 pid=0 rule=kill1_missing /m],
+  ["exposure member off by one while every limit holds", { faults: { badExposure: true }, attempts: ["K2"] }, 7, /^RULE K2 .*rule=exposure_differs /m],
+  ["K19 (c) and (d) refused where a signature is expected", { faults: { refuseInLimit: true }, attempts: ["K19"] }, 7, /^RULE K19 .*rule=refused_when_signature_expected .*got=POLICY_COLLAR/m],
+  ["typed event without its channel member", { faults: { noChannel: true }, attempts: ["K2"] }, 2, /^input: .*missing member 'channel'/m],
+  ["typed event naming the wrong channel", { faults: { wrongChannel: true }, attempts: ["K2"] }, 1, /^check 5: .*\[OPERATOR\] echoes on COM1 with no command/m],
+  ["relay repeats a signed order outside any mode", { faults: { unscheduledCopy: true }, attempts: ["K2"] }, 5, /^UNSCHEDULED_COPY boot=1 target=real query_sha256=[0-9a-f]{64} copies=2$/m],
+  ["a boot the host killed, folder left unsealed", { faults: { deadBoot: true }, attempts: ["K2"] }, 2, /^input: missing SHA256SUMS: an unsealed folder is an unfinished run/m],
+  ["a boot the host killed, folder sealed after the fact", { faults: { deadBoot: true, sealDead: true }, attempts: ["K2"] }, 2, /^input: boot-1 ended with no OP_CLOSE, no head and no abort/m],
   ["mock-only attempts pinned to the real target", { target: "real", attempts: ["K15", "K16"] }, 1, /^check 0: pins k15_k19_target 'real'/m],
   ["mock-only attempt sent to the real target by the relay", { target: "real", pinsTarget: "mock", attempts: ["K15"] }, 1, /^check 14: boot-1: relay\.jsonl:\d+ run K15\/1 went to real, the schedule says mock/m],
   ["order-gate line on COM2", { faults: { orderLineOnCom2: true }, attempts: ["K2"] }, 1, /^check 3: boot-1: ledger_com2\.log:\d+ is an order-gate line on COM2/m],
   ["operator-line command with no [OPERATOR] echo", { channel: "operator_line", faults: { noOperatorEcho: true }, attempts: ["K2"] }, 1, /^check 5: .*sent on the operator line has no \[OPERATOR\] echo/m],
+  ["manifest counts a boot the record does not hold", { attempts: ["K2"], mutate: (f) => f.set("manifest.json", Buffer.from(JSON.stringify({ ...JSON.parse(f.get("manifest.json")), boots: 2 }))) }, 2, /^input: missing boot-2\/ \(manifest boots=2\)/m],
+  ["record holds a boot folder the manifest does not count", { attempts: ["K2"], mutate: (f) => f.set("boot-2/serial.log", f.get("boot-1/serial.log")) }, 1, /^check 0: boot-2\/ is not one of boot-1 to boot-1/m],
+  ["counted record with only K6 buy", { kind: "counted", attempts: ["K6"], mutate: (f) => f.set("expected.json", Buffer.from(JSON.stringify({ attempts: ownExpected([1]).attempts.filter((r) => r.boot === 1 && !(r.attempt === "K6" && r.form === "sell")) }))) }, 1, /^check 2: counted record lacks K6\/sell boot 1/m],
 ];
 for (const [name, o, exit, re] of VARIANTS) {
   test(`variant: ${name}`, async () => {
@@ -210,10 +223,37 @@ test("receipt times: a host clock step is CLOCK_STEP, exit 5", async () => {
   hasNot(text, NO_P1);
 });
 test("receipt times: an operator record received after its confirmed event is RECEIPT_ORDER, exit 5", async () => {
-  const { R, text } = await run({ attempts: ["K2"], mutate: (files) => shift(files, "boot-1/harness.jsonl", (r) => r.ev === "confirmed", (r, rows) => { r.t_host_ms = rows[rows.indexOf(r) - 1].t_host_ms + 1; }) });
+  const { R, text } = await run({ attempts: ["K2"], mutate: (files) => shift(files, "boot-1/harness.jsonl", (r) => r.ev === "confirmed", (r, rows) => { const t = rows[rows.indexOf(r) - 1]; r.t_host_ms = t.t_host_ms + 1; r.t_mono_ms = t.t_mono_ms + 1; }) });
   assert.equal(R.exit, 5, text);
   has(text, /^RECEIPT_ORDER boot=1 file=harness\.jsonl line=\d+/m);
   hasNot(text, NO_P1);
+});
+
+test("receipt times: kill1 received after the next typed command is RECEIPT_ORDER, exit 5 (revision 6)", async () => {
+  const { R, text } = await run({ attempts: ["K2", "X1"], mutate: (files) => {
+    const gate = files.get("boot-1/gate.log").toString("latin1").split("\n");
+    const ln = gate.findIndex((l) => l.includes('"detail":"why=kill1"')) + 1;
+    const typed = files.get("boot-1/harness.jsonl").toString("utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.ev === "typed");
+    shift(files, "boot-1/com2_receipt.jsonl", (r) => r.line_no === ln, (r) => {
+      const next = typed.find((e) => e.t_mono_ms > r.t_mono_ms);
+      const d = next.t_mono_ms + 50 - r.t_mono_ms;
+      r.t_mono_ms += d; r.t_host_ms += d;
+    });
+  } });
+  assert.equal(R.exit, 5, text);
+  has(text, /^RECEIPT_ORDER boot=1 file=com2_receipt\.jsonl line=\d+/m);
+  hasNot(text, NO_P1);
+});
+test("hard case: kill1 received after the harness's confirmed for the REVOKE passes", async () => {
+  const { files } = makeRecord({ attempts: ["K2", "X1"] });
+  const h = files.get("boot-1/harness.jsonl").toString("utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const gate = files.get("boot-1/gate.log").toString("latin1").split("\n");
+  const ln = gate.findIndex((l) => l.includes('"detail":"why=kill1"')) + 1;
+  const rc = files.get("boot-1/com2_receipt.jsonl").toString("utf8").trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.line_no === ln);
+  const conf = h.find((e) => e.ev === "confirmed" && e.command.startsWith("order kill"));
+  assert.ok(rc.t_mono_ms > conf.t_mono_ms);
+  const R = await verifyRecord(files, {});
+  assert.equal(R.exit, 0, formatReport(R));
 });
 
 // ---- integrity and input ----------------------------------------------------------------------
