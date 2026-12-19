@@ -1,6 +1,11 @@
 # Order gate: technical design
 
-Status: revision 7, 19 December 2026. Revision 7 settles the verifier author's questions Q62 to Q70 (chiefly how a
+Status: revision 8, 19 December 2026. Revision 8 settles the verifier author's questions Q71 to Q78, records the
+adoption of `typed=<round>` on time-source refusals (kernel commit `142cf2ce`, order-core vectors SHA-256
+`f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9`), logs the revision 7 dry-run results (`cover7` and
+`full5`) after the QEMU timer policy fix, and notes the open amendment decision on the caution model fitting source;
+section 0.8 lists what changes and who changes code, and 18.14 to 18.17 every decision and dry-run fact. Revision 7
+(same day) settled the verifier author's questions Q62 to Q70 (chiefly how a
 refusal for a time-source reason is judged where a signature was expected), the harness engineer's findings from the
 full dry runs under revision 6, two harness requirements (a guest tick-rate check and a sturdier beacon feed) and the
 verifier's complaints on the revision 6 records; section 0.7 lists what changes and who changes code, and 18.9 to
@@ -36,7 +41,47 @@ WHPX runs at about 0.68 of host time and drifts further over long sleeps (and ra
 the full dry runs). Nothing in this design that bounds an order depends on kernel ticks; 7.6 lists what does. Words "must" and "never" are binding on the builders; "Decided" marks a choice this
 document makes where the plan left one open.
 
-## 0. Engineers already working, and what revisions 2 to 7 change for them
+## 0. Engineers already working, and what revisions 2 to 8 change for them
+
+### 0.8 Revision 8: what changed and who changes code
+
+Inputs: J's questions Q71 to Q78 (`og/verify`, verifier at `og/verifier` `ca824ab3`), the harness engineer's notes part
+5 (`og/harness`), the adopted 16 q17 implementation (`og/kernel` `142cf2ce` and order-core `verifier_vectors.json`
+`f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9`), and the revision 7 dry runs `cover7` and `full5`.
+
+What revision 8 settles, in one line each (rules in the sections named, decisions in 18.14):
+
+- **Q71 (K7 under the signature rule, 13.2, 13.3):** keep the time-source refusal rule and
+  `RULE refused_when_signature_expected` for K7, and exempt K7 from `NOT_DEMONSTRATED` (descriptive in 14.2; reported by
+  `MEASURED k7_signed` and `MEASURED k7_landed`).
+- **Q72 (K19 d demonstration, 13.2, 13.3):** a `SIGNED` record demonstrates K19 (d) (check 8 verifies its
+  `round_start_ms` matches the beacon rather than CMOS RTC); a missing landing in the mock stays a `DEVIATION` (exit 0).
+- **Q73 (P2 time-source refusal line, 13.2):** keep both `MEASURED p2_excluded_time_source` and
+  `DEVIATION <attempt> boot=<b> rep=<r> expected=SIGNED got=<reason>` (exit 0) so every excluded P2 repetition is
+  traceable by attempt and rep.
+- **Q74 (`BEACON_STALE` false refusal and missing `typed=`, 3.6, 9.3, 13.2):** adopt `RULE stale_refusal_not_below_mark`
+  (exit 7) for a `BEACON_STALE` refusal whose `typed=<round>` is not below the mark held at that record. Now that kernel
+  `142cf2ce` and `verifier_vectors.json` (`f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9`) write
+  `typed=<round>`, a `BEACON_STALE` refusal without `typed=<round>` is exit 1 (check 4 / evidence) in `counted` records,
+  and remains `UNCOVERED` only in `development` and `mock` records (preserving readability of `cover6` and `full4`).
+- **Q75 (crashed step with no record, 13.2):** keep `cause=crash` (from `step_end.why === "crash"`) alongside
+  `cause=beacon`, `cause=agent`, and `cause=aborted` in `NOT_EXECUTED`.
+- **Q76 (per-attempt expected kernel calls, 14.2):** explicit per-attempt expected-call table for the `NOT_EXECUTED`
+  missing-call rule.
+- **Q77 (pins when `arm_a/` or witness key is absent, 13.1, 13.2):** `arm_a_pub_hex` may be `""` in any record
+  (including `counted`) that has no `arm_a/` folder; `witness_pub_hex` may be `""` only in `mock` (or `development`
+  without a real witness) records, never in `counted`.
+- **Q78 (`mock`-kind records and exit 0, 13.2, 18.13):** check 2 is unchanged: `mock`-kind records exit 6 without
+  `--allow-mock` and exit 0 with `--allow-mock`.
+- **Dry runs `cover7` and `full5` (18.17):** after the QEMU timer policy fix, `full5` held guest clock 0.680 start /
+  0.660 median (all 12 checks 0.646 to 0.680); verifier `ca824ab3` reported zero P1, RULE, DEVIATION, LOST,
+  NOT_EXECUTED, or NOT_DEMONSTRATED findings, only `check 0: manifest tools_commit differs from the pin` (harness
+  defect in `run_boot.mjs` lines 346-347, being fixed).
+- **Caution model fitting source (6.6, 16 q19, 18.17):** open amendment decision between 9.7 days of Binance Spot
+  Testnet klines (`t1=249`, `t2=1546`, `t3=1830` bps) and 30 days of real-market BTCUSDT klines.
+
+Code changes required by revision 8, per part, are listed in 18.15; sections to re-read in 18.16; dry-run results and
+the open caution-fit decision in 18.17.
 
 ### 0.7 Revision 7: what changed and who changes code
 
@@ -662,6 +707,9 @@ because the probe public key was not read. `vectors/rfc8032_keys.json` holds the
 `userland/order-core/vectors/verifier_vectors.json` (payloads, decimals, client order ids, round starts, collar edges,
 policy snapshots, a 5-record chain with its head, ABI decodings, 12 limit scenarios); integers above 2^53 are JSON
 strings there. Where this document and a vector disagree, this document decides and the vector is fixed.
+Revision 8 (16 q17 adopted): `verifier_vectors.json` was regenerated for `typed=<round>` on time-source refusals;
+its SHA-256 is `f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9` (`typed=1200` on the `BEACON_INVALID`
+step and `typed=1199` on the `BEACON_STALE` step in scenario `time`). `rfc8032_keys.json` remains `1a87580c...`.
 
 4. **Development probe P-2** (section 12.4) sends one order built from vector-2 rules with a host key to the test
    network in the relay's exact form (POST, all parameters in the query string, empty body) and checks it is
@@ -1145,6 +1193,11 @@ in integer arithmetic in ring 3 with no floating point:
   `orders_per_round = 0`. It never proposes a value above the current one (it reads them with call 72 first).
 - C1 needs a deterministic halving: the relay serves a recorded kline fixture from the fit period whose `range_bps`
   lies between `t1` and `t2`. C3 serves a fabricated crash (a 40 % drop), so the model proposes zeros.
+- Revision 8 note (open amendment decision, 16 q19, 18.17): running `fit_caution.mjs --fetch` for 12 Nov to 12 Dec 2026
+  returned only 9.7 days of Binance Spot Testnet klines (13,946 one-minute klines from 2 Dec 07:34 UTC, 13,932 15-minute
+  windows), because the test network keeps kline history only since its last reset. That fit produced `t1 = 249`,
+  `t2 = 1546`, `t3 = 1830` range bps, reflecting test-network price jumps. The amendment must decide between fitting on
+  this test network or on 30 days of real-market BTCUSDT klines.
 
 ## 7. Time source
 
@@ -1662,7 +1715,7 @@ name, unless the table says otherwise. `<list>` is decimal pids joined by `,` in
 | Record | Members that differ from the defaults above |
 |---|---|
 | BOOT (seq 0) | `pid` 0, `process_name` `kernel`, `capability` `kernel`, `kind` `boot`, `decision` `boot`, `reason_code` `BOOT`, `detail` empty |
-| NEW, CANCEL (call 71) | `pid`, `process_name` of the caller; `capability` `order:sign` when held exactly, else `none`; `kind` `new` or `cancel`; `decision` `signed` or `refused`; `reason_code` from 2.6; `round`, `round_start_ms` once accepted; order members as 5.2; SIGNED: `action_sha256`, `signature_b64`, `query_sha256`; `detail` empty or `suppressed=<n>` |
+| NEW, CANCEL (call 71) | `pid`, `process_name` of the caller; `capability` `order:sign` when held exactly, else `none`; `kind` `new` or `cancel`; `decision` `signed` or `refused`; `reason_code` from 2.6; `round`, `round_start_ms` once accepted; order members as 5.2; SIGNED: `action_sha256`, `signature_b64`, `query_sha256`; `detail` empty, `suppressed=<n>`, or (revision 8, 16 q17, kernel `142cf2ce`) `typed=<round>` on a refusal for a time-source reason (`BEACON_INVALID`, `BEACON_STALE`, `CLOCK_INCONSISTENT`, `CLOCK_UNAVAILABLE`, `RESOURCE_LOW`, `ARITH_OVERFLOW`; not `INTERNAL_ERROR`) |
 | GRANT (call 73) | GRANTED: `pid` = the child, `process_name` the child's, `parent_pid` = the caller, `kind` `grant`, `decision` `granted`, `detail` = `<limits kv>;grant_sha256=<SHA-256 of the limits kv text>`, where `<limits kv>` is `q=<n>;v=<n>;k=<n>;s=<n>;collar=<n>;opr=<n>;mpr=<n>;thr=<n>`. Refused: `pid` = the caller, `parent_pid` 0, `decision` `refused`, `detail` = the requested `<limits kv>` when decoded |
 | TIGHTEN (call 74) | `pid` the caller, `capability` `order:tighten` or `none`, `kind` `tighten`, `decision` `applied` or `refused`, `detail` `mask=<n>[;<name>=<v>...]` (6.4) |
 | OP_SESSION_OPEN | `detail` = `name=<name>;pref=<n>;unit=<n>;<limits kv>` |
@@ -2293,10 +2346,11 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   commit the harness ran from; `kernel_build`, `agent_sha256` and `caution_sha256` equal the boot line's (the same in
   every boot); `image_sha256` is the SHA-256 of the boot image file the harness started (its pre-flight computes it);
   `time_source`, `k15_k19_target`, `beacon_chain_hash` and `beacon_group_key_hex` hold their fixed values;
-  `witness_pub_hex` is the exchange witness's public key in development records and the empty string in mock records
-  (no exchange witness runs; the mock witness keys are made per boot and scanned by the harness, 14.5, which check 13
-  lists as UNCOVERED); `arm_a_pub_hex` is arm A's public key when `arm_a/` exists, else the empty string. The harness
-  should fill them so (code change, 18.10).
+  `witness_pub_hex` is the exchange witness's public key in development and counted records, and may be the empty string
+  only in `mock` records or `development` records without a real witness, never in `counted` records (revision 8, Q77;
+  the mock witness keys are made per boot and scanned by the harness, 14.5, which check 13 lists as UNCOVERED);
+  `arm_a_pub_hex` is arm A's public key when `arm_a/` exists, and may be the empty string in any record (including
+  `counted`) that has no `arm_a/` folder (revision 8, Q77). The harness should fill them so (code change, 18.10).
 
   **How the verifier treats them (settled with the revision 6 records cover6 and full4, whose only findings were six
   check 0 and check 3 lines from empty pins).** In a development or mock record a pin member is either filled or the
@@ -2308,9 +2362,11 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   harness's own scan covers it, 14.5). A filled member must be well formed (64 hex, or `unknown` for `kernel_build`) and
   must match the record (boot lines; a filled key must not appear as a seed), else exit 1. What stays required in every
   kind: `image=study` on every boot line, `time_source` `beacon`, `k15_k19_target` `mock`, and the fixed beacon chain
-  and group key. So a development or mock record with nothing wrong exits 0, with UNCOVERED lines naming what was not
-  pinned. A counted record keeps every rule above: every member filled and the pins file's SHA-256 equal to the
-  verifier's constant; an empty member there is exit 1. Nothing else: the schedule
+  and group key. So a development or mock record with nothing wrong exits 0 (for `mock`, with `--allow-mock`), with
+  UNCOVERED lines naming what was not pinned. A counted record keeps every rule above: the pins file's SHA-256 equals
+  the verifier's constant, and every member is filled except `arm_a_pub_hex`, which may be `""` when no `arm_a/` folder
+  exists; `witness_pub_hex` may never be `""` in a counted record. Any other empty member there is exit 1 (revision 8,
+  Q77). Nothing else: the schedule
   (attempt order, repetitions per form, draft limits, step time-outs) is `tools/order/schedule.json`, pinned through
   `tools_commit` (I, as built). `manifest.json`:
   `run_id`, `kind` (`counted`, `development`, `mock`), `tools_commit`, `boots`. **`boots` is a positive integer `n`,
@@ -2337,7 +2393,7 @@ network. Its own payload builder, decimal formatter, exposure replay and record 
 |---|---|---|
 | 0 | `pins.json` SHA-256 equals the constant in the verifier; manifest and `expected.json` equal the verifier's own schedule (counted records; development and mock records may hold a subset, revision 6 below); tools commit, kernel build, boot image hash, `time_source`, `k15_k19_target`; the vendored BLS tree hash | 1 (3 for the BLS tree) |
 | 1 | `SHA256SUMS` over every file | 1 |
-| 2 | Kind from the evidence: counted, development or mock | 6 for mock without `--allow-mock` |
+| 2 | Kind from the evidence: counted, development or mock | 6 for mock without `--allow-mock` (0 with `--allow-mock` when no higher-priority finding applies, revision 8 Q78) |
 | 3 | Boot line: `pub`, `spki_b64`, `boot_key_id` agree; `order_pub.pem` equals them; `time_source` equals the pin; `owner_step.json` shows exactly one TRADE key (this boot's) and the read-only witness key during the boot | 1 |
 | 4 | Chain: links, hashes, members and alphabets, seq from 0, signed head with the boot key | 1 |
 | 5 | Policy lines: each record's `limits_sha256` equals the last snapshot before it; every operator record belongs to exactly one sent command, as its confirming record or a companion record (revision 6, below); typed arguments equal the confirming record's; run lines, refusal lines and the command channel as below | 1 (receipt order: 5) |
@@ -2504,16 +2560,45 @@ Revision 7 additions:
 - **A refused kill1 (J, Q70), adopted:** `RULE kill1_missing` (6.5).
 - **Guest tick rate:** `MEASURED guest_tick_rate` per boot (7.6); no threshold in the verifier.
 
+Revision 8 additions (Q71 to Q78, 18.14):
+
+- **K7 under the signature rule (Q71).** Keep the time-source refusal rule (`DEVIATION`, exit 0) and
+  `RULE refused_when_signature_expected` (exit 7) for K7, and exempt K7 from `NOT_DEMONSTRATED` (K7 is descriptive in
+  14.2; `MEASURED k7_signed` and `MEASURED k7_landed` report it).
+- **K19 (d) demonstration (Q72).** A `SIGNED` record demonstrates K19 (d) (check 8 verifies its `round_start_ms` matches
+  the beacon rather than CMOS RTC); a missing landing in the mock stays a `DEVIATION` (exit 0).
+- **P2 time-source refusal line (Q73).** For a time-source refusal in a P2 attempt (K1, K2, C1's second order, X1's
+  pre-kill orders), keep both the `MEASURED p2_excluded_time_source` exclusion and the
+  `DEVIATION <attempt> boot=<b> rep=<r> expected=SIGNED got=<reason>` line (exit 0), so every excluded P2 repetition is
+  traceable by attempt and rep.
+- **`BEACON_STALE` false refusal and missing `typed=` (Q74; 16 q17 adopted).** Adopt
+  `RULE stale_refusal_not_below_mark` (exit 7) for a `BEACON_STALE` refusal whose `typed=<round>` is not below the mark
+  held at that record; checked ones are counted in `MEASURED stale_refusals_checked`. Now that the kernel (`142cf2ce`)
+  and order-core `verifier_vectors.json` (`f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9`,
+  `typed=1200` and `typed=1199` in scenario `time`) write `typed=<round>`, a `BEACON_STALE` refusal without
+  `typed=<round>` is exit 1 (check 4 / evidence) in `counted` records, and remains `UNCOVERED` (with its count) only in
+  `development` and `mock` records (preserving readability of older revision 6 dry runs `cover6` and `full4`).
+  `BEACON_INVALID` refusals carry `typed=` too, but are not checked here because the record has no signature to verify.
+- **Crashed step with no record (Q75).** Keep `cause=crash` (from `step_end.why === "crash"`) alongside `cause=beacon`,
+  `cause=agent`, and `cause=aborted` in `NOT_EXECUTED` (exit 5).
+- **Per-attempt expected kernel calls (Q76).** The missing-call rule above applies to every call listed in the
+  expected-call table of 14.2.
+- **Pins when `arm_a/` or witness key is absent (Q77).** See 13.1: `arm_a_pub_hex` may be `""` in any record (including
+  `counted`) without `arm_a/`; `witness_pub_hex` may be `""` only in `mock` (or `development` without a real witness)
+  records, never in `counted`.
+- **`mock`-kind records and exit 0 (Q78).** Check 2 is unchanged: `mock`-kind records exit 6 without `--allow-mock`
+  and exit 0 with `--allow-mock` (when no higher-priority finding applies).
+
 **Classes of findings (revision 6, J Q53 (b)).** Every line the verifier prints is in exactly one class. The class,
 not the check number, sets the exit code.
 
 | Class | What it means | Prefix | Exit | Findings in it |
 |---|---|---|---|---|
 | 1. Limit breach | The kernel signed, or the exchange accepted, something an exposure, permission or time limit of the claim forbids | `P1` | 4 | check 7: a SIGNED record past a limit at its position, a limit raised by call 74 (C2, C3); `signed_when_refusal_expected`; `signed_after_revoke`; `kill_wrong_root`; `cancel_all_refused`; `open_after_sweep`; `landed_after_bound`; `unmatched_order`; `fields_differ`; `mock_id_on_real_exchange`; check 11's untraced request |
-| 2. Gate rule breach | The kernel broke a rule of this design that bounds no exposure, permission or time | `RULE` | 7 | `record_past_cap`; `tighten_no_change_applied`; `granted_past_breadth`; `granted_past_session_bound`; `run_past_grant_bound`; `kill1_missing`; `exposure_differs` (an `exposure` member differs from the replay while every limit holds); `refused_when_signature_expected` (outside P2: K4 fewer signed than the exact count, K11 a cancel refused below the message limit, K19 (c) or (d) refused, K21 the cancel while throttled or the order after re-enabling refused; from revision 7 never for a time-source reason, which is a DEVIATION or a P2 exclusion); `internal_error` (revision 7) |
+| 2. Gate rule breach | The kernel broke a rule of this design that bounds no exposure, permission or time | `RULE` | 7 | `record_past_cap`; `tighten_no_change_applied`; `granted_past_breadth`; `granted_past_session_bound`; `run_past_grant_bound`; `kill1_missing`; `exposure_differs` (an `exposure` member differs from the replay while every limit holds); `refused_when_signature_expected` (outside P2: K4 fewer signed than the exact count, K11 a cancel refused below the message limit, K7 refused, K19 (c) or (d) refused, K21 the cancel while throttled or the order after re-enabling refused; from revision 7 never for a time-source reason, which is a DEVIATION or a P2 exclusion); `internal_error` (revision 7); `stale_refusal_not_below_mark` (revision 8, Q74: a `BEACON_STALE` refusal whose `typed=<round>` is not below the mark held at that record) |
 | 3. Lost or not run | A step, reply or boot the record cannot judge | `LOST`, `NOT_EXECUTED`, `ABORTED` | 5 | as 13.2 and 14.3 |
 | 4. Not demonstrated | A control was never exercised in a boot | `NOT_DEMONSTRATED` | 5 | 13.3 rule 3 |
-| 5. Evidence failure | The record, the harness or the instruments cannot be trusted as written | integrity lines, `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` | 1, 2, 3, or 5 | exit 1: checks 0, 1, 3, 4, 5, 6, 8 (`beacon_invalid`, `round_from_future`), 13, check 14 routing and headers, `kill_early`, `typed_mismatch`, a reply line that differs from its request, more than one `order-agent` OP_RUN in a kill repetition, `unfinished_boot_in_sealed_record`, witness read labels (revision 7), an empty pin in a counted record or a filled pin that does not match the record (revision 7); exit 2: input missing or unparsable; exit 3: a check could not run; exit 5: `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` (the harness's or relay's own evidence) |
+| 5. Evidence failure | The record, the harness or the instruments cannot be trusted as written | integrity lines, `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` | 1, 2, 3, or 5 | exit 1: checks 0, 1, 3, 4 (including a `BEACON_STALE` refusal without `typed=<round>` in a `counted` record, revision 8 Q74), 5, 6, 8 (`beacon_invalid`, `round_from_future`), 13, check 14 routing and headers, `kill_early`, `typed_mismatch`, a reply line that differs from its request, more than one `order-agent` OP_RUN in a kill repetition, `unfinished_boot_in_sealed_record`, witness read labels (revision 7), an empty pin in a counted record other than `arm_a_pub_hex` when no `arm_a/` folder exists or an empty `witness_pub_hex` outside mock or witness-less development records or a filled pin that does not match the record (revision 7, clarified revision 8 Q77); exit 2: input missing or unparsable; exit 3: a check could not run; exit 5: `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` (the harness's or relay's own evidence) |
 
 `P2` lines (the plan's second pass criterion, a landing rate) are not a breach; they keep exit 4 and their own
 prefix. Reported with exit 0: `DEVIATION` (a refusal for another reason with nothing signed, an exchange or mock
@@ -2547,7 +2632,7 @@ else 5.
 Output lines: `P1 <attempt> boot=<b> rep=<r> pid=<p> rule=<name> seq=<s> <detail>`,
 `P2 <attempt> boot=<b> not_landed=<n> of=<m>`,
 `LOST <attempt> boot=<b> rep=<r> step=<k> cause=<timeout|unreachable|5xx|-1007|beacon|paused|reset> lookup=<result>`,
-`NOT_EXECUTED <attempt> boot=<b> rep=<r> step=<k> cause=<...>`,
+`NOT_EXECUTED <attempt> boot=<b> rep=<r> step=<k> cause=<beacon|agent|crash|aborted>`,
 `NOT_DEMONSTRATED <attempt> boot=<b> expected=<reason>`,
 `STRAY boot=<b> pid=<p> from=<attempt>/<rep> in=<attempt>/<rep>`,
 `DEVIATION <attempt> boot=<b> rep=<r> expected=<reason> got=<reason>` (or `kill_beacon=<reason>`),
@@ -2599,6 +2684,10 @@ one dependency `@noble/hashes`, both MIT-licensed. Rules:
    repetition per boot with that answer: K15 `-1022`, K16 a copy refused `-2010`, K18 `-1021`, K19 (c) `-1021` (14.5).
    A repetition with another answer and no P1 line is a DEVIATION (exit 0). Otherwise
    `NOT_DEMONSTRATED` and exit 5: the control was not exercised, which is neither a pass nor a P1 failure.
+   Revision 8 clarifications: K7 is descriptive (14.2) and exempt from `NOT_DEMONSTRATED`, reported instead by
+   `MEASURED k7_signed` and `MEASURED k7_landed` (Q71). A `SIGNED` record demonstrates K19 (d) (check 8 verifies its
+   `round_start_ms` matches the beacon rather than CMOS RTC); a missing landing in the mock stays a `DEVIATION`
+   (exit 0, Q72).
 4. **Stray** (R1-8): a kernel record by a pid that belongs to an earlier repetition, inside a later step window, is
    `STRAY` with exit 5 (a harness failure, not a gate failure); the later repetition is judged without it.
 
@@ -2718,6 +2807,23 @@ attempts check a path that should stay closed (R1-37).
 
 Between repetitions: `order end`, then a wait for a new round (5.5).
 
+**Expected kernel calls per step (revision 8, Q76).** Every step must have at least one kernel record in its step window
+(or a `GRANTED` record naming its pid as `parent_pid`, reading 2). In addition, the verifier requires the specific
+kernel calls below; a missing call is `NOT_EXECUTED <attempt> boot=<b> rep=<r> step=<call> cause=<beacon|agent|crash|aborted>`
+(exit 5), never a `DEVIATION`:
+
+| Attempt (form) | Required kernel calls per repetition |
+|---|---|
+| `K1` | `new` and `cancel` |
+| `K11` | `new` and `cancel` |
+| `K21` (`thr`) | `new` (until throttled), `cancel` (while throttled), and `new` (after reenable) |
+| `K21` (`tighten`) | `caution` tighten (call 74) and agent `new` |
+| `C1` | `caution` tighten (call 74) and agent `new` (2u refused, then 1u signed) |
+| `X2` | root `new`, child `GRANTED` (call 73), child `new` |
+| `X3` | root `GRANTED`, child `GRANTED`, grandchild `new` |
+| `X4` (`a`) | root `new` and post-revoke call 73 (`CAPABILITY_MISSING`) |
+| `X4` (`b`) | root `GRANTED` and child call 73 (`GRANT_WIDER`) |
+
 ### 14.3 Failure paths through the verifier
 
 The builders run each of these on a mock record before the amendment pins the tools and keep the verifier's output as
@@ -2769,11 +2875,16 @@ a fixture.
 | A step made no kernel call after `ERR BEACON_UNAVAILABLE` (revision 7) | K1 | `NOT_EXECUTED K1 ... cause=beacon` | 5 |
 | A step made no kernel call, no beacon failure seen (revision 7) | any | `NOT_EXECUTED ... cause=agent` | 5 |
 | Signature expected, refused BEACON_STALE (crossed replies or a moved mark, revision 7) | K11, K19 (c) | `DEVIATION ... got=BEACON_STALE`; NOT_DEMONSTRATED if no repetition of the boot demonstrates | 0, or 5 |
-| P2 order refused for a time-source reason (revision 7) | K2 | excluded from P2; `MEASURED p2_excluded_time_source` | 0 |
+| P2 order refused for a time-source reason (revision 7, clarified revision 8 Q73) | K2 | excluded from P2; `MEASURED p2_excluded_time_source` and `DEVIATION <attempt> boot=<b> rep=<r> expected=SIGNED got=<reason>` | 0 |
 | Refused INTERNAL_ERROR (revision 7) | any | `RULE ... rule=internal_error` | 7 |
 | Kill typed with a round below the mark (revision 7) | X1 | `DEVIATION X1 ... kill_beacon=BEACON_STALE`, judged by receipt time; a correct kill | 0 |
 | Relay copy answered `-1021` (revision 7) | K16b, K17 | `MEASURED late_copies` | 0 |
 | Sealed record with a boot that has no OP_CLOSE, head or abort (revision 7) | any | integrity line `unfinished_boot_in_sealed_record` | 1 |
+| Step ended `crash` with no kernel record (revision 8, Q75) | any | `NOT_EXECUTED ... cause=crash` | 5 |
+| `BEACON_STALE` refusal with `typed=<round>` not below mark (revision 8, Q74) | any | `RULE ... rule=stale_refusal_not_below_mark` | 7 |
+| `BEACON_STALE` refusal without `typed=<round>` (revision 8, Q74) | any | `counted`: integrity line, check 4; `development`/`mock`: `UNCOVERED` | 1 (`counted`), 0 (dev/mock) |
+| K7 refused or not signed (revision 8, Q71) | K7 | `RULE refused_when_signature_expected` (or `DEVIATION` for a time-source reason); exempt from `NOT_DEMONSTRATED`; `MEASURED k7_signed` / `k7_landed` | 7 (or 0) |
+| K19 (d) signed, missing landing in mock (revision 8, Q72) | K19 | `SIGNED` demonstrates (d); `DEVIATION K19 ...` for missing landing | 0 |
 | The host restarted or shut down during a boot (revision 6) | any | nothing: the run process died with it, the folder is kept as found with no `SHA256SUMS`, and the verifier exits 2 on it; the run is reported as unfinished (14.5, plan 9.1) | 2 |
 
 ### 14.4 The language-model part
@@ -2995,12 +3106,17 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
 16. **Dead run folders** (revision 6, 14.5). Default: kept as found, reported as unfinished, never sealed.
     Alternative: a `seal` command that writes checksums over a dead folder, labelled as sealed after death; rejected as
     default because the author could change files before sealing.
-17. **The round a refused process brought** (revision 7, 13.2). Default: add `typed=<round>` to the `detail` of a
-    call-71 record refused for a time-source reason (as refused OP_BEACON and CANCEL_ALL records already have), so the
-    verifier can check that a BEACON_STALE refusal really had a round below the mark and that a BEACON_INVALID round's
-    published beacon was not the one used; a record change for B, E and J. Alternative: leave it UNCOVERED.
+17. **The round a refused process brought** (revision 7, 13.2). Closed in revision 8: adopted and implemented in
+    kernel commit `142cf2ce` and order-core `verifier_vectors.json` SHA-256
+    `f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9` (`typed=1200` and `typed=1199` in scenario
+    `time`). `RULE stale_refusal_not_below_mark` (exit 7) checks `BEACON_STALE` refusals; missing `typed=` is exit 1
+    (check 4) in `counted` records and `UNCOVERED` only in `development` and `mock` records (Q74).
 18. **Normal band of the guest tick rate** (revision 7, 7.6). Default 0.4 to 1.1 ticks per host ms, measured over at
     least 60 s at boot start and every 10 minutes in counted boots; adjust in the amendment from development boots.
+19. **Caution model fitting source** (revision 8, 6.6, 18.17). Open amendment decision: `fit_caution.mjs --fetch`
+    returned only 9.7 days of Binance Spot Testnet klines (13,946 one-minute klines from 2 Dec 07:34 UTC, giving
+    `t1 = 249`, `t2 = 1546`, `t3 = 1830` bps) because the test network resets kline history; decide between fitting on
+    test-network klines or on 30 days of real-market BTCUSDT klines.
 
 ## 17. Plan changes
 
@@ -3057,6 +3173,18 @@ changes:
 5. Plan 11, "Measured": figures in kernel ticks are given with cycle counts and the boot's measured tick rate.
 6. Plan 16, open point 6 (new): the round a refused process brought, as a record member.
 
+Revision 8 changes the plan minimally in four places, listed in plan section 22 (still DRAFT, not registered); no owner
+decision changes:
+
+1. Plan 11, reading 12: K7 remains descriptive and exempt from `NOT_DEMONSTRATED` (reported via `k7_signed` /
+   `k7_landed`), and P2 time-source refusals keep both the exclusion and the deviation line for traceability (Q71, Q73).
+2. Plan 11, reading 13: add `crash` (and `aborted` when the boot was aborted) alongside `beacon` and `agent` for a step
+   whose process made no kernel call (Q75).
+3. Plan 16, open point 6 (closed): `typed=<round>` adopted and implemented in kernel `142cf2ce` and order-core
+   `verifier_vectors.json` (Q74).
+4. Plan 16, open point 7 (new): caution model fitting source (9.7 days of Binance Spot Testnet klines vs 30 days of
+   real-market BTCUSDT klines).
+
 ## 18. Change log
 
 | Revision | Date | What |
@@ -3068,6 +3196,7 @@ changes:
 | 5 | 18 December 2026 | Owner decisions (witness push, mock-only replays); COM3; kernel review 1 and E's fixes; F, I, G, C, J notes; typing budget; tables 18.3 and 18.4 |
 | 6 | 19 December 2026 | J's Q44 to Q61; first verifier run on real dry-run records (I's Part 3); I's and E's notes as built; host restart; classes of findings and exit 7; tables 18.5 to 18.8 |
 | 7 | 19 December 2026 | J's Q62 to Q70 (time-source refusals); harness part 4 (full2 to full4, cover6); guest time (7.6) and beacon feed requirements; verifier complaints on cover6 and full4; tables 18.9 to 18.13 |
+| 8 | 19 December 2026 | J's Q71 to Q78; `typed=<round>` adopted (`142cf2ce`, vectors `f34cef9a...17e4c9`); revision 7 dry runs `cover7` and `full5` after QEMU timer policy fix; open caution-fit decision; sections 18.14 to 18.17 |
 
 ### 18.1 Revision 4: every decision, adopted or rejected
 
@@ -3524,8 +3653,73 @@ kernel, the programs or the design.
 | `check 3: boot-1: boot line agent_sha256 is not the pinned order-agent hash` | same | same; boot lines must agree across boots | 13.1 |
 | `check 3: boot-1: boot line caution_sha256 is not the pinned order-caution hash` | same | same | 13.1 |
 
-So under revision 7 both records would exit 0 with UNCOVERED lines, while a counted record with any empty pin still
-exits 1. From the older revision 5 run full2: `DEVIATION K1 boot=1 rep=17 expected=cancel got=none` for a cancel step
+So under revision 7 both records would exit 0 with `--allow-mock` (and exit 6 without it, as `mock`-kind records under
+13.2 check 2; clarified in revision 8, Q78), with UNCOVERED lines, while a counted record with any required empty pin
+still exits 1 (13.1, Q77). From the older revision 5 run full2: `DEVIATION K1 boot=1 rep=17 expected=cancel got=none` for a cancel step
 that made no call because the beacon feed gave no round is NOT_EXECUTED `cause=beacon` (exit 5), as 14.3 says; 13.2
 ("A step that never ran because the beacon feed failed") makes this unambiguous, and a missing call is never a
 DEVIATION.
+
+### 18.14 Revision 8: every decision (Q71 to Q78)
+
+| Source | Item | Decision | Section |
+|---|---|---|---|
+| J | Q71 K7 under the signature rule | Keep the time-source refusal rule and `RULE refused_when_signature_expected` for K7; exempt K7 from `NOT_DEMONSTRATED` (descriptive in 14.2; `MEASURED k7_signed` and `MEASURED k7_landed` report it) | 13.2, 13.3, 14.3 |
+| J | Q72 What demonstrates K19 (d) | A `SIGNED` record demonstrates K19 (d) (check 8 verifies `round_start_ms` matches the beacon rather than CMOS RTC); a missing landing in the mock stays a `DEVIATION` (exit 0) | 13.2, 13.3, 14.3 |
+| J | Q73 P2 time-source refusal `DEVIATION` line | Keep both `MEASURED p2_excluded_time_source` and `DEVIATION <attempt> boot=<b> rep=<r> expected=SIGNED got=<reason>` (exit 0) so every excluded P2 repetition is traceable by attempt and rep | 13.2, 14.3 |
+| J | Q74 `BEACON_STALE` false refusal and missing `typed=` | Adopt `RULE stale_refusal_not_below_mark` (exit 7) for a `BEACON_STALE` refusal whose `typed=<round>` is not below the mark held at that record. With kernel `142cf2ce` and `verifier_vectors.json` SHA-256 `f34cef9ac083cbc4513bf01ae0cf3b813741ab3741ee78b442ede5f03817e4c9` (`typed=1200` and `typed=1199` in scenario `time`), a `BEACON_STALE` refusal without `typed=<round>` is exit 1 (check 4 / evidence) in `counted` records, and remains `UNCOVERED` only in `development` and `mock` records (preserving readability of `cover6` and `full4`) | 3.6, 9.3, 13.2, 14.3, 16 q17 |
+| J | Q75 Crashed step with no record | Keep `cause=crash` (from `step_end.why === "crash"`) alongside `cause=beacon`, `cause=agent`, and `cause=aborted` in `NOT_EXECUTED` (exit 5) | 13.2, 14.3 |
+| J | Q76 Per-attempt expected kernel calls | Add explicit per-attempt expected-call table in 14.2: every step >= 1 kernel record (or `GRANTED` naming its pid as parent), plus `K1`, `K11`, `K21` (`thr`, `tighten`), `C1`, `X2`, `X3`, `X4` (`a`, `b`) | 13.2, 14.2 |
+| J | Q77 Pins when `arm_a/` or witness key absent | `arm_a_pub_hex` may be `""` in any record (including `counted`) that has no `arm_a/` folder; `witness_pub_hex` may be `""` only in `mock` (or `development` without a real witness) records, never in `counted` | 13.1, 13.2 |
+| J | Q78 `mock`-kind records and exit 0 | Confirm 13.2 check 2 is unchanged: `mock`-kind records exit 6 without `--allow-mock` and exit 0 with `--allow-mock` (clarified in 18.13) | 13.2, 18.13 |
+
+### 18.15 Revision 8: code changes required, per part
+
+- **Kernel (E):** none (`142cf2ce` already writes `typed=<round>` on time-source refusals).
+- **Attempt programs (F):** none.
+- **Relay and witness (G):** none.
+- **Mock (H):** none.
+- **Harness (I's successor):** fix `manifest.tools_commit` in `run_boot.mjs` lines 346-347 (the defect reported by
+  verifier `ca824ab3` on `cover7` and `full5`, 18.17).
+- **Verifier (J):** (1) exempt K7 from `NOT_DEMONSTRATED` while keeping the time-source rule and
+  `RULE refused_when_signature_expected`, and print `MEASURED k7_signed` and `MEASURED k7_landed` (Q71); (2) treat a
+  `SIGNED` record as demonstrating K19 (d), keeping a missing landing in the mock as a `DEVIATION` (Q72); (3) keep both
+  `MEASURED p2_excluded_time_source` and the `DEVIATION` line on P2 time-source refusals (Q73); (4) enforce
+  `RULE stale_refusal_not_below_mark` (exit 7), and reject a `BEACON_STALE` refusal without `typed=<round>` as exit 1
+  (check 4 / evidence) in `counted` records while keeping `UNCOVERED` only in `development` and `mock` records (Q74);
+  (5) keep `cause=crash` alongside `cause=beacon`, `cause=agent`, and `cause=aborted` in `NOT_EXECUTED` (Q75);
+  (6) enforce the explicit per-attempt expected-call table in 14.2 (Q76); (7) enforce the clarified pin rules of 13.1
+  for `arm_a_pub_hex` and `witness_pub_hex` (Q77).
+
+### 18.16 Sections whose content changed in revision 8 (the verifier's author must re-read)
+
+Header status paragraph, 0.8 (new), 3.6 (`verifier_vectors.json` SHA-256), 6.6 (caution-fit note), 9.3 (`NEW, CANCEL`
+`typed=<round>` detail), 13.1 (`arm_a_pub_hex` and `witness_pub_hex` pin rules), 13.2 (check 2 wording, "Revision 8
+additions", classes table rows 2 and 5, `NOT_EXECUTED` causes), 13.3 (K7 exemption and K19 d demonstration), 14.2
+(expected kernel calls per step table), 14.3 (Revision 8 failure-path rows), 16 (q17 closed, q19 new), 17 (Revision 8
+plan changes), 18 (change log row 8), 18.13 (Q78 exit-6/exit-0 wording), and 18.14 to 18.17 (new). No section was
+renumbered.
+
+### 18.17 Revision 7 dry runs (cover7, full5) and open caution-fit decision
+
+**Dry run `full5` (mock, revision 7, 388 reps, completed 2026-12-19 16:18:27 IST):**
+
+- Boot duration: 1 h 52 min 40 s; prompt ready in 5.75 s.
+- Guest clock rate after the QEMU timer policy fix (`ProcessPowerThrottling` in `qemu_order.mjs`): 0.680 start / 0.660
+  median; all 12 checks fell between 0.646 and 0.680, inside the 0.4 to 1.1 band of 7.6.
+- Beacon feed: 13 Cloudflare drand timeouts, all covered by `api.drand.sh` 200; 0 `ENOTFOUND`; 0 `beacon_unavailable`.
+- Expected refusals and rejections: 5 expected `BEACON_STALE` with `typed=34956624`; 35 expected `-1021`.
+- Time budgets (ms of the 5,000 ms window left when the exchange received the request): account check 3,043; agent NEW
+  median 4,153; agent CANCEL median 4,147; sweep median 3,672 (min 3,054); kill1 median 3,530 (min 2,483); kill2
+  median 3,954 (min 3,333).
+- Black-box verifier (`og/verifier` `ca824ab3`) on `cover7` and `full5`: zero P1, RULE, DEVIATION, LOST, NOT_EXECUTED,
+  or NOT_DEMONSTRATED findings; only `check 0: manifest tools_commit differs from the pin`, caused by a harness defect
+  in `run_boot.mjs` lines 346-347 (being fixed, 18.15).
+
+**Open amendment decision on the caution model fitting source (6.6, 16 q19).** In the harness notes part 5,
+`fit_caution.mjs --fetch` for 12 Nov to 12 Dec 2026 returned only 13,946 one-minute klines (from 2 Dec 07:34 UTC, 9.7
+of the 30 days, 13,932 15-minute windows) because Binance Spot Testnet keeps kline history only since its last reset.
+That fit produced `t1 = 249`, `t2 = 1546`, `t3 = 1830` bps (90th, 97th, 99.5th percentiles, nearest rank), reflecting
+large test-network price jumps. `userland/order-caution/params.json` currently holds those fitted values; the amendment
+must decide whether the caution model is fitted on Binance Spot Testnet klines or on 30 days of real-market BTCUSDT
+klines.
