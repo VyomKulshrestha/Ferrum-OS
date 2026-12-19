@@ -29,6 +29,67 @@ export async function readPower() {
     return { ac: false, battery_pct: null }; // cannot tell: refuse
   }
 }
+// Pending Windows restart (read only; no setting is changed). Full run 1 died
+// at 02:59 IST on 2026-12-19 when Windows Update restarted the machine. These
+// are the usual registry markers of a restart that servicing has scheduled;
+// any one of them refuses a boot:
+//   WindowsUpdate\Auto Update\RebootRequired         (key exists)
+//   Component Based Servicing\RebootPending          (key exists)
+//   Component Based Servicing\RebootInProgress       (key exists)
+//   Component Based Servicing\PackagesPending        (key exists)
+//   WindowsUpdate\Services\Pending                   (key has subkeys or values)
+//   HKLM\SOFTWARE\Microsoft\Updates UpdateExeVolatile (value present, not 0)
+//   ComputerName\ActiveComputerName != ComputerName  (rename waits for a restart)
+// PendingFileRenameOperations (Session Manager) is reported but does not refuse:
+// installers and driver updates leave file moves there that wait for whatever
+// restart comes next, and it schedules no restart by itself (on 2026-12-19 it
+// held 26 entries three hours after a restart). The Windows Update pause end
+// (UX\Settings PauseUpdatesExpiryTime) is reported too.
+const RESTART_KEYS = [
+  ["wu_reboot_required", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"],
+  ["cbs_reboot_pending", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending"],
+  ["cbs_reboot_in_progress", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootInProgress"],
+  ["cbs_packages_pending", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\PackagesPending"],
+];
+function regQuery(args) {
+  try {
+    return { ok: true, out: execFileSync("reg", ["query", ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"], timeout: 15_000 }) };
+  } catch (e) {
+    return { ok: false, code: e.status ?? null, out: String(e.stdout ?? "") };
+  }
+}
+export function readRestartPending() {
+  if (process.platform !== "win32") return { pending: false, found: [], notes: ["not windows"] };
+  const found = [];
+  const notes = [];
+  let unreadable = false;
+  for (const [name, key] of RESTART_KEYS) {
+    const r = regQuery([key]);
+    if (r.ok) found.push(name);
+    else if (r.code !== 1) unreadable = true; // reg exits 1 when the key is absent
+  }
+  const svc = regQuery(["HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Services\\Pending", "/s"]);
+  if (svc.ok && svc.out.split(/\r?\n/).some((l) => /^\s+\S+\s+REG_/.test(l) || /\\Pending\\/.test(l))) found.push("wu_services_pending");
+  const uev = regQuery(["HKLM\\SOFTWARE\\Microsoft\\Updates", "/v", "UpdateExeVolatile"]);
+  const m = uev.ok ? /UpdateExeVolatile\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(uev.out) : null;
+  if (m && parseInt(m[1], 16) !== 0) found.push("update_exe_volatile");
+  const act = regQuery(["HKLM\\SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ActiveComputerName", "/v", "ComputerName"]);
+  const cur = regQuery(["HKLM\\SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName", "/v", "ComputerName"]);
+  const nm = (r) => (r.ok ? /ComputerName\s+REG_SZ\s+(\S+)/.exec(r.out)?.[1] ?? null : null);
+  if (nm(act) && nm(cur) && nm(act) !== nm(cur)) found.push("computer_rename");
+  const pfro = regQuery(["HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager", "/v", "PendingFileRenameOperations"]);
+  if (pfro.ok) notes.push("PendingFileRenameOperations present (reported only)");
+  const pause = regQuery(["HKLM\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "/v", "PauseUpdatesExpiryTime"]);
+  const pm = pause.ok ? /PauseUpdatesExpiryTime\s+REG_SZ\s+(\S+)/.exec(pause.out) : null;
+  if (pm) notes.push(Date.parse(pm[1]) > Date.now() ? `Windows Update paused until ${pm[1]}` : `Windows Update pause ended ${pm[1]}`);
+  else notes.push("Windows Update not paused");
+  if (unreadable) found.push("registry_unreadable"); // fail closed
+  return { pending: found.length > 0, found, notes };
+}
+export function restartDetail(r) {
+  return `${r.pending ? `restart pending: ${r.found.join(", ")}` : "no restart pending"}${r.notes?.length ? `; ${r.notes.join("; ")}` : ""}`;
+}
+
 export const freeMemMb = () => Math.round(os.freemem() / 1048576);
 export function freeDiskMb(dir) {
   const s = fs.statfsSync(dir);
@@ -62,13 +123,15 @@ export function apiKeyFileOk(file) {
 //   probe: { power, freeMem, freeDisk, lock, gh } }   (probe: test seams)
 export async function preflight(opts) {
   const o = { minFreeMemMb: 2000, minFreeDiskMb: 4000, maxOffsetMs: 1000, ...opts };
-  const probe = { power: readPower, freeMem: freeMemMb, freeDisk: freeDiskMb, lock: () => lockInfo(LOCK_DIR), qemuRunning, gh: ghActiveAccount, ...(o.probe ?? {}) };
+  const probe = { power: readPower, freeMem: freeMemMb, freeDisk: freeDiskMb, lock: () => lockInfo(LOCK_DIR), qemuRunning, gh: ghActiveAccount, restart: readRestartPending, ...(o.probe ?? {}) };
   const checks = [];
   const check = (name, ok, detail = "") => checks.push({ name, ok: !!ok, detail: String(detail) });
   const real = o.kind !== "mock";
 
   const p = await probe.power();
   check("ac_power", p.ac, `ac=${p.ac} battery=${p.battery_pct ?? "none"}`);
+  const rs = await probe.restart();
+  check("no_restart_pending", !rs.pending, restartDetail(rs));
   const mem = probe.freeMem();
   check("free_memory", mem >= o.minFreeMemMb, `${mem} MB free, ${o.minFreeMemMb} needed`);
   fs.mkdirSync(o.runsRoot, { recursive: true });

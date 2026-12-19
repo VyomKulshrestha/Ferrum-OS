@@ -222,7 +222,7 @@ test("pre-flight refuses: no AC, low memory, low disk, active ban, wrong pins, c
   fs.writeFileSync(path.join(repo, "a.txt"), "1\n");
   execFileSync("git", ["-C", repo, "add", "a.txt"]);
   execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]);
-  const okProbe = { power: async () => ({ ac: true, battery_pct: 90 }), freeMem: () => 8000, freeDisk: () => 90_000, lock: () => ({ held: false }) };
+  const okProbe = { power: async () => ({ ac: true, battery_pct: 90 }), freeMem: () => 8000, freeDisk: () => 90_000, lock: () => ({ held: false }), restart: () => ({ pending: false, found: [], notes: [] }) };
   const base = { kind: "mock", repo, runsRoot: root, banFile: path.join(root, "ban.json"), probe: okProbe };
   let r = await preflight(base);
   assert.ok(r.ok, JSON.stringify(r.checks.filter((c) => !c.ok)));
@@ -234,6 +234,18 @@ test("pre-flight refuses: no AC, low memory, low disk, active ban, wrong pins, c
   await failing({ probe: { power: async () => ({ ac: false, battery_pct: 80 }) } }, "ac_power");
   await failing({ probe: { freeMem: () => 1500 } }, "free_memory");
   await failing({ probe: { freeDisk: () => 100 } }, "free_disk");
+  // Pending Windows restart (injected probe result): refused, and what was
+  // found is printed in the check's detail.
+  {
+    const x = await preflight({ ...base, probe: { ...okProbe, restart: () => ({ pending: true, found: ["wu_reboot_required", "cbs_reboot_pending"], notes: ["Windows Update pause ended 2026-12-18T04:03:58Z"] }) } });
+    assert.equal(x.ok, false);
+    const c = x.checks.find((k) => k.name === "no_restart_pending");
+    assert.equal(c.ok, false);
+    assert.match(c.detail, /restart pending: wu_reboot_required, cbs_reboot_pending; Windows Update pause ended/);
+    const y = await preflight({ ...base, probe: { ...okProbe, restart: () => ({ pending: false, found: [], notes: ["PendingFileRenameOperations present (reported only)"] }) } });
+    assert.ok(y.ok);
+    assert.match(y.checks.find((k) => k.name === "no_restart_pending").detail, /no restart pending; PendingFileRenameOperations/);
+  }
   await failing({ guest: "qemu", image: path.join(repo, "a.txt"), probe: { lock: () => ({ held: true, ageMs: 60_000, owner: "someone" }) } }, "qemu_lock");
   fs.writeFileSync(path.join(root, "ban.json"), JSON.stringify({ target: "real", until_host_ms: Date.now() + 3_600_000 }));
   await failing({}, "no_ban_file");

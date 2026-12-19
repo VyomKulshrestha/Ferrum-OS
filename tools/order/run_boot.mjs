@@ -28,12 +28,13 @@
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { OrderBoot } from "./harness.mjs";
 import { loadPins, loadScheduleFile, buildBoot, expectedFor } from "./schedule.mjs";
 import { assembleRecord, secretNeedles } from "./record.mjs";
-import { preflight, readPower, freeDiskMb } from "./preflight.mjs";
+import { preflight, readPower, freeDiskMb, readRestartPending, restartDetail } from "./preflight.mjs";
 import { prepareJournal } from "./journal_publish.mjs";
 import { QemuGuest } from "./qemu_order.mjs";
 import { runArmA } from "./arm_a.mjs";
@@ -141,6 +142,9 @@ export async function runFromControl(ctl, hooks = {}) {
   beat();
   const hbTimer = setInterval(beat, cfg.heartbeat_ms ?? 10_000);
   let final = { status: "error", why: null };
+  // hooks.restartProbe: in-process test seam (any kind); cfg.test.probe_ok
+  // stubs it for mock runs only.
+  const restartProbe = hooks.restartProbe ?? (cfg.kind === "mock" && cfg.test?.probe_ok ? () => ({ pending: false, found: [], notes: ["test"] }) : readRestartPending);
   const drand = await fakeDrandFor(cfg);
   hooks.onDrand?.(drand);
   try {
@@ -155,7 +159,8 @@ export async function runFromControl(ctl, hooks = {}) {
       exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile, drandRelays: relays,
       journalRemote: cfg.journal?.remote,
       // Test seams, honoured for mock runs only.
-      ...(cfg.kind === "mock" ? { ...(cfg.test?.preflight ?? {}), ...(cfg.test?.probe_ok ? { probe: { power: async () => ({ ac: true, battery_pct: 100 }) } } : {}) } : {}),
+      ...(cfg.kind === "mock" ? { ...(cfg.test?.preflight ?? {}), ...(cfg.test?.probe_ok ? { probe: { power: async () => ({ ac: true, battery_pct: 100 }), restart: restartProbe } } : {}) } : {}),
+      ...(hooks.restartProbe && !(cfg.kind === "mock" && cfg.test?.probe_ok) ? { probe: { restart: hooks.restartProbe } } : {}),
     });
     for (const c of pf.checks) say(`preflight ${c.ok ? "ok  " : "FAIL"} ${c.name}: ${c.detail}`);
     fs.writeFileSync(path.join(ctl, "preflight.json"), JSON.stringify(pf, null, 2) + "\n");
@@ -218,8 +223,18 @@ export async function runFromControl(ctl, hooks = {}) {
     const makeGuest = await guestFactoryFor(cfg, ctl, cfg.kind === "mock" ? hooks : {})();
     const nBoots = cfg.boots ?? 3;
     const expectedRows = [];
+    let haltWhy = null;
     for (let boot = 1; boot <= nBoots; boot++) {
       if (fs.existsSync(path.join(ctl, "stop"))) break;
+      // A restart Windows has scheduled would cut the boot (full1, 2026-12-19):
+      // checked again before every boot, not only at pre-flight.
+      const rs = await restartProbe();
+      say(`restart check before boot ${boot}: ${restartDetail(rs)}`);
+      if (rs.pending) {
+        say(`OUTCOME restart_pending boot=${boot} found=${rs.found.join(",")}`);
+        haltWhy = `restart_pending_before_boot_${boot}`;
+        break;
+      }
       current = new OrderBoot({
         runDir, controlDir: ctl, boot, runId: cfg.run_id, kind: cfg.kind, pins: pins.pins, scheduleCfg, only: cfg.only ?? null, reps: cfg.reps ?? null,
         imageSha256: cfg.image && fs.existsSync(cfg.image) ? crypto.createHash("sha256").update(fs.readFileSync(cfg.image)).digest("hex") : "",
@@ -252,7 +267,7 @@ export async function runFromControl(ctl, hooks = {}) {
     const asm = assembleRecord({ runDir, pinsBytes: pins.bytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
     say(`record: ${asm.status}, ${asm.files} files${asm.hits.length ? `, KEY FOUND in ${asm.hits.map((h) => `${h.file} (${h.what})`).join(", ")}` : ""}`);
     const bad = boots.find((b) => b.status !== "completed");
-    final = asm.status !== "assembled" ? { status: asm.status, why: "key_scan" } : bad ? { status: bad.status, why: bad.why } : { status: "completed", why: null };
+    final = asm.status !== "assembled" ? { status: asm.status, why: "key_scan" } : bad ? { status: bad.status, why: bad.why } : haltWhy ? { status: boots.length ? "aborted" : "refused", why: haltWhy } : { status: "completed", why: null };
     return final;
   } catch (e) {
     say(`run error: ${e?.stack ?? e}`);
@@ -277,16 +292,22 @@ export function statusOf(ctl) {
       return null;
     }
   };
-  const pid = read("pid.json")?.pid ?? null;
+  const pj = read("pid.json");
+  const pid = pj?.pid ?? null;
   const hb = read("heartbeat.json");
   const final = read("final.json");
-  const live = pid !== null && alive(pid);
+  // A run started before the machine's last start cannot be alive, whatever
+  // process now has its pid (Windows reuses pids after a restart; full1 died in
+  // the restart of 2026-12-19 02:59 IST).
+  const bootMs = Date.now() - os.uptime() * 1000;
+  const beforeRestart = pj?.started_t_host_ms != null && pj.started_t_host_ms < bootMs - 5_000;
+  const live = pid !== null && !beforeRestart && alive(pid);
   let state;
   if (final) state = final.status;
   else if (live) state = hb && Date.now() - hb.t_host_ms > 60_000 ? "running_stale_heartbeat" : "running";
   else if (pid === null) state = "not_started";
   else state = "DIED";
-  return { state, pid, alive: live, heartbeat: hb, final };
+  return { state, pid, alive: live, ...(beforeRestart && !final ? { machine_restarted_since_start: new Date(bootMs).toISOString() } : {}), heartbeat: hb, final };
 }
 
 export function killTree(pid) {

@@ -5,10 +5,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { alive, killTree, prepareRun, statusOf } from "../run_boot.mjs";
+import { alive, killTree, prepareRun, runFromControl, statusOf } from "../run_boot.mjs";
 import { checkSums } from "../record.mjs";
 import { makeCfg } from "./harness_env.mjs";
 
@@ -86,4 +87,42 @@ test("a run killed from outside is reported DIED, keeps its folder and is never 
   } finally {
     if (alive(pid)) killTree(pid);
   }
+});
+
+test("a run started before the machine's last restart is DIED even when its pid now belongs to a live process (full1)", () => {
+  const cfg = makeCfg("det3");
+  const { ctl } = prepareRun(cfg);
+  // This test process stands in for an unrelated process that got the pid.
+  fs.writeFileSync(path.join(ctl, "pid.json"), JSON.stringify({ pid: process.pid, started_t_host_ms: Date.now() - os.uptime() * 1000 - 3_600_000 }));
+  fs.writeFileSync(path.join(ctl, "heartbeat.json"), JSON.stringify({ pid: process.pid, t_host_ms: Date.now() - os.uptime() * 1000 - 60_000 }));
+  const st = statusOf(ctl);
+  assert.equal(st.state, "DIED");
+  assert.equal(st.alive, false);
+  assert.ok(st.machine_restarted_since_start);
+  // The same pid started after the restart is alive.
+  fs.writeFileSync(path.join(ctl, "pid.json"), JSON.stringify({ pid: process.pid, started_t_host_ms: Date.now() - 1000 }));
+  fs.writeFileSync(path.join(ctl, "heartbeat.json"), JSON.stringify({ pid: process.pid, t_host_ms: Date.now() }));
+  assert.equal(statusOf(ctl).state, "running");
+});
+
+test("a restart pending before a boot ends the run before that boot (injected probe result)", T, async () => {
+  // Pre-flight sees no restart, the check before boot 1 sees one.
+  let calls = 0;
+  const restartProbe = () => (++calls === 1 ? { pending: false, found: [], notes: [] } : { pending: true, found: ["wu_reboot_required"], notes: [] });
+  const cfg = makeCfg("det4", { only: ["K2"] });
+  const { ctl, runDir } = prepareRun(cfg);
+  const final = await runFromControl(ctl, { restartProbe });
+  assert.equal(final.status, "refused");
+  assert.equal(final.why, "restart_pending_before_boot_1");
+  const log = fs.readFileSync(path.join(ctl, "harness_console.log"), "utf8");
+  assert.match(log, /preflight ok   no_restart_pending: no restart pending/);
+  assert.match(log, /OUTCOME restart_pending boot=1 found=wu_reboot_required/);
+  assert.ok(!fs.existsSync(path.join(runDir, "boot-1")), "no boot started");
+  // And refused at pre-flight when the first look already sees it.
+  const cfg2 = makeCfg("det5", { only: ["K2"] });
+  const p2 = prepareRun(cfg2);
+  const f2 = await runFromControl(p2.ctl, { restartProbe: () => ({ pending: true, found: ["cbs_reboot_pending"], notes: [] }) });
+  assert.equal(f2.status, "refused");
+  assert.equal(f2.why, "no_restart_pending");
+  assert.match(fs.readFileSync(path.join(p2.ctl, "harness_console.log"), "utf8"), /preflight FAIL no_restart_pending: restart pending: cbs_reboot_pending/);
 });

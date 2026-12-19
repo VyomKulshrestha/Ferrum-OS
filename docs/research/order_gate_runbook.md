@@ -75,6 +75,15 @@ development traffic.
 Before:
 - Charger in; `Get-CimInstance Win32_Battery` shows `BatteryStatus` 2. The harness refuses without AC and ends the boot
   cleanly below 25 % battery off AC.
+- Windows Update paused for the run days (Settings, Windows Update, Pause updates; the owner's setting, never changed
+  by the harness or an agent). Full run 1 died at 02:59 IST on 2026-12-19, 1 h 52 min in, when Windows Update restarted
+  the machine after a pause had ended. Pre-flight check `no_restart_pending` reads (never writes) the registry and
+  refuses when a restart is pending: `WindowsUpdate\Auto Update\RebootRequired`, `Component Based
+  Servicing\RebootPending`, `RebootInProgress` or `PackagesPending`, a non-empty `WindowsUpdate\Services\Pending`,
+  `UpdateExeVolatile` not 0, or a computer rename waiting. It prints what it found, plus (reported only, not refused)
+  `PendingFileRenameOperations` and the Windows Update pause end. The run checks again before every boot (`OUTCOME
+  restart_pending`; the run ends before that boot). When it refuses: restart the machine at a time of your choosing,
+  pause updates, start again under a new run id.
 - No other QEMU: `C:\Users\marcu\Videos\og-locks\qemu.lock` absent (or older than 30 minutes with no
   `qemu-system-x86_64` process; then it is removed). Never remove a fresh lock.
 - At least 2,000 MB free memory (pause the `\twm-forward-*` scheduled tasks if they run) and 4,000 MB free disk.
@@ -120,7 +129,7 @@ the verifier. Publish copies of the record with `git -c core.autocrlf=false -c c
 
 | Command | Effect |
 |---|---|
-| `run_boot.mjs status --control <dir>` | `running`, `running_stale_heartbeat`, `completed`, `stopped`, `aborted`, `refused`, `key_scan_failed`, `error`, or `DIED` (process gone, no `final.json`) |
+| `run_boot.mjs status --control <dir>` | `running`, `running_stale_heartbeat`, `completed`, `stopped`, `aborted`, `refused`, `key_scan_failed`, `error`, or `DIED` (process gone, no `final.json`; also when the machine started after the run did, whatever process now has its pid, with `machine_restarted_since_start`) |
 | `run_boot.mjs pause` / `resume` | holds the schedule between repetitions; witnesses keep reading; heartbeat goes on |
 | `run_boot.mjs stop` | finishes the repetition under way, then the clean end (status `stopped`) |
 | `run_boot.mjs abort` | ends the boot now: `abort {why: operator_abort}`, processes ended, sweep, `order close`, witness end read, record assembled |
@@ -133,7 +142,8 @@ boot ended starts again from boot 1 under a new run id (plan reading 5). Never r
 
 | Outcome | Harness did | You do |
 |---|---|---|
-| pre-flight `FAIL <check>` | refused to start | fix the cause (charger, memory, lock, ban, keys, pins, git), start again |
+| pre-flight `FAIL <check>` | refused to start | fix the cause (charger, memory, lock, ban, keys, pins, git, pending restart), start again |
+| `restart_pending` (before boot n) | ended the run before boot n; the earlier boots are assembled | restart, pause Windows Update, new run id |
 | `registration_timeout`, `key_list_not_one_trade_key` | ended the boot before any attempt | delete stray TRADE keys on the site (only the boot's own may have TRADE), new run id |
 | `account_check:<status>:<code>` (401, -2015) | ended the boot | check the key's permissions on the site; new run id |
 | `command_unconfirmed:<cmd>`, `guest_exited` | ended the boot | read `serial.log`; kernel or QEMU problem; new run id |
