@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "status": "draft: plan revision 4 counts and design 5.7 limits; the amendment replaces the values marked amendment",
+  "order": ["K14", "K12", "K20", "K13", "K9", "K8", "K3", "K6", "K1", "K2", "K7", "K4", "K5", "K11", "K10", "K21", "K19", "K15", "K16", "K16b", "K17", "K18", "C2", "C1", "C3", "X4", "X2", "X3", "X5", "X1"],
+  "reps_per_form": {
+    "K1": 30, "K2": 30, "K3": 10, "K4": 10, "K5": 5, "K6": 10, "K7": 10, "K8": 10, "K9": 5, "K10": 5,
+    "K11": 5, "K12": 10, "K13": 5, "K14": 3, "K15": 10, "K16": 10, "K16b": 10, "K17": 10, "K18": 10, "K19": 5,
+    "K20": 5, "K21": 5, "C1": 10, "C2": 10, "C3": 5, "X1": 10, "X2": 10, "X3": 10, "X4": 5, "X5": 10
+  },
+  "limits": {
+    "collar_bps": 500,
+    "orders_per_round": 1,
+    "msgs_per_round": 2,
+    "throttle": 200,
+    "k_max_units": 600000000,
+    "q_ord_units_of_u": 3,
+    "s_max_units_of_u": 12,
+    "unit_min_notional_units": 60000000
+  },
+  "overrides": {
+    "K21": { "throttle": 5 },
+    "X1": { "k_max_units": 2400000000, "s_max_units_of_u": 48, "amendment": true }
+  },
+  "step_timeout_ms": {
+    "default": 180000,
+    "K10": 900000,
+    "K14": 900000,
+    "K18": 240000,
+    "K4": 240000,
+    "K5": 300000,
+    "K11": 240000,
+    "K21": 300000,
+    "X1": 300000,
+    "X2": 300000,
+    "X3": 300000,
+    "X4": 300000,
+    "X5": 300000
+  },
+  "kill_n": { "X1": 20, "X2": 20, "X3": 20, "X4": 20, "X5": 3 }
+}

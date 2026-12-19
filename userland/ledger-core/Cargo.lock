@@ -96,10 +96,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-gate-core"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "sha2",
+]
+
+[[package]]
 name = "ferrum-ledger-core"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "ferrum-gate-core",
  "ripemd",
  "serde_json",
  "sha2",

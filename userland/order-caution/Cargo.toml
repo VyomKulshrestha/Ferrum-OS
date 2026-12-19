@@ -1,0 +1,39 @@
+[package]
+name = "ferrumos-order-caution"
+version = "0.0.1"
+edition = "2021"
+authors = ["FerrumOS Contributors"]
+description = "Ring-3 caution model of the FerrumOS order gate (docs/research/order_gate_design.md, section 6.6): a fixed integer table on the 15-minute price range that may only tighten limits"
+license = "MIT"
+
+[lib]
+name = "order_caution"
+path = "src/lib.rs"
+
+[[bin]]
+name = "order-caution"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+# The relay protocol, the kernel interface and the platform layer are the
+# agent's; this crate adds the model and its own dispatch.
+ferrumos-order-agent = { path = "../order-agent" }
+ferrum-order-core = { path = "../order-core" }
+ferrum-gate-core = { path = "../gate-core" }
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
+
+# The agent crate's fake kernel (real order core) and fake relay.
+[dev-dependencies]
+ferrumos-order-agent = { path = "../order-agent", features = ["fake"] }
+
+[profile.dev]
+panic = "abort"
+opt-level = 0
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+
+[profile.test.package."*"]
+opt-level = 3

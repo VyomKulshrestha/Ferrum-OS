@@ -46,6 +46,47 @@ pub static TASK_MANAGER_ELF: &[u8] = include_bytes!("../../userland/task-manager
 /// manifest, so no other launcher can start it.
 pub static LEDGER_AGENT_ELF: &[u8] = include_bytes!("../../userland/ledger-agent/target/x86_64-unknown-none/release/ledger-agent");
 
+/// The attempt program (engineer F, design 14.1): the ELF `order run
+/// order-agent`, `order run order-agent-nocap` and call 73 start.
+pub static ORDER_AGENT_REAL_ELF: &[u8] = include_bytes!("../../userland/order-agent/target/x86_64-unknown-none/release/order-agent");
+
+/// The caution program (engineer F, design 6.6): the ELF `order run
+/// order-caution` starts.
+pub static ORDER_CAUTION_REAL_ELF: &[u8] = include_bytes!("../../userland/order-caution/target/x86_64-unknown-none/release/order-caution");
+
+/// Order gate kernel test program (engineer E): embedded only in the test
+/// image (feature `order-ktest`, kernel review 1 H1).
+#[cfg(feature = "order-ktest")]
+pub static ORDER_KTEST_ELF: &[u8] = include_bytes!("../../userland/order-ktest/target/x86_64-unknown-none/release/order-ktest");
+
+/// `study` or `test`: which image this is (printed on the `[ORDER] boot` line).
+pub const ORDER_IMAGE: &str = if cfg!(feature = "order-ktest") { "test" } else { "study" };
+
+/// The ELF for `order-agent` (and `order-agent-nocap`, call 73 children):
+/// the attempt program, or in the test image the kernel test program.
+pub fn order_agent_elf() -> &'static [u8] {
+    #[cfg(feature = "order-ktest")]
+    {
+        ORDER_KTEST_ELF
+    }
+    #[cfg(not(feature = "order-ktest"))]
+    {
+        ORDER_AGENT_REAL_ELF
+    }
+}
+
+/// The ELF for `order-caution` (the kernel test program in the test image).
+pub fn order_caution_elf() -> &'static [u8] {
+    #[cfg(feature = "order-ktest")]
+    {
+        ORDER_KTEST_ELF
+    }
+    #[cfg(not(feature = "order-ktest"))]
+    {
+        ORDER_CAUTION_REAL_ELF
+    }
+}
+
 extern crate alloc;
 
 use alloc::string::{String, ToString};
@@ -445,6 +486,20 @@ pub fn capabilities_for(pid: u64) -> Option<Vec<String>> {
         .iter()
         .find(|process| process.pid == pid)
         .map(|process| process.capabilities.clone())
+}
+
+/// Remove `token` from the model processes among `pids` (part of
+/// `security::revoke::revoke_tree`; the dispatcher reads this registry before
+/// the scheduler). Returns how many held it.
+pub fn revoke_capability(pids: &[u64], token: &str) -> usize {
+    let mut state = USERSPACE.lock();
+    let mut removed = 0;
+    for process in state.processes.iter_mut().filter(|p| pids.contains(&p.pid)) {
+        if crate::security::revoke_tree::revoke_in_list(&mut process.capabilities, token) {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 pub fn record_syscall(pid: u64) -> Result<(), String> {

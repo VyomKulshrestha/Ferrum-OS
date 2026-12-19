@@ -36,6 +36,14 @@ default = []
 # fairness by counting these lines - build with
 # `cargo bootimage --features sched-trace` before running either.
 sched-trace = []
+# Order gate kernel test image (engineer E, kernel review 1 H1): embeds
+# userland/order-ktest and makes `order run` and call 73 start it in place of
+# the attempt programs. The study image is built WITHOUT this feature and
+# contains neither the test program nor any switch to it; the `[ORDER] boot`
+# line says which image booted (`image=study|test`) and carries the SHA-256
+# of the ELFs `order run` starts. scripts/verify_order_kernel*.mjs build and
+# boot the test image (target-ktest/), every other check the study image.
+order-ktest = []
 
 # ==== Dependencies ====
 # All dependencies are no_std compatible for bare-metal execution
@@ -61,10 +69,23 @@ spin = "0.9.8"
 ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc"] }
 sha2 = { version = "0.10.8", default-features = false, features = ["force-soft"] }
 
+# Order gate time source (design 7): drand quicknet verification (BLS12-381
+# pairing and RFC 9380 hash to G1). `experimental` carries hash_to_curve;
+# `alloc` carries G2Prepared and multi_miller_loop. No `sqrt-table` (needs
+# once_cell). The round arithmetic and the high-water mark are the no_std
+# time-source crate, tested on the host.
+bls12_381 = { version = "0.9.2", default-features = false, features = ["groups", "pairings", "alloc", "experimental"] }
+group = { version = "0.14", default-features = false }
+ferrum-time-source = { path = "userland/time-source" }
+
 # Ledger gate (docs/research/ledger_gate_stage1_design.md): the no_std gate
 # library, shared with the ring-3 agent and tested on the host, and zeroize for
 # the boot secret (already in the graph through ed25519-dalek).
 ferrum-ledger-core = { path = "userland/ledger-core" }
+# Order gate (docs/research/order_gate_design.md): the no_std order core
+# (request ABI, exposure book, payloads, records) and the shared gate core.
+ferrum-order-core = { path = "userland/order-core" }
+ferrum-gate-core = { path = "userland/gate-core" }
 zeroize = { version = "1.9.0", default-features = false }
 
 # Kernel heap allocator
@@ -92,6 +113,13 @@ opt-level = 0
 [profile.dev.package.ferrum-ledger-core]
 opt-level = 3
 
+[profile.dev.package.ferrum-gate-core]
+opt-level = 3
+
+# The order gate's decisions run with interrupts off on every order call.
+[profile.dev.package.ferrum-order-core]
+opt-level = 3
+
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
 
@@ -102,6 +130,19 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.ripemd]
+opt-level = 3
+
+# Beacon verification: a pairing at opt-level 0 would take seconds.
+[profile.dev.package.bls12_381]
+opt-level = 3
+
+[profile.dev.package.ff]
+opt-level = 3
+
+[profile.dev.package.subtle]
+opt-level = 3
+
+[profile.dev.package.group]
 opt-level = 3
 
 [profile.release]

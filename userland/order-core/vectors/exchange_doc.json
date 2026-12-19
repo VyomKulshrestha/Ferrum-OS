@@ -1,0 +1,38 @@
+{
+  "source": "https://developers.binance.com/docs/binance-spot-api-docs/rest-api/request-security, Ed25519 section, read 2026-12-18. The page shows no key pair; its example signature is 344 base64 characters (256 bytes, the size of the RSA example, produced by `openssl dgst -sha256 -sign`), so it cannot be an Ed25519 signature and is not used. Only the payload is checked: the generic query builder must emit it byte for byte from the fields in page order.",
+  "fields": [
+    [
+      "symbol",
+      "BTCUSDT"
+    ],
+    [
+      "side",
+      "SELL"
+    ],
+    [
+      "type",
+      "LIMIT"
+    ],
+    [
+      "timeInForce",
+      "GTC"
+    ],
+    [
+      "quantity",
+      "1"
+    ],
+    [
+      "price",
+      "0.2"
+    ],
+    [
+      "timestamp",
+      "1668481559918"
+    ],
+    [
+      "recvWindow",
+      "5000"
+    ]
+  ],
+  "payload": "symbol=BTCUSDT&side=SELL&type=LIMIT&timeInForce=GTC&quantity=1&price=0.2&timestamp=1668481559918&recvWindow=5000"
+}

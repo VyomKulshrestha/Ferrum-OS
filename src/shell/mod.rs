@@ -10,6 +10,8 @@ pub mod selftest_k5;
 pub mod selftest_p1;
 pub mod selftest_k6;
 pub mod selftest_ledger;
+pub mod selftest_revoke;
+pub mod selftest_revoke_extra;
 
 use alloc::string::{String, ToString};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +19,58 @@ use crate::{print, println};
 use crate::interrupts;
 
 const MAX_INPUT_LENGTH: usize = 256;
+
+/// Bytes the shell takes from the operator line (COM4) per loop turn, so a
+/// flood from the host cannot keep it from the keyboard and the scheduler.
+const OPERATOR_BYTES_PER_TURN: usize = 512;
+
+/// The operator line in progress (order gate design 9.4).
+struct OperatorLine {
+    buf: String,
+    too_long: bool,
+    malformed: bool,
+}
+
+impl OperatorLine {
+    /// Take one byte; on `\n` return the finished line's outcome.
+    fn push(&mut self, b: u8) -> Option<Result<String, &'static str>> {
+        match b {
+            b'\n' => {
+                let out = if self.too_long {
+                    Err("TOO_LONG")
+                } else if self.malformed {
+                    Err("MALFORMED")
+                } else {
+                    let line = self.buf.trim_end_matches('\r').to_string();
+                    if !line.starts_with("order ") {
+                        Err("NOT_ORDER")
+                    } else if !commands::session_is_root() {
+                        Err("NOT_ROOT")
+                    } else {
+                        Ok(line)
+                    }
+                };
+                self.buf.clear();
+                self.too_long = false;
+                self.malformed = false;
+                Some(out)
+            }
+            b'\r' => None,
+            0x20..=0x7E => {
+                if self.buf.len() < MAX_INPUT_LENGTH {
+                    self.buf.push(b as char);
+                } else {
+                    self.too_long = true;
+                }
+                None
+            }
+            _ => {
+                self.malformed = true;
+                None
+            }
+        }
+    }
+}
 
 const SHELL_STACK_SIZE: usize = 64 * 1024;
 
@@ -92,8 +146,39 @@ extern "C" fn shell_entry() -> ! {
     print_prompt();
     let mut input_buffer = String::with_capacity(MAX_INPUT_LENGTH);
     let my_pid = SHELL_TASK_PID.load(Ordering::SeqCst);
+    crate::gatekit::port::init_com4();
+    let mut operator = OperatorLine { buf: String::with_capacity(MAX_INPUT_LENGTH), too_long: false, malformed: false };
 
     loop {
+        // The host-only operator line (order gate design 9.4): a line from
+        // COM4 runs only if it starts with `order ` and the session is root;
+        // it is echoed once on COM1 and runs through the same `execute` as a
+        // typed line. Ring 3 cannot reach any UART (IOPL 0).
+        for _ in 0..OPERATOR_BYTES_PER_TURN {
+            let Some(b) = crate::gatekit::port::com4_try_read() else { break };
+            match operator.push(b) {
+                None => {}
+                Some(Ok(line)) => {
+                    println!();
+                    println!("[OPERATOR] {}", line);
+                    commands::execute(&line);
+                    print_prompt();
+                    print!("{}", input_buffer);
+                }
+                Some(Err(reason)) => {
+                    // Order gate design revision 6 (9.4): the refusal goes to
+                    // COM3 like every other `[ORDER] refused` line, so the
+                    // verifier reads it with a receipt time; COM1 keeps it too.
+                    let mut line = alloc::string::String::from("[ORDER] refused operator-line reason=");
+                    line.push_str(reason);
+                    crate::gatekit::port::write_line_com3(&line);
+                    println!();
+                    println!("{}", line);
+                    print_prompt();
+                    print!("{}", input_buffer);
+                }
+            }
+        }
         // Drain every character currently queued, not just one, before
         // re-entering the safepoint: `yield_current_kernel_task` gives
         // this loop's `hlt` up to the scheduler on every single timer

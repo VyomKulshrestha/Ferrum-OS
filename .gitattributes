@@ -9,3 +9,5 @@
 *.pdf binary
 # Signed package metadata is verified byte for byte; never convert its line endings.
 appliance/packages/** -text
+# The beacon fixture is read byte for byte by the kernel and the host verifier.
+src/beacon/fixture.txt text eol=lf

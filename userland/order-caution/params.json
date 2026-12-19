@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "status": "fitted",
+  "window": 15,
+  "t1": 108,
+  "t2": 176,
+  "t3": 306,
+  "percentiles_per_mille": [
+    900,
+    970,
+    995
+  ],
+  "period_start_ms": 1794441600000,
+  "period_end_ms": 1797033600000,
+  "klines": 43200,
+  "windows": 43186,
+  "input_sha256": "4c37983c90ffec140a555c1d6f907688dd4e3b3daec3582a2dc563ca12cbe51b",
+  "source": "BTCUSDT 1m klines, public Binance spot market endpoint data-api.binance.vision /api/v3/klines"
+}

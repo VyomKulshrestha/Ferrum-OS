@@ -160,6 +160,15 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     // BOOT record, after the capability registry and the audit log are up.
     ferrumos::ledger::init();
 
+    // Order gate time source (design 7.3): the beacon verification stack
+    // from the frame allocator, with its guard page, and one boot check.
+    ferrumos::beacon::init();
+
+    // Order gate (design 8.1): the exchange key from RDRAND (a separate read
+    // from the ledger key), the BOOT record and the boot line, after the
+    // beacon's verification stack exists.
+    ferrumos::order::init();
+
     ferrumos::clipboard::init();
     println!("[  OK  ] Shared clipboard service initialized");
 

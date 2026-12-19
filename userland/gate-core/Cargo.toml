@@ -1,0 +1,17 @@
+[package]
+name = "ferrum-gate-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "no_std parts of a FerrumOS signing gate shared by every action type (record chain, signed head, nonce table, rate windows, JSON subset, time)"
+publish = false
+
+[lib]
+name = "gate_core"
+path = "src/lib.rs"
+
+# Default features off; no_std + alloc, links into the kernel
+# (x86_64-unknown-none). Versions match ledger-core and the kernel lockfile.
+[dependencies]
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
