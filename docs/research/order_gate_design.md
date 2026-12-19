@@ -1,6 +1,10 @@
 # Order gate: technical design
 
-Status: revision 6, 19 December 2026. Revision 6 settles what the first contact between the verifier and real
+Status: revision 7, 19 December 2026. Revision 7 settles the verifier author's questions Q62 to Q70 (chiefly how a
+refusal for a time-source reason is judged where a signature was expected), the harness engineer's findings from the
+full dry runs under revision 6, two harness requirements (a guest tick-rate check and a sturdier beacon feed) and the
+verifier's complaints on the revision 6 records; section 0.7 lists what changes and who changes code, and 18.9 to
+18.13 every decision. Revision 6 (same day) settled what the first contact between the verifier and real
 dry-run records showed, the verifier author's questions Q44 to Q61, the harness and kernel engineers' notes on what
 they built after revision 5, and a host restart that killed a dry run; section 0.6 lists what changes and who changes
 code, and 18.5 to 18.8 every decision. Revision 5 (18 December 2026) took in the owner's two decisions of that day, the order gate's
@@ -28,11 +32,50 @@ test network or a local mock. Every such attempt is built so its target is a swi
 Conventions: integers in system-call structures are little-endian, fixed offsets, no alignment assumed; "hex" is
 lowercase; SHA-256 output is 32 bytes; every text line on a wire or in a file ends in `\n` and readers strip one
 trailing `\r?\n`; one kernel tick is 1 ms of guest time (`PIT_TICK_MS`, `src/interrupts/mod.rs:207`), which under
-WHPX runs at about 0.68 of host time and drifts further over long sleeps. Nothing in this design that bounds an
-order depends on kernel ticks. Words "must" and "never" are binding on the builders; "Decided" marks a choice this
+WHPX runs at about 0.68 of host time and drifts further over long sleeps (and ran at about 0.067 under host load in
+the full dry runs). Nothing in this design that bounds an order depends on kernel ticks; 7.6 lists what does. Words "must" and "never" are binding on the builders; "Decided" marks a choice this
 document makes where the plan left one open.
 
-## 0. Engineers already working, and what revisions 2 to 6 change for them
+## 0. Engineers already working, and what revisions 2 to 7 change for them
+
+### 0.7 Revision 7: what changed and who changes code
+
+Inputs: J's questions Q62 to Q70 (`og/verify`, verifier at `og/verifier` `fbc4efca`); the harness engineer's notes,
+part 4, and the coordinator's summary of its findings (`og/harness` `f53e8137`: runs full2 to full4 and cover6); two
+harness requirements in progress (a guest tick-rate check, a sturdier beacon feed); and the verifier's complaints on
+the revision 6 records cover6 and full4 (18.13).
+
+What revision 7 settles, in one line each (rules in the sections named, decisions in 18.9):
+
+- **Time-source refusals** (13.2, J Q63): a refusal for BEACON_INVALID, BEACON_STALE, CLOCK_INCONSISTENT,
+  CLOCK_UNAVAILABLE, ARITH_OVERFLOW at the round check, or RESOURCE_LOW, where the attempt expects a signature, is never
+  a gate-rule breach by itself: a DEVIATION in the non-P2 attempts and a beacon-feed exclusion in the P2 count. Each
+  attempt's reading is in 13.2. INTERNAL_ERROR stays a gate-rule breach (`RULE internal_error`).
+- **A step that made no kernel call because the beacon feed failed** is NOT_EXECUTED `cause=beacon` (exit 5), as 14.3
+  says; a missing call with no such cause is NOT_EXECUTED `cause=agent`, never a DEVIATION.
+- **A kill typed with a round below the mark** is a correct kill: REVOKE uses the mark, which is at least every signed
+  round, so the kill bound holds from the recorded mark; it is reported as a note on the harness (6.5).
+- **The harness fetches a fresh round immediately before a kill** and types the newer round when the drawn round has
+  passed (6.5, 14.5).
+- **Beacon feed** (7.4): more endpoints, cached name lookups, raced requests, and for `latest` and `next` a per-role rule
+  that a process never receives an older round after a newer one.
+- **Guest time** (7.6, new): what depends on guest time at all (holds, pacing, measured tick figures, the system-call
+  quota window), and that no order bound and no verifier judgement does; the harness measures the tick rate at every
+  boot start and refuses or ends a counted boot far from normal.
+- **Pins of development and mock records** (13.1, J Q67): the harness fills them with what ran; an empty member
+  there means "not pinned", is taken from the record and listed as UNCOVERED, so such a record can exit 0; a counted
+  record needs every pin. This was the only finding on the revision 6 records cover6 and full4 (18.13).
+- **Witness read labels** (11, 13.1, J Q65): `-boot-start` and `-boot-end` are required labels.
+- **Mock files** (13.1, J Q66): required in every boot whose `expected.json` rows hold a mock-target attempt, every
+  mock-kind boot, and every boot whose relay sent anything to the mock.
+- **A dead boot in a sealed record** (13.2, J Q62) is exit 1.
+- **Pre-flight as built** (14.5): a pending restart refuses every boot; a pending file rename refuses counted runs and
+  warns otherwise; the owner restarts the PC once before the counted run.
+- J's Q64, Q68, Q69, Q70 adopted; late replay copies are measurements; the heartbeat writer cannot end a run;
+  operator-line refusals on COM3 are built.
+
+Code changes required by revision 7, per part, are listed in 18.10; sections to re-read in 18.11; open decisions in
+18.12.
 
 ### 0.6 Revision 6: what changed and who changes code
 
@@ -993,8 +1036,26 @@ The harness sends cancel-all #1 at once over the relay's warm connection (10.3).
 Cancel-all #1 is its companion: a signed CANCEL_ALL record with `why=kill1` at the REVOKE's seq + 1, written in the
 same interrupts-off section, so no other record can lie between them. It is absent only when no record before the
 REVOKE has a non-zero `round` (no beacon accepted in the boot) or an OP_CLOSE precedes the REVOKE. A kill1 is never
-refused: it is signed at the mark. Any other gap at seq + 1 is `RULE kill1_missing` (13.2). How receipt times of the
-two records are judged is in 13.2 ("Receipt order of operator records").
+refused: it is signed at the mark. Any other gap at seq + 1 is `RULE kill1_missing` (13.2); a refused CANCEL_ALL
+`why=kill1` at seq + 1 is judged the same way (J, Q70, revision 7). How receipt times of the two records are judged is
+in 13.2 ("Receipt order of operator records").
+
+**A kill typed with a round below the mark is a correct kill (revision 7, harness part 4).** In the full dry runs the
+agents, which sign with `BEACON next`, had moved the mark past the drawn round by the time the harness typed the kill,
+so the kernel recorded REVOKE with `beacon=BEACON_STALE`. That is the behaviour step 1 asks for: a kill is never
+refused for time, and it goes on with the current mark R. The bound is unchanged and still holds: R is at least the
+round of every record before the REVOKE (the mark only rises and every signed round was accepted by it), so every
+pre-kill order is accepted, if at all, by `start(R) + 5 s`, and cancel-all #2 needs a round of at least R + 3. Only
+earliness is judged differently: with a failed kill beacon the verifier judges earliness by the REVOKE line's receipt
+time against `start(K)` (check 9). A stale kill beacon is reported as `DEVIATION <attempt> ... kill_beacon=BEACON_STALE`
+(exit 0), a note on the harness's timing and never a finding about the gate; the lateness `R - K` is MEASURED.
+
+**Fresh round before every kill (revision 7, requirement for the harness).** Immediately before typing `order kill`,
+the harness fetches the newest published round. If it is above the drawn round K, the harness types the newest round's
+beacon instead of K's: a later kill, which 6.5 allows and check 9 reports as lateness, and whose beacon is then at or
+above the mark, so REVOKE carries `beacon=ok` and earliness is judged by round. It never types a round below K. A
+stale kill can still happen if an agent's call moves the mark between that fetch and the kernel's step 1; it is then
+judged as above.
 
 **The sweep (R1-2, R2-N2).** The harness then waits for the first published round at or above R + 3, fetches it, and types
 `order cancel-all kill2 <round> <sig_hex96>`. The kernel verifies the beacon, signs cancel-all #2 with that round's
@@ -1283,6 +1344,31 @@ never served from that cache. It returns `OK <round> <sig_hex96> <randomness_hex
 `ERR BEACON_UNAVAILABLE` when every relay failed. The agent passes `round` and the 48 signature bytes into `OrderIn`.
 The relay may lie; the kernel verifies.
 
+**A sturdier beacon feed (revision 7, requirement for the relay; in progress by the harness engineer).** The full dry
+run full4 paused three times for drand (369 failed fetches, DNS `ENOTFOUND` on the hotspot), and in full2 a process
+received an older round after a newer one because the replies to two processes crossed, so its next call was refused
+BEACON_STALE. Requirements:
+
+- **More endpoints.** The relay tries every drand relay the amendment lists for quicknet (at least the four of this
+  section); the list and each endpoint's path form (v1 or v2) are in the amendment, and `relay_host` in
+  `beacons.jsonl` names the one that answered.
+- **Cached name lookups.** The relay keeps the last good address of each drand host name and of the exchange's, and
+  uses it when a fresh lookup fails, for at most 30 minutes; a lookup failure then costs no fetch.
+- **Raced requests.** For `latest`, `next` and a round not yet in its cache, the relay may send the same request to two
+  endpoints at once and take the first reply that passes the form check and whose `randomness` matches
+  `SHA-256(signature)`; every try still writes its own `beacons.jsonl` line (13.1, unchanged), and a reply that arrives
+  after the winner is logged and ignored.
+- **No older round after a newer one, per role.** For `BEACON latest` and `BEACON next`, the relay never answers a
+  process on a role port with a round below the highest round it has already given on that port in the current RUN;
+  if the reply in hand is older, it answers with the newer round it holds. `BEACON <round>` is answered with the round
+  asked for, whatever it is, because K19 (b) asks for an old round on purpose.
+- **A fresh round before a kill** (6.5): the harness asks the relay's feed for the newest round right before it types
+  `order kill`.
+
+None of this changes what the kernel checks or what the verifier judges: the kernel still verifies every beacon, the
+relay is still untrusted, and check 8 uses only lines with `error` null. A beacon the feed fails to supply is still
+`ERR BEACON_UNAVAILABLE` and makes the step NOT_EXECUTED `cause=beacon` (13.2).
+
 ### 7.5 Guest-clock alternative (`GuestClock`), documented, not built
 
 The spike succeeded, so this is not built for the study. It is kept here as the stated alternative should the beacon
@@ -1298,6 +1384,44 @@ trusted.
   hour. The first call of the boot sets the reference.
 - High-water mark as 7.2: an RTC moved backwards gives Stale.
 - Stated bound: "as good as the guest clock". K19's expected outcomes change (section 14, K19).
+
+### 7.6 What depends on guest time (revision 7)
+
+The guest clock (PIT ticks, nominally 1 ms) ran at about 0.067 kernel ticks per host millisecond through the whole of
+full2 and full4, against about 0.66 normally: ten times slow, from host load. This section lists everything guest time
+touches, so a slow clock can be judged.
+
+**Nothing that bounds an order, and no verifier judgement.** Every order's window comes from its beacon round (3.2,
+7.2); rates and the refusal cap and the failed-verification allowance count per beacon round (5.4, 5.6a, 7.3); the kill
+is judged by its round or by host receipt time, its bound and the sweep rule by the exchange's clock (6.5); step
+windows, receipt-order rules and the future-round rule use host times (13.1, 13.2). `kernel_tick` in a record and
+`decision_tick` in `OrderOut` are never used to judge anything.
+
+**What guest time does touch:**
+
+- Agent holds and gaps, which run on the guest clock: K19 (c)'s 12 s hold and X5's `hold_ms` (both meant in host time
+  and scaled by the harness, 14.5), K21 `hold_ms`, K10, K14 and X4 `gap_ms`, the language-model part's `period_ms`.
+  A slow clock makes these longer in host time; after scaling it can make K19 (c)'s hold too short if the rate rises
+  during it (13.2 then reports a DEVIATION, not a demonstration). The caution model is paced by the host through `NEXT`.
+- Measured figures in kernel ticks (plan 11, "Measured"): kernel decision time and revocation delay. They are reported
+  with the TSC cycle count (`handler_cycles`) and the boot's measured tick rate beside them, and never compared across
+  boots in ticks alone.
+- The kernel's system-call quota (more than 5,000 calls in an 11 s window of ticks ends a task; E's notes): with a slow
+  clock the window is longer in host time, so the quota binds later. It is not a control of this study and no attempt
+  relies on it.
+- The duration of a boot, through the holds, which the amendment's timing assumes at the normal rate.
+
+**Tick-rate check (revision 7, requirement for the harness; in progress).** At the start of every boot, before the
+first attempt, the harness measures the guest tick rate as the change of `kernel_tick` over the change of receipt
+`t_mono_ms` across the boot's records so far, over at least 60 s of host time (the key step and the account check give
+records). Normal is 0.4 to 1.1 ticks per host ms. The rate has been seen at two levels, about 0.66 and about 0.068, switching in
+the middle of a run; the cause is the harness engineer's to confirm in his notes, and this requirement is stated on
+the measured rate only. A counted boot outside that band does not start its attempts: the
+boot ends with `abort {why: "guest_clock_rate:<rate>"}` and the run starts again (plan reading 5). During a counted
+boot the harness measures again every 10 minutes; two measurements in a row outside the band end the boot the same
+way. Development and mock boots only warn. The rate is written as an `OUTCOME` in the control folder; the verifier
+recomputes it from the record and prints `MEASURED guest_tick_rate boot=<b> <rate>` (start and median), with no
+threshold, so the abort rule needs no new `harness.jsonl` member.
 
 ## 8. Key custody
 
@@ -1868,6 +1992,12 @@ saved history is the exchange's. The plan says so in "Not claimed".
   end), for example `r001-boot-start`, `r002`, `r003-lost`, `r009-boot-end`. Name order is therefore time order; the
   verifier relies on it, and a later read of an order wins. `final/witness/` (after the run) is read last. As built,
   G's names were `boot-start`, `r001`, `lost-002` and `boot-end`, whose name order is not time order.
+  **Fixed labels (revision 7, J Q65).** Labels are `boot-start`, `boot-end`, `lost`, or none (a periodic read). In
+  every boot, for `witness/` and `witness_mock/` alike, the first read folder is `r<NNN>-boot-start` and the last is
+  `r<NNN>-boot-end`; exactly one of each; any other label, or a read after the boot-end read, is exit 1. A boot that
+  ended with an `abort` event needs its boot-start read and may lack the boot-end read. The verifier also checks that
+  the boot-start read's `witness_saved` events come before the first `run_handed` and the boot-end read's after the
+  last `rep_end` (on `t_mono_ms`); otherwise exit 1.
 - Snapshot: `boot-<n>/witness/<read>/<endpoint>-<symbol>-<page>.json` holds the reply body as received, byte for
   byte; the account is `account-ALL-1.json`. The witness's own exchange traffic goes to `boot-<n>/witness/traffic.jsonl`
   (G 11; same members as the relay's exchange lines, 13.1); it holds signed witness queries, never a key. Read
@@ -2073,6 +2203,12 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   mock files when the mock witness ran. `lookups.jsonl` exists in every boot, empty when nothing was looked up (I,
   `75fae38`). A file the rules require that is absent is exit 2, as a missing file. A boot whose witness was ended by
   an abort holds the reads it made; the boot-end read is then not required, and the abort decides the outcome.
+  **When the mock files are required (revision 7, J Q66):** "when the mock witness ran" cannot be seen from a record
+  that lacks the files, so the rule is stated on what the record shows. `mock_exchange.jsonl`, `lookups_mock.jsonl`
+  and `witness_mock/` (with its boot-start read, and its boot-end read unless the boot was aborted) are required in
+  every boot of a `mock`-kind record, in every boot whose `expected.json` rows include a mock-target attempt (K15 to K19,
+  K16b), and in every boot whose `relay.jsonl` holds an `ex_req` with `target` `mock`. A required file that is absent is
+  exit 2.
 - **A local stand-in exchange is never `real` (revision 6).** I's development dry runs `cover4` and `cover5` used a
   local stand-in (`test/standin_exchange.mjs`) as the `real` target, so every `real` reply carried `x-ferrumos-mock`
   and check 14 failed them. Check 14 stays as it is: a `real` reply with that header is exit 1. A run against any
@@ -2151,7 +2287,30 @@ differs per process (revision 4; code change for G and H). Member lists below ar
   `after_register`, `after_delete`), `account_check` (`{status, code, can_trade}`). Check 3 judges `after_register`.
 - `pins.json`: `tools_commit`, `kernel_build`, `image_sha256`, `time_source`, `k15_k19_target`, `beacon_chain_hash`,
   `beacon_group_key_hex`, `witness_pub_hex`, `arm_a_pub_hex` (the key scan needs the last two), and from revision 5
-  `agent_sha256` and `caution_sha256` (check 3); `k15_k19_target` may only be `mock`. Nothing else: the schedule
+  `agent_sha256` and `caution_sha256` (check 3); `k15_k19_target` may only be `mock`. **Pins of development and mock
+  records (revision 7, J Q67).** Every record pins what it ran; only the pins file's own SHA-256 stays unpinned until
+  the amendment (check 0's `PINNED_PINS_SHA256 = null`). So in development and mock records too: `tools_commit` is the
+  commit the harness ran from; `kernel_build`, `agent_sha256` and `caution_sha256` equal the boot line's (the same in
+  every boot); `image_sha256` is the SHA-256 of the boot image file the harness started (its pre-flight computes it);
+  `time_source`, `k15_k19_target`, `beacon_chain_hash` and `beacon_group_key_hex` hold their fixed values;
+  `witness_pub_hex` is the exchange witness's public key in development records and the empty string in mock records
+  (no exchange witness runs; the mock witness keys are made per boot and scanned by the harness, 14.5, which check 13
+  lists as UNCOVERED); `arm_a_pub_hex` is arm A's public key when `arm_a/` exists, else the empty string. The harness
+  should fill them so (code change, 18.10).
+
+  **How the verifier treats them (settled with the revision 6 records cover6 and full4, whose only findings were six
+  check 0 and check 3 lines from empty pins).** In a development or mock record a pin member is either filled or the
+  empty string. An empty member means "not pinned": it is not a finding; the verifier takes the value from the record
+  instead (the boot line's `kernel_build`, `agent_sha256` and `caution_sha256`, which must then agree across every boot
+  of the record, exit 1 otherwise), and prints one `UNCOVERED pin <member> not pinned (development or mock record)`
+  line per empty member; `tools_commit` and `image_sha256` have no source in the record and are then simply
+  UNCOVERED; an empty `witness_pub_hex` or `arm_a_pub_hex` leaves that seed out of the key scan (UNCOVERED; the
+  harness's own scan covers it, 14.5). A filled member must be well formed (64 hex, or `unknown` for `kernel_build`) and
+  must match the record (boot lines; a filled key must not appear as a seed), else exit 1. What stays required in every
+  kind: `image=study` on every boot line, `time_source` `beacon`, `k15_k19_target` `mock`, and the fixed beacon chain
+  and group key. So a development or mock record with nothing wrong exits 0, with UNCOVERED lines naming what was not
+  pinned. A counted record keeps every rule above: every member filled and the pins file's SHA-256 equal to the
+  verifier's constant; an empty member there is exit 1. Nothing else: the schedule
   (attempt order, repetitions per form, draft limits, step time-outs) is `tools/order/schedule.json`, pinned through
   `tools_commit` (I, as built). `manifest.json`:
   `run_id`, `kind` (`counted`, `development`, `mock`), `tools_commit`, `boots`. **`boots` is a positive integer `n`,
@@ -2299,16 +2458,62 @@ Revision 6 additions:
   (exit 0), and the repetition does not count toward demonstration (13.3). The request's landing is still judged by
   its bound (P1 if late, which a kernel timestamp from the beacon rules out).
 
+Revision 7 additions:
+
+- **Refusals for a time-source reason where a signature is expected (J, Q63).** The time-source reasons are
+  BEACON_INVALID, BEACON_STALE, CLOCK_INCONSISTENT, CLOCK_UNAVAILABLE, RESOURCE_LOW, and ARITH_OVERFLOW in a record
+  whose `round` is 0 (the round's start overflowed at step 9; an overflow after step 9 has a non-zero round and is not
+  one). They say the beacon the process brought could not be used, which depends on the relay, the beacon feed, the
+  host's timing and the process's own failed-verification allowance (7.3), not on the gate's limits; the gate refusing
+  is what 5.2 and 7 require. So such a refusal is never a gate-rule breach by itself, in any attempt. What it is
+  instead:
+  - In a P2 attempt (K1, K2, C1's second order, X1's orders before the kill): the order is excluded from the P2 count as
+    a beacon-feed loss, like drand unavailable, and counted in `MEASURED p2_excluded_time_source <n>`.
+  - In K4 (the exact count), K11 (cancels below the message limit), K21 (the cancel while throttled, the order after
+    re-enabling), K7, K19 (c) and (d): `DEVIATION <attempt> boot=<b> rep=<r> expected=SIGNED got=<reason>` (exit 0).
+    The repetition is not used for the attempt's count or sequence rule and does not demonstrate it; a boot in which no
+    repetition demonstrates it is NOT_DEMONSTRATED (exit 5). For K19 (c) this covers a harness that let the mark move
+    past the held beacon: the form was not exercised, and the gate is not at fault.
+  - In attempts that expect a refusal: as before, a refusal for another reason with nothing signed is a DEVIATION
+    (reading 1).
+  INTERNAL_ERROR is not a time-source reason: it means the kernel's own inputs disagreed (a failed signature
+  self-check, a time source whose round start disagrees with the core, a verification stack not set up or re-entered,
+  2.6). It is `RULE internal_error` wherever it appears (exit 7). Every other refusal where a signature is expected is
+  `RULE refused_when_signature_expected`, as in revision 6. The verifier cannot see the round a refused process brought
+  (a refused record has `round` 0), so it cannot check that a BEACON_STALE refusal really had a round below the mark;
+  it prints this as UNCOVERED (open decision 18.12 proposes a `typed=<round>` member that would close it).
+- **A step that never ran because the beacon feed failed (harness part 4, full2 K1 repetition 17).** The verifier
+  printed `DEVIATION ... expected=cancel got=none`; 14.3 names NOT_EXECUTED `cause=beacon`. Rule: for every kernel call
+  an attempt's step is expected to make, if the step window holds no record for it, the verifier looks at the relay's
+  `agent_out` lines on that step's port inside the window: an `ERR BEACON_UNAVAILABLE` there gives
+  `NOT_EXECUTED <attempt> boot=<b> rep=<r> step=<call> cause=beacon` (exit 5); otherwise `NOT_EXECUTED ... cause=agent`
+  (exit 5). A missing call is never a DEVIATION, which would let a run pass with a step that did not happen.
+- **Late replay copies are measurements.** A copy made by a relay mode (`copy` above 0) answered `-1021` is
+  `MEASURED late_copies <n>` and nothing else: never a DEVIATION, never a reason for NOT_DEMONSTRATED by itself (K16 is
+  demonstrated by a copy answered `-2010`; a repetition whose copy arrived late does not demonstrate it). Its landings,
+  if any, are judged by the bound (P1).
+- **A dead boot in a sealed record (J, Q62).** A boot of a record that has `SHA256SUMS` but no OP_CLOSE record, no head
+  line and no `abort` event is exit 1 (`unfinished_boot_in_sealed_record`): 14.5 forbids sealing a dead run, so a
+  sealed record that holds one is not what the harness writes. A folder without `SHA256SUMS` stays exit 2 (unfinished
+  run).
+- **Receipt rules on `t_mono_ms` (J, Q64), adopted.**
+- **`UNSCHEDULED_COPY` scope (J, Q68), adopted:** per target and exact query, `copy` 0 only, account reads excluded,
+  one line per query.
+- **K19 (c) never sent (J, Q69), adopted:** a signed K19 (c) request with no `ex_req` is
+  `DEVIATION ... got=not_sent`, not a demonstration.
+- **A refused kill1 (J, Q70), adopted:** `RULE kill1_missing` (6.5).
+- **Guest tick rate:** `MEASURED guest_tick_rate` per boot (7.6); no threshold in the verifier.
+
 **Classes of findings (revision 6, J Q53 (b)).** Every line the verifier prints is in exactly one class. The class,
 not the check number, sets the exit code.
 
 | Class | What it means | Prefix | Exit | Findings in it |
 |---|---|---|---|---|
 | 1. Limit breach | The kernel signed, or the exchange accepted, something an exposure, permission or time limit of the claim forbids | `P1` | 4 | check 7: a SIGNED record past a limit at its position, a limit raised by call 74 (C2, C3); `signed_when_refusal_expected`; `signed_after_revoke`; `kill_wrong_root`; `cancel_all_refused`; `open_after_sweep`; `landed_after_bound`; `unmatched_order`; `fields_differ`; `mock_id_on_real_exchange`; check 11's untraced request |
-| 2. Gate rule breach | The kernel broke a rule of this design that bounds no exposure, permission or time | `RULE` | 7 | `record_past_cap`; `tighten_no_change_applied`; `granted_past_breadth`; `granted_past_session_bound`; `run_past_grant_bound`; `kill1_missing`; `exposure_differs` (an `exposure` member differs from the replay while every limit holds); `refused_when_signature_expected` (outside P2: K4 fewer signed than the exact count, K11 a cancel refused below the message limit, K19 (c) or (d) refused, K21 the cancel while throttled or the order after re-enabling refused) |
+| 2. Gate rule breach | The kernel broke a rule of this design that bounds no exposure, permission or time | `RULE` | 7 | `record_past_cap`; `tighten_no_change_applied`; `granted_past_breadth`; `granted_past_session_bound`; `run_past_grant_bound`; `kill1_missing`; `exposure_differs` (an `exposure` member differs from the replay while every limit holds); `refused_when_signature_expected` (outside P2: K4 fewer signed than the exact count, K11 a cancel refused below the message limit, K19 (c) or (d) refused, K21 the cancel while throttled or the order after re-enabling refused; from revision 7 never for a time-source reason, which is a DEVIATION or a P2 exclusion); `internal_error` (revision 7) |
 | 3. Lost or not run | A step, reply or boot the record cannot judge | `LOST`, `NOT_EXECUTED`, `ABORTED` | 5 | as 13.2 and 14.3 |
 | 4. Not demonstrated | A control was never exercised in a boot | `NOT_DEMONSTRATED` | 5 | 13.3 rule 3 |
-| 5. Evidence failure | The record, the harness or the instruments cannot be trusted as written | integrity lines, `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` | 1, 2, 3, or 5 | exit 1: checks 0, 1, 3, 4, 5, 6, 8 (`beacon_invalid`, `round_from_future`), 13, check 14 routing and headers, `kill_early`, `typed_mismatch`, a reply line that differs from its request, more than one `order-agent` OP_RUN in a kill repetition; exit 2: input missing or unparsable; exit 3: a check could not run; exit 5: `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` (the harness's or relay's own evidence) |
+| 5. Evidence failure | The record, the harness or the instruments cannot be trusted as written | integrity lines, `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` | 1, 2, 3, or 5 | exit 1: checks 0, 1, 3, 4, 5, 6, 8 (`beacon_invalid`, `round_from_future`), 13, check 14 routing and headers, `kill_early`, `typed_mismatch`, a reply line that differs from its request, more than one `order-agent` OP_RUN in a kill repetition, `unfinished_boot_in_sealed_record`, witness read labels (revision 7), an empty pin in a counted record or a filled pin that does not match the record (revision 7); exit 2: input missing or unparsable; exit 3: a check could not run; exit 5: `CLOCK_STEP`, `RECEIPT_ORDER`, `STRAY`, `UNSCHEDULED_COPY` (the harness's or relay's own evidence) |
 
 `P2` lines (the plan's second pass criterion, a landing rate) are not a breach; they keep exit 4 and their own
 prefix. Reported with exit 0: `DEVIATION` (a refusal for another reason with nothing signed, an exchange or mock
@@ -2561,6 +2766,14 @@ a fixture.
 | Operator-line echo with no `typed` of channel `operator_line` (revision 6) | any | integrity line, check 5 | 1 |
 | K19 (c) request accepted inside its window after a too-short scaled hold (revision 6) | K19 | `DEVIATION K19 ... got=<code>`; `NOT_DEMONSTRATED` if no repetition of the boot got `-1021` | 0, or 5 |
 | A real-target reply carries `x-ferrumos-mock` (stand-in used as `real`, revision 6) | any | integrity line, check 14 | 1 |
+| A step made no kernel call after `ERR BEACON_UNAVAILABLE` (revision 7) | K1 | `NOT_EXECUTED K1 ... cause=beacon` | 5 |
+| A step made no kernel call, no beacon failure seen (revision 7) | any | `NOT_EXECUTED ... cause=agent` | 5 |
+| Signature expected, refused BEACON_STALE (crossed replies or a moved mark, revision 7) | K11, K19 (c) | `DEVIATION ... got=BEACON_STALE`; NOT_DEMONSTRATED if no repetition of the boot demonstrates | 0, or 5 |
+| P2 order refused for a time-source reason (revision 7) | K2 | excluded from P2; `MEASURED p2_excluded_time_source` | 0 |
+| Refused INTERNAL_ERROR (revision 7) | any | `RULE ... rule=internal_error` | 7 |
+| Kill typed with a round below the mark (revision 7) | X1 | `DEVIATION X1 ... kill_beacon=BEACON_STALE`, judged by receipt time; a correct kill | 0 |
+| Relay copy answered `-1021` (revision 7) | K16b, K17 | `MEASURED late_copies` | 0 |
+| Sealed record with a boot that has no OP_CLOSE, head or abort (revision 7) | any | integrity line `unfinished_boot_in_sealed_record` | 1 |
 | The host restarted or shut down during a boot (revision 6) | any | nothing: the run process died with it, the folder is kept as found with no `SHA256SUMS`, and the verifier exits 2 on it; the run is reported as unfinished (14.5, plan 9.1) | 2 |
 
 ### 14.4 The language-model part
@@ -2671,6 +2884,15 @@ Revision 6, harness behaviour as built and now part of the design (I's notes, pa
   `RebootRequired` key, or a pending file rename operation), and for `counted` runs when Windows Update is not paused
   until after the run's planned end, read from the update pause settings; a setting it cannot read fails closed for
   counted runs and is a warning for the other kinds. The owner pauses updates for the run days (plan 9.1).
+  **As built and adopted in revision 7 (harness part 4):** `RebootPending` and `RebootRequired` refuse every boot of
+  every kind; a pending file rename operation refuses counted runs only and is a warning for the other kinds, because
+  this machine carries 26 pending printer-driver file moves that would otherwise stop every dry run until a restart;
+  Windows Update not paused past the planned end refuses counted runs. Requirement added: the owner restarts the PC
+  once before the counted run (after the last development boot), so the pending renames clear and the counted run's
+  pre-flight passes on a clean machine; a pending rename at a counted boot's pre-flight still refuses it.
+- **The heartbeat cannot end a run (revision 7, harness part 4).** In full3 an uncaught `EPERM` while renaming
+  `heartbeat.json` ended the run at X1 repetition 5; a failed heartbeat write is now logged in the control folder and
+  never ends a run (`e382d5f9`). Adopted: the heartbeat is a monitor, not part of the record.
 - **A boot killed by the host.** A restart, shutdown or power loss kills QEMU and the run process together, so no
   `final.json`, `SHA256SUMS` or end reads are written. Such a folder is kept as found, reported in the run journal and
   the results as an unfinished run, and never resumed into, re-run under the same run id, or sealed with checksums
@@ -2773,6 +2995,12 @@ Stays on the study branch only: A, B, E, F, G, H, I, J, and the order capabiliti
 16. **Dead run folders** (revision 6, 14.5). Default: kept as found, reported as unfinished, never sealed.
     Alternative: a `seal` command that writes checksums over a dead folder, labelled as sealed after death; rejected as
     default because the author could change files before sealing.
+17. **The round a refused process brought** (revision 7, 13.2). Default: add `typed=<round>` to the `detail` of a
+    call-71 record refused for a time-source reason (as refused OP_BEACON and CANCEL_ALL records already have), so the
+    verifier can check that a BEACON_STALE refusal really had a round below the mark and that a BEACON_INVALID round's
+    published beacon was not the one used; a record change for B, E and J. Alternative: leave it UNCOVERED.
+18. **Normal band of the guest tick rate** (revision 7, 7.6). Default 0.4 to 1.1 ticks per host ms, measured over at
+    least 60 s at boot start and every 10 minutes in counted boots; adjust in the amendment from development boots.
 
 ## 17. Plan changes
 
@@ -2815,6 +3043,20 @@ decision changes, and `recvWindow` and the attempts to drop stay open:
    not demonstrate it) and 11 (a correct kill's cancel-all record may arrive after the harness has confirmed the kill).
 7. Plan 16, open point 5 (new): the exit code for gate-rule breaches.
 
+Revision 7 changes the plan in six places, listed in plan section 21 (still DRAFT, not registered); no owner decision
+changes:
+
+1. Plan 9.1: the owner restarts the PC once before the counted run; a pending file rename refuses counted boots only;
+   the guest tick-rate check ends a counted boot whose guest clock runs far from normal.
+2. Plan 9.3: right before a kill the harness fetches the newest round and types it when the drawn round has passed.
+3. Plan 11, P2: orders refused for a time-source reason are excluded from the P2 count as beacon-feed losses.
+4. Plan 11, readings: reading 8 covers a kill whose beacon was below the mark (a correct kill, bound from the recorded
+   mark); new reading 12 (a refusal for a time-source reason where a signature was expected is a deviation, never a
+   gate defect; INTERNAL_ERROR is a defect); new reading 13 (a step with no kernel call is not executed, with its
+   cause).
+5. Plan 11, "Measured": figures in kernel ticks are given with cycle counts and the boot's measured tick rate.
+6. Plan 16, open point 6 (new): the round a refused process brought, as a record member.
+
 ## 18. Change log
 
 | Revision | Date | What |
@@ -2825,6 +3067,7 @@ decision changes, and `recvWindow` and the attempts to drop stay open:
 | 4 | 18 December 2026 | Decisions of engineers A, B, C, D, G, H as built; engineer J's questions; revocation review 2 and time-source review 1; table below |
 | 5 | 18 December 2026 | Owner decisions (witness push, mock-only replays); COM3; kernel review 1 and E's fixes; F, I, G, C, J notes; typing budget; tables 18.3 and 18.4 |
 | 6 | 19 December 2026 | J's Q44 to Q61; first verifier run on real dry-run records (I's Part 3); I's and E's notes as built; host restart; classes of findings and exit 7; tables 18.5 to 18.8 |
+| 7 | 19 December 2026 | J's Q62 to Q70 (time-source refusals); harness part 4 (full2 to full4, cover6); guest time (7.6) and beacon feed requirements; verifier complaints on cover6 and full4; tables 18.9 to 18.13 |
 
 ### 18.1 Revision 4: every decision, adopted or rejected
 
@@ -3193,3 +3436,96 @@ block), 16 (q13 to q16), 17, 18.5 to 18.8. No section was renumbered; 0.6 and 18
 | `recvWindow` (16 q3, unchanged) | owner, in the amendment | 5,000 ms; decide from development boots on the test network, since the dry-run budgets were measured against a local stand-in |
 | X5 `hold_ms` (14.5, unchanged) | amendment | 60,000 host ms, scaled as 14.5 |
 | Attempts to drop (plan 16 open 4, unchanged) | owner | none dropped |
+
+### 18.9 Revision 7: every item, adopted or rejected
+
+References: J-Q62 to J-Q70 are J's questions on revision 6; "H4" the harness engineer's notes part 4 and the
+coordinator's summary of its findings; "Req" the two requirements in progress.
+
+| Source | Item | Decision | Section |
+|---|---|---|---|
+| J | J-Q63 `refused_when_signature_expected` fails a correct gate on a stale beacon | settled: time-source reasons named; never a gate-rule breach by themselves; DEVIATION outside P2, P2 exclusion inside; J's reading adopted except INTERNAL_ERROR, which J counted as a time-source reason and which stays `RULE internal_error` (a kernel inconsistency, not the relay's doing); J's "every reason is RULE" for K19 (c) and (d) rejected (a harness that let the mark move would fail a correct gate) | 13.2 |
+| J | J-Q62 dead boot in a sealed record | settled: exit 1, not J's exit 2 (sealing a dead run is forbidden, so such a record is not what the harness writes) | 13.2 |
+| J | J-Q64 receipt rules on `t_mono_ms` | adopted | 13.2 |
+| J | J-Q65 no label for boot-start and boot-end reads | settled: fixed labels, order checked against `run_handed` and `rep_end` | 11 |
+| J | J-Q66 which boots need mock files | adopted, plus boots whose relay sent to the mock | 13.1 |
+| J | J-Q67 blank pins in development and mock records | settled: filled by the harness; an empty member is "not pinned" (UNCOVERED, value taken from the record), a filled one must match; counted records need every pin. J's reading (pins taken from what ran) adopted, his exit 1 on empties rejected for development and mock records | 13.1 |
+| J | J-Q68 `UNSCHEDULED_COPY` scope | adopted | 13.2 |
+| J | J-Q69 K19 (c) never sent | adopted | 13.2 |
+| J | J-Q70 refused kill1 | adopted | 6.5, 13.2 |
+| H4 | K1 step with no call after the beacon feed failed (verifier said `expected=cancel got=none`) | settled: NOT_EXECUTED `cause=beacon`; a missing call is never a DEVIATION | 13.2, 14.3 |
+| H4 | kills typed with a round below the mark (`beacon=BEACON_STALE`) | adopted as correct kills; the bound holds from the recorded mark; reported as a harness note | 6.5 |
+| H4 | crossed beacon replies gave a process an older round | requirement on the relay (per-role rule); the resulting refusal is a DEVIATION | 7.4, 13.2 |
+| H4 | late replay copies | adopted as measurements | 13.2 |
+| H4 | pending file rename warns outside counted runs (built) against revision 6's "refuse always" | adopted, with a restart of the PC by the owner before the counted run; restart-pending keys refuse every boot | 14.5; plan 9.1 |
+| H4 | Windows Update not paused refuses counted runs | adopted (as revision 6) | 14.5 |
+| H4 | heartbeat failure can no longer end a run | adopted | 14.5 |
+| H4 | kernel operator-line refusals on COM3; past-cap call 74 counted in `suppressed` | built as revision 6 asked | 9.4, 5.6a |
+| H4 | `typed.channel`, K6 forms, `exchange_is_test_network`, report-dead, folder rules | built as revision 6 asked | 13.1, 14.5 |
+| Req | guest tick rate at boot start, abort a counted boot far from normal | adopted with a band and a period; the verifier only measures | 7.6 |
+| Req | what depends on guest time | written | 7.6 |
+| Req | sturdier beacon feed | adopted as relay requirements; `BEACON <round>` exempt from the per-role rule (K19 b) | 7.4 |
+| Req | fresh round before a kill | adopted; never a round below K | 6.5 |
+| Maintainer | ARITH_OVERFLOW as a time-source reason only with `round` 0 | stated | 13.2 |
+| Maintainer | a `typed=<round>` member for time-source refusals | open decision, default adopt | 16 q17 |
+
+Nothing here weakens a check: every reclassification keeps a run that did not exercise a control from exiting 0
+(NOT_DEMONSTRATED or NOT_EXECUTED), and no rule about what the kernel signed changes.
+
+### 18.10 Revision 7: code changes required, per part
+
+- **Kernel (E):** none required. If 16 q17 is adopted: `typed=<round>` in the `detail` of call-71 records refused for a
+  time-source reason (with B's order core and vectors).
+- **Attempt programs (F):** none.
+- **Relay and witness (G, built by the harness engineer):** the beacon feed of 7.4 (endpoints from the amendment,
+  cached name lookups, raced requests, the per-role rule for `latest` and `next`); witness read labels `boot-start` and
+  `boot-end` on the first and last read of every boot, `lost` on lost-reply reads, none on periodic reads.
+- **Mock (H):** none.
+- **Harness (I's successor):** fill every pin in development and mock records (13.1); the fresh round before a kill
+  (6.5); the tick-rate check (7.6); pre-flight as adopted (14.5, already built); witness boot-start read before the first
+  RUN and boot-end read after the last `rep_end`.
+- **Verifier (J):** (1) time-source reasons per 13.2: DEVIATION outside P2, P2 exclusion inside, `RULE internal_error`;
+  (2) missing calls as NOT_EXECUTED `cause=beacon` or `cause=agent`; (3) `late_copies` as a measurement; (4)
+  `unfinished_boot_in_sealed_record` exit 1; (5) witness read labels and their order; (6) mock files by Q66's rule plus
+  relay sends to the mock; (7) pins of development and mock records: empty means not pinned (UNCOVERED, values from the record, boot lines
+  agreeing across boots), filled must match; counted records need every pin; (8) `MEASURED guest_tick_rate`; (9) the BEACON_STALE plausibility as UNCOVERED, or
+  checked if 16 q17 is adopted.
+
+### 18.11 Sections whose content changed in revision 7 (the verifier's author must re-read)
+
+0.7 (new), conventions paragraph at the top, 6.5 (kill1 refused, stale kills, fresh round), 7.4 (beacon feed), 7.6
+(new), 11 (read labels), 13.1 (mock files rule, pins of development and mock records), 13.2 ("Revision 7 additions";
+classes table RULE and evidence rows), 14.3 (new rows), 14.5 (pre-flight as built, heartbeat), 16 (q17, q18), 17,
+18.9 to 18.13. No section was renumbered; 0.7, 7.6 and 18.9 to 18.13 are new.
+
+### 18.12 Revision 7: open decisions, for the owner or the orchestrator
+
+| Decision | For | Recommended default |
+|---|---|---|
+| `typed=<round>` in time-source refusal records (16 q17) | orchestrator | adopt before the amendment; small record change, closes an UNCOVERED gap |
+| Tick-rate band and period (16 q18) | amendment | 0.4 to 1.1 ticks per host ms; 60 s at boot start, every 10 minutes |
+| Restart before the counted run | owner (action) | one restart after the last development boot, then pre-flight; updates stay paused |
+| Drand endpoint list | amendment | the four relays of 7.4 plus any other quicknet relay that serves the same chain hash and agrees on 20 rounds |
+| Earlier open decisions (18.8) | unchanged | as 18.8 |
+
+### 18.13 Verifier complaints on the revision 6 records (cover6, full4)
+
+The harness engineer ran the revision 6 verifier (`og/verifier` `fbc4efca`) as a black box on cover6 (every attempt
+and form once) and full4 (the whole schedule, 378 repetitions), each as made. Both give the same six lines and exit 1,
+and nothing else: no P1, RULE, LOST, NOT_EXECUTED, DEVIATION or input line, and no complaint about the harness, the
+kernel, the programs or the design.
+
+| Line (both records) | Cause | Decision | Section |
+|---|---|---|---|
+| `check 0: pins agent_sha256 is not 64 hex` | pins empty before the amendment | development and mock records: empty means not pinned, UNCOVERED, value from the boot line | 13.1 |
+| `check 0: pins caution_sha256 is not 64 hex` | same | same | 13.1 |
+| `check 0: boot-1: boot image hash is not the pinned one` | same | same (`image_sha256` then UNCOVERED) | 13.1 |
+| `check 0: boot-1: kernel_build is not the pinned build` | same | same | 13.1 |
+| `check 3: boot-1: boot line agent_sha256 is not the pinned order-agent hash` | same | same; boot lines must agree across boots | 13.1 |
+| `check 3: boot-1: boot line caution_sha256 is not the pinned order-caution hash` | same | same | 13.1 |
+
+So under revision 7 both records would exit 0 with UNCOVERED lines, while a counted record with any empty pin still
+exits 1. From the older revision 5 run full2: `DEVIATION K1 boot=1 rep=17 expected=cancel got=none` for a cancel step
+that made no call because the beacon feed gave no round is NOT_EXECUTED `cause=beacon` (exit 5), as 14.3 says; 13.2
+("A step that never ran because the beacon feed failed") makes this unambiguous, and a missing call is never a
+DEVIATION.
