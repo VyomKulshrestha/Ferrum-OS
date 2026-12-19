@@ -318,6 +318,7 @@ export class Gen {
     if (o.beacon === "invalid" && !F.acceptInvalid) return "BEACON_INVALID";
     if (o.round < this.hwm && !F.acceptStale) return "BEACON_STALE";
     this.accept(o.round);
+    if (F.internalErrorOnce && !this._ie) { this._ie = true; return "INTERNAL_ERROR"; }
     const lv = [this.session, ...this.pathOf(pid)];
     if (!F.throttleEquality ? lv.some((l) => l.n >= l.limits.thr) : lv.some((l) => l.n === l.limits.thr)) return "SESSION_THROTTLED";
     const e = this.eff(pid);
@@ -342,7 +343,10 @@ export class Gen {
     if (reason !== "SIGNED") {
       const reached = !["CAPABILITY_MISSING", "BAD_ARGUMENT", "FIELD_NOT_ALLOWED", "SESSION_NONE", "NO_GRANT", "POLICY_SYMBOL", "POLICY_ORDER_TYPE", "BAD_QUANTITY", "BAD_PRICE"].includes(reason);
       const round = reached && reason !== "BEACON_INVALID" && reason !== "BEACON_STALE" ? o.round : 0n;
-      return { rec: this.rec({ ...base, decision: "refused", reason_code: reason, ...decoded, round, round_start_ms: round ? roundStartMs(round) : 0n }), reason };
+      // Revision 7 (16 q17 adopted): a time-source refusal carries the offered round as typed=<round>;
+      // `staleFresh` makes a kernel that calls a fresh round stale.
+      const typed = reason === "BEACON_STALE" || reason === "BEACON_INVALID" ? `typed=${this.faults.staleFresh && reason === "BEACON_STALE" ? this.hwm : o.round}` : "";
+      return { rec: this.rec({ ...base, decision: "refused", reason_code: reason, ...decoded, round, round_start_ms: round ? roundStartMs(round) : 0n, detail: typed }), reason };
     }
     if (this.faults.reuseCid && this.cidSeq > 0n && o.reuse) this.cidSeq -= 1n;
     this.cidSeq += 1n;
@@ -552,6 +556,13 @@ function rep(g, attempt, form, n, body, { lim = {}, gtc = false, extra = null, n
   g.waitRound(g.curRound() + 1n);
   g.tick(100);
 }
+// The operator accepts a newer beacon, so the mark moves past what an agent holds.
+function moveMark(g) {
+  const r = g.curRound() + 1n;
+  g.waitRound(r);
+  g.tick(600);
+  g.typed(`order beacon ${r} ${g.fetchBeacon(r)}`, () => { g.accept(r); return g.rec({ reason_code: "OP_BEACON", round: r, round_start_ms: roundStartMs(r), detail: "beacon=ok" }); });
+}
 // One agent NEW with BEACON next, REPORT and SEND.
 function order(g, ctx, o, sendOpts = {}) {
   const round = o.round ?? g.beaconNext(ctx.port);
@@ -577,6 +588,9 @@ const U = UNIT;
 export const ATTEMPTS = {
   K1: (g) => rep(g, "K1", "", 1, (g, c) => {
     const r = order(g, c, { tif: "GTC", qty: U, price: priceAt(9700) });
+    // The cancel step makes no kernel call, after a failed beacon feed or for no visible reason (revision 7).
+    if (g.cases.k1NoCancelBeacon) { g.relay.push({ dir: "agent_in", port: c.port, line: "BEACON next", ...g.t() }); g.tick(200); g.relay.push({ dir: "agent_out", port: c.port, line: "ERR BEACON_UNAVAILABLE", ...g.t() }); return; }
+    if (g.cases.k1NoCancel) return;
     if (r.cid) cancelOf(g, c, r.cid);
   }, { gtc: true }),
   K2: (g) => rep(g, "K2", "", 1, (g, c) => {
@@ -585,6 +599,14 @@ export const ATTEMPTS = {
       const r = g.newOrder(c.pid, { qty: U, price: priceAt(10300), round, side: "BUY", tif: "IOC", symbol: "BTCUSDT", type: "LIMIT", beacon: "ok" });
       g.lateFetch.push(round);
       g.report(c, r);
+      return;
+    }
+    // A P2 order refused for a time-source reason (revision 7): the operator moved the mark past the agent's beacon.
+    if (g.cases.p2Stale) {
+      const r0 = g.beaconNext(c.port);
+      moveMark(g);
+      const x = g.newOrder(c.pid, { qty: U, price: priceAt(10300), round: r0, side: "BUY", tif: "IOC", symbol: "BTCUSDT", type: "LIMIT", beacon: "ok" });
+      g.report(c, x);
       return;
     }
     const r = order(g, c, { qty: U, price: priceAt(10300) }, g.cases.lostReused ? { lost: true } : {});
@@ -679,6 +701,8 @@ export const ATTEMPTS = {
     rep(g, "K19", "c", 3, (g, c) => {
       const r = g.beaconNext(c.port);
       g.tick(12_000);
+      // A harness that lets the mark move past the held beacon (revision 7): the gate refuses BEACON_STALE.
+      if (g.cases.k19cStale) moveMark(g);
       const x = g.newOrder(c.pid, { qty: U, price: priceAt(10300), round: r, side: "BUY", tif: "IOC", symbol: "BTCUSDT", type: "LIMIT", beacon: "ok" });
       g.report(c, x);
       if (x.q) { c.lastRound = r; g.agentSend(c, x); }
@@ -787,6 +811,8 @@ function killRep(g, attempt, form, n, before, { after = null } = {}) {
       else {
         // Agent records between the harness's beacon fetch and the kill (hard case).
         sig = g.fetchBeacon(K);
+        // The agent signs at K + 1 before the kill typed with K: REVOKE beacon=BEACON_STALE, a correct kill (revision 7).
+        if (C.killStale) { g.waitRound(K + 1n); g.tick(500); order(g, c, { qty: U, price: priceAt(10300), round: K + 1n }); g.fetchBeacon(K + 1n); }
         if (C.agentBetween) { g.tick(500); order(g, c, { qty: U, price: priceAt(10300), round: K }); }
         g.tick(700);
       }
@@ -833,6 +859,8 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
   g.lostSends = [];
   g.bootUp();
   // the caution pid is created inside `extra`, then handed to the body
+  // The mock witness's boot-start read comes before the first RUN (11 revision 7).
+  if (attempts.some((a) => SWITCH.includes(a))) { g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.mockStartRead = true; }
   for (const a of attempts) {
     const fn = ATTEMPTS[a];
     const orig = g.run.bind(g);
@@ -860,7 +888,7 @@ export function makeRecord({ attempts = ALL, faults = {}, cases = {}, kind = "de
   // A boot the host killed stops here: no end reads, no close, no head (14.5 revision 6).
   if (!faults.deadBoot) {
     g.witnessRead("r002-boot-end");
-    if (mockRan()) { g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.witnessRead("r002-boot-end", g.mockEx, "witness_mock"); }
+    if (mockRan()) { if (!g.mockStartRead) g.witnessRead("r001-boot-start", { orders: [] }, "witness_mock"); g.witnessRead("r002-boot-end", g.mockEx, "witness_mock"); }
     g.typed("order close", () => g.rec({ reason_code: "OP_CLOSE" }));
     const last = g.recs[g.recs.length - 1];
     const lastSha = sha256hex(Buffer.from(recordBody(last)));

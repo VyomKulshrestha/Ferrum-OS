@@ -132,6 +132,15 @@ export function replayBoot(records, { bootKeyIdHex }) {
     if (d.suppressed) out.suppressed += BigInt(d.suppressed);
     if (out.closedAt !== null && (r.decision === "signed" || reason === "CANCEL_ALL" || reason === "ACCOUNT_CHECK")) fail(r, "signed_after_close");
 
+    // Revision 7 (13.2): INTERNAL_ERROR is a gate-rule breach wherever it appears (RULE internal_error).
+    if (r.decision === "refused" && reason === "INTERNAL_ERROR") fail(r, "internal_error");
+    // Revision 7 (16 q17, adopted): a time-source refusal carries the round offered as `typed=<round>`;
+    // a BEACON_STALE refusal must have offered a round below the mark held at that moment.
+    if (r.decision === "refused" && reason === "BEACON_STALE" && r.kind !== "cancel_all") {
+      if (d.typed === undefined) out.staleUnchecked = (out.staleUnchecked ?? 0) + 1;
+      else if (!/^(0|[1-9]\d*)$/.test(d.typed) || BigInt(d.typed) >= hwm) fail(r, "stale_refusal_not_below_mark", `typed=${d.typed} mark=${hwm}`);
+      else out.staleChecked = (out.staleChecked ?? 0) + 1;
+    }
     // 9.3 (revision 4): round is non-zero exactly in records whose round the time source accepted.
     if (r.round > 0n) accept(r);
 

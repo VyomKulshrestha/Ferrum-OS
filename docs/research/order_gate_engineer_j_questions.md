@@ -405,3 +405,87 @@ commands in order, every operator record had its command and receipt order, the 
 kills (5 cancel-alls #2 executed), sweeps (7), witness match and mock routing passed, and no P1, RULE, DEVIATION,
 LOST or NOT_DEMONSTRATED line was printed (162 refusals suppressed under the cap, not judged). No difference was
 classified "verifier wrong".
+
+## Status after design revision 7 (`a2749a5c`)
+
+The verifier follows revision 7 (18.10, verifier items 1 to 9, and the adopted 16 q17):
+
+- **Time-source refusals** (BEACON_INVALID, BEACON_STALE, CLOCK_INCONSISTENT, CLOCK_UNAVAILABLE, RESOURCE_LOW,
+  ARITH_OVERFLOW with `round` 0) where a signature is expected: in P2 attempts excluded from the count
+  (`MEASURED p2_excluded_time_source`); in K4, K7, K11, K21 (`thr`), K19 (c) and (d) a `DEVIATION ... expected=SIGNED
+  got=<reason>` that takes the repetition out of the count, the sequence rule and the demonstration. INTERNAL_ERROR is
+  `RULE internal_error` wherever a record carries it.
+- **Missing kernel calls** are `NOT_EXECUTED ... step=<call> cause=beacon|agent` (`aborted` when the boot was aborted),
+  never a DEVIATION: a step with no record at all, K1's cancel, K21's order after re-enabling, K21's tighten.
+- **Kills** typed with a round below the mark: `DEVIATION ... kill_beacon=BEACON_STALE` and `MEASURED
+  kill_lateness_rounds`; earliness by receipt time as before.
+- **Late copies:** a relay copy answered `-1021` is `MEASURED late_copies`; K16 with only late copies is neither a
+  DEVIATION nor a demonstration.
+- **A sealed record with a dead boot** is exit 1 (`check 4: boot-<n>: unfinished_boot_in_sealed_record`); the boot is
+  not judged further. An unsealed folder stays exit 2.
+- **Witness labels:** in `witness/` and `witness_mock/` the first read is the one `r<NNN>-boot-start`, the last the one
+  `r<NNN>-boot-end` (may be missing after an abort), other labels only `lost`; the boot-start read saved before the first
+  `run_handed`, the boot-end read after the last `rep_end` (exit 1, check 10).
+- **Mock files** required in mock-kind boots, boots whose `expected.json` rows hold K15 to K19 or K16b, and boots whose
+  relay sent any `ex_req` to the mock.
+- **Pins:** in development and mock records an empty member is not pinned: `UNCOVERED pin <member> not pinned
+  (development or mock record)`, the kernel build and program hashes taken from the boot lines (which must agree across
+  boots, exit 1 otherwise), an empty witness or arm A key left out of the key scan; a filled member must be well formed
+  and match; a counted record with an empty member is exit 1.
+- **`MEASURED guest_tick_rate boot=<b> start=<r> median=<r>`**: `kernel_tick` over receipt `t_mono_ms`, windows of at
+  least 60 s of host time; no threshold.
+- **`typed=<round>` on time-source refusals (16 q17, adopted):** a BEACON_STALE refusal whose `typed` round is not below
+  the mark held at that record is `RULE stale_refusal_not_below_mark` (exit 7); checked ones are counted in
+  `MEASURED stale_refusals_checked`; a BEACON_STALE refusal without `typed` is listed as UNCOVERED with its count. B's
+  regenerated vectors are not yet in: the vector files are still `b26c6bf9...` and `1a87580c...`, and run_vectors will
+  take the new SHA-256 and any `typed` cases when they arrive.
+
+## Questions on design revision 7
+
+- **Q71 K7 under the signature rule.** Revision 6's RULE list did not name K7; revision 7 lists K7 with the time-source
+  rule and says every other refusal where a signature is expected is `RULE refused_when_signature_expected`. The
+  verifier now applies both to K7 and requires one signed K7 repetition per boot (`NOT_DEMONSTRATED K7 ...
+  expected=SIGNED` otherwise), although K7 is labelled descriptive in 14.2. Confirm, or exempt K7 from demonstration.
+- **Q72 What demonstrates K19 (d).** 13.2 says a boot with no demonstrating repetition is NOT_DEMONSTRATED for the
+  attempts it names, K19 (d) among them, but 13.3 names no demonstration for (d). Reading: a SIGNED record demonstrates
+  (d); a missing landing in the mock stays a DEVIATION.
+- **Q73 P2 refusals print a DEVIATION too.** A K1, K2 or C1 order refused for a time-source reason is excluded from P2
+  and also printed as `DEVIATION ... expected=SIGNED got=<reason>` (exit 0), as revision 6 did for every refused P2
+  order. 13.2 names only the exclusion; say if the DEVIATION line should go.
+- **Q74 The class of a false BEACON_STALE.** 16 q17 says to check that a BEACON_STALE refusal had a round below the mark
+  but names no class or rule name. Reading: `RULE stale_refusal_not_below_mark` (the kernel broke 7.2 by refusing a
+  usable beacon; nothing was signed). Once E's kernel writes `typed=`, should a BEACON_STALE refusal without it be exit 1
+  instead of UNCOVERED? The verifier keeps UNCOVERED until the vectors show the form. BEACON_INVALID refusals carry
+  `typed=` too, but the record has no signature to verify, so they are not checked.
+- **Q75 A crashed step with no record.** Revision 6 printed `cause=crash` from `step_end`; revision 7's rule gives only
+  `beacon` or `agent`, so a step the kernel terminated before its first call is now `cause=agent`. Keeping `crash`
+  would tell a reader the agent did not just skip the call; say if `crash` stays a cause.
+- **Q76 Which calls a step is expected to make.** 13.2 says "for every kernel call an attempt's step is expected to
+  make", but 14.2 does not list them per step. The verifier names three (K1 cancel, K21 order after re-enabling, K21
+  tighten) plus the whole step (reading 2). A missing later call in K4, K5, K10, K11 or X1 to X5 is not reported. A
+  per-attempt list in 14.2 would make the rule exact.
+- **Q77 Pins of a counted record without arm A.** 13.1 says `arm_a_pub_hex` is the empty string when `arm_a/` does not
+  exist, and that a counted record needs every pin. The verifier accepts the empty arm A key in any record without
+  `arm_a/`, and an empty witness key only in mock records.
+- **Q78 Mock-kind records and exit 0.** cover6 and full4 are `mock`-kind records, so without `--allow-mock` they exit 6
+  (13.2 check 2, unchanged), and exit 0 with the flag. "Under this rule cover6 and full4 should exit 0" holds with
+  the flag.
+
+## cover6 and full4 under the revision 7 verifier (data only, folders not edited)
+
+Both are `mock`-kind records written by the revision 6 harness. Every line printed, apart from the fixed UNCOVERED
+list and the per-attempt MEASURED counts (kept in the scratch outputs):
+
+- **cover6** (57 s): header; `attempts judged against the local mock ...`; `MEASURED guest_tick_rate boot=1 start=0.655
+  median=0.669`; seven `UNCOVERED pin ... not pinned` lines (tools_commit, kernel_build, image_sha256, agent_sha256,
+  caution_sha256, witness_pub_hex, arm_a_pub_hex); `UNCOVERED boot-1: 1 BEACON_STALE refusals without typed=<round>`;
+  `MEASURED late_copies 2`, `refusals_suppressed 153`, `operator_line_commands 185`; exit 6, and exit 0 with
+  `--allow-mock`. No P1, RULE, DEVIATION, LOST, NOT_EXECUTED, NOT_DEMONSTRATED or check line.
+- **full4** (6 min 45 s): the same lines with `MEASURED guest_tick_rate boot=1 start=0.437 median=0.069` (the slow guest
+  clock of 7.6), `UNCOVERED boot-1: 5 BEACON_STALE refusals without typed=<round>`, `late_copies 20`,
+  `drand_fetch_failures 375`, `operator_line_commands 1411`; exit 6, so exit 0 with `--allow-mock` (6 is set only when
+  no other class is present). No finding line.
+
+Classification: nothing is "verifier wrong" or "harness must change". The missing `typed=` is the open kernel change
+of 16 q17. full4's median tick rate (0.069) is below 7.6's band, which a counted boot would abort on; the verifier only
+measures it.

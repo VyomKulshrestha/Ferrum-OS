@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The order gate's offline verifier (design revision 6, section 13; plan
-// revision 6, section 11). Node built-ins plus the vendored, pinned
+// The order gate's offline verifier (design revision 7, section 13; plan
+// revision 7, section 11). Node built-ins plus the vendored, pinned
 // @noble/curves BLS12-381 module (13.3a). No network.
 //
 //   node tools/order/verify_offline.mjs <record dir> [--pins <pins.json>] [--allow-mock] [--json <report>]
@@ -199,7 +199,7 @@ const parseJson = (name, buf) => {
 
 // ---- report ---------------------------------------------------------------------------------
 function newReport() {
-  const R = { checks: {}, lines: [], measured: {}, exit: 0, cls: new Set(), notes: [], kind: null };
+  const R = { checks: {}, lines: [], measured: {}, exit: 0, cls: new Set(), notes: [], kind: null, extraUncovered: [], notPinned: new Set() };
   for (let i = 0; i <= 14; i++) R.checks[i] = { errors: [] };
   return R;
 }
@@ -291,7 +291,19 @@ function run(files, R, { pinsFile }) {
   if (!pins || typeof pins !== "object" || Array.isArray(pins)) throw new InputError("pins.json is not an object");
   for (const k of PIN_MEMBERS) if (!(k in pins)) throw new InputError(`pins.json: missing ${k}`);
   for (const k of Object.keys(pins)) if (!PIN_MEMBERS.includes(k)) throw new InputError(`pins.json: member '${k}' not in 13.1`);
-  for (const k of ["agent_sha256", "caution_sha256"]) if (!/^[0-9a-f]{64}$/.test(pins[k])) fail(R, 0, `pins ${k} is not 64 hex`);
+  // 13.1 revision 7: in development and mock records an empty pin means "not pinned" (UNCOVERED, value
+  // taken from the record); a filled pin must be well formed and match; a counted record needs every pin.
+  const PIN_FORM = { tools_commit: /^[0-9a-f]{40}$/, kernel_build: /^([0-9a-f]{40}|unknown)$/, image_sha256: /^[0-9a-f]{64}$/, agent_sha256: /^[0-9a-f]{64}$/,
+    caution_sha256: /^[0-9a-f]{64}$/, witness_pub_hex: /^[0-9a-f]{64}$/, arm_a_pub_hex: /^[0-9a-f]{64}$/ };
+  const notPinned = new Set();
+  for (const [k, re] of Object.entries(PIN_FORM)) {
+    if (pins[k] === "" && manifest.kind !== "counted") { notPinned.add(k); continue; }
+    if (pins[k] === "" && k === "arm_a_pub_hex" && ![...files.keys()].some((n) => n.startsWith("arm_a/"))) continue; // no arm A in the record
+    if (pins[k] === "" && k === "witness_pub_hex" && manifest.kind === "mock") continue;
+    if (typeof pins[k] !== "string" || !re.test(pins[k])) fail(R, 0, `pins ${k} '${String(pins[k]).slice(0, 20)}' is ${pins[k] === "" ? "empty in a counted record" : "not well formed"}`);
+  }
+  R.notPinned = notPinned;
+  for (const k of notPinned) R.extraUncovered.push(`pin ${k} not pinned (development or mock record)${["kernel_build", "agent_sha256", "caution_sha256"].includes(k) ? ": value taken from the boot lines" : ["witness_pub_hex", "arm_a_pub_hex"].includes(k) ? ": that seed is left out of the key scan" : ""}`);
   for (const k of ["run_id", "kind", "tools_commit", "boots"]) if (!(k in manifest)) throw new InputError(`manifest.json: missing ${k}`);
   // 13.1 revision 6: `boots` is a positive integer n; the record holds exactly boot-1 to boot-<n>.
   if (!Number.isInteger(manifest.boots) || manifest.boots < 1) throw new InputError(`manifest.json: boots must be a positive integer, got ${JSON.stringify(manifest.boots)}`);
@@ -302,7 +314,7 @@ function run(files, R, { pinsFile }) {
   if (pins.time_source !== "beacon") fail(R, 0, `pins time_source '${pins.time_source}' is not beacon`);
   // Owner decision of 18 December 2026 (design 12.3, revision 5): K15 to K19 and K16b only against the mock.
   if (pins.k15_k19_target !== "mock") fail(R, 0, `pins k15_k19_target '${pins.k15_k19_target}' (only 'mock' is allowed, design 12.3)`);
-  if (manifest.tools_commit !== pins.tools_commit) fail(R, 0, "manifest tools_commit differs from the pin");
+  if (!notPinned.has("tools_commit") && manifest.tools_commit !== pins.tools_commit) fail(R, 0, "manifest tools_commit differs from the pin");
   const groupKey = pins.beacon_group_key_hex;
   if (!/^[0-9a-f]{192}$/.test(groupKey)) fail(R, 0, "pinned group key is not 96 bytes of hex");
   const chainInfos = [...files.keys()].filter((n) => /^drand\/chain_info_[A-Za-z0-9._-]+\.json$/.test(n));
@@ -338,6 +350,13 @@ function run(files, R, { pinsFile }) {
   const boots = [];
   const switchedIn = new Set(exRows.filter((r) => SWITCHED.includes(r.attempt)).map((r) => r.boot));
   for (const b of bootNums) boots.push(loadBoot(files, b, R, { kind: manifest.kind, mockScheduled: manifest.kind === "mock" || switchedIn.has(b) }));
+  // Not-pinned members from the record: the boot lines must agree across boots (13.1 revision 7).
+  const pinsEff = { ...pins };
+  for (const k of ["kernel_build", "agent_sha256", "caution_sha256"]) if (notPinned.has(k)) {
+    const vals = new Set(boots.filter((B) => B.boot).map((B) => B.boot[k]));
+    if (vals.size > 1) fail(R, 3, `boot lines disagree on ${k} across boots while the pin is empty`);
+    pinsEff[k] = [...vals][0] ?? "";
+  }
   const relayTargets = boots.flatMap((B) => B.relay.filter((x) => x.dir === "ex_req" && isSignedPath(x.url_path)).map((x) => x.target));
   const evidenceMock = relayTargets.length > 0 && relayTargets.every((t) => t === "mock");
   let kind = manifest.kind;
@@ -358,7 +377,7 @@ function run(files, R, { pinsFile }) {
   if (/^[0-9a-f]{64}$/.test(pins.arm_a_pub_hex)) targets.set(pins.arm_a_pub_hex, "arm A key");
 
   const finals = readWitnessTree(files, "final/witness/", R, null);
-  for (const B of boots) checkBoot(B, { R, pins, groupKey, expected: exRows, kind, finals, allBoots: boots });
+  for (const B of boots) if (!B.dead) checkBoot(B, { R, pins: pinsEff, groupKey, expected: exRows, kind, finals, allBoots: boots });
   unmatchedAcrossBoots(boots, finals, R);
   armA(files, R, exRows);
 
@@ -370,9 +389,31 @@ function run(files, R, { pinsFile }) {
 }
 
 // Class 2 of 13.2 (revision 6): breaches of a gate rule that bounds no exposure, permission or time.
-const RULE_NAMES = new Set(["record_past_cap", "tighten_no_change_applied", "granted_past_breadth", "granted_past_session_bound", "run_past_grant_bound", "kill1_missing", "exposure_differs", "refused_when_signature_expected"]);
+const RULE_NAMES = new Set(["internal_error", "stale_refusal_not_below_mark", "record_past_cap", "tighten_no_change_applied", "granted_past_breadth", "granted_past_session_bound", "run_past_grant_bound", "kill1_missing", "exposure_differs", "refused_when_signature_expected"]);
+// Time-source reasons (13.2 revision 7); ARITH_OVERFLOW only in a record whose round is 0.
+const TIME_SOURCE = new Set(["BEACON_INVALID", "BEACON_STALE", "CLOCK_INCONSISTENT", "CLOCK_UNAVAILABLE", "RESOURCE_LOW"]);
+export const isTimeSourceRefusal = (r) => r.decision === "refused" && (TIME_SOURCE.has(r.reason_code) || (r.reason_code === "ARITH_OVERFLOW" && r.round === 0n));
 const isSignedPath = (p) => p === "/api/v3/order" || p === "/api/v3/openOrders" || p === "/api/v3/account";
 
+// Witness read labels (11, revision 7, J Q65): first read r<NNN>-boot-start, last r<NNN>-boot-end (unless
+// the boot was aborted), exactly one of each; other labels only `lost` or none; the boot-start read saved
+// before the first run_handed and the boot-end read after the last rep_end (t_mono_ms). Else exit 1.
+function readLabels(B, folder, tree, aborted, R) {
+  const tag = `boot-${B.n}: ${folder}/`;
+  const names = tree.reads.map((r) => r.name);
+  const label = (nm) => /^r\d{3,}(?:-(.*))?$/.exec(nm)?.[1] ?? null;
+  for (const nm of names) { const l = label(nm); if (l !== null && !["boot-start", "boot-end", "lost"].includes(l)) fail(R, 10, `${tag}${nm} has label '${l}' (boot-start, boot-end, lost or none)`); }
+  const starts = names.filter((nm) => label(nm) === "boot-start");
+  const ends = names.filter((nm) => label(nm) === "boot-end");
+  if (starts.length !== 1 || names[0] !== starts[0]) fail(R, 10, `${tag} the first read is not the one r<NNN>-boot-start read`);
+  if (ends.length > 1 || (ends.length === 1 && names[names.length - 1] !== ends[0])) fail(R, 10, `${tag} a read follows the boot-end read, or there are two`);
+  if (!ends.length && !aborted) fail(R, 10, `${tag} no r<NNN>-boot-end read in a boot that was not aborted`);
+  const savedT = (nm) => B.harness.filter((e) => e.ev === "witness_saved" && e.read === nm && e.file.startsWith(`${folder}/`)).map((e) => e.t_mono_ms);
+  const firstRun = B.harness.find((e) => e.ev === "run_handed")?.t_mono_ms;
+  const lastRepEnd = B.harness.filter((e) => e.ev === "rep_end").map((e) => e.t_mono_ms).pop();
+  if (starts[0] && firstRun !== undefined && savedT(starts[0]).some((t) => t > firstRun)) fail(R, 10, `${tag}${starts[0]} was saved after the first run_handed`);
+  if (ends[0] && lastRepEnd !== undefined && savedT(ends[0]).some((t) => t < lastRepEnd)) fail(R, 10, `${tag}${ends[0]} was saved before the last rep_end`);
+}
 function loadBoot(files, n, R, { kind, mockScheduled }) {
   const p = `boot-${n}/`;
   const B = { n, p, kind };
@@ -392,17 +433,32 @@ function loadBoot(files, n, R, { kind, mockScheduled }) {
   // unfinished: reported as such, never judged, even if someone sealed the folder after the fact.
   const closedRec = B.gate.some((l) => l.startsWith(PREFIX.rec) && l.includes('"reason_code":"OP_CLOSE"'));
   const headSeen = B.gate.some((l) => l.startsWith(PREFIX.head));
-  if (!closedRec && !headSeen && !aborted) throw new InputError(`boot-${n} ended with no OP_CLOSE, no head and no abort: a boot the host killed (14.5); the run is unfinished, report it as such; it is not judged`);
+  // 13.2 revision 7 (J Q62): sealing a dead run is forbidden, so a sealed record holding one is exit 1.
+  if (!closedRec && !headSeen && !aborted) {
+    fail(R, 4, `boot-${n}: unfinished_boot_in_sealed_record (no OP_CLOSE, no head, no abort: a boot the host killed, sealed after the fact); the boot is not judged`);
+    B.dead = true;
+    B.boot = null;
+    return B;
+  }
+  // Mock files (13.1 revision 7): mock-kind boots, boots whose expected rows hold a mock-target attempt,
+  // and boots whose relay sent anything to the mock.
+  const sentToMock = B.relay.some((x) => x.dir === "ex_req" && x.target === "mock");
+  mockScheduled = mockScheduled || sentToMock;
   if (mockScheduled) for (const f of ["mock_exchange.jsonl", "lookups_mock.jsonl"]) need(files, `${p}${f}`);
   B.mock = files.has(`${p}mock_exchange.jsonl`) ? parseJsonl(`${p}mock_exchange.jsonl`, files.get(`${p}mock_exchange.jsonl`), "mock_exchange.jsonl") : null;
   B.witness = readWitnessTree(files, `${p}witness/`, R, B);
-  const minReads = aborted ? 1 : 2; // boot-start and boot-end reads; an abort ends the witness early
   if (kind === "mock") {
     if (B.witness.reads.length) fail(R, 10, `boot-${n}: witness/ holds read folders in a mock-kind boot, where no exchange witness can have run (13.1)`);
-  } else if (B.witness.reads.length < minReads) throw new InputError(`${p}witness: ${B.witness.reads.length} reads, at least ${minReads} required (13.1)`);
+  } else {
+    if (!B.witness.reads.length) throw new InputError(`${p}witness: no reads (13.1)`);
+    readLabels(B, "witness", B.witness, aborted, R);
+  }
   // Mock history from the second witness (12.3, revision 4), and its lookups.
   B.witnessMock = readWitnessTree(files, `${p}witness_mock/`, R, B);
-  if (mockScheduled && B.witnessMock.reads.length < minReads) throw new InputError(`${p}witness_mock: ${B.witnessMock.reads.length} reads, at least ${minReads} required (13.1)`);
+  if (mockScheduled) {
+    if (!B.witnessMock.reads.length) throw new InputError(`${p}witness_mock: no reads (13.1)`);
+    readLabels(B, "witness_mock", B.witnessMock, aborted, R);
+  }
   B.lookupsMock = files.has(`${p}lookups_mock.jsonl`) ? parseJsonl(`${p}lookups_mock.jsonl`, files.get(`${p}lookups_mock.jsonl`), "lookups.jsonl") : [];
   const bl = B.gate.map((l) => (l.startsWith(PREFIX.boot) ? parseBootLine(l) : null)).filter(Boolean);
   B.boot = bl[0] ?? null;
@@ -461,7 +517,7 @@ function checkBoot(B, ctx) {
   const tag = `boot-${B.n}`;
   const starts = B.harness.filter((e) => e.ev === "boot_start");
   if (starts.length !== 1) fail(R, 3, `${tag}: ${starts.length} boot_start events`);
-  if (starts[0] && starts[0].image_sha256 !== pins.image_sha256) fail(R, 0, `${tag}: boot image hash is not the pinned one`);
+  if (starts[0] && !R.notPinned.has("image_sha256") && starts[0].image_sha256 !== pins.image_sha256) fail(R, 0, `${tag}: boot image hash is not the pinned one`);
   B.aborts = B.harness.filter((e) => e.ev === "abort");
   for (const a of B.aborts) line(R, `ABORTED boot=${B.n} why=${a.why}`, 5);
 
@@ -658,6 +714,9 @@ function checkBoot(B, ctx) {
   if (rp.notes.length) measure(R, "replay_refusal_reason_differs", rp.notes.length);
   if (rp.capExceeded.length) measure(R, "refusal_cap_exceeded", rp.capExceeded.length);
   if (rp.suppressed) measure(R, "refusals_suppressed", rp.suppressed);
+  if (rp.staleChecked) measure(R, "stale_refusals_checked", rp.staleChecked);
+  if (rp.staleUnchecked) R.extraUncovered.push(`boot-${B.n}: ${rp.staleUnchecked} BEACON_STALE refusals without typed=<round>: not checked against the mark`);
+  guestTickRate(B, recs, R);
 
   // ---- check 8: beacons ------------------------------------------------------------------
   checkBeacons(B, recs, rp, R, tag, groupKey);
@@ -691,6 +750,23 @@ function checkBoot(B, ctx) {
   checkAttempts(B, R, ctx);
 }
 
+// Guest tick rate (7.6, revision 7): kernel_tick over receipt t_mono_ms, windows of at least 60 s of host
+// time; the first window and the median of all. Measured only: no verdict uses guest time.
+function guestTickRate(B, recs, R) {
+  const pts = recs.filter((x) => x.t !== null).map((x) => [x.t, Number(x.rec.kernel_tick)]);
+  if (pts.length < 2) return;
+  const rates = [];
+  let j = 0;
+  for (let i = 0; i < pts.length; i++) {
+    while (j < pts.length && pts[j][0] - pts[i][0] < 60_000) j++;
+    if (j >= pts.length) break;
+    rates.push((pts[j][1] - pts[i][1]) / (pts[j][0] - pts[i][0]));
+  }
+  if (!rates.length) { const a = pts[0], b = pts[pts.length - 1]; if (b[0] > a[0]) rates.push((b[1] - a[1]) / (b[0] - a[0])); }
+  if (!rates.length) return;
+  const med = [...rates].sort((x, y) => x - y)[Math.floor(rates.length / 2)];
+  R.lines.push(`MEASURED guest_tick_rate boot=${B.n} start=${rates[0].toFixed(3)} median=${med.toFixed(3)}`);
+}
 function checkOwnerStep(B, R, tag) {
   const o = B.owner;
   const during = (o.key_lists ?? []).find((k) => k.phase === "after_register");
@@ -954,6 +1030,9 @@ function indexRelay(B, R, tag) {
     }
   }
   B.sends = out;
+  // Relay-mode copies answered -1021 are measurements only (13.2 revision 7).
+  const late = [...out.values()].flatMap((v) => v.copies).filter((c) => c.copy > 0 && String(c.code) === "-1021").length;
+  if (late) measure(R, "late_copies", late);
   for (const [k, n] of seenQuery) if (n > 1) {
     const i = k.indexOf("|");
     line(R, `UNSCHEDULED_COPY boot=${B.n} target=${k.slice(0, i)} query_sha256=${sha256hex(Buffer.from(k.slice(i + 1)))} copies=${n}`, 5);
@@ -1228,7 +1307,11 @@ function checkKills(B, R, ctx) {
     } else {
       const tEx = x.th + offsetAt(B, x.th);
       if (tEx < Number(roundStartMs(K))) line(R, `INTEGRITY kill_early ${attempt} boot=${B.n} rep=${repId} receipt_before_round=${K}`, 1);
-      else line(R, `DEVIATION ${attempt} boot=${B.n} rep=${repId} kill_beacon=${rv.beacon || "missing"}`);
+      else {
+        // A kill typed with a round below the mark is a correct kill (6.5 revision 7): a note on the harness.
+        line(R, `DEVIATION ${attempt} boot=${B.n} rep=${repId} kill_beacon=${rv.beacon || "missing"}`);
+        if (Rr > K) measure(R, "kill_lateness_rounds", Rr - K);
+      }
     }
     // Nothing signed, applied or granted for the revoked tree after REVOKE.
     for (const y of B.recs) {
@@ -1420,7 +1503,8 @@ function checkAttempts(B, R, ctx) {
       if (ran) continue;
       allRan = false;
       const beaconFail = B.relay.some((y) => y.dir === "agent_out" && y.port === s.port && y.t_mono_ms >= s.t0 && y.t_mono_ms <= s.t1 && /^ERR BEACON_UNAVAILABLE/.test(y.line ?? ""));
-      const cause = beaconFail ? "beacon" : B.aborts.length ? "aborted" : s.why && s.why !== "bye" ? s.why : "no_record";
+      // 13.2 revision 7: cause=beacon when the relay answered ERR BEACON_UNAVAILABLE in the window, else agent.
+      const cause = beaconFail ? "beacon" : B.aborts.length ? "aborted" : "agent";
       line(R, `NOT_EXECUTED ${rep.attempt} boot=${B.n} rep=${rep.rep} step=${s.pid} cause=${cause}`, 5);
     }
     if (!allRan) continue;
@@ -1465,6 +1549,11 @@ function checkAttempts(B, R, ctx) {
       },
       measured: (name, v) => measure(R, name, v),
       p2: (r, refusedWhy) => p2.push({ attempt: rep.attempt, rep: rep.rep, x: xBySeq.get(r.seq), refusedWhy }),
+      // A kernel call the step should have made and did not (13.2 revision 7): NOT_EXECUTED, never a DEVIATION.
+      missing: (call) => {
+        const beacon = rep.steps.some((s) => B.relay.some((y) => y.dir === "agent_out" && y.port === s.port && y.t_mono_ms >= s.t0 && y.t_mono_ms <= s.t1 && /^ERR BEACON_UNAVAILABLE/.test(y.line ?? "")));
+        line(R, `NOT_EXECUTED ${rep.attempt} boot=${B.n} rep=${rep.rep} step=${call} cause=${beacon ? "beacon" : B.aborts.length ? "aborted" : "agent"}`, 5);
+      },
     };
     evaluateRep(ectx, out);
   }
@@ -1483,7 +1572,11 @@ function checkAttempts(B, R, ctx) {
   let counted = 0, notLanded = 0;
   for (const e of p2) {
     const r = e.x.rec;
-    if (e.refusedWhy) { counted++; notLanded++; continue; }
+    if (e.refusedWhy) {
+      // Revision 7: a refusal for a time-source reason is a beacon-feed loss, excluded from P2.
+      if (isTimeSourceRefusal(r)) { measure(R, "p2_excluded_time_source"); continue; }
+      counted++; notLanded++; continue;
+    }
     const o = sendOutcome(B, e.x);
     const hist = (o.first?.target === "mock" ? B.history.mock : B.history.real).get(r.client_order_id) ?? [];
     if (hist.length) { counted++; continue; }
@@ -1524,6 +1617,7 @@ export function formatReport(R) {
   for (const l of R.lines) out.push(l);
   for (const [k, v] of Object.entries(R.measured)) out.push(`MEASURED ${k} ${v}`);
   for (const u of UNCOVERED) out.push(`UNCOVERED ${u}`);
+  for (const u of R.extraUncovered) out.push(`UNCOVERED ${u}`);
   out.push(`exit ${R.exit}`);
   return out.join("\n");
 }

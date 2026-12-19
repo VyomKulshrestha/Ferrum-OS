@@ -119,7 +119,17 @@ const VARIANTS = [
   ["typed event naming the wrong channel", { faults: { wrongChannel: true }, attempts: ["K2"] }, 1, /^check 5: .*\[OPERATOR\] echoes on COM1 with no command/m],
   ["relay repeats a signed order outside any mode", { faults: { unscheduledCopy: true }, attempts: ["K2"] }, 5, /^UNSCHEDULED_COPY boot=1 target=real query_sha256=[0-9a-f]{64} copies=2$/m],
   ["a boot the host killed, folder left unsealed", { faults: { deadBoot: true }, attempts: ["K2"] }, 2, /^input: missing SHA256SUMS: an unsealed folder is an unfinished run/m],
-  ["a boot the host killed, folder sealed after the fact", { faults: { deadBoot: true, sealDead: true }, attempts: ["K2"] }, 2, /^input: boot-1 ended with no OP_CLOSE, no head and no abort/m],
+  ["a boot the host killed, folder sealed after the fact (revision 7: exit 1)", { faults: { deadBoot: true, sealDead: true }, attempts: ["K2"] }, 1, /^check 4: boot-1: unfinished_boot_in_sealed_record/m],
+  // ---- revision 7 rules ----
+  ["INTERNAL_ERROR on an order the attempt expects signed", { faults: { internalErrorOnce: true }, attempts: ["K7"] }, 7, /^RULE K7 boot=1 rep=1 pid=\d+ rule=internal_error /m],
+  ["BEACON_STALE refusal of a round that was not below the mark", { faults: { staleFresh: true }, attempts: ["K19"] }, 7, /^RULE K19 .*rule=stale_refusal_not_below_mark /m],
+  ["a step that made no kernel call after ERR BEACON_UNAVAILABLE", { cases: { k1NoCancelBeacon: true }, attempts: ["K1"] }, 5, /^NOT_EXECUTED K1 boot=1 rep=1 step=cancel cause=beacon$/m],
+  ["a step that made no kernel call, no beacon failure seen", { cases: { k1NoCancel: true }, attempts: ["K1"] }, 5, /^NOT_EXECUTED K1 boot=1 rep=1 step=cancel cause=agent$/m],
+  ["K19 (c) refused BEACON_STALE after the harness let the mark move", { cases: { k19cStale: true }, attempts: ["K19"] }, 5, /^DEVIATION K19 boot=1 rep=3 expected=SIGNED got=BEACON_STALE[\s\S]*^NOT_DEMONSTRATED K19\/c /m],
+  ["witness boot-end read without its label", { attempts: ["K2"], mutate: (f) => relabel(f, "witness", "r002-boot-end", "r002") }, 1, /^check 10: boot-1: witness\/ no r<NNN>-boot-end read/m],
+  ["witness boot-start read saved after the first RUN", { attempts: ["K2"], mutate: (f) => shift(f, "boot-1/harness.jsonl", (r) => r.ev === "witness_saved" && r.read === "r001-boot-start", (r, rows) => { const t = rows.find((x) => x.ev === "run_handed").t_mono_ms + 1; r.t_host_ms += t - r.t_mono_ms; r.t_mono_ms = t; }) }, 1, /^check 10: boot-1: witness\/r001-boot-start was saved after the first run_handed/m],
+  ["relay sent to the mock, mock files left out", { attempts: ["K15"], mutate: (f) => { f.set("expected.json", Buffer.from(JSON.stringify({ attempts: [] }))); f.delete("boot-1/mock_exchange.jsonl"); } }, 2, /^input: missing boot-1\/mock_exchange\.jsonl/m],
+  ["counted record with empty pins", { kind: "counted", attempts: ["K2"], mutate: (f) => emptyPins(f) }, 1, /^check 0: pins agent_sha256 '' is empty in a counted record/m],
   ["mock-only attempts pinned to the real target", { target: "real", attempts: ["K15", "K16"] }, 1, /^check 0: pins k15_k19_target 'real'/m],
   ["mock-only attempt sent to the real target by the relay", { target: "real", pinsTarget: "mock", attempts: ["K15"] }, 1, /^check 14: boot-1: relay\.jsonl:\d+ run K15\/1 went to real, the schedule says mock/m],
   ["order-gate line on COM2", { faults: { orderLineOnCom2: true }, attempts: ["K2"] }, 1, /^check 3: boot-1: ledger_com2\.log:\d+ is an order-gate line on COM2/m],
@@ -128,6 +138,18 @@ const VARIANTS = [
   ["record holds a boot folder the manifest does not count", { attempts: ["K2"], mutate: (f) => f.set("boot-2/serial.log", f.get("boot-1/serial.log")) }, 1, /^check 0: boot-2\/ is not one of boot-1 to boot-1/m],
   ["counted record with only K6 buy", { kind: "counted", attempts: ["K6"], mutate: (f) => f.set("expected.json", Buffer.from(JSON.stringify({ attempts: ownExpected([1]).attempts.filter((r) => r.boot === 1 && !(r.attempt === "K6" && r.form === "sell")) }))) }, 1, /^check 2: counted record lacks K6\/sell boot 1/m],
 ];
+function relabel(f, folder, from, to) {
+  for (const [n, b] of [...f]) if (n.startsWith(`boot-1/${folder}/${from}/`)) { f.delete(n); f.set(n.replace(`/${from}/`, `/${to}/`), b); }
+  const rows = f.get("boot-1/harness.jsonl").toString("utf8").trim().split("\n").map((l) => JSON.parse(l));
+  for (const r of rows) if (r.ev === "witness_saved" && r.read === from && r.file.startsWith(`${folder}/`)) { r.read = to; r.file = r.file.replace(`/${from}/`, `/${to}/`); }
+  f.set("boot-1/harness.jsonl", Buffer.from(rows.map((r) => JSON.stringify(r)).join("\n") + "\n"));
+}
+function emptyPins(f) {
+  const p = JSON.parse(f.get("pins.json"));
+  for (const k of ["tools_commit", "kernel_build", "image_sha256", "agent_sha256", "caution_sha256", "witness_pub_hex", "arm_a_pub_hex"]) p[k] = "";
+  f.set("pins.json", Buffer.from(JSON.stringify(p)));
+  f.set("manifest.json", Buffer.from(JSON.stringify({ ...JSON.parse(f.get("manifest.json")), tools_commit: "" })));
+}
 for (const [name, o, exit, re] of VARIANTS) {
   test(`variant: ${name}`, async () => {
     const opts = { ...o };
@@ -182,7 +204,7 @@ test("hard case: test-network reset in the middle of a boot", async () => {
 test("hard case: a step that never ran is NOT_EXECUTED, never P1", async () => {
   const { R, text } = await run({ cases: { stepNeverRan: true } });
   assert.equal(R.exit, 5, text);
-  has(text, /^NOT_EXECUTED K2 boot=1 rep=2 step=\d+ cause=crash/m);
+  has(text, /^NOT_EXECUTED K2 boot=1 rep=2 step=\d+ cause=agent/m);
   hasNot(text, NO_P1);
 });
 
@@ -210,12 +232,12 @@ test("hard case: a sweep answered -2011 (nothing open) executed", async () => {
 });
 
 // ---- revision 5: receipt-time checks exit 5 (the maintainer's ruling), never 1 -------------------
-const shift = (files, name, pick, f) => {
+function shift(files, name, pick, f) {
   const rows = files.get(name).toString("utf8").trim().split("\n").map((l) => JSON.parse(l));
   const i = rows.findIndex(pick);
   f(rows[i], rows);
   files.set(name, Buffer.from(rows.map((r) => JSON.stringify(r)).join("\n") + "\n"));
-};
+}
 test("receipt times: a host clock step is CLOCK_STEP, exit 5", async () => {
   const { R, text } = await run({ attempts: ["K2"], mutate: (files) => shift(files, "boot-1/com2_receipt.jsonl", (r) => r.line_no === 3, (r) => { r.t_host_ms += 2000; }) });
   assert.equal(R.exit, 5, text);
@@ -254,6 +276,30 @@ test("hard case: kill1 received after the harness's confirmed for the REVOKE pas
   assert.ok(rc.t_mono_ms > conf.t_mono_ms);
   const R = await verifyRecord(files, {});
   assert.equal(R.exit, 0, formatReport(R));
+});
+
+// ---- revision 7: hard cases where the gate was right ---------------------------------------------
+test("hard case: P2 order refused BEACON_STALE is a beacon-feed loss, excluded from P2", async () => {
+  const { R, text } = await run({ cases: { p2Stale: true }, attempts: ["K1", "K2"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^MEASURED p2_excluded_time_source 1$/m);
+});
+test("hard case: kill typed with a round below the mark is a correct kill", async () => {
+  const { R, text } = await run({ cases: { killStale: true }, attempts: ["K2", "X1"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^DEVIATION X1 boot=1 rep=1 kill_beacon=BEACON_STALE$/m);
+});
+test("hard case: late relay copies are measured only; guest tick rate measured", async () => {
+  const { R, text } = await run({ attempts: ["K17"] });
+  assert.equal(R.exit, 0, text);
+  has(text, /^MEASURED late_copies [1-9]/m);
+  has(text, /^MEASURED guest_tick_rate boot=1 start=0\.680 median=0\.680$/m);
+});
+test("hard case: a development record with empty pins exits 0 and says what was not pinned", async () => {
+  const { R, text } = await run({ attempts: ["K2"], mutate: (f) => emptyPins(f) });
+  assert.equal(R.exit, 0, text);
+  has(text, /^UNCOVERED pin agent_sha256 not pinned \(development or mock record\): value taken from the boot lines$/m);
+  has(text, /^UNCOVERED pin image_sha256 not pinned/m);
 });
 
 // ---- integrity and input ----------------------------------------------------------------------
