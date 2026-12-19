@@ -288,3 +288,25 @@ Findings for the amendment and for other engineers:
 
 `node --test tools/order/test/` runs G's, H's and F's tests plus the harness's 29: 94 tests on the merged tree (e63915b), 93
 pass and H's probe-key test is skipped without the probe's public key.
+
+## Part 4: takeover on 19 December 2026 (harness engineer after I), design revision 6
+
+Records in `C:/Users/marcu/Videos/og-runs-harness/`; beside each: `.coverage.txt`, `.patterns.txt` (repetitions grouped
+by what they did), `.budgets.txt`, and for full2 the verifier outputs.
+
+| Run | Kind, design | Result |
+|---|---|---|
+| full1 | development, stand-in, rev 5 | DIED 02:59 IST (Windows Update restart), kept as found; `report-dead`: `full1.unfinished.json` beside it, `full1/UNFINISHED.json` on the local dry-run journal |
+| full2 | development, stand-in, rev 5 | completed 06:12 to 08:17 IST; boot 2 h 3 min 51 s; 378 repetitions + arm A 35; guest clock about 0.067 ticks per host ms all run (host load) |
+| cover6 | mock, rev 6, every attempt and form once | completed 08:44 to 08:58 IST |
+| full3 | mock, rev 6, whole schedule | aborted at X1 rep 5 after 1 h 56 min: uncaught EPERM renaming `heartbeat.json` (fixed, `e382d5f9`) |
+| full4 | mock, rev 6, whole schedule | completed 11:03 to 13:10 IST; boot 2 h 6 min 44 s; 3 drand pauses (DNS ENOTFOUND on the hotspot, 369 failed fetches) |
+
+Revision 6 as built here: `typed.channel`; K6 forms `buy` and `sell` (schedule and `order-agent`); pre-flight
+`no_restart_pending` before every boot (pending file renames and an unpaused Windows Update refuse counted runs only,
+warnings otherwise: the design lists the pending file rename as a refusing marker, but it holds 26 driver file moves
+on this machine and would stop every dry run until a restart; to decide in revision 7); `exchange_is_test_network`;
+`OUTCOME record_boot_folders`; a control folder is never run twice; `report-dead`; kernel operator-line refusals on COM3
+(`verify_order_operator_line` 12/12); call-74 refusals past the cap counted in `suppressed` (already built; checked in
+`verify_order_kernel_attacks` 31/31 and an order-core test). Mock-kind folders (witness_mock only, lookups.jsonl in
+every boot) and scaled `hold_ms` in `run_handed.params` were already as revision 6 asks.
