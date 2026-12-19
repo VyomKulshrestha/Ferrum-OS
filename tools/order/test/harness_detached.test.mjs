@@ -134,6 +134,24 @@ test("a dead run is kept as found: never run again, never sealed, reported besid
   assert.equal((await reportDead(p2.ctl)).reported, false);
 });
 
+test("a heartbeat rename refused by Windows (EPERM) never ends the run (full3)", T, async () => {
+  // The first 40 renames are refused (8 heartbeats), later ones succeed.
+  let calls = 0;
+  const renameSync = (a, b) => {
+    if (++calls <= 40) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    fs.renameSync(a, b);
+  };
+  const cfg = makeCfg("det8", { only: ["K2"], heartbeat_ms: 100 });
+  const { ctl } = prepareRun(cfg);
+  const final = await runFromControl(ctl, { renameSync });
+  assert.ok(calls > 40);
+  assert.equal(final.status, "completed", fs.readFileSync(path.join(ctl, "harness_console.log"), "utf8"));
+  const log = fs.readFileSync(path.join(ctl, "harness_console.log"), "utf8");
+  assert.equal((log.match(/OUTCOME heartbeat_write_retry EPERM/g) || []).length, 1);
+  assert.ok(!/uncaught exception/.test(log));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(ctl, "heartbeat.json"), "utf8")).pid === process.pid);
+});
+
 test("a restart pending before a boot ends the run before that boot (injected probe result)", T, async () => {
   // Pre-flight sees no restart, the check before boot 1 sees one.
   let calls = 0;

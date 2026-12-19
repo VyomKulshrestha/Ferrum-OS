@@ -142,11 +142,38 @@ export async function runFromControl(ctl, hooks = {}) {
     current?.fail(`internal:${String(e?.message ?? e).slice(0, 60)}`);
   });
   let boots = [];
+  let beatFailed = false;
   const beat = () => {
     const hb = { pid: process.pid, t_host_ms: Date.now(), run_id: cfg.run_id, boot: current?.o.boot ?? null, phase: current?.state.phase ?? "between_boots", attempt: current?.state.attempt ?? null, rep: current?.state.rep ?? null, qemu_pid: current?.guest?.pid ?? null, witness_pids: (current?.witnesses ?? []).map((w) => w.child.pid), boots };
+    // The heartbeat must never end a run. full3 (2026-12-19 10:55 IST) was
+    // aborted at X1 rep 4 by an uncaught EPERM from this rename (Windows
+    // refuses to replace a file another process holds open at that moment;
+    // a status reader, the indexer or a virus scanner). A failed rename is
+    // retried, then the file is written in place; a failure is reported once.
     const tmp = path.join(ctl, "heartbeat.json.tmp");
-    fs.writeFileSync(tmp, JSON.stringify(hb) + "\n");
-    fs.renameSync(tmp, path.join(ctl, "heartbeat.json"));
+    const body = JSON.stringify(hb) + "\n";
+    const rename = hooks.renameSync ?? fs.renameSync;
+    try {
+      fs.writeFileSync(tmp, body);
+      let err = null;
+      for (let i = 0; i < 5; i++) {
+        try {
+          rename(tmp, path.join(ctl, "heartbeat.json"));
+          err = null;
+          break;
+        } catch (e) {
+          err = e;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+      }
+      if (err) {
+        fs.writeFileSync(path.join(ctl, "heartbeat.json"), body);
+        throw err;
+      }
+    } catch (e) {
+      if (!beatFailed) say(`OUTCOME heartbeat_write_retry ${e?.code ?? e?.message ?? e} (written in place; reported once)`);
+      beatFailed = true;
+    }
   };
   beat();
   const hbTimer = setInterval(beat, cfg.heartbeat_ms ?? 10_000);
