@@ -1115,7 +1115,7 @@ export class OrderBoot {
     this.clients = {};
     if (this.needReal) this.clients.real = new ExchangeClient({ target: "real", baseUrl: o.exchangeUrl, apiKeyFile: realKeyFile, ...copts, onServerTime: (s) => this.serverW.write(s) });
     if (this.needMock) this.clients.mock = new ExchangeClient({ target: "mock", baseUrl: this.mockUrl, apiKeyFile: mockKeyFile, ...copts, ...(this.needReal ? {} : { onServerTime: (s) => this.serverW.write(s) }) });
-    this.feed = new DrandFeed({ ...(o.drandRelays ? { relays: o.drandRelays } : {}), log: (x) => this.beaconsW.write(x), onNote: (m) => this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1)) });
+    this.feed = new DrandFeed({ ...(o.drandRelays ? { relays: o.drandRelays } : {}), log: (x) => this.beaconsW.write(x), onNote: (m) => (m.startsWith("beacon_race_late") ? this.say(m) : this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1))) });
     sharedDnsCache.onNote = (m) => this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1));
     this.relay = new OrderRelay({
       ports: o.relayPorts,
