@@ -71,10 +71,9 @@ fn rust_feature_agrees_with_the_fit_scripts_vectors() {
 fn compiled_params_and_parser() {
     let cp = crate::params().unwrap();
     assert!(cp.t1 < cp.t2 && cp.t2 < cp.t3 && cp.window == 15);
-    assert_eq!(
-        cp.status, "placeholder",
-        "the fitted file replaces this before the amendment"
-    );
+    // The fitted file (tools/order/fit_caution.mjs on public test-network
+    // klines, 19 December 2026); the amendment pins its SHA-256.
+    assert_eq!(cp.status, "fitted");
     assert_eq!(crate::params_sha256().len(), 64);
     let ok = br#"{"version":1,"status":"fitted","window":15,"t1":11,"t2":22,"t3":33,"period_start_ms":1}"#;
     assert_eq!(
@@ -225,6 +224,17 @@ fn session_limits(w: &Rc<RefCell<World>>) -> Limits {
     w.borrow().book.session().unwrap().limits
 }
 
+// A range inside band 1 ([t1, t2)) and band 2 ([t2, t3)) of the compiled
+// thresholds, so the tests follow the fitted file.
+fn band1() -> u64 {
+    let p = crate::params().unwrap();
+    (p.t1 as u64 + p.t2 as u64) / 2
+}
+fn band2() -> u64 {
+    let p = crate::params().unwrap();
+    (p.t2 as u64 + p.t3 as u64) / 2
+}
+
 fn klines_for(bps: u64) -> Vec<u8> {
     // range_ticks * 10,000 / 4,400,000 = bps  =>  range_ticks = bps * 440.
     klines(bps * 440)
@@ -233,16 +243,21 @@ fn klines_for(bps: u64) -> Vec<u8> {
 #[test]
 fn c1_band_one_halves_volume_once_and_the_agent_feels_it() {
     let (w, agent, caution) = world();
-    let r = relay_with(Ok(klines_for(45)));
+    let r = relay_with(Ok(klines_for(band1())));
     run_caution(&w, caution, &r, &["RUN C1 1 -", "RUN C1 1 -"]);
     assert_eq!(w.borrow().reasons(caution, 74), [Reason::Applied]);
     let l = session_limits(&w);
     assert_eq!((l.q_ord, l.v_ord), (22, 99_000_000));
     let s = r.borrow();
     assert_eq!(s.log_labels(), ["c1.tick", "c1.tick", "c1.no-change"]);
-    assert!(s.log_text("c1.tick").unwrap().starts_with(
-        "range_bps=45 action=half t1=30 t2=60 t3=120 status=placeholder params_sha256="
-    ));
+    let p = crate::params().unwrap();
+    assert!(s.log_text("c1.tick").unwrap().starts_with(&format!(
+        "range_bps={} action=half t1={} t2={} t3={} status=fitted params_sha256=",
+        band1(),
+        p.t1,
+        p.t2,
+        p.t3
+    )));
     drop(s);
     let ra = Rc::new(RefCell::new(RelayState::default()));
     run_agent(
@@ -262,7 +277,7 @@ fn bands_step_down_from_the_session_reference() {
     let (w, _a, caution) = world();
     let r = relay_with(Ok(klines_for(10)));
     let q: alloc::collections::VecDeque<Result<Vec<u8>, String>> =
-        [Ok(klines_for(45)), Ok(klines_for(90))]
+        [Ok(klines_for(band1())), Ok(klines_for(band2()))]
             .into_iter()
             .collect();
     r.borrow_mut().market_seq.insert("klines".into(), q);
@@ -407,7 +422,7 @@ fn untrusted_market_input_proposes_nothing() {
         .market
         .insert("klines".into(), Ok(b"{\"code\":-1003}".to_vec()));
     run_caution(&w, caution, &r, &["RUN CAUTION 3 -"]);
-    let mut short = klines_for(45);
+    let mut short = klines_for(band1());
     short.truncate(0);
     short.extend_from_slice(b"[]");
     r.borrow_mut().market.insert("klines".into(), Ok(short));
@@ -433,7 +448,7 @@ fn no_session_no_call() {
         let c = order_agent::fake::ctx(0, "shell", "operator", &key);
         wb.book.session_close(&c).unwrap();
     }
-    let r = relay_with(Ok(klines_for(45)));
+    let r = relay_with(Ok(klines_for(band1())));
     run_caution(&w, caution, &r, &["RUN CAUTION 1 -"]);
     assert_eq!(
         r.borrow().log_labels(),

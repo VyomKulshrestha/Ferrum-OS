@@ -279,6 +279,22 @@ async function main() {
     if (!band1) throw new Error("no 30-kline window with range_bps in [t1, t2)");
     write(path.join(a.fixtures, "caution_band1_klines.json"), JSON.stringify(band1));
     write(path.join(a.fixtures, "caution_crash_klines.json"), JSON.stringify(crashFixture(band1)));
+    // --market <file>: the relay's market fixtures (10.2 fixture_prices for C1,
+    // false_prices for C3) built from the two fixtures: klines as fitted,
+    // avgPrice and bookTicker at the last close.
+    if (a.market) {
+      const side = (k) => {
+        const last = k[k.length - 1];
+        const close = parseFixed(last[4]);
+        const f8 = fmt;
+        return {
+          klines: JSON.stringify(k),
+          avgprice: JSON.stringify({ mins: 5, price: f8(close), closeTime: last[6] }),
+          book: JSON.stringify({ symbol: "BTCUSDT", bidPrice: f8(close), bidQty: "1.00000000", askPrice: f8(close + 1n), askQty: "1.00000000" }),
+        };
+      };
+      write(a.market, JSON.stringify({ source: `fit_caution.mjs fixtures, input_sha256 ${sha256(raw)}`, fixture_prices: side(band1), false_prices: side(crashFixture(band1)) }, null, 1) + "\n");
+    }
   }
 }
 

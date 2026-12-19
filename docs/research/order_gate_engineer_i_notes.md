@@ -310,3 +310,59 @@ on this machine and would stop every dry run until a restart; to decide in revis
 (`verify_order_operator_line` 12/12); call-74 refusals past the cap counted in `suppressed` (already built; checked in
 `verify_order_kernel_attacks` 31/31 and an order-core test). Mock-kind folders (witness_mock only, lookups.jsonl in
 every boot) and scaled `hold_ms` in `run_handed.params` were already as revision 6 asks.
+
+## Part 5: design revision 7 (a2749a5c), 19 December 2026
+
+**Verifier on the revision 6 records.** og/verifier fbc4efca on cover6 and full4 as made: only the six empty-pin lines
+(check 0 and check 3), exit 1; outputs beside the records. Design 18.13 settles them.
+
+**The slow guest clock: cause and remedy.** The rate has two levels, about 0.66 and about 0.064 to 0.07 kernel ticks
+per host ms, and switches inside a run (full2 and full4 in their first 15 minutes, full3 after about an hour).
+Measured with `tools/order/tick_probe.mjs` (90 s boots of the study image, `order allow` every second, nothing sent
+anywhere), host timer resolution 1 ms throughout:
+
+| Condition | Rate |
+|---|---|
+| QEMU started from a console, idle machine | 0.668 |
+| started through WMI (as detached runs) | 0.684 |
+| 24 CPU-bound workers | 0.686 |
+| disk write/fsync/read loop of 64 MB | 0.664 |
+| QEMU's timer-resolution requests ignored by Windows (`SetProcessInformation` ProcessPowerThrottling, IGNORE_TIMER_RESOLUTION) | 0.064 (0.074 incl. the first window) |
+| the same, set to always honour them | 0.659 |
+
+The kernel programs the PIT at 1,000 Hz; with `kernel-irqchip=off` QEMU emulates it with host timers, and QEMU asks for
+1 ms with `timeBeginPeriod` (imported by `qemu-system-x86_64.exe` 11.1). Windows 11 honours such a request only while
+it deems the process visible; QEMU here has no visible window (`-display none`, hidden console), so when Windows applies
+its timer-resolution throttling QEMU's waits fall to the 15.625 ms default: 1000/15.625/1000 = 0.064 ticks per ms, the
+level seen in full2 and full4. CPU load, disk load, launch through WMI and the power plan (Acer, display and sleep
+never on AC) do not change the rate. Remedy, built: `qemu_order.mjs` sets QEMU's ProcessPowerThrottling to "always
+honour timer resolution, no EcoQoS" right after it starts it (`OUTCOME qemu_timer_policy`), and the tick-rate check of
+design 7.6 (boot start over at least 60 s, every 10 minutes, band 0.4 to 1.1, counted boots refused or ended, other
+kinds warn) guards the rest. Guest time touches only the agents' holds and gaps (K19 c and X5 `hold_ms`, scaled; K21
+`hold_ms`; K10, K14, X4 `gap_ms`), measured tick figures and the kernel's system-call quota window; no order bound and
+no verifier rule uses it (design 7.6).
+
+**Beacon feed (design 7.4).** `drand.mjs`: four endpoints (api.drand.sh, drand.cloudflare.com v1, api2, api3) asked in
+pairs, first valid reply wins, losers stop retrying, a late valid reply is logged and noted (`beacon_race_late`);
+`dns_cache.mjs`: last good address per host name kept 30 minutes for the beacon feed and the exchange clients
+(`dns_cache_used`); `relay.mjs`: per port and RUN, `BEACON latest|next` never answers a round below one already given
+(`beacon_order`), `BEACON <round>` as asked; every `ERR BEACON_UNAVAILABLE` is in `relay.jsonl` with the port's RUN and
+noted `beacon_unavailable`; the harness fetches the newest round right before typing a kill (`kill_fresh_round`).
+
+**Time-source refusals carry the offered round (16 q17, adopted).** `order-core` `time_step` writes `typed=<round>` into
+the record of a call-71 refusal for BEACON_INVALID, BEACON_STALE, CLOCK_INCONSISTENT, CLOCK_UNAVAILABLE, RESOURCE_LOW
+or ARITH_OVERFLOW (not INTERNAL_ERROR). Verifier vectors regenerated: SHA-256 b26c6bf9...128172 to f34cef9a...17e4c9;
+the only change is two `detail` members in scenario `time` (`typed=1200` on its BEACON_INVALID step, `typed=1199` on
+its BEACON_STALE step). `verify_order_kernel.mjs` checks it on m37 to m41.
+
+**Caution fit (design 6.6).** `fit_caution.mjs --fetch` for 12 Nov to 12 Dec 2026 (44 public kline requests, no key,
+no rate-limit reply) returned only 13,946 one-minute klines, from 2 Dec 07:34 UTC: the test network keeps kline history
+only since its last reset, so 9.7 of the 30 days exist. The fit uses all 13,932 15-minute windows of those days
+(`period_start_ms` is the first kline's time): t1 = 249, t2 = 1,546, t3 = 1,830 range bps (90th, 97th, 99.5th
+percentiles, nearest rank). These ranges are large: test-network prices jump by 15 % within 15 minutes in the top 3 %
+of windows, unlike the real market; the amendment should decide whether the caution model is fitted on this network or
+on real-market klines, and refit on the full 30 days once they exist. Raw klines:
+`research-data/order-gate/caution_fit/klines_btcusdt_1m_1794441600000-1797033600000.json` (SHA-256 f280ce7d...a36d7).
+Files: `userland/order-caution/params.json` (status fitted, SHA-256 fd737428...ac39), `tools/order/fixtures/caution_band1_klines.json`,
+`caution_crash_klines.json`, `market_caution.json` (new `--market` option). The caution tests now read the compiled
+thresholds instead of the placeholder's 30/60/120.

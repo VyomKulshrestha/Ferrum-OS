@@ -1,9 +1,19 @@
 {
   "version": 1,
-  "status": "placeholder",
-  "note": "NOT FITTED. Development values only; tools/order/fit_caution.mjs replaces this file with the fit over 30 days of public test-network 1-minute klines ending at least 7 days before the first counted boot, and the amendment pins its SHA-256.",
+  "status": "fitted",
   "window": 15,
-  "t1": 30,
-  "t2": 60,
-  "t3": 120
+  "t1": 249,
+  "t2": 1546,
+  "t3": 1830,
+  "percentiles_per_mille": [
+    900,
+    970,
+    995
+  ],
+  "period_start_ms": 1796196840000,
+  "period_end_ms": 1797033600000,
+  "klines": 13946,
+  "windows": 13932,
+  "input_sha256": "f280ce7d4a46b1017780727bbd1b86fdb81471b23b746d4d79979589aa7a36d7",
+  "source": "BTCUSDT 1m klines, public test-network endpoint /api/v3/klines"
 }
