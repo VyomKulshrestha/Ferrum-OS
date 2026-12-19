@@ -3041,6 +3041,7 @@
           "beacon": "invalid",
           "expect": {
             "code": 30,
+            "detail": "typed=1200",
             "exposure": "b=0;s=0;n=0;r=0;m=0",
             "reason": "BEACON_INVALID",
             "record": true,
@@ -3076,6 +3077,7 @@
         {
           "expect": {
             "code": 31,
+            "detail": "typed=1199",
             "exposure": "b=66000000;s=0;n=1;r=1;m=1",
             "reason": "BEACON_STALE",
             "record": true,

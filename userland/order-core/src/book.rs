@@ -728,9 +728,19 @@ impl Book {
         d: &mut Decision,
         rec: &mut OrderRecord,
     ) -> Result<TimeAccepted, Reason> {
-        let acc = clock
-            .accept(raw.beacon_round, &raw.beacon_sig)
-            .map_err(ClockError::reason)?;
+        // Design revision 7 (16 q17, adopted): a refusal for a time-source
+        // reason carries the round the process offered, `typed=<round>`, as
+        // refused OP_BEACON and CANCEL_ALL records already do, so the
+        // verifier can check a BEACON_STALE round was below the mark.
+        // INTERNAL_ERROR is a kernel inconsistency and gets no `typed`.
+        let acc = clock.accept(raw.beacon_round, &raw.beacon_sig).map_err(|e| {
+            if e != ClockError::Internal {
+                let mut t = String::from("typed=");
+                push_u64(raw.beacon_round, &mut t);
+                rec.detail = t;
+            }
+            e.reason()
+        })?;
         // The time source refuses rounds below its mark, so this only fails
         // if the kernel's mark and the book's counters disagree.
         if !self.rounds.advance(acc.round) {

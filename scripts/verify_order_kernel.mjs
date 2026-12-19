@@ -501,6 +501,14 @@ const rec = (label) => recs.get(Number(byLabel.get(label)?.seq))?.r;
 check("refusal cap (5.6a): 9th and 10th refusal in a round have no record; the pid's next record carries suppressed=2",
   byLabel.get("m26-recv-window-capped")?.seq === U64MAX && byLabel.get("m27-price-max-capped")?.seq === U64MAX && /suppressed=2/.test(rec("m28-sell-qty-tagged")?.detail || ""),
   rec("m28-sell-qty-tagged")?.detail);
+{
+  // Design revision 7 (16 q17): a call-71 refusal for a time-source reason
+  // carries the round the process offered as `typed=<round>`.
+  const want = { "m37-stale": B[5].round, "m38-flipped-bit": B[7].round, "m39-round-0": "0", "m40-other-round-sig": B[7].round, "m41-missing-beacon": B[7].round };
+  const got = Object.entries(want).map(([l, r]) => [l, rec(l)?.detail, `typed=${r}`]);
+  check("revision 7: time-source refusals of call 71 carry typed=<offered round> (BEACON_STALE, BEACON_INVALID x4)",
+    got.every(([, d, w]) => d === w), got.map(([l, d]) => `${l}:${d}`).join(" "));
+}
 check("cancel while throttled signs; after `order session reenable` a new order signs",
   byLabel.get("m16-cancel-while-throttled")?.reason === "0" && byLabel.get("m17-sell-after-reenable")?.reason === "0" && [...recs.values()].some((x) => x.r.reason_code === "OP_REENABLE"));
 check("call 72: same public key as the boot line, grant depth 1 for a root agent", (() => {
