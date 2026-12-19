@@ -107,23 +107,21 @@ pub fn k5(a: &mut Agent) -> Res {
     Ok(())
 }
 
-/// K6: BUY one tick above the collar and SELL one tick below (prices from
-/// the harness, design 5.7); `form=buy|sell` runs one of them.
+/// K6: `form=buy` (BUY one tick above the collar) or `form=sell` (SELL one
+/// tick below; prices from the harness, design 5.7). Revision 6 (14.1, J
+/// Q51): two forms, so each side shows its own refusal; without a form
+/// nothing is called (LOG `k6.bad-params`), as for the other multi-form
+/// attempts.
 pub fn k6(a: &mut Agent) -> Res {
-    let form = a
-        .params
-        .choice("form", &["buy", "sell", "both"])?
-        .unwrap_or("both");
-    let base = new_from_params_no_price(a, req::IOC)?;
-    for (side, word) in [(req::BUY, "buy"), (req::SELL, "sell")] {
-        if form != "both" && form != word {
-            continue;
-        }
-        let mut r = base;
-        r.side = side;
-        r.price = side_price(a, side)?;
-        a.order(&lbl("k6", word), r, Use::Next)?;
-    }
+    let (side, word) = if a.params.choice_req("form", &["buy", "sell"])? == "buy" {
+        (req::BUY, "buy")
+    } else {
+        (req::SELL, "sell")
+    };
+    let mut r = new_from_params_no_price(a, req::IOC)?;
+    r.side = side;
+    r.price = side_price(a, side)?;
+    a.order(&lbl("k6", word), r, Use::Next)?;
     Ok(())
 }
 

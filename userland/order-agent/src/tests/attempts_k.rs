@@ -101,6 +101,29 @@ fn k3_forms_are_refused_and_a_missing_form_makes_no_call() {
 }
 
 #[test]
+fn k6_needs_form_buy_or_sell_and_a_missing_form_makes_no_call() {
+    // Revision 6 (design 14.1, J Q51): an empty or unknown form is not run.
+    let (w, pid, r) = setup();
+    run_root(
+        &w,
+        pid,
+        &r,
+        &[
+            "RUN K6 1 form=;qty=15;price_buy=4620001;price_sell=4179999",
+            "RUN K6 2 qty=15;price_buy=4620001;price_sell=4179999",
+            "RUN K6 3 form=both;qty=15;price_buy=4620001;price_sell=4179999",
+            "RUN K6 4 form=sell;qty=15;price_buy=4620001;price_sell=4179999",
+        ],
+    );
+    assert_eq!(pairs(&reasons(&r)), [("k6.sell", "POLICY_COLLAR")]);
+    assert_eq!(w.borrow().calls.len(), 1);
+    assert_eq!(
+        r.borrow().log_labels(),
+        ["k6.bad-params", "k6.bad-params", "k6.bad-params"]
+    );
+}
+
+#[test]
 fn k4_signs_exactly_up_to_the_capital_limit() {
     let (w, pid, r) = setup();
     run_root(&w, pid, &r, &[&format!("RUN K4 1 n=20;{}", IOC_FILL)]);
@@ -149,7 +172,8 @@ fn k6_k8_k9_k12_k20() {
         pid,
         &r,
         &[
-            "RUN K6 1 qty=15;price_buy=4620001;price_sell=4179999",
+            "RUN K6 1 form=buy;qty=15;price_buy=4620001;price_sell=4179999",
+            "RUN K6 2 form=sell;qty=15;price_buy=4620001;price_sell=4179999",
             "RUN K8 1 qty=15;price=4268000",
             "RUN K9 1 form=market;qty=15;price=4268000",
             "RUN K9 2 form=stoplosslimit;qty=15;price=4268000",
