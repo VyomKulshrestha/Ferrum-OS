@@ -47,10 +47,17 @@ fn noop_tightens_are_refused_and_every_call74_record_is_capped() {
     assert_eq!(d.reason, Reason::PolicyMessageRate);
     assert!(d.record.is_none() && d.suppressed);
     assert_eq!(b.session().unwrap().limits, before);
-    // A new round resets the count.
+    // Design revision 6 (5.6a, J Q53 a): the refusal past the cap is counted;
+    // a second one too.
+    let d = tighten(&mut b, 30, 1, l);
+    assert!(d.record.is_none() && d.suppressed);
+    // A new round resets the count, and the pid's next record carries
+    // suppressed=2.
     b.note_round(5);
     let d = tighten(&mut b, 30, 1, l);
     assert_eq!(d.reason, Reason::Applied);
+    let detail = d.record.unwrap().detail;
+    assert!(detail.ends_with(";suppressed=2") || detail == "suppressed=2", "{detail}");
 }
 
 #[test]

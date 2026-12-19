@@ -166,8 +166,14 @@ extern "C" fn shell_entry() -> ! {
                     print!("{}", input_buffer);
                 }
                 Some(Err(reason)) => {
+                    // Order gate design revision 6 (9.4): the refusal goes to
+                    // COM3 like every other `[ORDER] refused` line, so the
+                    // verifier reads it with a receipt time; COM1 keeps it too.
+                    let mut line = alloc::string::String::from("[ORDER] refused operator-line reason=");
+                    line.push_str(reason);
+                    crate::gatekit::port::write_line_com3(&line);
                     println!();
-                    println!("[ORDER] refused operator-line reason={}", reason);
+                    println!("{}", line);
                     print_prompt();
                     print!("{}", input_buffer);
                 }

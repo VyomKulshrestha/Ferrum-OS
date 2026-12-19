@@ -420,6 +420,11 @@ check("kill of an exited pid (depth-4 grant): REVOKE and cancel-all, no panic", 
   notes.push(`cflood: ${fl}; records in 5 s ${outs.floodRecs}; kill ${outs.floodKillMs} ms (base ${outs.baseKillMs} ms)`);
   check("H2: a caution process flooding call 74 writes at most 8 records per round (none in 5 s once capped)", (outs.floodRecs ?? 1e9) <= 8 && / last_reason=10/.test(fl), `records_in_5s=${outs.floodRecs} ${fl}`);
   check("H2: the kill during the call-74 flood answers under 1,000 ms", (outs.floodKillMs ?? 1e9) < 1000, `ms=${outs.floodKillMs}`);
+  // Design revision 6 (5.6a, J Q53 a): call-74 calls refused past the cap are
+  // counted, and the pid's next record (a later round) carries suppressed=<n>.
+  const tagged = recs.filter((r) => r.pid === cPid && /(^|;)suppressed=[1-9]\d*/.test(r.detail || ""));
+  check("revision 6: call-74 refusals past the cap are counted in the caution pid's suppressed=<n>",
+    tagged.length > 0, tagged.slice(0, 2).map((r) => `seq ${r.seq} ${r.reason_code} ${(r.detail.match(/suppressed=\d+/) || [""])[0]}`).join(" | ") || "no tagged record");
 }
 // Ancestor charging.
 check("ancestor charging: the middle grant's budget binds its two children together (third buy POLICY_CAPITAL)",

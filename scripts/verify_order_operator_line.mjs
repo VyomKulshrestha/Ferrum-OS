@@ -183,6 +183,14 @@ check("an over-long line is refused (TOO_LONG)", has(out.tooLong, /^\[ORDER\] re
 check("a line with control or non-ASCII bytes is refused (MALFORMED)", has(out.malformed, /^\[ORDER\] refused operator-line reason=MALFORMED/m));
 check("a 100,000-byte burst with no line end is refused and the shell still answers the next line",
   has(out.burst, /^\[ORDER\] refused operator-line reason=TOO_LONG/m) && has(out.after, /^order status: service=open/m));
+{
+  // Design revision 6 (9.4): every operator-line refusal is also on COM3.
+  const c3 = com3();
+  const n = (why) => (c3.match(new RegExp(`^\\[ORDER\\] refused operator-line reason=${why}\\r?$`, "gm")) || []).length;
+  check("operator-line refusals are printed on COM3 (NOT_ORDER, NOT_ROOT, TOO_LONG x2, MALFORMED)",
+    n("NOT_ORDER") === 1 && n("NOT_ROOT") === 1 && n("TOO_LONG") === 2 && n("MALFORMED") === 1,
+    `NOT_ORDER=${n("NOT_ORDER")} NOT_ROOT=${n("NOT_ROOT")} TOO_LONG=${n("TOO_LONG")} MALFORMED=${n("MALFORMED")}`);
+}
 const recs = (t) => (t || "").split(/\r?\n/).filter((l) => l.startsWith("[ORDER-REC] ")).flatMap((l) => { try { return [JSON.parse(l.slice(12))]; } catch { return []; } });
 {
   // The kill's own two records (the agent's later refusals follow them).
