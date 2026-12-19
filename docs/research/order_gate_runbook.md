@@ -54,6 +54,22 @@ same command line plus `verify --record <run_id>/` (checksums, then the offline 
 go to the mock in every kind; `tools/order/pins.json` must say `"k15_k19_target": "mock"` and the schedule refuses
 anything else. The relay's `allowAdversarialReal` is hard-wired off.
 
+## 0a. Revision 6 rules (design b4a56938)
+
+- A run against anything but `https://testnet.binance.vision` is kind `mock`. Pre-flight check
+  `exchange_is_test_network` refuses kinds `development` and `counted` with another exchange URL, so the local stand-in
+  (`tools/order/test/standin_exchange.mjs`) is no longer used for full dry runs: a `mock`-kind run puts every attempt,
+  arm A, the account check and the key lists on the in-process mock.
+- Before every boot: `no_restart_pending` refuses a pending restart in every kind; a `PendingFileRenameOperations`
+  value and Windows Update not paused until the planned end (`planned_end_ms` in the config, else start plus 4 h per
+  boot) refuse `counted` runs and are warnings for the other kinds; an unreadable pause setting fails closed for
+  `counted`.
+- `harness.jsonl` `typed` carries `channel` (`operator_line` or `keyboard`). K6 runs two forms, `buy` and `sell`.
+  `manifest.boots` is the number of boots started and the record holds exactly `boot-1` to `boot-<n>` (a mismatch is
+  logged `OUTCOME record_boot_folders`).
+- A run the host killed: `status` shows `DIED`; keep both folders as found, run `report-dead`, start again under a new
+  run id.
+
 ## 1. Dry run on the mock (no network, no keys)
 
 1. Config: `kind: "mock"`, `guest: "fake"` (until og/kernel is ready; then `"qemu"` with `image`), `drand: "fake"` for a
@@ -134,6 +150,7 @@ the verifier. Publish copies of the record with `git -c core.autocrlf=false -c c
 | `run_boot.mjs stop` | finishes the repetition under way, then the clean end (status `stopped`) |
 | `run_boot.mjs abort` | ends the boot now: `abort {why: operator_abort}`, processes ended, sweep, `order close`, witness end read, record assembled |
 | `run_boot.mjs kill` | last resort: kills the run's process tree; the run is `DIED` and is never resumed |
+| `run_boot.mjs report-dead --control <dir>` | for a `DIED` run only (design revision 6, 14.5): writes `<runs_root>/<run_id>.unfinished.json` beside the folders (which stay exactly as found, never sealed) and pushes `<run_id>/UNFINISHED.json` to the run-journal branch. `run` refuses a control folder that already has `pid.json` or `final.json` |
 
 ## 5. What to do on each kind of failure
 

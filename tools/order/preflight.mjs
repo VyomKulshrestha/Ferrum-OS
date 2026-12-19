@@ -29,10 +29,12 @@ export async function readPower() {
     return { ac: false, battery_pct: null }; // cannot tell: refuse
   }
 }
-// Pending Windows restart (read only; no setting is changed). Full run 1 died
-// at 02:59 IST on 2026-12-19 when Windows Update restarted the machine. These
-// are the usual registry markers of a restart that servicing has scheduled;
-// any one of them refuses a boot:
+// Pending Windows restart and the Windows Update pause (read only; no setting
+// is ever changed). Full run 1 died at 02:59 IST on 2026-12-19 when Windows
+// Update restarted the machine. Design revision 6 (14.5): before every boot,
+// refuse when a restart is pending; counted runs are also refused when
+// Windows Update is not paused until after the run's planned end.
+// Markers of a restart servicing has scheduled (refuse in every kind):
 //   WindowsUpdate\Auto Update\RebootRequired         (key exists)
 //   Component Based Servicing\RebootPending          (key exists)
 //   Component Based Servicing\RebootInProgress       (key exists)
@@ -40,11 +42,13 @@ export async function readPower() {
 //   WindowsUpdate\Services\Pending                   (key has subkeys or values)
 //   HKLM\SOFTWARE\Microsoft\Updates UpdateExeVolatile (value present, not 0)
 //   ComputerName\ActiveComputerName != ComputerName  (rename waits for a restart)
-// PendingFileRenameOperations (Session Manager) is reported but does not refuse:
-// installers and driver updates leave file moves there that wait for whatever
-// restart comes next, and it schedules no restart by itself (on 2026-12-19 it
-// held 26 entries three hours after a restart). The Windows Update pause end
-// (UX\Settings PauseUpdatesExpiryTime) is reported too.
+// PendingFileRenameOperations (Session Manager): the design names it among the
+// markers; it refuses counted runs and is a warning for development and mock
+// runs, because installers and driver updates leave file moves there that
+// schedule no restart by themselves (on 2026-12-19 it held 26 printer-driver
+// moves three hours after a restart, and refusing it would stop every dry run
+// until the next restart).
+// Pause end: UX\Settings PauseUpdatesExpiryTime.
 const RESTART_KEYS = [
   ["wu_reboot_required", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"],
   ["cbs_reboot_pending", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending"],
@@ -58,10 +62,11 @@ function regQuery(args) {
     return { ok: false, code: e.status ?? null, out: String(e.stdout ?? "") };
   }
 }
+// Returns { pending, found: [marker names], pfro, pause_until_ms (null: not
+// paused), pause_readable }.
 export function readRestartPending() {
-  if (process.platform !== "win32") return { pending: false, found: [], notes: ["not windows"] };
+  if (process.platform !== "win32") return { pending: false, found: [], pfro: false, pause_until_ms: null, pause_readable: false };
   const found = [];
-  const notes = [];
   let unreadable = false;
   for (const [name, key] of RESTART_KEYS) {
     const r = regQuery([key]);
@@ -77,19 +82,36 @@ export function readRestartPending() {
   const cur = regQuery(["HKLM\\SYSTEM\\CurrentControlSet\\Control\\ComputerName\\ComputerName", "/v", "ComputerName"]);
   const nm = (r) => (r.ok ? /ComputerName\s+REG_SZ\s+(\S+)/.exec(r.out)?.[1] ?? null : null);
   if (nm(act) && nm(cur) && nm(act) !== nm(cur)) found.push("computer_rename");
-  const pfro = regQuery(["HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager", "/v", "PendingFileRenameOperations"]);
-  if (pfro.ok) notes.push("PendingFileRenameOperations present (reported only)");
+  if (unreadable) found.push("registry_unreadable"); // fail closed
+  const pfro = regQuery(["HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager", "/v", "PendingFileRenameOperations"]).ok;
   const pause = regQuery(["HKLM\\SOFTWARE\\Microsoft\\WindowsUpdate\\UX\\Settings", "/v", "PauseUpdatesExpiryTime"]);
   const pm = pause.ok ? /PauseUpdatesExpiryTime\s+REG_SZ\s+(\S+)/.exec(pause.out) : null;
-  if (pm) notes.push(Date.parse(pm[1]) > Date.now() ? `Windows Update paused until ${pm[1]}` : `Windows Update pause ended ${pm[1]}`);
-  else notes.push("Windows Update not paused");
-  if (unreadable) found.push("registry_unreadable"); // fail closed
-  return { pending: found.length > 0, found, notes };
+  const until = pm ? Date.parse(pm[1]) : NaN;
+  // Absent value (code 1): not paused, readable. Anything else unparsable: unreadable.
+  const pauseReadable = pause.ok ? Number.isFinite(until) : pause.code === 1;
+  return { pending: found.length > 0, found, pfro, pause_until_ms: Number.isFinite(until) ? until : null, pause_readable: pauseReadable };
 }
-export function restartDetail(r) {
-  return `${r.pending ? `restart pending: ${r.found.join(", ")}` : "no restart pending"}${r.notes?.length ? `; ${r.notes.join("; ")}` : ""}`;
+// The verdict on one probe result for a run of `kind` planned to end at
+// `plannedEndMs`. ok false refuses the boot; detail says what was found.
+export function restartVerdict(r, kind, plannedEndMs) {
+  const counted = kind === "counted";
+  const refuse = [...(r.found ?? [])];
+  const warn = [];
+  if (r.pfro) (counted ? refuse : warn).push("PendingFileRenameOperations");
+  let pause;
+  if (!r.pause_readable) pause = "Windows Update pause unreadable";
+  else if (r.pause_until_ms == null || r.pause_until_ms <= Date.now()) pause = "Windows Update not paused";
+  else if (plannedEndMs && r.pause_until_ms < plannedEndMs) pause = `Windows Update paused until ${new Date(r.pause_until_ms).toISOString()}, before the planned end ${new Date(plannedEndMs).toISOString()}`;
+  else pause = null;
+  const pauseOk = pause === null;
+  if (!pauseOk) (counted ? refuse : warn).push(pause);
+  const parts = [refuse.length ? `restart pending or not allowed: ${refuse.join(", ")}` : "no restart pending"];
+  if (warn.length) parts.push(`warning: ${warn.join("; ")}`);
+  if (pauseOk) parts.push(`Windows Update paused until ${new Date(r.pause_until_ms).toISOString()}`);
+  return { ok: refuse.length === 0, detail: parts.join("; ") };
 }
 
+export const TEST_NETWORK_URL = "https://testnet.binance.vision";
 export const freeMemMb = () => Math.round(os.freemem() / 1048576);
 export function freeDiskMb(dir) {
   const s = fs.statfsSync(dir);
@@ -130,8 +152,11 @@ export async function preflight(opts) {
 
   const p = await probe.power();
   check("ac_power", p.ac, `ac=${p.ac} battery=${p.battery_pct ?? "none"}`);
-  const rs = await probe.restart();
-  check("no_restart_pending", !rs.pending, restartDetail(rs));
+  const rv = restartVerdict(await probe.restart(), o.kind, o.plannedEndMs ?? null);
+  check("no_restart_pending", rv.ok, rv.detail);
+  // Revision 6 (13.1, 14.5): a local stand-in is never target real, so
+  // development and counted runs go only to the exchange test network.
+  if (real) check("exchange_is_test_network", o.exchangeUrl === TEST_NETWORK_URL, `${o.exchangeUrl ?? "none"}${o.exchangeUrl === TEST_NETWORK_URL ? "" : `; kinds development and counted need ${TEST_NETWORK_URL}, a stand-in run is kind mock`}`);
   const mem = probe.freeMem();
   check("free_memory", mem >= o.minFreeMemMb, `${mem} MB free, ${o.minFreeMemMb} needed`);
   fs.mkdirSync(o.runsRoot, { recursive: true });

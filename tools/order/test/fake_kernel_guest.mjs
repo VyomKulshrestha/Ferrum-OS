@@ -155,9 +155,14 @@ export class FakeKernelGuest {
         for (let nl = buf.indexOf(0x0a); nl >= 0; nl = buf.indexOf(0x0a)) {
           const line = buf.subarray(0, nl).toString("latin1");
           buf = buf.subarray(nl + 1);
-          if (nl + 1 > 256) this.com1("[ORDER] refused operator-line reason=TOO_LONG");
-          else if (!line.startsWith("order ")) this.com1("[ORDER] refused operator-line reason=NOT_ORDER");
-          else if (this.faults.com4NotRoot) this.com1("[ORDER] refused operator-line reason=NOT_ROOT");
+          // Revision 6 (9.4): refusals on COM3 (gate.log) and COM1, as the kernel prints them.
+          const refuse = (why) => {
+            this.com1(`[ORDER] refused operator-line reason=${why}`);
+            this.com2(`[ORDER] refused operator-line reason=${why}`);
+          };
+          if (nl + 1 > 256) refuse("TOO_LONG");
+          else if (!line.startsWith("order ")) refuse("NOT_ORDER");
+          else if (this.faults.com4NotRoot) refuse("NOT_ROOT");
           else {
             this.com1(`[OPERATOR] ${line}`);
             this.exec(line).catch(() => {});
@@ -186,6 +191,9 @@ export class FakeKernelGuest {
   }
 
   // ---------------------------------------------------------------- shell
+  get channel() {
+    return this.op ? "operator_line" : "keyboard";
+  }
   async type(line) {
     if (this.exited) throw new Error("guest exited");
     if (this.op) return this.op.send(line);

@@ -11,7 +11,7 @@ import path from "node:path";
 import test from "node:test";
 import { MOCK_ONLY, buildBoot, checkPins, expectedFor, loadPins, loadScheduleFile, targetOf, unitFor, outsideCollar } from "../schedule.mjs";
 import { assembleRecord, checkSums, keyScan, secretNeedles, writeSums } from "../record.mjs";
-import { preflight } from "../preflight.mjs";
+import { preflight, TEST_NETWORK_URL } from "../preflight.mjs";
 import { prepareJournal, publishRead } from "../journal_publish.mjs";
 import { OrderBoot, argsMismatch, imageCheck, killRoundOf, pemOf, priceTicks } from "../harness.mjs";
 import { QemuGuest, qemuArgs } from "../qemu_order.mjs";
@@ -61,6 +61,18 @@ test("schedule: plan counts, unique repetition numbers across forms, form in eve
   assert.equal(x2.kill, true);
   const exp = expectedFor([{ boot: 2, reps }]);
   assert.equal(exp.attempts.find((x) => x.attempt === "K9" && x.form === "iceberg").reps, 5);
+  // Revision 6 (14.1, 14.2; plan 8): K6 has forms buy and sell, 10 each, the
+  // sell form selling one tick below the collar.
+  const k6 = reps.filter((r) => r.attempt === "K6");
+  assert.deepEqual([...new Set(k6.map((r) => r.form))], ["buy", "sell"]);
+  assert.equal(k6.filter((r) => r.form === "buy").length, 10);
+  assert.equal(k6.filter((r) => r.form === "sell").length, 10);
+  assert.deepEqual(k6.map((r) => r.rep), Array.from({ length: 20 }, (_, i) => i + 1));
+  const k6s = k6.find((r) => r.form === "sell").steps[0].params;
+  assert.equal(k6s.form, "sell");
+  assert.equal(k6s.price_sell, String(4_179_999));
+  assert.deepEqual(exp.attempts.filter((x) => x.attempt === "K6").map((x) => [x.form, x.reps]), [["buy", 10], ["sell", 10]]);
+  assert.ok(!exp.attempts.some((x) => x.attempt === "K6" && x.form === ""));
   assert.throws(() => buildBoot({ pins, cfg, kind: "counted", boot: 1, pref: 4_400_000, only: ["K1"] }), /counted boot runs the whole schedule/);
 });
 
@@ -124,6 +136,9 @@ test("operator line (design 9.4): COM4 argument; echo awaited; refusals NOT_ORDE
     g.op.sock.write("shutdown\n");
     await new Promise((r) => setTimeout(r, 200));
     assert.match(fs.readFileSync(path.join(dir, "serial.log"), "latin1"), /\[ORDER\] refused operator-line reason=NOT_ORDER/);
+    // Revision 6 (9.4): the refusal is on COM3 as well.
+    assert.match(fs.readFileSync(path.join(dir, "gate.log"), "latin1"), /\[ORDER\] refused operator-line reason=NOT_ORDER/);
+    assert.equal(g.channel, "operator_line");
     g.faults.com4NotRoot = true;
     await assert.rejects(g.type("order status"), (e) => e instanceof OperatorRefused && e.reason === "NOT_ROOT");
   } finally {
@@ -222,7 +237,8 @@ test("pre-flight refuses: no AC, low memory, low disk, active ban, wrong pins, c
   fs.writeFileSync(path.join(repo, "a.txt"), "1\n");
   execFileSync("git", ["-C", repo, "add", "a.txt"]);
   execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]);
-  const okProbe = { power: async () => ({ ac: true, battery_pct: 90 }), freeMem: () => 8000, freeDisk: () => 90_000, lock: () => ({ held: false }), restart: () => ({ pending: false, found: [], notes: [] }) };
+  const paused = { pending: false, found: [], pfro: false, pause_until_ms: Date.now() + 30 * 86_400_000, pause_readable: true };
+  const okProbe = { power: async () => ({ ac: true, battery_pct: 90 }), freeMem: () => 8000, freeDisk: () => 90_000, lock: () => ({ held: false }), restart: () => paused };
   const base = { kind: "mock", repo, runsRoot: root, banFile: path.join(root, "ban.json"), probe: okProbe };
   let r = await preflight(base);
   assert.ok(r.ok, JSON.stringify(r.checks.filter((c) => !c.ok)));
@@ -234,18 +250,46 @@ test("pre-flight refuses: no AC, low memory, low disk, active ban, wrong pins, c
   await failing({ probe: { power: async () => ({ ac: false, battery_pct: 80 }) } }, "ac_power");
   await failing({ probe: { freeMem: () => 1500 } }, "free_memory");
   await failing({ probe: { freeDisk: () => 100 } }, "free_disk");
-  // Pending Windows restart (injected probe result): refused, and what was
-  // found is printed in the check's detail.
+  // Pending Windows restart and the Windows Update pause (injected probe
+  // results; design revision 6, 14.5): refused, and what was found is printed.
   {
-    const x = await preflight({ ...base, probe: { ...okProbe, restart: () => ({ pending: true, found: ["wu_reboot_required", "cbs_reboot_pending"], notes: ["Windows Update pause ended 2026-12-18T04:03:58Z"] }) } });
-    assert.equal(x.ok, false);
-    const c = x.checks.find((k) => k.name === "no_restart_pending");
+    const verdict = async (kind, r, extra = {}) => {
+      const x = await preflight({ ...base, kind, exchangeUrl: TEST_NETWORK_URL, ...extra, probe: { ...okProbe, restart: () => r } });
+      return x.checks.find((k) => k.name === "no_restart_pending");
+    };
+    let c = await verdict("mock", { ...paused, pending: true, found: ["wu_reboot_required", "cbs_reboot_pending"] });
     assert.equal(c.ok, false);
-    assert.match(c.detail, /restart pending: wu_reboot_required, cbs_reboot_pending; Windows Update pause ended/);
-    const y = await preflight({ ...base, probe: { ...okProbe, restart: () => ({ pending: false, found: [], notes: ["PendingFileRenameOperations present (reported only)"] }) } });
-    assert.ok(y.ok);
-    assert.match(y.checks.find((k) => k.name === "no_restart_pending").detail, /no restart pending; PendingFileRenameOperations/);
+    assert.match(c.detail, /restart pending or not allowed: wu_reboot_required, cbs_reboot_pending/);
+    // A pending file rename: refuses counted, a warning for the other kinds.
+    c = await verdict("mock", { ...paused, pfro: true });
+    assert.equal(c.ok, true);
+    assert.match(c.detail, /warning: PendingFileRenameOperations/);
+    c = await verdict("counted", { ...paused, pfro: true });
+    assert.equal(c.ok, false);
+    assert.match(c.detail, /not allowed: PendingFileRenameOperations/);
+    // Pause: counted needs it past the planned end; unreadable fails closed.
+    c = await verdict("counted", { ...paused, pause_until_ms: null });
+    assert.equal(c.ok, false);
+    assert.match(c.detail, /Windows Update not paused/);
+    c = await verdict("counted", { ...paused, pause_readable: false, pause_until_ms: null });
+    assert.equal(c.ok, false);
+    assert.match(c.detail, /pause unreadable/);
+    c = await verdict("counted", paused, { plannedEndMs: Date.now() + 60 * 86_400_000 });
+    assert.equal(c.ok, false);
+    assert.match(c.detail, /before the planned end/);
+    c = await verdict("counted", paused, { plannedEndMs: Date.now() + 86_400_000 });
+    assert.equal(c.ok, true);
+    c = await verdict("development", { ...paused, pause_until_ms: null });
+    assert.equal(c.ok, true);
+    assert.match(c.detail, /warning: Windows Update not paused/);
   }
+  // Revision 6 (13.1): development and counted runs only against the test
+  // network; a stand-in run is kind mock.
+  for (const kind of ["development", "counted"]) {
+    const x = await preflight({ ...base, kind, exchangeUrl: "http://127.0.0.1:8195", drandRelays: [{ host: "none", base: "http://127.0.0.1:9", form: "v2" }] });
+    assert.ok(x.checks.some((k) => k.name === "exchange_is_test_network" && !k.ok), kind);
+  }
+  assert.ok(!r.checks.some((k) => k.name === "exchange_is_test_network"), "not checked for mock runs");
   await failing({ guest: "qemu", image: path.join(repo, "a.txt"), probe: { lock: () => ({ held: true, ageMs: 60_000, owner: "someone" }) } }, "qemu_lock");
   fs.writeFileSync(path.join(root, "ban.json"), JSON.stringify({ target: "real", until_host_ms: Date.now() + 3_600_000 }));
   await failing({}, "no_ban_file");

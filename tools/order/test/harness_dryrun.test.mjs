@@ -56,6 +56,17 @@ test("dry run on the mock: K2, K1, K3 (two forms), K15, K21 (reenable on LOG), C
   const typed = v.H.filter((h) => h.ev === "typed" && h.command !== "order status").length;
   const conf = v.H.filter((h) => h.ev === "confirmed").length;
   assert.equal(typed, conf);
+  // Revision 6 (13.1): every typed names its channel; here the COM4 line.
+  assert.ok(v.H.filter((h) => h.ev === "typed").every((h) => h.channel === "operator_line"));
+  // Revision 6 (13.1): a mock-kind boot holds witness_mock/ with boot-start and
+  // boot-end reads, lookups.jsonl, and no read folder under witness/; the
+  // record holds exactly boot-1 (manifest.boots 1).
+  assert.ok(fs.existsSync(path.join(r.boot, "lookups.jsonl")));
+  const wm = fs.readdirSync(path.join(r.boot, "witness_mock"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  assert.ok(wm.includes("r001-boot-start") && wm.some((x) => x.endsWith("-boot-end")), wm.join(","));
+  const w = path.join(r.boot, "witness");
+  assert.ok(!fs.existsSync(w) || !fs.readdirSync(w, { withFileTypes: true }).some((d) => d.isDirectory()));
+  assert.deepEqual(fs.readdirSync(r.runDir).filter((f) => /^boot-/.test(f)), ["boot-1"]);
 
   // Publish hook: every witness read's hash list is on the journal branch.
   const saved = v.H.filter((h) => h.ev === "witness_saved");

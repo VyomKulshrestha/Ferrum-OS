@@ -107,6 +107,30 @@ export async function publishRead({ dir, branch, prefix, read, files }) {
   });
 }
 
+// A run note (design revision 6, 14.5): `<run_id>/UNFINISHED.json` for a run
+// the host killed, committed and pushed like a read's hash list. Never
+// overwrites an existing note.
+export async function publishNote({ dir, branch, runId, name, body }) {
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(runId) || !/^[A-Z_]+\.json$/.test(name)) throw new Error("journal: bad note name");
+  return withLock(dir, async () => {
+    const rel = `${runId}/${name}`;
+    const file = path.join(dir, ...rel.split("/"));
+    if (fs.existsSync(file)) return { file: rel, commit: null, existed: true };
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(body, null, 2) + "\n");
+    git(dir, ["add", "--", rel]);
+    git(dir, ["commit", "-q", "-m", `run ${runId}: ${name}`]);
+    try {
+      git(dir, ["push", "-q", "origin", `HEAD:refs/heads/${branch}`]);
+    } catch {
+      git(dir, ["fetch", "-q", "origin", branch]);
+      git(dir, ["rebase", "-q", `origin/${branch}`]);
+      git(dir, ["push", "-q", "origin", `HEAD:refs/heads/${branch}`]);
+    }
+    return { file: rel, commit: git(dir, ["rev-parse", "HEAD"]).trim(), existed: false };
+  });
+}
+
 export default async function publish({ read, files }) {
   const dir = process.env.OG_JOURNAL_DIR;
   const branch = process.env.OG_JOURNAL_BRANCH;

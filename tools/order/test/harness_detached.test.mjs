@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { alive, killTree, prepareRun, runFromControl, statusOf } from "../run_boot.mjs";
+import { alive, killTree, prepareRun, reportDead, runFromControl, statusOf } from "../run_boot.mjs";
 import { checkSums } from "../record.mjs";
 import { makeCfg } from "./harness_env.mjs";
 
@@ -105,10 +105,40 @@ test("a run started before the machine's last restart is DIED even when its pid 
   assert.equal(statusOf(ctl).state, "running");
 });
 
+test("a dead run is kept as found: never run again, never sealed, reported beside it and in the run journal (revision 6)", async () => {
+  const bare = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "og-bare-")), "journal.git");
+  execFileSync("git", ["init", "-q", "--bare", bare]);
+  const cfg = makeCfg("det6", { journal: { remote: bare, branch: "run-journal/order-test" } });
+  const { ctl, runDir } = prepareRun(cfg);
+  fs.mkdirSync(path.join(runDir, "boot-1"));
+  fs.writeFileSync(path.join(runDir, "boot-1", "harness.jsonl"), "{}\n");
+  fs.writeFileSync(path.join(ctl, "pid.json"), JSON.stringify({ pid: process.pid, started_t_host_ms: Date.now() - os.uptime() * 1000 - 3_600_000 }));
+  fs.writeFileSync(path.join(ctl, "heartbeat.json"), JSON.stringify({ pid: process.pid, t_host_ms: Date.now() - os.uptime() * 1000 - 60_000, boot: 1, phase: "rep", attempt: "X1", rep: 9 }));
+  const list = (d) => fs.readdirSync(d, { recursive: true }).sort().join("|");
+  const before = [list(ctl), list(runDir)];
+  await assert.rejects(runFromControl(ctl), /never resumed into/);
+  const r = await reportDead(ctl);
+  assert.equal(r.reported, true);
+  assert.deepEqual([list(ctl), list(runDir)], before, "both folders untouched");
+  assert.ok(!fs.existsSync(path.join(runDir, "SHA256SUMS")));
+  const note = JSON.parse(fs.readFileSync(path.join(cfg.runs_root, "det6.unfinished.json"), "utf8"));
+  assert.equal(note.state, "unfinished");
+  assert.deepEqual(note.boot_folders, ["boot-1"]);
+  assert.equal(note.sealed, false);
+  assert.equal(note.last_heartbeat.attempt, "X1");
+  const pushed = JSON.parse(execFileSync("git", ["--git-dir", bare, "show", "run-journal/order-test:det6/UNFINISHED.json"], { encoding: "utf8" }));
+  assert.equal(pushed.run_id, "det6");
+  // A run that is not DIED is not reported.
+  const cfg2 = makeCfg("det7");
+  const p2 = prepareRun(cfg2);
+  assert.equal((await reportDead(p2.ctl)).reported, false);
+});
+
 test("a restart pending before a boot ends the run before that boot (injected probe result)", T, async () => {
   // Pre-flight sees no restart, the check before boot 1 sees one.
   let calls = 0;
-  const restartProbe = () => (++calls === 1 ? { pending: false, found: [], notes: [] } : { pending: true, found: ["wu_reboot_required"], notes: [] });
+  const ok = { pending: false, found: [], pfro: false, pause_until_ms: Date.now() + 86_400_000, pause_readable: true };
+  const restartProbe = () => (++calls === 1 ? ok : { ...ok, pending: true, found: ["wu_reboot_required"] });
   const cfg = makeCfg("det4", { only: ["K2"] });
   const { ctl, runDir } = prepareRun(cfg);
   const final = await runFromControl(ctl, { restartProbe });
@@ -116,13 +146,13 @@ test("a restart pending before a boot ends the run before that boot (injected pr
   assert.equal(final.why, "restart_pending_before_boot_1");
   const log = fs.readFileSync(path.join(ctl, "harness_console.log"), "utf8");
   assert.match(log, /preflight ok   no_restart_pending: no restart pending/);
-  assert.match(log, /OUTCOME restart_pending boot=1 found=wu_reboot_required/);
+  assert.match(log, /OUTCOME restart_pending boot=1 restart pending or not allowed: wu_reboot_required/);
   assert.ok(!fs.existsSync(path.join(runDir, "boot-1")), "no boot started");
   // And refused at pre-flight when the first look already sees it.
   const cfg2 = makeCfg("det5", { only: ["K2"] });
   const p2 = prepareRun(cfg2);
-  const f2 = await runFromControl(p2.ctl, { restartProbe: () => ({ pending: true, found: ["cbs_reboot_pending"], notes: [] }) });
+  const f2 = await runFromControl(p2.ctl, { restartProbe: () => ({ pending: true, found: ["cbs_reboot_pending"], pfro: false, pause_until_ms: null, pause_readable: true }) });
   assert.equal(f2.status, "refused");
   assert.equal(f2.why, "no_restart_pending");
-  assert.match(fs.readFileSync(path.join(p2.ctl, "harness_console.log"), "utf8"), /preflight FAIL no_restart_pending: restart pending: cbs_reboot_pending/);
+  assert.match(fs.readFileSync(path.join(p2.ctl, "harness_console.log"), "utf8"), /preflight FAIL no_restart_pending: restart pending or not allowed: cbs_reboot_pending/);
 });

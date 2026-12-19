@@ -390,6 +390,12 @@ export class OrderBoot {
   //   probe:   wait for an [ORDER-PROBE] line
   // Returns { refused, recs, signed, probe }. A command that is neither
   // confirmed nor refused in cmdTimeoutMs ends the boot (command_unconfirmed).
+  // Revision 6 (13.1, 9.4): every `typed` names its channel, `operator_line`
+  // for a line sent on COM4 or `keyboard` for keystrokes. Asked per command,
+  // so a guest that fell back to keystrokes is named as such.
+  channel() {
+    return this.guest?.channel === "operator_line" ? "operator_line" : "keyboard";
+  }
   op(cmd, expect, opts = {}) {
     const run = () => this.opNow(cmd, expect, opts);
     const p = this.cmdLock.then(run, run);
@@ -402,7 +408,7 @@ export class OrderBoot {
     this.drain();
     const from2 = this.c2.length;
     const from1 = this.c1.length;
-    this.hlog({ ev: "typed", command: cmd });
+    this.hlog({ ev: "typed", command: cmd, channel: this.channel() });
     await this.guest.type(cmd);
     const out = { refused: null, recs: [], signed: null, probe: null };
     const word = cmd.split(" ")[1];
@@ -470,7 +476,7 @@ export class OrderBoot {
     const run = async () => {
       this.drain();
       const from = this.c1.length;
-      this.hlog({ ev: "typed", command: cmd });
+      this.hlog({ ev: "typed", command: cmd, channel: this.channel() });
       await this.guest.type(cmd);
       const ok = await this.waitFor(() => this.c1.slice(from).some((l) => re.test(l)), timeoutMs, cmd);
       if (!ok) throw new BootAbort(`command_unconfirmed:${cmd.split(" ")[1]}`);

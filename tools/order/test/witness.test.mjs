@@ -189,8 +189,15 @@ test("witness CLI with --out witness_mock: its own process; boot-start read, sto
     p.stderr.on("data", (c) => (err += c));
     const exited = new Promise((r) => p.on("exit", r));
     for (let i = 0; i < 100 && !fs.existsSync(path.join(env.dir, "witness_mock/r001-boot-start/account-ALL-1.json")); i++) await sleep(100);
+    // Revision 5 (design 11, kept in revision 6): a lost reply written just
+    // before the stop file, which no 5 s poll can have seen, is still found by
+    // the scan after the stop file and resolved (its window long past).
+    const T = Date.now() - 120_000;
+    fs.appendFileSync(path.join(env.dir, "relay.jsonl"), JSON.stringify({ dir: "ex_resp", t_host_ms: Date.now(), t_mono_ms: 0, target: "mock", req: 99, method: "DELETE", url_path: "/api/v3/order", query: `symbol=BTCUSDT&origClientOrderId=ogk-00000000-000077&recvWindow=5000&timestamp=${T}&signature=x`, mode: "normal", copy: 0, port: null, run: "K1/1", label: null, status: null, headers: {}, body: null, error: "timeout", budget_ms: null }) + "\n");
     fs.writeFileSync(stopFile, "");
     assert.equal(await exited, 0, err);
+    const lk = fs.readFileSync(path.join(env.dir, "lookups_mock.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.ok(lk.some((x) => x.client_order_id === "ogk-00000000-000077" && x.kind === "cancel"), JSON.stringify(lk));
     const h = fs.readFileSync(path.join(env.dir, "harness.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.ok(h.some((x) => x.read === "r001-boot-start" && x.file.startsWith("witness_mock/r001-boot-start/")) && h.some((x) => x.read === "r002-boot-end"));
     assert.ok(fs.existsSync(path.join(env.dir, "lookups_mock.jsonl")) && fs.existsSync(path.join(env.dir, "witness_mock/traffic.jsonl")));

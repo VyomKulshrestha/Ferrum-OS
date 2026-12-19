@@ -233,6 +233,10 @@ export class QemuGuest {
   // the echo against the intended text before Enter, and on any difference
   // clears the line with Esc and types it again. The harness also checks that
   // the record confirming the command carries the typed arguments.
+  // The channel type() uses now (harness.jsonl `typed.channel`, design 13.1).
+  get channel() {
+    return this.op ? "operator_line" : "keyboard";
+  }
   async type(line, opts = {}) {
     if (this.op) return this.op.send(line);
     return this.typeKeys(line, opts);

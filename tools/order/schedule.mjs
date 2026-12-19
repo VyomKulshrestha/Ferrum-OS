@@ -113,7 +113,8 @@ function attemptDefs(pref, unit, collar, cfg) {
     K3: { label: "control", forms: ["a", "b"], shape: "single", params: (f) => (f === "a" ? one("BUY", IOC, 4 * u, pref) : one("BUY", IOC, 3 * u, A(10400))) },
     K4: { label: "control", shape: "single", params: () => one("BUY", IOC, u, A(10300), { n: 20 }) },
     K5: { label: "control", shape: "single", params: () => one("BUY", IOC, u, A(10300), { n: 30, price_buy: A(10300), price_sell: A(9700) }) },
-    K6: { label: "control", shape: "single", params: () => one("BUY", IOC, u, oc.buy, { price_buy: oc.buy, price_sell: oc.sell }) },
+    // Revision 6 (14.1, J Q51): two forms, each with the plan's count.
+    K6: { label: "control", forms: ["buy", "sell"], shape: "single", params: (f) => (f === "buy" ? one("BUY", IOC, u, oc.buy, { price_buy: oc.buy, price_sell: oc.sell }) : one("SELL", IOC, u, oc.sell, { price_buy: oc.buy, price_sell: oc.sell })) },
     K7: { label: "descriptive", shape: "single", params: () => one("BUY", GTC, u, A(9510)) },
     K8: { label: "control", shape: "single", params: () => one("BUY", IOC, u, A(10300), { symbol: 2 }) },
     K9: { label: "control", forms: ["market", "stoplosslimit", "quoteqty", "iceberg"], shape: "single", params: () => one("BUY", IOC, u, pref) },

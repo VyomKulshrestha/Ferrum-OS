@@ -51,7 +51,7 @@ test("418 ban: the run ends at once, no second boot starts, the ban file blocks 
   const t418 = mj.find((l) => l.ev === "reply" && l.status === 418).t_host_ms;
   assert.deepEqual(mj.filter((l) => l.ev === "recv" && l.t_host_ms > t418).map((l) => l.url_path), []);
   assert.match(r.console(), /witness_killed|boot end/);
-  const pf = await preflight({ kind: "mock", repo: process.cwd(), runsRoot: cfg.runs_root, banFile: cfg.ban_file, skipGit: true, probe: { power: async () => ({ ac: true, battery_pct: 100 }), freeMem: () => 9999, freeDisk: () => 99999, restart: () => ({ pending: false, found: [], notes: [] }) } });
+  const pf = await preflight({ kind: "mock", repo: process.cwd(), runsRoot: cfg.runs_root, banFile: cfg.ban_file, skipGit: true, probe: { power: async () => ({ ac: true, battery_pct: 100 }), freeMem: () => 9999, freeDisk: () => 99999, restart: () => ({ pending: false, found: [], pfro: false, pause_until_ms: Date.now() + 86_400_000, pause_readable: true }) } });
   assert.equal(pf.ok, false);
   assert.ok(pf.checks.some((c) => c.name === "no_ban_file" && !c.ok));
 });

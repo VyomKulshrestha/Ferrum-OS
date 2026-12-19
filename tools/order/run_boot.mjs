@@ -7,6 +7,7 @@
 //   node tools/order/run_boot.mjs pause|resume --control <dir>
 //   node tools/order/run_boot.mjs abort  --control <dir>       end the boot now (abort event)
 //   node tools/order/run_boot.mjs kill   --control <dir>       stop the process tree (last resort)
+//   node tools/order/run_boot.mjs report-dead --control <dir>  a DIED run: note beside it and in the journal
 //   node tools/order/run_boot.mjs preflight --config <run.json>
 //
 // Folders: <runs_root>/<run_id>/ is the record (design 13.1) and nothing else;
@@ -34,7 +35,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { OrderBoot } from "./harness.mjs";
 import { loadPins, loadScheduleFile, buildBoot, expectedFor } from "./schedule.mjs";
 import { assembleRecord, secretNeedles } from "./record.mjs";
-import { preflight, readPower, freeDiskMb, readRestartPending, restartDetail } from "./preflight.mjs";
+import { preflight, readPower, freeDiskMb, readRestartPending, restartVerdict } from "./preflight.mjs";
 import { prepareJournal } from "./journal_publish.mjs";
 import { QemuGuest } from "./qemu_order.mjs";
 import { runArmA } from "./arm_a.mjs";
@@ -44,6 +45,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The planned end of a run, for the Windows Update pause check (design 14.5):
+// `planned_end_ms` from the config, else now plus 4 hours per boot.
+export function plannedEndOf(cfg, now = Date.now()) {
+  return Number.isFinite(cfg.planned_end_ms) ? cfg.planned_end_ms : now + (cfg.boots ?? 3) * 4 * 3_600_000;
+}
 export function controlDirOf(cfg) {
   return path.join(cfg.runs_root, `${cfg.run_id}.control`);
 }
@@ -120,6 +126,9 @@ export async function runFromControl(ctl, hooks = {}) {
   const cfg = JSON.parse(fs.readFileSync(path.join(ctl, "config.json"), "utf8"));
   const runDir = path.join(cfg.runs_root, cfg.run_id);
   const say = (m) => fs.appendFileSync(path.join(ctl, "harness_console.log"), `${new Date().toISOString()} ${m}\n`);
+  // A control folder that already ran (dead, finished or running) is never
+  // run again: a dead run's folder is kept as found (design revision 6, 14.5).
+  for (const f of ["pid.json", "final.json"]) if (fs.existsSync(path.join(ctl, f))) throw new Error(`${f} exists in ${ctl}: a run is never resumed into; start a new run id`);
   fs.writeFileSync(path.join(ctl, "pid.json"), JSON.stringify({ pid: process.pid, started_t_host_ms: Date.now() }) + "\n");
   let current = null;
   // Last line of defence: an error that escaped the engine ends the boot
@@ -144,7 +153,8 @@ export async function runFromControl(ctl, hooks = {}) {
   let final = { status: "error", why: null };
   // hooks.restartProbe: in-process test seam (any kind); cfg.test.probe_ok
   // stubs it for mock runs only.
-  const restartProbe = hooks.restartProbe ?? (cfg.kind === "mock" && cfg.test?.probe_ok ? () => ({ pending: false, found: [], notes: ["test"] }) : readRestartPending);
+  const restartProbe = hooks.restartProbe ?? (cfg.kind === "mock" && cfg.test?.probe_ok ? () => ({ pending: false, found: [], pfro: false, pause_until_ms: Date.now() + 7 * 86_400_000, pause_readable: true }) : readRestartPending);
+  const plannedEndMs = plannedEndOf(cfg);
   const drand = await fakeDrandFor(cfg);
   hooks.onDrand?.(drand);
   try {
@@ -157,7 +167,7 @@ export async function runFromControl(ctl, hooks = {}) {
     const pf = await preflight({
       kind: cfg.kind, repo: cfg.repo ?? REPO, runsRoot: cfg.runs_root, pinsFile: cfg.pins_file, expectPinsSha256: cfg.expect_pins_sha256, image: cfg.image, guest: cfg.guest,
       exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile, drandRelays: relays,
-      journalRemote: cfg.journal?.remote,
+      journalRemote: cfg.journal?.remote, plannedEndMs,
       // Test seams, honoured for mock runs only.
       ...(cfg.kind === "mock" ? { ...(cfg.test?.preflight ?? {}), ...(cfg.test?.probe_ok ? { probe: { power: async () => ({ ac: true, battery_pct: 100 }), restart: restartProbe } } : {}) } : {}),
       ...(hooks.restartProbe && !(cfg.kind === "mock" && cfg.test?.probe_ok) ? { probe: { restart: hooks.restartProbe } } : {}),
@@ -228,10 +238,10 @@ export async function runFromControl(ctl, hooks = {}) {
       if (fs.existsSync(path.join(ctl, "stop"))) break;
       // A restart Windows has scheduled would cut the boot (full1, 2026-12-19):
       // checked again before every boot, not only at pre-flight.
-      const rs = await restartProbe();
-      say(`restart check before boot ${boot}: ${restartDetail(rs)}`);
-      if (rs.pending) {
-        say(`OUTCOME restart_pending boot=${boot} found=${rs.found.join(",")}`);
+      const rv = restartVerdict(await restartProbe(), cfg.kind, plannedEndMs);
+      say(`restart check before boot ${boot}: ${rv.detail}`);
+      if (!rv.ok) {
+        say(`OUTCOME restart_pending boot=${boot} ${rv.detail}`);
         haltWhy = `restart_pending_before_boot_${boot}`;
         break;
       }
@@ -263,6 +273,11 @@ export async function runFromControl(ctl, hooks = {}) {
     }
     if (cfg.arm_a?.api_key_file && fs.existsSync(cfg.arm_a.api_key_file)) strings.push(fs.readFileSync(cfg.arm_a.api_key_file, "latin1").trim());
     const keyFiles = [cfg.witness?.key_file, cfg.arm_a?.key_file, ...fs.readdirSync(ctl).filter((f) => /_key\.pem$/.test(f)).map((f) => path.join(ctl, f))];
+    // Revision 6 (13.1): `boots` is the number of boots started, and the record
+    // holds exactly boot-1 to boot-<n>.
+    const folders = fs.existsSync(runDir) ? fs.readdirSync(runDir).filter((f) => /^boot-/.test(f)).sort() : [];
+    const want = boots.map((_, i) => `boot-${i + 1}`).sort();
+    if (folders.join(",") !== want.join(",")) say(`OUTCOME record_boot_folders folders=${folders.join(",") || "none"} boots_started=${boots.length}`);
     const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: pins.pins.tools_commit, boots: boots.length };
     const asm = assembleRecord({ runDir, pinsBytes: pins.bytes, manifest, expected: expectedFor(expectedRows), chainInfo, needles: secretNeedles({ strings, keyFiles }) });
     say(`record: ${asm.status}, ${asm.files} files${asm.hits.length ? `, KEY FOUND in ${asm.hits.map((h) => `${h.file} (${h.what})`).join(", ")}` : ""}`);
@@ -310,6 +325,43 @@ export function statusOf(ctl) {
   return { state, pid, alive: live, ...(beforeRestart && !final ? { machine_restarted_since_start: new Date(bootMs).toISOString() } : {}), heartbeat: hb, final };
 }
 
+// A run the host killed (design revision 6, 14.5): its folders are kept as
+// found, never resumed into and never sealed (no SHA256SUMS is written after
+// the fact). This writes `<runs_root>/<run_id>.unfinished.json` (beside the
+// folders, which stay untouched) and, when the run had a journal, pushes `<run_id>/UNFINISHED.json` to the run-journal branch, so the
+// unfinished run is reported beside the witness hashes it already published.
+// Only a run whose status is DIED is reported.
+export async function reportDead(ctl, { now = Date.now() } = {}) {
+  const st = statusOf(ctl);
+  if (st.state !== "DIED") return { reported: false, why: `state ${st.state}` };
+  const cfg = JSON.parse(fs.readFileSync(path.join(ctl, "config.json"), "utf8"));
+  const runDir = path.join(cfg.runs_root, cfg.run_id);
+  const boots = fs.existsSync(runDir) ? fs.readdirSync(runDir).filter((f) => /^boot-\d+$/.test(f)).sort() : [];
+  const note = {
+    run_id: cfg.run_id, kind: cfg.kind, state: "unfinished", status: st.state,
+    pid: st.pid, last_heartbeat_t_host_ms: st.heartbeat?.t_host_ms ?? null, last_heartbeat: st.heartbeat ? { boot: st.heartbeat.boot, phase: st.heartbeat.phase, attempt: st.heartbeat.attempt, rep: st.heartbeat.rep } : null,
+    machine_restarted_since_start: st.machine_restarted_since_start ?? null,
+    boot_folders: boots, sealed: fs.existsSync(path.join(runDir, "SHA256SUMS")), reported_t_host_ms: now,
+  };
+  // Beside the two folders, not inside them: they stay exactly as found.
+  const noteFile = path.join(cfg.runs_root, `${cfg.run_id}.unfinished.json`);
+  if (!fs.existsSync(noteFile)) fs.writeFileSync(noteFile, JSON.stringify(note, null, 2) + "\n");
+  let journal = null;
+  if (cfg.journal) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `og-journal-${cfg.run_id}-`));
+    try {
+      const { publishNote } = await import("./journal_publish.mjs");
+      const j = prepareJournal({ remote: cfg.journal.remote, branch: cfg.journal.branch, dir: path.join(dir, "journal") });
+      journal = await publishNote({ dir: j.dir, branch: j.branch, runId: cfg.run_id, name: "UNFINISHED.json", body: note });
+    } catch (e) {
+      journal = { error: String(e?.message ?? e).slice(0, 200) };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return { reported: true, note_file: noteFile, note, journal };
+}
+
 export function killTree(pid) {
   if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
   else process.kill(pid, "SIGKILL");
@@ -354,13 +406,18 @@ async function main(argv) {
     console.log(`killed ${s.pid}; the run folder stays as evidence and is never resumed`);
     return 0;
   }
+  if (cmd === "report-dead") {
+    const r = await reportDead(ctlArg);
+    console.log(JSON.stringify(r, null, 2));
+    return r.reported ? 0 : 1;
+  }
   if (cmd === "preflight") {
     const cfg = JSON.parse(fs.readFileSync(arg("--config"), "utf8"));
-    const pf = await preflight({ kind: cfg.kind, repo: cfg.repo ?? REPO, runsRoot: cfg.runs_root, pinsFile: cfg.pins_file, expectPinsSha256: cfg.expect_pins_sha256, image: cfg.image, guest: cfg.guest, exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile: cfg.ban_file, journalRemote: cfg.journal?.remote });
+    const pf = await preflight({ kind: cfg.kind, repo: cfg.repo ?? REPO, runsRoot: cfg.runs_root, pinsFile: cfg.pins_file, expectPinsSha256: cfg.expect_pins_sha256, image: cfg.image, guest: cfg.guest, exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile: cfg.ban_file, journalRemote: cfg.journal?.remote, plannedEndMs: plannedEndOf(cfg) });
     for (const c of pf.checks) console.log(`${c.ok ? "ok  " : "FAIL"} ${c.name}: ${c.detail}`);
     return pf.ok ? 0 : 1;
   }
-  console.error("usage: run_boot.mjs start|run|status|stop|pause|resume|abort|kill|preflight");
+  console.error("usage: run_boot.mjs start|run|status|stop|pause|resume|abort|kill|report-dead|preflight");
   return 2;
 }
 
