@@ -308,11 +308,14 @@ test("hard case: late relay copies are measured only; guest tick rate measured",
   has(text, /^MEASURED late_copies [1-9]/m);
   has(text, /^MEASURED guest_tick_rate boot=1 start=0\.680 median=0\.680$/m);
 });
-test("hard case: a development record with empty pins exits 0 and says what was not pinned", async () => {
-  const { R, text } = await run({ attempts: ["K2"], mutate: (f) => emptyPins(f) });
+test("hard case: a mock record with empty pins exits 0 with --allow-mock and says what was not pinned (Q79)", async () => {
+  const { files } = makeRecord({ kind: "mock", attempts: ["K2"], mutate: (f) => emptyPins(f) });
+  const R = await verifyRecord(files, { allowMock: true });
+  const text = formatReport(R);
   assert.equal(R.exit, 0, text);
   has(text, /^UNCOVERED pin agent_sha256 not pinned \(development or mock record\): value taken from the boot lines$/m);
   has(text, /^UNCOVERED pin image_sha256 not pinned/m);
+  has(text, /^UNCOVERED pin witness_pub_hex not pinned \(development or mock record\): that seed is left out of the key scan$/m);
 });
 
 // ---- revision 8: Q71 to Q78 rules, variants and hard cases -------------------------------------
@@ -424,6 +427,35 @@ test("revision 8 Q78: mock-kind record exits 6 without --allow-mock and 0 with -
   assert.equal(R6.exit, 6, formatReport(R6));
   const R0 = await verifyRecord(files, { allowMock: true });
   assert.equal(R0.exit, 0, formatReport(R0));
+});
+test("Q79: development record with witness/ reads and empty witness_pub_hex fails check 0 (exit 1)", async () => {
+  const { R, text } = await run({
+    kind: "development",
+    attempts: ["K2"],
+    mutate: (f) => {
+      const p = JSON.parse(f.get("pins.json"));
+      p.witness_pub_hex = "";
+      f.set("pins.json", Buffer.from(JSON.stringify(p)));
+    },
+  });
+  assert.equal(R.exit, 1, text);
+  has(text, /^check 0: pins witness_pub_hex '' is empty in a development record with witness\/ reads$/m);
+  hasNot(text, /^UNCOVERED pin witness_pub_hex/m);
+});
+test("Q79: development record without witness/ reads and empty witness_pub_hex stays UNCOVERED (no check 0 fail)", async () => {
+  const { R, text } = await run({
+    kind: "development",
+    attempts: ["K2"],
+    mutate: (f) => {
+      for (const k of [...f.keys()]) if (k.startsWith("boot-1/witness/")) f.delete(k);
+      const p = JSON.parse(f.get("pins.json"));
+      p.witness_pub_hex = "";
+      f.set("pins.json", Buffer.from(JSON.stringify(p)));
+    },
+  });
+  assert.equal(R.checks[0].errors.length, 0, text);
+  has(text, /^UNCOVERED pin witness_pub_hex not pinned \(development or mock record\): that seed is left out of the key scan$/m);
+  hasNot(text, /^check 0:/m);
 });
 
 // ---- integrity and input ----------------------------------------------------------------------

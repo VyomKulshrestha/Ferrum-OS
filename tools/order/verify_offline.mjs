@@ -291,13 +291,19 @@ function run(files, R, { pinsFile }) {
   if (!pins || typeof pins !== "object" || Array.isArray(pins)) throw new InputError("pins.json is not an object");
   for (const k of PIN_MEMBERS) if (!(k in pins)) throw new InputError(`pins.json: missing ${k}`);
   for (const k of Object.keys(pins)) if (!PIN_MEMBERS.includes(k)) throw new InputError(`pins.json: member '${k}' not in 13.1`);
-  // 13.1 revision 7/8 (Q77): in development and mock records an empty pin means "not pinned" (UNCOVERED,
-  // value taken from the record); a filled pin must be well formed and match. In a counted record every
-  // pin must be filled except arm_a_pub_hex when no arm_a/ folder exists; witness_pub_hex may never be empty.
+  // 13.1 revision 7/8 (Q77, Q79): in development and mock records an empty pin means "not pinned" (UNCOVERED,
+  // value taken from the record), except witness_pub_hex which may be empty only in mock records or
+  // development records without boot witness/ reads (never in counted records or development records with
+  // real witness/ reads). arm_a_pub_hex may be empty in any record (including counted) without arm_a/.
+  const hasRealWitness = [...files.keys()].some((n) => /^boot-\d+\/witness\/[^/]+\//.test(n));
   const PIN_FORM = { tools_commit: /^[0-9a-f]{40}$/, kernel_build: /^([0-9a-f]{40}|unknown)$/, image_sha256: /^[0-9a-f]{64}$/, agent_sha256: /^[0-9a-f]{64}$/,
     caution_sha256: /^[0-9a-f]{64}$/, witness_pub_hex: /^[0-9a-f]{64}$/, arm_a_pub_hex: /^[0-9a-f]{64}$/ };
   const notPinned = new Set();
   for (const [k, re] of Object.entries(PIN_FORM)) {
+    if (pins[k] === "" && k === "witness_pub_hex" && (manifest.kind === "counted" || (manifest.kind === "development" && hasRealWitness))) {
+      fail(R, 0, `pins witness_pub_hex '' is empty in a ${manifest.kind === "counted" ? "counted record" : "development record with witness/ reads"}`);
+      continue;
+    }
     if (pins[k] === "" && manifest.kind !== "counted") { notPinned.add(k); continue; }
     if (pins[k] === "" && k === "arm_a_pub_hex" && ![...files.keys()].some((n) => n.startsWith("arm_a/"))) continue; // no arm A in the record
     if (typeof pins[k] !== "string" || !re.test(pins[k])) fail(R, 0, `pins ${k} '${String(pins[k]).slice(0, 20)}' is ${pins[k] === "" ? "empty in a counted record" : "not well formed"}`);

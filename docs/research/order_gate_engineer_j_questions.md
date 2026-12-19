@@ -526,9 +526,8 @@ Revision 8 (sections 0.8 and 18.14 to 18.16) settled every question Q71 to Q78:
 
 ## Minor notes on design revision 8
 
-- **Q79 (13.1 wording nuance on `witness_pub_hex` in `development` records).** 13.1 says both that `witness_pub_hex`
-  "may be the empty string only in `mock` records or `development` records without a real witness, never in `counted`
-  records" (Q77) and that in any development or mock record any empty pin member is `UNCOVERED` and left out of the
-  key scan. The verifier keeps the `UNCOVERED` behaviour for `development` and `mock` records and strictly fails
-  check 0 (exit 1) in `counted` records. Confirm if a `development` record that has `witness/` reads should instead
-  fail check 0 when `witness_pub_hex` is `""`.
+- **Q79 (13.1 wording nuance on `witness_pub_hex` in `development` records): settled.** Orchestrator ruling: when
+  `manifest.kind === "development"` and any boot directory contains `witness/` reads (`boot-<n>/witness/<read>/...`),
+  `pins.witness_pub_hex === ""` fails check 0 (exit 1) instead of `UNCOVERED`. Empty `witness_pub_hex` stays
+  `UNCOVERED` only for `mock` records or witness-less `development` records (and still fails check 0, exit 1, in
+  `counted` records).
