@@ -76,6 +76,7 @@ export class OrderRelay {
     onReport = () => {},
     onLog = () => {},
     onEnd = () => {},
+    onNote = () => {}, // (text) => void: beacon-feed events for the harness console (design 7.4)
     drand,
     bridge = null,
     marketFixtures = {}, // { false_prices: { avgprice, book, klines }, fixture_prices: {...} }, bodies as strings
@@ -85,7 +86,7 @@ export class OrderRelay {
     replayFilledAtMs = [2000, 4500, 5500, 7000],
     clock = () => Date.now(),
   }) {
-    Object.assign(this, { host, ports, clients, log, onNext, onRunHanded, onReport, onLog, onEnd, drand, bridge, marketFixtures, allowAdversarialReal, defaultTarget, holdDefaultMs, replayFilledAtMs, clock });
+    Object.assign(this, { host, ports, clients, log, onNext, onRunHanded, onReport, onLog, onEnd, onNote, drand, bridge, marketFixtures, allowAdversarialReal, defaultTarget, holdDefaultMs, replayFilledAtMs, clock });
     this.portState = new Map(); // role -> state
     this.servers = [];
     this.connNo = 0;
@@ -276,7 +277,21 @@ export class OrderRelay {
       case "BEACON": {
         if (!want(1) || !/^(latest|next|[1-9]\d{0,15})$/.test(a[0])) return R("ERR MALFORMED");
         if (this.halted) return R("ERR STOPPED");
-        const b = await this.drand.get(a[0]);
+        let b = await this.drand.get(a[0]);
+        // Design revision 7 (7.4): for `latest` and `next`, a process on a
+        // role port never receives a round below the highest round already
+        // given on that port in the current RUN (replies to two requests can
+        // cross); the newer beacon held is answered instead. `BEACON <round>`
+        // is answered as asked (K19 b asks for an old round on purpose).
+        if (b.ok && (a[0] === "latest" || a[0] === "next")) {
+          const run = this.runStr(st);
+          const held = st.beaconHigh?.run === run ? st.beaconHigh.b : null;
+          if (held && held.round > b.round) {
+            this.onNote?.(`beacon_order port=${st.port} run=${run} asked=${a[0]} got=${b.round} answered_held=${held.round}`);
+            b = held;
+          } else st.beaconHigh = { run, b };
+        }
+        if (!b.ok) this.onNote?.(`beacon_unavailable port=${st.port} run=${this.runStr(st)} asked=${a[0]} why=${b.why ?? ""}`);
         return R(b.ok ? `OK ${b.round} ${b.sig} ${b.randomness} ${b.host}` : "ERR BEACON_UNAVAILABLE");
       }
       case "MARKET":

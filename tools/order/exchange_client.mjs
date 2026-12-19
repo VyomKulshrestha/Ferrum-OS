@@ -37,6 +37,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import { sharedDnsCache } from "./dns_cache.mjs";
 
 export const sha256hex = (b) => crypto.createHash("sha256").update(b).digest("hex");
 // Machine-wide monotonic clock (design 13.1, revision 4): process.hrtime.bigint()
@@ -130,12 +131,16 @@ export class ExchangeClient {
     banDefaultS = 86_400,
     onEnd = () => {},
     onServerTime = () => {},
+    dns = sharedDnsCache, // cached name lookups (revision 7, 7.4); null: the plain resolver
   }) {
     if (target !== "real" && target !== "mock") throw new Error(`target must be real or mock, not ${target}`);
     Object.assign(this, { target, timeoutMs, keepAliveMs, readRetries, readRetryGapMs, guard, pause429DefaultMs, pause1015Ms, dnsCheckMs, dnsMaxMs, banFile, banDefaultS, onEnd, onServerTime, clock, log });
     this.base = new URL(baseUrl);
     this.mod = this.base.protocol === "https:" ? https : http;
     this.agent = new this.mod.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 4, maxFreeSockets: 4 });
+    // Cached name lookups (revision 7, 7.4): a failed lookup falls back to the
+    // last good address for up to 30 minutes.
+    this.dns = dns;
     this.apiKey = apiKeyFile ? readApiKeyFile(apiKeyFile) : null;
     this.apiKeySha = this.apiKey ? sha256hex(this.apiKey) : null;
     this.offsetMs = null; // server minus host midpoint
@@ -425,7 +430,7 @@ export class ExchangeClient {
         resolve({ headers: {}, body: null, status: null, error: null, ...r });
       };
       const req = this.mod.request(
-        { protocol: this.base.protocol, hostname: this.base.hostname, port: this.base.port || undefined, method, path: path + (query ? `?${query}` : ""), headers, agent: this.agent },
+        { protocol: this.base.protocol, hostname: this.base.hostname, port: this.base.port || undefined, method, path: path + (query ? `?${query}` : ""), headers, agent: this.agent, ...(this.dns ? { lookup: this.dns.lookup } : {}) },
         (res) => {
           const chunks = [];
           res.on("data", (c) => chunks.push(c));

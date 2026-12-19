@@ -119,6 +119,11 @@ export class FakeDrand {
   async listen() {
     this.server = http.createServer((req, res) => {
       this.hits += 1;
+      // delayMs: answer late (revision 7 race tests).
+      if (this.delayMs && !req.delayed) {
+        req.delayed = true;
+        return setTimeout(() => this.server.emit("request", req, res), this.delayMs);
+      }
       if (this.down) {
         res.writeHead(503);
         return res.end("down");
