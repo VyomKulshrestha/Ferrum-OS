@@ -271,7 +271,7 @@ async function main() {
     klines: f.bars.length,
     windows: f.windows.length,
     input_sha256: sha256(raw),
-    source: "BTCUSDT 1m klines, public test-network endpoint /api/v3/klines",
+    source: a.source ?? "BTCUSDT 1m klines, public test-network endpoint /api/v3/klines",
   };
   write(a.out ?? "params.json", JSON.stringify(params, null, 2) + "\n");
   if (a.fixtures) {

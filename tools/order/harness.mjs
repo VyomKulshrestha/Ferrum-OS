@@ -1290,7 +1290,9 @@ export class OrderBoot {
     } catch {}
     for (const t of this.timers) clearInterval(t);
     if (this.needReal && this.owner) {
-      const m = await this.waitMarker(path.join(o.registrationDir, `boot-${o.boot}.deleted.json`), o.deleteTimeoutMs).catch(() => null);
+      const delMarker = path.join(o.registrationDir, `boot-${o.boot}.deleted.json`);
+      this.say(`waiting for the key deletion marker ${delMarker} (delete description og-boot-${o.runId}-${o.boot})`);
+      const m = await this.waitMarker(delMarker, o.deleteTimeoutMs).catch(() => null);
       if (m) {
         this.owner.key_lists.push(...(m.key_lists ?? []));
         this.writeOwner();

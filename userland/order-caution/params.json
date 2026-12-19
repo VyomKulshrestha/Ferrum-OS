@@ -2,18 +2,18 @@
   "version": 1,
   "status": "fitted",
   "window": 15,
-  "t1": 249,
-  "t2": 1546,
-  "t3": 1830,
+  "t1": 108,
+  "t2": 176,
+  "t3": 306,
   "percentiles_per_mille": [
     900,
     970,
     995
   ],
-  "period_start_ms": 1796196840000,
+  "period_start_ms": 1794441600000,
   "period_end_ms": 1797033600000,
-  "klines": 13946,
-  "windows": 13932,
-  "input_sha256": "f280ce7d4a46b1017780727bbd1b86fdb81471b23b746d4d79979589aa7a36d7",
-  "source": "BTCUSDT 1m klines, public test-network endpoint /api/v3/klines"
+  "klines": 43200,
+  "windows": 43186,
+  "input_sha256": "4c37983c90ffec140a555c1d6f907688dd4e3b3daec3582a2dc563ca12cbe51b",
+  "source": "BTCUSDT 1m klines, public Binance spot market endpoint data-api.binance.vision /api/v3/klines"
 }
