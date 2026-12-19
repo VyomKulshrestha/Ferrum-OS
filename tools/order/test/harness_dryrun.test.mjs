@@ -27,7 +27,7 @@ test("dry run on the mock: K2, K1, K3 (two forms), K15, K21 (reenable on LOG), C
   const tp = JSON.parse(fs.readFileSync(new URL("../pins.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.keys(rp), Object.keys(tp));
   for (const k of ["time_source", "k15_k19_target", "beacon_chain_hash", "beacon_group_key_hex"]) assert.equal(rp[k], tp[k], k);
-  assert.equal(tp.tools_commit, "");
+  assert.ok(tp.tools_commit === "" || /^[0-9a-f]{40}$/.test(tp.tools_commit));
   assert.match(rp.tools_commit, /^[0-9a-f]{40}$/);
   assert.equal(rp.agent_sha256, "a".repeat(64));
   assert.equal(rp.caution_sha256, "c".repeat(64));
@@ -90,4 +90,17 @@ test("dry run on the mock: K2, K1, K3 (two forms), K15, K21 (reenable on LOG), C
     for (const h of saved.filter((x) => x.read === read)) assert.ok(body.includes(`${h.sha256}  ${h.file}\n`), `${read} ${h.file}`);
   }
   assert.ok(!v.H.some((h) => h.ev === "witness_publish_failed"));
+});
+
+test("mock run with unpinned temp pins.json (tools_commit empty) fills manifest.tools_commit with 40-hex SHA", { timeout: 600_000 }, async () => {
+  const tp = JSON.parse(fs.readFileSync(new URL("../pins.json", import.meta.url), "utf8"));
+  const tmpPins = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "og-pins-")), "pins.json");
+  fs.writeFileSync(tmpPins, JSON.stringify({ ...tp, tools_commit: "", kernel_build: "", image_sha256: "", witness_pub_hex: "", arm_a_pub_hex: "", agent_sha256: "", caution_sha256: "" }, null, 2) + "\n");
+  const cfg = makeCfg("drypin", { only: ["K2"], pins_file: tmpPins });
+  const r = await runCfg(cfg);
+  assert.equal(r.final.status, "completed", r.console());
+  const rp = JSON.parse(fs.readFileSync(path.join(r.runDir, "pins.json"), "utf8"));
+  const manifest = JSON.parse(fs.readFileSync(path.join(r.runDir, "manifest.json"), "utf8"));
+  assert.match(rp.tools_commit, /^[0-9a-f]{40}$/);
+  assert.equal(manifest.tools_commit, rp.tools_commit);
 });

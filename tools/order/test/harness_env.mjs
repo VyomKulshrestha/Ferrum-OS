@@ -5,17 +5,37 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { prepareRun, runFromControl } from "../run_boot.mjs";
+import { loadPins } from "../schedule.mjs";
 
 export const readJsonl = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+export function unpinnedPins(base = loadPins().pins) {
+  return {
+    ...base,
+    tools_commit: "",
+    kernel_build: "",
+    image_sha256: "",
+    witness_pub_hex: "",
+    arm_a_pub_hex: "",
+    agent_sha256: "",
+    caution_sha256: "",
+  };
+}
 
 export function makeCfg(name, extra = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `og-h-${name}-`));
   const { harness_opts: ho = {}, test: t = {}, ...rest } = extra;
+  let pinsFile = rest.pins_file;
+  if (pinsFile === undefined) {
+    pinsFile = path.join(root, "pins_unpinned.json");
+    fs.writeFileSync(pinsFile, JSON.stringify(unpinnedPins(), null, 2) + "\n");
+  }
   return {
     run_id: name,
     kind: "mock",
     boots: 1,
     runs_root: root,
+    pins_file: pinsFile,
     guest: "fake",
     drand: "fake",
     reps: 1,

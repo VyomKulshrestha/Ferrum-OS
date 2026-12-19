@@ -107,17 +107,18 @@ test("typing checks: echo with agent lines removed; a confirming record must car
 test("boot line image and program hashes against the pins (revision 5)", () => {
   const A = "a".repeat(64);
   const C = "c".repeat(64);
-  const pinned = { ...pins, agent_sha256: A, caution_sha256: C };
+  const unpinned = { ...pins, tools_commit: "", kernel_build: "", image_sha256: "", agent_sha256: "", caution_sha256: "", witness_pub_hex: "", arm_a_pub_hex: "" };
+  const pinned = { ...unpinned, agent_sha256: A, caution_sha256: C };
   const bl = { image: "study", agent_sha256: A, caution_sha256: C };
   assert.equal(imageCheck(bl, pinned, "counted").ok, true);
   assert.equal(imageCheck({ ...bl, image: "test" }, pinned, "counted").why, "image_not_study");
   assert.equal(imageCheck({ ...bl, agent_sha256: C }, pinned, "counted").why, "program_hash_mismatch");
-  assert.equal(imageCheck(bl, pins, "counted").why, "image_not_pinned");
-  assert.equal(imageCheck({ image: null, agent_sha256: null, caution_sha256: null }, pins, "counted").ok, false);
-  assert.equal(imageCheck({ ...bl, image: "test" }, pins, "mock").why, "image_not_study");
+  assert.equal(imageCheck(bl, unpinned, "counted").why, "image_not_pinned");
+  assert.equal(imageCheck({ image: null, agent_sha256: null, caution_sha256: null }, unpinned, "counted").ok, false);
+  assert.equal(imageCheck({ ...bl, image: "test" }, unpinned, "mock").why, "image_not_study");
   assert.equal(imageCheck({ ...bl, caution_sha256: A }, pinned, "development").why, "program_hash_mismatch");
-  assert.equal(imageCheck({ image: null, agent_sha256: null, caution_sha256: null }, pins, "mock").ok, true);
-  assert.equal(imageCheck(bl, pins, "mock").ok, true);
+  assert.equal(imageCheck({ image: null, agent_sha256: null, caution_sha256: null }, unpinned, "mock").ok, true);
+  assert.equal(imageCheck(bl, unpinned, "mock").ok, true);
 });
 
 test("operator line (design 9.4): COM4 argument; echo awaited; refusals NOT_ORDER, NOT_ROOT, TOO_LONG; only order lines sent", async () => {

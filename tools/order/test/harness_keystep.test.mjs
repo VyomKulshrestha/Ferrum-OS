@@ -35,9 +35,10 @@ async function setup(name) {
   const ctl = `${runDir}.control`;
   const reg = path.join(root, "registration");
   fs.mkdirSync(reg, { recursive: true });
+  const unpinned = { ...loadPins().pins, tools_commit: "", kernel_build: "", image_sha256: "", agent_sha256: "", caution_sha256: "", witness_pub_hex: "", arm_a_pub_hex: "" };
   const boot = (extra = {}) =>
     new OrderBoot({
-      runDir, controlDir: ctl, boot: 1, runId: name, kind: "development", pins: loadPins().pins, scheduleCfg: loadScheduleFile().cfg, only: ["K2"], reps: 1,
+      runDir, controlDir: ctl, boot: 1, runId: name, kind: "development", pins: unpinned, scheduleCfg: loadScheduleFile().cfg, only: ["K2"], reps: 1,
       guestFactory: ({ bootDir, hostPorts }) => new FakeKernelGuest({ bootDir, ports: hostPorts }),
       exchangeUrl: `http://127.0.0.1:${port}`, banFile: path.join(root, "ban.json"), drandRelays: [{ host: "fake", base: `http://127.0.0.1:${dport}`, form: "v2" }],
       witnessKeyFile, witnessApiKeyFile, registrationDir: reg, registrationTimeoutMs: 60_000, deleteTimeoutMs: 20_000,

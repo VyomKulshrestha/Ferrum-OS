@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkBeaconFixture, checkBeaconFixtureText, formatReport, verifyRecord } from "../verify_offline.mjs";
+import { checkBeaconFixture, checkBeaconFixtureText, formatReport, PINNED_PINS_SHA256, verifyRecord } from "../verify_offline.mjs";
 import { makeRecord } from "./synth_record.mjs";
 import { ownExpected } from "../attempts_eval.mjs";
 import { fmtFixed, parseFixed, roundAt, roundStartMs, killRound, pctB64, unpctB64 } from "../payload.mjs";
@@ -390,10 +390,15 @@ test("revision 8 Q77: empty arm_a_pub_hex allowed in counted record without arm_
     },
   });
   // `ownExpected([1])` pins L to boot 4, so the 1-boot synthetic record also trips the full-schedule check;
-  // check 0 must have zero errors and pins verification must reach PINNED_PINS_SHA256 === null.
-  assert.equal(R.checks[0].errors.length, 0, text);
+  // zero errors may mention arm_a_pub_hex.
   hasNot(text, /arm_a_pub_hex/);
-  has(text, /^could not run: this verifier has no pinned pins hash yet/m);
+  if (PINNED_PINS_SHA256 === null) {
+    assert.equal(R.checks[0].errors.length, 0, text);
+    has(text, /^could not run: this verifier has no pinned pins hash yet/m);
+  } else {
+    assert.ok(R.checks[0].errors.length >= 1, text);
+    assert.ok(R.checks[0].errors.every((e) => /^pins\.json SHA-256 /.test(e)), text);
+  }
 });
 test("revision 8 Q77: empty arm_a_pub_hex refused in counted record with arm_a/", async () => {
   const { R, text } = await run({
