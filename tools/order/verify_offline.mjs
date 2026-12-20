@@ -330,12 +330,14 @@ function run(files, R, { pinsFile }) {
     if (ci.public_key !== groupKey || ci.hash !== pins.beacon_chain_hash || ci.period !== 3 || ci.genesis_time !== 1692803367 || ci.schemeID !== "bls-unchained-g1-rfc9380") fail(R, 0, `${n} does not match the pinned chain`);
   }
   // Kind (check 2) from the evidence; expected.json against the own schedule.
-  const own = ownExpected(bootNums.filter((b) => b !== 4));
+  const reqBoots = manifest.kind === "counted" ? (bootNums.includes(4) ? [1, 2, 3, 4] : [1, 2, 3]) : bootNums;
+  const own = ownExpected(reqBoots.filter((b) => b !== 4));
+  const ownReq = own.attempts.filter((r) => reqBoots.includes(r.boot));
   const exRows = expected.attempts;
   if (!Array.isArray(exRows)) throw new InputError("expected.json: attempts is not a list");
   const key = (r) => `${r.attempt}|${r.form}|${r.boot}`;
-  const ownMap = new Map(own.attempts.map((r) => [key(r), r.reps]));
-  let full = exRows.length === own.attempts.length;
+  const ownMap = new Map(ownReq.map((r) => [key(r), r.reps]));
+  let full = exRows.length === ownReq.length;
   for (const r of exRows) {
     if (!SCHEDULE[r.attempt] || SCHEDULE[r.attempt].arm) { fail(R, 0, `expected.json: unknown attempt ${r.attempt}`); continue; }
     const forms = SCHEDULE[r.attempt].forms ?? [""];
@@ -350,7 +352,7 @@ function run(files, R, { pinsFile }) {
   if (manifest.kind === "counted" && !full) {
     fail(R, 2, "manifest says counted but expected.json is not the full schedule");
     const have = new Set(exRows.map(key));
-    for (const r of own.attempts) if (bootNums.includes(r.boot) && !have.has(key(r))) fail(R, 2, `counted record lacks ${r.attempt}${r.form ? "/" + r.form : ""} boot ${r.boot}`);
+    for (const r of ownReq) if (!have.has(key(r))) fail(R, 2, `counted record lacks ${r.attempt}${r.form ? "/" + r.form : ""} boot ${r.boot}`);
   }
   // ---- per boot -------------------------------------------------------------------------------
   const boots = [];

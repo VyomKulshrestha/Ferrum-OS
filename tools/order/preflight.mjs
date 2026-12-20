@@ -143,7 +143,7 @@ export function apiKeyFileOk(file) {
 //   journalRemote, minFreeMemMb, minFreeDiskMb, maxOffsetMs,
 //   probe: { power, freeMem, freeDisk, lock, gh } }   (probe: test seams)
 export async function preflight(opts) {
-  const o = { minFreeMemMb: 2000, minFreeDiskMb: 4000, maxOffsetMs: 1000, ...opts };
+  const o = { minFreeMemMb: 2000, minFreeDiskMb: 4000, maxOffsetMs: 1000, minFreeUsdt: 7500, minFreeBtc: 0.3, ...opts };
   const probe = { power: readPower, freeMem: freeMemMb, freeDisk: freeDiskMb, lock: () => lockInfo(LOCK_DIR), qemuRunning, gh: ghActiveAccount, restart: readRestartPending, ...(o.probe ?? {}) };
   const checks = [];
   const check = (name, ok, detail = "") => checks.push({ name, ok: !!ok, detail: String(detail) });
@@ -230,12 +230,40 @@ export async function preflight(opts) {
     } catch (e) {
       check("dns", false, `${host}: ${e.code}`);
     }
-    const c = new ExchangeClient({ target: "real", baseUrl: o.exchangeUrl, banFile: o.banFile, timeoutMs: 10_000, readRetries: 0 });
+    const c = new ExchangeClient({ target: "real", baseUrl: o.exchangeUrl, banFile: o.banFile, apiKeyFile: apiKeyFileOk(o.witnessApiKeyFile) ? o.witnessApiKeyFile : null, timeoutMs: 10_000, readRetries: 0 });
     try {
       const w = await c.warm();
       check("exchange_warm", w.status === 200, `status ${w.status} ${w.error ?? ""}`);
       const off = await c.measureOffset(3);
       check("clock_vs_exchange", off !== null && Math.abs(off) <= o.maxOffsetMs, `offset ${off} ms`);
+      if (o.kind === "counted") {
+        let bal;
+        if (probe.accountBalance) {
+          bal = await probe.accountBalance();
+        } else if (keyFileOk(o.witnessKeyFile) && apiKeyFileOk(o.witnessApiKeyFile)) {
+          try {
+            const params = `timestamp=${Math.round(c.exchangeNow())}&recvWindow=5000`;
+            const priv = crypto.createPrivateKey(fs.readFileSync(o.witnessKeyFile));
+            const rawSig = crypto.sign(null, Buffer.from(params, "ascii"), priv).toString("base64");
+            const sig = rawSig.replace(/\+/g, "%2B").replace(/\//g, "%2F").replace(/=/g, "%3D");
+            const r = await c.request({ method: "GET", path: "/api/v3/account", query: `${params}&signature=${sig}`, kind: "read", weight: 20, ctx: { why: "preflight_balance" } });
+            if (r.status === 200 && r.body) {
+              const balances = JSON.parse(r.body).balances ?? [];
+              const usdt = Number(balances.find((b) => b.asset === "USDT")?.free);
+              const btc = Number(balances.find((b) => b.asset === "BTC")?.free);
+              if (Number.isFinite(usdt) && Number.isFinite(btc)) bal = { ok: true, usdt, btc };
+              else bal = { ok: false, error: "non-finite USDT/BTC balance" };
+            } else {
+              bal = { ok: false, status: r.status, error: r.error ?? (r.code != null ? `code ${r.code}` : null) };
+            }
+          } catch (e) {
+            bal = { ok: false, error: e.message };
+          }
+        } else {
+          bal = { ok: false, error: "witness key missing" };
+        }
+        check("account_balance", bal.ok && bal.usdt >= o.minFreeUsdt && bal.btc >= o.minFreeBtc, bal.ok ? `USDT=${bal.usdt.toFixed(2)} (>=${o.minFreeUsdt}), BTC=${bal.btc.toFixed(5)} (>=${o.minFreeBtc})` : `account balance unreadable: ${bal.error ?? bal.status}`);
+      }
     } finally {
       await c.close();
     }

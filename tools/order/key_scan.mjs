@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { sha256hex } from "./payload.mjs";
 
 const ED_PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
+export const WINDOW_CACHE_MAX = 500_000;
 const WINDOW_CACHE = new Map(); // window hex -> derived public key hex
 const FILE_CACHE = new Map(); // `${file sha}|${targets}` -> hits
 
@@ -21,6 +22,7 @@ function derivePrefix(seed32) {
   let v = WINDOW_CACHE.get(k);
   if (v === undefined) {
     v = derivePubFull(seed32).slice(0, 12);
+    if (WINDOW_CACHE.size >= WINDOW_CACHE_MAX) WINDOW_CACHE.clear();
     WINDOW_CACHE.set(k, v);
   }
   return v;

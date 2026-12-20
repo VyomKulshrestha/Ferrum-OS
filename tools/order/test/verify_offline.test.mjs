@@ -12,6 +12,7 @@ import { makeRecord } from "./synth_record.mjs";
 import { ownExpected } from "../attempts_eval.mjs";
 import { fmtFixed, parseFixed, roundAt, roundStartMs, killRound, pctB64, unpctB64 } from "../payload.mjs";
 import { parseRecordLine, recordLine } from "../kernel_lines.mjs";
+import { WINDOW_CACHE_MAX } from "../key_scan.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const run = async (opts) => {
@@ -479,6 +480,24 @@ test("a changed byte with the hash list kept exits 1; a removed file exits 2; a 
   const Rc = await verifyRecord(c, {});
   assert.equal(Rc.exit, 1);
   assert.match(formatReport(Rc), /not the full schedule/);
+  // A 3-boot counted record holding all 147 primary rows (without Boot 4 L) has zero check 2 errors.
+  const { files: c3 } = makeRecord({ attempts: ["K2"], kind: "counted" });
+  const m3 = JSON.parse(c3.get("manifest.json"));
+  m3.boots = 3;
+  c3.set("manifest.json", Buffer.from(JSON.stringify(m3)));
+  for (const [k, v] of [...c3.entries()]) {
+    if (k.startsWith("boot-1/")) {
+      c3.set(k.replace(/^boot-1\//, "boot-2/"), v);
+      c3.set(k.replace(/^boot-1\//, "boot-3/"), v);
+    }
+  }
+  const ex3 = ownExpected([1, 2, 3]).attempts.filter((r) => r.boot !== 4);
+  assert.equal(ex3.length, 147);
+  c3.set("expected.json", Buffer.from(JSON.stringify({ attempts: ex3 })));
+  const R3 = await verifyRecord(c3, {});
+  assert.deepEqual(R3.checks[2]?.errors ?? [], []);
+  // WINDOW_CACHE_MAX is exported and bounded.
+  assert.ok(Number.isInteger(WINDOW_CACHE_MAX) && WINDOW_CACHE_MAX > 0 && WINDOW_CACHE_MAX <= 1_000_000);
 });
 
 // ---- engineer B's vectors (data only) and engineer C's beacon fixture ------------------------

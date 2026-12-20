@@ -354,6 +354,15 @@ test("pre-flight refuses: no AC, low memory, low disk, active ban, wrong pins, c
   assert.ok(c.checks.some((x) => x.name === "git_at_pin" && !x.ok));
   assert.ok(c.checks.some((x) => x.name === "witness_key_file" && !x.ok));
   assert.ok(c.checks.some((x) => x.name === "exchange_warm" && !x.ok));
+  // Counted account_balance floor via probe.accountBalance.
+  {
+    const balOk = await preflight({ ...base, kind: "counted", exchangeUrl: "http://127.0.0.1:9", drandRelays: [{ host: "none", base: "http://127.0.0.1:9", form: "v2" }], probe: { ...okProbe, accountBalance: async () => ({ ok: true, usdt: 10000, btc: 0.9 }) } });
+    const cOk = balOk.checks.find((x) => x.name === "account_balance");
+    assert.ok(cOk && cOk.ok === true, JSON.stringify(cOk));
+    const balLow = await preflight({ ...base, kind: "counted", exchangeUrl: "http://127.0.0.1:9", drandRelays: [{ host: "none", base: "http://127.0.0.1:9", form: "v2" }], probe: { ...okProbe, accountBalance: async () => ({ ok: true, usdt: 488, btc: 1.2 }) } });
+    const cLow = balLow.checks.find((x) => x.name === "account_balance");
+    assert.ok(cLow && cLow.ok === false, JSON.stringify(cLow));
+  }
   fs.writeFileSync(path.join(repo, "a.txt"), "2\n");
   await failing({}, "git_clean");
 });
