@@ -40,7 +40,7 @@ export const DEFAULT_PINS = path.join(HERE, "pins.json");
 export const BLS_VENDOR_SUMS_SHA256 = "9d7a275c907f7718b41bfbe89f0c676c01851940ac2b233fb27bf8fb6f8bb55c";
 // SHA-256 of the pins file of the counted run. null until the amendment pins
 // it; a counted record cannot be verified before then (exit 3).
-export const PINNED_PINS_SHA256 = "b892e1d342756919df4d5128eac0c85b90fcd0469ad6641665e2a35dfbfc91fb";
+export const PINNED_PINS_SHA256 = "94ccf321335c589479cf60f7cca82b8e2dffee604fe0e7f2292406863c669cf3";
 export const NODE_MAJOR = 26;
 // What only the hash list protects (13.4: "the report lists what only the hash list protects").
 export const UNCOVERED = [
