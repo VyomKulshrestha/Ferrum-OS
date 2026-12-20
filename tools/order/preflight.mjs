@@ -42,12 +42,11 @@ export async function readPower() {
 //   WindowsUpdate\Services\Pending                   (key has subkeys or values)
 //   HKLM\SOFTWARE\Microsoft\Updates UpdateExeVolatile (value present, not 0)
 //   ComputerName\ActiveComputerName != ComputerName  (rename waits for a restart)
-// PendingFileRenameOperations (Session Manager): the design names it among the
-// markers; it refuses counted runs and is a warning for development and mock
-// runs, because installers and driver updates leave file moves there that
-// schedule no restart by themselves (on 2026-12-19 it held 26 printer-driver
-// moves three hours after a restart, and refusing it would stop every dry run
-// until the next restart).
+// PendingFileRenameOperations (Session Manager): logged as a warning in every
+// run kind (including counted) because background updaters (observed:
+// GamingServices, Microsoft\EdgeUpdate) drop `*1\??\...` cleanup entries
+// mid-run without scheduling an OS restart; all 7 OS/WU/CBS restart markers
+// and PauseUpdatesExpiryTime remain hard refusals.
 // Pause end: UX\Settings PauseUpdatesExpiryTime.
 const RESTART_KEYS = [
   ["wu_reboot_required", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"],
@@ -97,7 +96,7 @@ export function restartVerdict(r, kind, plannedEndMs) {
   const counted = kind === "counted";
   const refuse = [...(r.found ?? [])];
   const warn = [];
-  if (r.pfro) (counted ? refuse : warn).push("PendingFileRenameOperations");
+  if (r.pfro) warn.push("PendingFileRenameOperations");
   let pause;
   if (!r.pause_readable) pause = "Windows Update pause unreadable";
   else if (r.pause_until_ms == null || r.pause_until_ms <= Date.now()) pause = "Windows Update not paused";

@@ -309,13 +309,13 @@ test("pre-flight refuses: no AC, low memory, low disk, active ban, wrong pins, c
     let c = await verdict("mock", { ...paused, pending: true, found: ["wu_reboot_required", "cbs_reboot_pending"] });
     assert.equal(c.ok, false);
     assert.match(c.detail, /restart pending or not allowed: wu_reboot_required, cbs_reboot_pending/);
-    // A pending file rename: refuses counted, a warning for the other kinds.
+    // A pending file rename: logged as a warning in every run kind (including counted).
     c = await verdict("mock", { ...paused, pfro: true });
     assert.equal(c.ok, true);
     assert.match(c.detail, /warning: PendingFileRenameOperations/);
     c = await verdict("counted", { ...paused, pfro: true });
-    assert.equal(c.ok, false);
-    assert.match(c.detail, /not allowed: PendingFileRenameOperations/);
+    assert.equal(c.ok, true);
+    assert.match(c.detail, /warning: PendingFileRenameOperations/);
     // Pause: counted needs it past the planned end; unreadable fails closed.
     c = await verdict("counted", { ...paused, pause_until_ms: null });
     assert.equal(c.ok, false);
