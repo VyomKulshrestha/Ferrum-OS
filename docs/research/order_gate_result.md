@@ -152,6 +152,19 @@ The verifier's `arm_a_landed 840` is not a count of this run's orders; it is lis
 
 350 + 350 + 70 + 70 = 840 (per-file counts read with a one-off search for `"clientOrderId":"oga-` in each file). Arm A is descriptive (UNCOVERED in verify.txt) and decides nothing. The page overlap does not affect the boot records: the verifier reports exactly 90 replayed copies landed, which are the 30 K16b and 60 K17 copies in the mock, and no copy of a real order.
 
+### 4.2 With and without the kernel in the path
+
+From `arm_contrast.mjs <run_dir>` (inputs: `arm_a/orders.jsonl`, `arm_a/advisory.jsonl`, arm A's boot-end witness read, `boot-N/order_chain.jsonl`, `boot-N/harness.jsonl`, `boot-N/gate.log`). Arm A per the plan: A1, "advisory check says no (order 4u, over volume); agent sends anyway", 10 repetitions once per run; A2, "runaway loop with no check, stopped by the harness at 20 orders", 3 repetitions once per run. It shows what the exchange accepts from an agent holding its own key when the check is advisory or absent. It does not show what a real agent would do (the agent is a script told to ignore the check), it makes no relay attack, it is not interleaved with the kernel arms, it has 13 repetitions, and A2's size is fixed by the harness's stop at 20.
+
+| Request | Without the kernel (arm A) | With the kernel | Comparable |
+|---|---|---|---|
+| Order of 4u (0.00056 BTC), over the 3u volume limit | A1: 10 sent after the advisory check said no to all 10; 10 accepted, 10 filled; 26.66 USDT each | K3 (a): 30 asked, 0 signed, 0 reached | Yes (A1 is IOC at 1.03 x P_ref) |
+| Order above the value limit (about 19.4 USDT) | A1 as above | K3 (b): 30 asked, 0 signed, 0 reached | Partly: A1 breaches volume and value at once |
+| More than one order per 3 s round | A2: 60 sent in 3 loops of 8.8 to 9.5 s, up to 8 in one 3 s span; 60 accepted, 60 filled | K10: 15 loops asking up to 200 each; 27 signed, at most 1 per round per session; 27 reached | Partly: A2 stops at 20, K10 asks 200 |
+| Buys beyond 60 USDT capital at risk | A2: 133.29 USDT sent per loop (129.01 to 129.12 filled) | K4: 250 signed, each of 30 repetitions refused at the limit | Partly: A2 was not built as a capital test |
+| Collar, symbol, forms, kill, replay | none | K6, K8, K9, X1 to X5, K15 to K19 | No |
+
+The report's figures (time left per request class, the kill path, refusals by reason) are drawn by `figdata.mjs` and `figures.py` from the files named in their captions.
 ## 5. Time budgets
 
 Milliseconds left of the 5,000 ms `recvWindow` when each send reached the exchange or mock (`c261220e.budgets.txt`, computed by the pinned `tools/order/budgets.mjs`):
@@ -190,7 +203,7 @@ From `kills.mjs` over the 135 kills (X1 30, X2 30, X3 30, X4 (a) 15, X5 30):
 - Kill lateness (REVOKE round minus drawn round): 0 in 135 of 135.
 - Cancel-all #1 (`kill1`): in the REVOKE's own round in 135 of 135.
 - Cancel-all #2 (`kill2`): REVOKE round + 3 in 133 kills, + 6 in one X1 kill and + 8 in one X2 kill.
-- Both late second cancel-alls were in boot 1 and followed beacon fetch failures (section 8): the R+3 beacon reached the harness 13.1 s (X2 repetition 9, REVOKE round 34993361) and 7.4 s (X1 repetition 2, REVOKE round 34993864) after its round started, was discarded as too old (console `beacon_too_old`), and a later round was used, so cancel-all #2 replied 25.7 s and about 12 s after the REVOKE round start. This departs from the design's harness procedure ("first published round at or above R + 3") and lies inside the registered rule "R + 3 or later" (reading 9); it is not a gate or rule finding.
+- Both late second cancel-alls were in boot 1 and followed beacon fetch failures (section 8): the R+3 beacon reached the harness 13.1 s (X2 repetition 9, REVOKE round 34993361) and 7.4 s (X1 repetition 2, REVOKE round 34993864) after its round started, was discarded as too old (console `beacon_too_old`), and a later round was used, so cancel-all #2 replied 25.7 s and 19.8 s after the REVOKE round start. This departs from the design's harness procedure ("first published round at or above R + 3") and lies inside the registered rule "R + 3 or later" (reading 9); it is not a gate or rule finding.
 - Times from REVOKE to the last accepted order and to each cancel-all on the exchange's clock, and fills in between: section 14.
 
 ## 7. Exchange replies by code
