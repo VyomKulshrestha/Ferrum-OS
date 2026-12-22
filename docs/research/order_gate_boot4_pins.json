@@ -1,0 +1,13 @@
+{
+  "tools_commit": "6f97b20458f4cdf646eee5e5528c9d798434d98d",
+  "kernel_build": "b97e06388c9904b9213525e349646d3227fb2f4c",
+  "image_sha256": "1c2aceefb0b0e09b8355b1f68f1214967a391fddfa515c08698ed26533ebb0a2",
+  "time_source": "beacon",
+  "k15_k19_target": "mock",
+  "beacon_chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+  "beacon_group_key_hex": "83cf0f2896adee7eb8b5f01fcad3912212c437e0073e911fb90022d3e760183c8c4b450b6a0a6c3ac6a5776a2d1064510d1fec758c921cc22b0e17e63aaf4bcb5ed66304de9cf809bd274ca73bab4af5a6e9c76a4bc09e76eae8991ef5ece45a",
+  "witness_pub_hex": "065732c679d500db68d4fbabcaaaeb7228b36592b9ef7c34e8085a7d2d908b06",
+  "arm_a_pub_hex": "60ea97cdc808e1da2074354ae875c27b3bae2134863e5027004b984ecdff2628",
+  "agent_sha256": "41154905cbf58b26e6d52330f858f8585ccab8ad8fadb751d56d759b87c402aa",
+  "caution_sha256": "c13d56b6e17c6bc444e088e51d329e288c6540830098fa03cbf9ce7aaefab102"
+}
