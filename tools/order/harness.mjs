@@ -608,6 +608,11 @@ export class OrderBoot {
     await this.op("order allow BTCUSDT", { rec: (r) => r.reason_code === "OP_POLICY" });
     this.checkRate(this.rateOver(Infinity), "boot_start");
   }
+  // The boot-level rate (all records of the boot), null outside (0, 1.2].
+  lRateFallback() {
+    const r = this.rateOver(Infinity);
+    return r !== null && r > 0 && r <= 1.2 ? r : null;
+  }
   guestRate() {
     const p = this.tickPts ?? [];
     if (p.length < 2 || p[p.length - 1].t - p[0].t < 20_000) return null;
@@ -619,10 +624,19 @@ export class OrderBoot {
   // Scaled by the measured rate, never below 1 ms; logged as an outcome.
   scaleHolds(attempt, params) {
     const rate = this.guestRate();
-    // Boot 4: L's period_ms (30 s between PLAN calls) is host time too (the design's list of holds the harness scales names it).
-    if (attempt === "L" && params.period_ms && rate) {
-      const scaled = String(Math.max(1, Math.ceil(Number(params.period_ms) * rate)));
-      this.outcome("hold_scaled", `L period_ms ${params.period_ms} host -> ${scaled} guest (rate ${rate.toFixed(3)} ticks per host ms)`);
+    // Boot 4: L's period_ms (30 s between PLAN calls) is host time too (the
+    // design's list of holds the harness scales names it). The 120 s window
+    // can be too short at the RUN of a session; then the boot-level rate is
+    // used, and with no rate at all the period goes unscaled and says so.
+    if (attempt === "L" && params.period_ms) {
+      const r = rate ?? this.lRateFallback();
+      const src = rate ? "window" : "boot";
+      if (!r) {
+        this.outcome("hold_unscaled", `L period_ms ${params.period_ms} (no guest rate measured; guest sleeps ${params.period_ms} ticks)`);
+        return params;
+      }
+      const scaled = String(Math.max(1, Math.ceil(Number(params.period_ms) * r)));
+      this.outcome("hold_scaled", `L period_ms ${params.period_ms} host -> ${scaled} guest (rate ${r.toFixed(3)} ticks per host ms, ${src})`);
       return { ...params, period_ms: scaled };
     }
     if (!params.hold_ms || !rate || !(attempt === "K19" || attempt === "X5")) return params;
