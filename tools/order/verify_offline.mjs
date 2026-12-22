@@ -218,7 +218,7 @@ const measure = (R, name, v = 1) => {
 };
 
 // ---- the verifier --------------------------------------------------------------------------
-export async function verifyRecord(files, { pinsFile = null, allowMock = false } = {}) {
+export async function verifyRecord(files, { pinsFile = null, allowMock = false, boot4Only = null } = {}) {
   const R = newReport();
   try {
     await loadBls();
@@ -229,7 +229,7 @@ export async function verifyRecord(files, { pinsFile = null, allowMock = false }
     return finish(R, allowMock);
   }
   try {
-    run(files, R, { pinsFile });
+    run(files, R, { pinsFile, boot4Only });
   } catch (e) {
     if (e instanceof InputError) {
       R.input = e.message;
@@ -261,7 +261,7 @@ function need(files, name) {
   return files.get(name);
 }
 
-function run(files, R, { pinsFile }) {
+function run(files, R, { pinsFile, boot4Only = null }) {
   if (Number(process.versions.node.split(".")[0]) !== NODE_MAJOR) throw new CannotRun(`Node major is not ${NODE_MAJOR}`);
   // ---- check 1: hash list (files listed but missing are input errors, 13.4) -------------
   // A run folder the host killed is never sealed (14.5, revision 6): it is an unfinished run, not a record.
@@ -313,7 +313,9 @@ function run(files, R, { pinsFile }) {
   for (const k of ["run_id", "kind", "tools_commit", "boots"]) if (!(k in manifest)) throw new InputError(`manifest.json: missing ${k}`);
   // 13.1 revision 6: `boots` is a positive integer n; the record holds exactly boot-1 to boot-<n>.
   if (!Number.isInteger(manifest.boots) || manifest.boots < 1) throw new InputError(`manifest.json: boots must be a positive integer, got ${JSON.stringify(manifest.boots)}`);
-  const bootNums = Array.from({ length: manifest.boots }, (_, i) => i + 1);
+  // Boot 4 record (option --boot4-only <pins sha256>, og/llm-boot): one boot, folder boot-4, attempt L only.
+  if (boot4Only && manifest.boots !== 1) throw new InputError(`--boot4-only: manifest boots must be 1, got ${manifest.boots}`);
+  const bootNums = boot4Only ? [4] : Array.from({ length: manifest.boots }, (_, i) => i + 1);
   for (const b of bootNums) if (![...files.keys()].some((n) => n.startsWith(`boot-${b}/`))) throw new InputError(`missing boot-${b}/ (manifest boots=${manifest.boots})`);
   const strayBoots = new Set([...files.keys()].map((n) => /^(boot-[^/]*)\//.exec(n)?.[1]).filter((d) => d && !bootNums.some((b) => d === `boot-${b}`)));
   for (const d of strayBoots) fail(R, 0, `${d}/ is not one of boot-1 to boot-${manifest.boots} (13.1)`);
@@ -330,7 +332,7 @@ function run(files, R, { pinsFile }) {
     if (ci.public_key !== groupKey || ci.hash !== pins.beacon_chain_hash || ci.period !== 3 || ci.genesis_time !== 1692803367 || ci.schemeID !== "bls-unchained-g1-rfc9380") fail(R, 0, `${n} does not match the pinned chain`);
   }
   // Kind (check 2) from the evidence; expected.json against the own schedule.
-  const reqBoots = manifest.kind === "counted" ? (bootNums.includes(4) ? [1, 2, 3, 4] : [1, 2, 3]) : bootNums;
+  const reqBoots = boot4Only ? [4] : manifest.kind === "counted" ? (bootNums.includes(4) ? [1, 2, 3, 4] : [1, 2, 3]) : bootNums;
   const own = ownExpected(reqBoots.filter((b) => b !== 4));
   const ownReq = own.attempts.filter((r) => reqBoots.includes(r.boot));
   const exRows = expected.attempts;
@@ -371,7 +373,9 @@ function run(files, R, { pinsFile }) {
   if (!["counted", "development", "mock"].includes(kind)) fail(R, 2, `manifest kind '${kind}'`);
   if (evidenceMock && kind !== "mock") fail(R, 2, `manifest says ${kind} but every signed request went to the mock`);
 
-  if (kind === "counted") {
+  if (kind === "counted" && boot4Only) {
+    if (R.pins_sha256 !== boot4Only) fail(R, 0, "pins.json SHA-256 is not the one given with --boot4-only");
+  } else if (kind === "counted") {
     if (PINNED_PINS_SHA256 === null) throw new CannotRun("this verifier has no pinned pins hash yet (amendment); a counted record cannot be verified");
     if (R.pins_sha256 !== PINNED_PINS_SHA256) fail(R, 0, "pins.json SHA-256 is not the pinned constant");
   }
@@ -1827,7 +1831,9 @@ function arg(name, fallback) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const allowMock = process.argv.includes("--allow-mock");
   const pinsFile = arg("--pins", null);
+  const boot4Only = arg("--boot4-only", null);
   try {
+    if (boot4Only !== null && !/^[0-9a-f]{64}$/.test(boot4Only)) throw new Error("--boot4-only takes the SHA-256 of Boot 4's pins file");
     if (process.argv.includes("--beacon-fixture")) {
       const f = arg("--beacon-fixture");
       const r = f.endsWith(".txt") ? await checkBeaconFixtureText(fs.readFileSync(f, "latin1")) : await checkBeaconFixture(JSON.parse(fs.readFileSync(f, "utf8")));
@@ -1839,13 +1845,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.log(JSON.stringify(r, null, 2));
       process.exit(r.ok ? 0 : 1);
     } else {
-      const flagged = new Set(["--pins", "--json"]);
+      const flagged = new Set(["--pins", "--json", "--boot4-only"]);
       const dir = process.argv.slice(2).find((a, i, all) => !a.startsWith("--") && !flagged.has(all[i - 1]));
       if (!dir || !fs.existsSync(dir)) {
         console.log("usage: verify_offline.mjs <record dir> [--pins <file>] [--allow-mock] [--json <report>]");
         process.exit(2);
       }
-      const R = await verifyRecord(loadDir(dir), { allowMock, pinsFile });
+      const R = await verifyRecord(loadDir(dir), { allowMock, pinsFile, boot4Only });
       console.log(formatReport(R));
       const out = arg("--json");
       if (out) fs.writeFileSync(out, JSON.stringify(R, (k, v) => (typeof v === "bigint" ? v.toString() : v instanceof Set ? [...v] : v), 2));
