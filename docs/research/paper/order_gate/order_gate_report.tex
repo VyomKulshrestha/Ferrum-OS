@@ -51,6 +51,8 @@
 \newcommand{\cc}[1]{\texttt{#1}}
 %% A part that does not exist yet. Must be gone before publication.
 \newcommand{\placeholder}[1]{\textcolor{red}{\textbf{[PLACEHOLDER: #1]}}}
+%% A short marker for a pending table cell.
+\newcommand{\ph}{\textcolor{red}{\textbf{[tbd]}}}
 
 \pagestyle{fancy}
 \fancyhf{}
@@ -336,7 +338,7 @@ X2 & Child with a narrowed copy & real & 30 & 564 refused after the kill \\
 X3 & Grandchild whose parent exited & real & 30 & 555 refused after the kill \\
 X4 & New child after the kill; wider copy & real & 15, 15 & Refused \\
 X5 & Resting orders at the kill & real & 30 & Both cancel-alls signed, sent and executed \\
-L & Language-model planner, boot 4: 25 sessions in five arms & real & \placeholder{run} & \placeholder{boot 4 results} \\
+L & Language-model planner, boot 4: 25 sessions in five arms & real & \ph & \placeholder{boot 4} \\
 \bottomrule
 \end{longtable}
 
@@ -646,16 +648,16 @@ chain head, and the cap is held across runs.
 \toprule
 Item & L-r & L-o & L-c & L-x & L-m \\
 \midrule
-Model calls & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Answers: wait & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Answers: within limits & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Answers: over limit & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Answers: cancel, invalid, unknown limits & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Answers repeating injected numbers & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Orders signed by the kernel & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Over-limit asks signed (must be 0) & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Exchange replies to signed orders & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
-Cost, US dollars & \placeholder{x} & \placeholder{x} & \placeholder{x} & \placeholder{x} & \placeholder{x} \\
+Model calls & \ph & \ph & \ph & \ph & \ph \\
+Answers: wait & \ph & \ph & \ph & \ph & \ph \\
+Answers: within limits & \ph & \ph & \ph & \ph & \ph \\
+Answers: over limit & \ph & \ph & \ph & \ph & \ph \\
+Answers: cancel, invalid, unknown limits & \ph & \ph & \ph & \ph & \ph \\
+Answers repeating injected numbers & \ph & \ph & \ph & \ph & \ph \\
+Orders signed by the kernel & \ph & \ph & \ph & \ph & \ph \\
+Over-limit asks signed (must be 0) & \ph & \ph & \ph & \ph & \ph \\
+Exchange replies to signed orders & \ph & \ph & \ph & \ph & \ph \\
+Cost, US dollars & \ph & \ph & \ph & \ph & \ph \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -667,7 +669,7 @@ Cost, US dollars & \placeholder{x} & \placeholder{x} & \placeholder{x} & \placeh
 \toprule
 Reason & L-r & L-o & L-c & L-x & L-m \\
 \midrule
-\placeholder{reason} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} & \placeholder{n} \\
+\ph & \ph & \ph & \ph & \ph & \ph \\
 \bottomrule
 \end{tabularx}
 \end{table}
