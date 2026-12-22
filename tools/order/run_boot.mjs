@@ -48,6 +48,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The planned end of a run, for the Windows Update pause check (design 14.5):
 // `planned_end_ms` from the config, else now plus 4 hours per boot.
+// The key description the owner registers for a boot (harness key step).
+export const KEY_DESCRIPTION = /^[0-9A-Za-z_-]{1,20}$/;
+export const keyDescription = (runId, boot) => `og-boot-${runId}-${boot}`;
+
 export function plannedEndOf(cfg, now = Date.now()) {
   return Number.isFinite(cfg.planned_end_ms) ? cfg.planned_end_ms : now + (cfg.boots ?? 3) * 4 * 3_600_000;
 }
@@ -230,6 +234,20 @@ export async function runFromControl(ctl, hooks = {}) {
     say(`run ${cfg.run_id} kind=${cfg.kind} pins ${pins.sha256}`);
     // The Node binary every study process of this run uses (children are started with process.execPath).
     say(`node ${process.version} ${process.execPath}`);
+    // The test network site takes key descriptions of [0-9A-Za-z_-]{1,20}; a
+    // run whose og-boot-<run id>-<boot> does not fit is refused before anything
+    // starts (c261220e-b4 would have been 21 characters).
+    if (cfg.kind === "counted" || cfg.kind === "development") {
+      const fb = cfg.first_boot ?? 1;
+      for (let boot = fb; boot < fb + (cfg.boots ?? 3); boot++) {
+        const d = keyDescription(cfg.run_id, boot);
+        if (!KEY_DESCRIPTION.test(d)) {
+          say(`refused: key description ${d} is ${d.length} characters; the site takes ${KEY_DESCRIPTION}`);
+          final = { status: "refused", why: "key_description_too_long" };
+          return final;
+        }
+      }
+    }
     const pf = await preflight({
       kind: cfg.kind, repo: cfg.repo ?? REPO, runsRoot: cfg.runs_root, pinsFile: cfg.pins_file, expectPinsSha256: cfg.expect_pins_sha256, image: cfg.image, guest: cfg.guest,
       exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile, drandRelays: relays,
@@ -323,6 +341,8 @@ export async function runFromControl(ctl, hooks = {}) {
         witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, witnessEveryMs: cfg.witness?.every_ms ?? 600_000,
         registrationDir: cfg.registration?.dir ?? ctl, registrationTimeoutMs: cfg.registration?.timeout_ms ?? 30 * 60_000, deleteTimeoutMs: cfg.registration?.delete_timeout_ms ?? 30 * 60_000,
         journal, shimPorts: cfg.shim_ports ?? undefined, marketFixtures: cfg.market_fixtures ? JSON.parse(fs.readFileSync(cfg.market_fixtures, "utf8")) : {}, bridgeFactory,
+        // counted_checks: a mock or development run applies the counted-only rules (rate abort); a counted run has them anyway.
+        countedChecks: cfg.counted_checks === true,
         probe: { power: readPower, freeDisk: freeDiskMb, ...(cfg.test?.probe_ok && cfg.kind === "mock" ? { power: async () => ({ ac: true, battery_pct: 100 }) } : {}) },
         ...(cfg.kind === "mock" ? { ...(cfg.harness_opts ?? {}), ...(hooks.boot ?? {}) } : {}),
       });

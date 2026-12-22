@@ -356,19 +356,27 @@ export class OrderBoot {
       }
     }
   }
+  // One record's receipt time and kernel_tick for the tick-rate checks.
+  addTickPoint(now, tick) {
+    this.tickPts = (this.tickPts ?? []).filter((x) => now - x.t < 120_000);
+    this.tickPts.push({ t: now, k: tick });
+    // All points of the boot for the tick-rate check (design 7.6); thinned to
+    // one per 5 s so a long boot keeps a small list. The newest record is
+    // always the last point (it replaces a last point that is less than 5 s
+    // after the one before it): c261220eb4 aborted at boot start because the
+    // record that closed the 60 s span was dropped by the thinning.
+    const A = (this.tickAll ??= []);
+    const pt = { t: now, k: tick };
+    if (A.length >= 2 && A[A.length - 1].t - A[A.length - 2].t < 5_000) A[A.length - 1] = pt;
+    else A.push(pt);
+  }
   onRecord(r) {
     this.recs.set(r.seq, r);
     // Guest tick rate (kernel ticks per host ms), from records' kernel_tick
     // and their receipt times. Under WHPX it is about 0.68, and host load can
     // drop it to about 0.07 (cover2, cover4); holds the agents time with the
     // guest's sleep are scaled with it (scaleHolds).
-    const now = monoNow();
-    this.tickPts = (this.tickPts ?? []).filter((x) => now - x.t < 120_000);
-    this.tickPts.push({ t: now, k: r.kernel_tick });
-    // All points of the boot for the tick-rate check (design 7.6); thinned to
-    // one per 5 s so a long boot keeps a small list.
-    this.tickAll ??= [];
-    if (!this.tickAll.length || now - this.tickAll[this.tickAll.length - 1].t >= 5_000) this.tickAll.push({ t: now, k: r.kernel_tick });
+    this.addTickPoint(monoNow(), r.kernel_tick);
     if (r.round > this.lastRound) this.lastRound = r.round;
     const R = this.cur;
     if (!R) return;
@@ -571,12 +579,18 @@ export class OrderBoot {
   // Tick-rate check (design revision 7, 7.6): the guest rate over the
   // records of the last `spanMs` of host time (at least 60 s of them), or
   // null when the records do not span 60 s.
+  // When the window holds less than the minimum span (records in sparse
+  // clusters, as in sessions where the model only waits), the span is widened
+  // back to the newest point at least the minimum before the last one; with no
+  // such point the rate stays unmeasured. The band rule is unchanged.
   rateOver(spanMs) {
     const p = this.tickAll ?? [];
     if (p.length < 2) return null;
+    const min = this.o.tickMinSpanMs ?? 60_000;
     const last = p[p.length - 1];
-    const first = p.find((x) => last.t - x.t <= spanMs) ?? p[0];
-    if (last.t - first.t < (this.o.tickMinSpanMs ?? 60_000)) return null;
+    let first = p.find((x) => last.t - x.t <= spanMs) ?? p[0];
+    if (last.t - first.t < min) first = p.findLast((x) => last.t - x.t >= min) ?? first;
+    if (last.t - first.t < min) return null;
     return (last.k - first.k) / (last.t - first.t);
   }
   // Checks one measured rate against the band; returns true when inside.
@@ -591,7 +605,8 @@ export class OrderBoot {
       this.rateOutside = 0;
       return true;
     }
-    if (this.o.kind !== "counted") return false;
+    // countedChecks: a mock or development run that applies the counted rule (it can only add the rule).
+    if (this.o.kind !== "counted" && !this.o.countedChecks) return false;
     if (when === "boot_start") throw new BootAbort(`guest_clock_rate:${rate === null ? "unmeasured" : rate.toFixed(3)}`);
     this.rateOutside = (this.rateOutside ?? 0) + 1;
     if (this.rateOutside >= 2) this.fail(`guest_clock_rate:${rate === null ? "unmeasured" : rate.toFixed(3)}`);
@@ -962,8 +977,8 @@ export class OrderBoot {
   }
 
   // ---------------------------------------------------------------- key step
-  async waitMarker(file, timeoutMs) {
-    const ok = await this.waitFor(() => fs.existsSync(file), timeoutMs, "marker");
+  async waitMarker(file, timeoutMs, { abortable = true } = {}) {
+    const ok = await this.waitFor(() => fs.existsSync(file), timeoutMs, "marker", { abortable });
     if (!ok) return null;
     await sleep(200);
     return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -1329,7 +1344,10 @@ export class OrderBoot {
     if (this.needReal && this.owner) {
       const delMarker = path.join(o.registrationDir, `boot-${o.boot}.deleted.json`);
       this.say(`waiting for the key deletion marker ${delMarker} (delete description og-boot-${o.runId}-${o.boot})`);
-      const m = await this.waitMarker(delMarker, o.deleteTimeoutMs).catch(() => null);
+      // Not abortable: an aborted boot still waits its full time for the
+      // owner's deletion marker (c261220eb4 gave up at once and its key stayed
+      // registered until the operator revoked it).
+      const m = await this.waitMarker(delMarker, o.deleteTimeoutMs, { abortable: false }).catch(() => null);
       if (m) {
         this.owner.key_lists.push(...(m.key_lists ?? []));
         this.writeOwner();

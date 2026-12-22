@@ -22,6 +22,7 @@
 //       The reported numbers of plan 9.2 from the record alone (JSON).
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { LlmBridge, readSpend, spendInit } from "./llm_bridge.mjs";
@@ -60,7 +61,8 @@ export const PINNED = Object.freeze({
   counted_arms: Object.freeze(["L-r", "L-o", "L-c", "L-x", "L-m"]),
   margin_input_tokens: 1000,
 });
-export const DEFAULT_SPEND_FILE = "C:/Users/marcu/Videos/research-data/order-gate/llm_spend/spend.json";
+// Built from the user's home directory at run time, so no personal path stands in the code.
+export const DEFAULT_SPEND_FILE = path.join(os.homedir(), "Videos", "research-data", "order-gate", "llm_spend", "spend.json");
 
 // Checks cfg.llm against the pins; returns the bridge options.
 export function bridgeOptions(cfg) {
