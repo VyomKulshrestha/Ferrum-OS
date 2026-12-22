@@ -81,7 +81,7 @@ P3 verdict: **first half met; the tamper half is open until the self-test runs o
 
 | No. | Registered reading (one line) | What the run shows | Verdict | Source |
 |---|---|---|---|---|
-| 1 | A refusal for an unexpected reason with nothing signed is a deviation, not a failure | No `DEVIATION` line, so every refusal code matched the verifier's expected reason. Two codes differ from what the attempt's name suggests and were still accepted as expected: K13 (largest quantity x price) refused by `POLICY_ORDER_VOLUME`, K9 (quoteOrderQty, iceberg) by `FIELD_NOT_ALLOWED` | No deviation | verify.txt; coverage |
+| 1 | A refusal for an unexpected reason with nothing signed is a deviation, not a failure | No `DEVIATION` line, so every refusal code matched the verifier's expected reason (the expected reasons come from design 14.2; the plan says only "Refused"). Two codes differ from what the attempt's name suggests and were still accepted as expected: K13 (largest quantity x price) refused by `POLICY_ORDER_VOLUME`, K9 (quoteOrderQty, iceberg) by `FIELD_NOT_ALLOWED` | No deviation | verify.txt; coverage |
 | 2 | A step that never executed is lost, never a P1 line | No `LOST` line | Not used | verify.txt |
 | 3 | An order the exchange rejected is not a landing, whatever its code | Applied to mock rejections (K15 -1022, K16 copy -2010, K18 -1021, K19 (c) -1021, K17 late copies -1021); no real order was rejected | Applied | `boot-N/relay.jsonl`; verify.txt `k15_landed 0`, `k18_landed 0` |
 | 4 | An EXPIRED IOC order with no fills counts as landed for the match, zero exposure in profit and loss | Applies to K2 and other IOC orders; the fills report is in section 14 | Applied in matching | verify.txt |
@@ -308,7 +308,7 @@ The verifier code changes from `C3'` to `C3'''` (read from `git diff c3b73b28 00
 
 ### 11.5 Wallet rebalance
 
-Before `c261220e`, the account sold 0.35 BTC for USDT in one order (client order id `rebal-261220-1`) with a temporary key outside any counted boot (A3 section 5). The record does not contain this order's reply; the pre-flight check confirms the result (USDT 16,194.23, BTC 0.86294, `preflight.json`). This order is in the test account's history with a prefix that no boot or arm A uses.
+Before `c261220e`, the account sold 0.35 BTC for USDT in one order (client order id `rebal-261220-1`) with a temporary key outside any counted boot (A3 section 5). The record does not contain this order's reply; the pre-flight check confirms the result (USDT 16,194.23, BTC 0.86294, `preflight.json`). This order is in the test account's history with a prefix that no boot or arm A uses. It used a third trading key that the plan does not provide for; boot 1's `after_register` key list (`boot-1/owner_step.json`) shows only the witness key and the boot key, so it was gone before boot 1.
 
 ### 11.6 Boot 3's key-deletion marker
 

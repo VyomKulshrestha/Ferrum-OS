@@ -519,7 +519,8 @@ depends on the account's funds. The corrected verifier gives the same three P2 l
 test-network reset, a ban, a power loss, a host restart, a cancelled session or an out-of-band guest clock. It does
 not provide for repeating a counted run that completed and failed a pass rule. Amendment A3 was written after the
 result of \cc{c261220d} was known: it fixed the two verifier defects, added a pre-flight floor on free balance
-(7,500 USDT and 0.3 BTC), the account sold 0.35 BTC for USDT in one order outside any boot, and the run was repeated
+(7,500 USDT and 0.3 BTC), the account sold 0.35 BTC for USDT in one order outside any boot, placed with a temporary
+trading key that the plan does not provide for (boot 1's after-registration key list shows it was gone by then), and the run was repeated
 as \cc{c261220e}. The result reported here is therefore the second completed counted run, chosen after the first
 failed P2. Both records are published.
 
@@ -540,7 +541,7 @@ the verifier counts every row of every page, including the start read and one pa
 and decides nothing.
 
 \paragraph{The amendments.} A1 (19 December) froze the pins and schedule before the first counted boot. A2 (20
-December, before \cc{c261220d}) made a pending file rename a logged warning instead of a refusal and shortened run ids
+December, before \cc{c261220d}, after that refusal had ended \cc{c261220c}) made a pending file rename a logged warning instead of a refusal and shortened run ids
 to fit the key description limit. A3 (20 December, after \cc{c261220d}) bounded the key scan's cache, let a counted
 record hold the three primary boots without boot 4, and added the balance floor. The verifier's code changes between
 A1 and A3 are the pinned constant, the cache bound and the schedule-check lines; no P1, P2, gate-rule or reading logic
@@ -611,7 +612,7 @@ and \cc{boot-1/} to \cc{boot-3/}, each with \cc{order\_chain.jsonl} (the kernel'
 
 \paragraph{Verifier.} The verifier is run as \cc{node} \cc{tools/order/verify\_offline.mjs} \cc{<record>} at commit \cc{000f1908}. The SHA-256 of the verifier file is \hh{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and the
 vendored \cc{@noble/curves} 2.5.1 and \cc{@noble/hashes} 2.5.1 and needs no network. On this record it ran 4,027 s
-and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. The tamper self-test is \cc{--tamper-selftest <record>}: \placeholder{tamper self-test result and its
+and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. The tamper self-test option is \cc{--tamper-selftest}: \placeholder{tamper self-test result and its
 file}.
 
 \paragraph{What is published beside the record.} Exactly these, and nothing else from the run's working folders:
@@ -639,9 +640,9 @@ the repository~\cite{repo} during the run; its head after the run is
 \paragraph{Licences.} Text and data CC BY 4.0, code MIT.
 
 \begin{thebibliography}{99}\raggedright
-\bibitem{plan} Kulshrestha, V. Order gate: test plan, revision 9, registered 19 December 2026,
+\bibitem{plan} Kulshrestha, V. Order gate: test plan, revision 9, registered with amendment A1 in commit \cc{b8305b9c} (20 December 2026, 00:12 IST),
 \cc{docs/research/order\_gate\_test\_plan.md}, branch \cc{docs/order-gate-plan} of~\cite{repo}.
-\bibitem{am1} Kulshrestha, V. Order gate: pre-registration amendment, 19 December 2026,
+\bibitem{am1} Kulshrestha, V. Order gate: pre-registration amendment, dated 19 December 2026, commit of 20 December 2026, 00:12 IST,
 \cc{docs/research/order\_gate\_amendment\_2026-12-19.md}, \cc{b8305b9c}.
 \bibitem{am2} Kulshrestha, V. Order gate: pre-registration amendment, 20 December 2026,
 \cc{docs/research/order\_gate\_amendment\_2026-12-20.md}, \cc{c4861e69}.
