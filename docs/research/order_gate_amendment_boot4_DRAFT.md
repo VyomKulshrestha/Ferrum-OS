@@ -33,8 +33,12 @@ SHA-256 held in the verifier as `PINNED_PINS_SHA256`, the verifier at `000f1908`
 untouched. Boot 4's record carries a different tools commit: its pins file is `pins.json` with only `tools_commit`
 replaced by the `og/llm-boot` commit (`node tools/order/llm_boot.mjs pins --tools-commit <commit> --out <file>`), kept
 outside `tools/order` so the pre-flight's unchanged-tools check holds. Its SHA-256 is stated here at registration:
-`<pins sha256>`. Node: v26.13.0 on this PC (the verifier requires Node major 26); state the version used for Boot 4 if
-it changes before the run.
+`<pins sha256>`. Node: the three primary boots ran on v26.13.0. Boot 4 runs on v26.15.1, from a copy at
+`C:\Users\marcu\tools\node-v26.15.1-win-x64\node.exe` whose hash and signature were checked against nodejs.org, because
+the Node project's security release of 17 December 2026 lists 26.0.0 to 26.15.0 as affected by a flaw in `JSON.parse`.
+`run_boot.mjs` is started with that binary by absolute path; every child (the run process, witnesses) is started with
+`process.execPath`, and the run writes `node <version> <binary>` into its control log. The verifier requires Node major
+26 either way. The pinned kernel image and agent are unchanged.
 
 ## 3. Pins and departures from design 14.4
 
