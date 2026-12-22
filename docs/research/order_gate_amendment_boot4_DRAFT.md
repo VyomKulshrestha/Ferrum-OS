@@ -128,8 +128,11 @@ to `boot-<n>` (exit 2, `missing boot-1/`). Boot 4 is judged instead by the verif
 `L`, and a counted record's pins must hash to the value given. Every ordinary check then runs on boot 4 (hash list,
 pins, beacon signatures, record chain, limits and gate rules, key scan, witness matching both ways, landing); `L` is
 judged as descriptive (measured only), while a signature beyond the limits is still a P1 or RULE finding. The change to
-the verifier is 8 changed and 7 added lines (the last one checks the form of the hash passed in); without the option it
-behaves as at `000f1908`. With the option, only a record whose manifest says `counted` is held to the pins hash given;
+the verifier has two parts. The option itself is 8 changed and 7 added lines (the last one checks the form of the
+hash passed in); without the option it behaves as at `000f1908`. A second change of 8 added lines applies to attempt
+`L` only, which no three-boot record contains: an `L` session whose agent made no kernel call (the model only waited,
+or the bridge refused every call for the cap or provider errors) is the measurement `l_steps_without_kernel_call`, not
+`NOT_EXECUTED` (exit 5). The mock dry run b4dry2 found this: its two cap-ended sessions made no call and gave exit 5. With the option, only a record whose manifest says `counted` is held to the pins hash given;
 development and mock records get no pins-hash check, as at `000f1908`, so the report's kind line must be read. The `llm/` files are
 covered by `SHA256SUMS` only and are not journaled during the run. Departure from design 14.4 ("its records are in the
 same chain"): Boot 4 has its own record and its own chain head.
