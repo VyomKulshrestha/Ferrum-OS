@@ -76,7 +76,7 @@ test("config: counted runs need exactly the three arms; unknown variants are ref
   assert.deepEqual(bridgeOptions({ kind: "counted", llm: { ...base, arms: ["L-r", "L-o", "L-c", "L-x"] } }).armCycle, ["L-r", "L-o", "L-c", "L-x"]);
   assert.deepEqual(bridgeOptions({ kind: "development", llm: { ...base, arms: ["L-o", "L-x"] } }).armCycle, ["L-o", "L-x"]);
   assert.deepEqual(bridgeOptions({ kind: "development", llm: { ...base, arms: ["L-o", "L-c"] } }).armCycle, ["L-o", "L-c"]);
-  assert.throws(() => bridgeOptions({ kind: "development", llm: { ...base, arms: ["L-x"] } }), /llm\.arms must be/);
+  assert.throws(() => bridgeOptions({ kind: "development", llm: { ...base, arms: ["L-z"] } }), /llm\.arms must be/);
   assert.deepEqual(bridgeOptions({ kind: "development", llm: base }).armCycle, ["L-r"]);
 });
 
