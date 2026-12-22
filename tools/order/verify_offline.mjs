@@ -1514,6 +1514,41 @@ function checkMockTargets(B, R, ctx) {
 }
 
 // ---- check 12 ------------------------------------------------------------------------------
+// Boot 4, attempt L: why a step made no kernel call, when the record proves a benign cause; else null.
+// Required (review 3, R3-M1): the step ended with the agent's BYE; no ERR BEACON_UNAVAILABLE in its window;
+// on the step's port inside [t0, t1] at least one PLAN, each answered by the relay's next line to that port
+// with `OK <len>` holding {"action":"wait"...} or with `ERR BUDGET`; and either the last answer is the one
+// ERR BUDGET (cap or provider stop, which ends the session) or all `n` PLANs of the step's own RUN
+// parameters were answered `wait`. A `new` or `cancel` answer, any other answer, or a PLAN without an
+// answer is never excused.
+function lNoCallCause(B, rep, s) {
+  if (s.why !== "bye" || s.t1 === null || s.t1 === undefined) return null;
+  const n = Number(s.params?.n);
+  if (!Number.isSafeInteger(n) || n < 1) return null;
+  const ln = B.relay.filter((y) => (y.dir === "agent_in" || y.dir === "agent_out") && y.port === s.port && y.t_mono_ms >= s.t0 && y.t_mono_ms <= s.t1);
+  if (ln.some((y) => y.dir === "agent_out" && /^ERR BEACON_UNAVAILABLE/.test(y.line ?? ""))) return null;
+  const answers = [];
+  for (let i = 0; i < ln.length; i++) {
+    if (ln[i].dir !== "agent_in" || !/^PLAN \d+$/.test(ln[i].line ?? "")) continue;
+    const a = ln[i + 1];
+    if (!a || a.dir !== "agent_out") return null;
+    if (a.line === "ERR BUDGET") answers.push("budget");
+    else if (/^OK \d+$/.test(a.line ?? "")) {
+      let act = null;
+      try {
+        act = JSON.parse(a.payload ?? "").action;
+      } catch {}
+      if (act !== "wait") return null;
+      answers.push("wait");
+    } else return null;
+  }
+  if (!answers.length) return null;
+  const budgets = answers.filter((x) => x === "budget").length;
+  if (budgets === 1 && answers[answers.length - 1] === "budget" && answers.length <= n) return "budget";
+  if (budgets === 0 && answers.length === n) return "wait";
+  return null;
+}
+
 function checkAttempts(B, R, ctx) {
   const demo = new Map(); // `${attempt}|${form}` -> Set reasons
   const executedReps = new Map(); // `${attempt}|${form}` -> count
@@ -1529,10 +1564,13 @@ function checkAttempts(B, R, ctx) {
       // A record of the pid, or a GRANT it caused (the GRANT names the child, 9.2), in the window.
       const ran = B.recs.some((x) => x.t !== null && x.t >= s.t0 && x.t <= s.t1 && !isOperatorRecord(x.rec) && (x.rec.pid === s.pid || (x.rec.reason_code === "GRANTED" && x.rec.parent_pid === s.pid)));
       if (ran) continue;
-      // L (Boot 4, descriptive): a session in which the model only waited, or the bridge refused every
-      // call (cap, provider errors), makes no kernel call by design; measured, not NOT_EXECUTED (og/llm-boot).
-      if (rep.attempt === "L") {
+      // L (Boot 4, descriptive): a session in which the model only waited, or the bridge refused (cap,
+      // provider errors), makes no kernel call by design. Measured, not NOT_EXECUTED, only when the
+      // record proves that cause (lNoCallCause); anything else falls through to NOT_EXECUTED (og/llm-boot).
+      const lCause = rep.attempt === "L" && B.n === 4 ? lNoCallCause(B, rep, s) : null;
+      if (lCause) {
         lNoCall += 1;
+        measure(R, `l_steps_without_kernel_call_${lCause}`);
         continue;
       }
       allRan = false;
