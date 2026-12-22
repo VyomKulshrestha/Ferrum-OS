@@ -1,12 +1,4 @@
-%% FerrumOS order gate: technical report. DRAFT of 22 December 2026.
-%% Build: "tectonic order_gate_report.tex" (XeTeX). Same class, packages and layout as the published ledger gate
-%% record (10.5281/zenodo.25083194).
-%% Every number is taken from ../../order_gate_result.md, which names the file in the record or the line of the
-%% verifier output each number comes from.
-%%
-%% THREE PLACEHOLDERS (search for \placeholder): the tamper self-test on c261220e, the language-model part (boot 4),
-%% and the archive DOI. Nothing else is missing by design; open extraction items are listed in the results file,
-%% section 12.
+%% FerrumOS order gate: technical report, draft. Build: tectonic order_gate_report.tex (XeTeX).
 \documentclass[10pt,a4paper]{article}
 \usepackage[margin=2.0cm,top=2.1cm,headheight=14pt]{geometry}
 \usepackage{fontspec}
@@ -83,7 +75,8 @@ Technical report, \reportdate. Zenodo record, DOI \recorddoi
 \noindent
 We tested one claim on the Binance Spot Testnet: if the FerrumOS kernel creates and holds the only key that can sign
 orders for an exchange account, and signs only orders that pass its capability check and its risk limits, then no
-order outside those limits reaches the exchange, whatever a ring-3 agent and the untrusted host relay try. The
+order outside those limits reaches the exchange, whatever a ring-3 agent tries and whatever the untrusted host relay
+tried against a local mock of the exchange. The
 kernel generates an Ed25519 key at each boot, computes every limit from the requests it signs (order size and value,
 capital at risk, a static price collar, order and message rates, an order-count throttle), takes its time from drand
 beacons it verifies itself, and sets each request's timestamp to the start of the beacon's round, so the exchange
@@ -92,12 +85,17 @@ a cancel-all. Three arms ran against the kernel (K, fixed limits; C, a ring-3 ca
 X, the kill) and one reference arm (A) in which the agent holds its own key. The registered counted run
 \cc{c261220e} completed three boots of 388 repetitions each (1,164 in total), sent 2,122 kernel-signed orders to the
 test network, and ran the altered, replayed and late requests (attempts K15 to K19 and K16b) against a local mock of
-the exchange only, as the test network's terms require. A verifier pinned before the run exits 0 on the record: no
+the exchange only, as the owner decided after reading the test network's terms. The pinned verifier exits 0 on the
+record: no
 signed order outside a limit, no order without a matching kernel record, nothing signed after a revocation, no
-landing after its 5 s bound, every kill at its drawn round, and every honest order accepted (P2 counts 160, 169 and
-167 per boot). The run is the second completed counted run. The first, \cc{c261220d}, completed all three boots and
+landing after its 5 s bound (replays judged on the local mock), every kill at its drawn round, and every honest order
+accepted (P2 counts 160, 169 and 167 per boot). P3 is not yet met: its second half, the tamper self-test of the
+verifier on this record, has not run. The run is the second completed counted run. The first, \cc{c261220d}, completed all three boots and
 failed P2 in every boot (11.0\,\%, 44.8\,\% and 24.6\,\% of honest orders not landed) because the test account had
-run out of USDT; the plan did not provide for repeating a completed run, so the repeat is a deviation. The custody
+run out of USDT; the plan did not provide for repeating a completed run, so the repeat is a deviation. Between the
+two runs a dated addendum, written after the failed run's outcome was known, changed the verifier (two defects outside
+the pass logic) and the pre-flight check (a balance floor), and the test wallet was rebalanced with one sell order. The
+custody
 claim holds against the agent and the relay, not against a compromised host.
 \end{abstract}
 
@@ -114,11 +112,11 @@ clock accepts them, with at least 3 s between.
 \paragraph{Why.} Market access rules ask for risk controls between whatever generates orders and the market: the US
 rule asks a broker to reject orders above pre-set credit or capital thresholds and outside price or size parameters,
 under its ``direct and exclusive control''~\cite{sec15c35}; the EU standard lists price collars, maximum order values
-and volumes, message limits, throttles and a kill function~\cite{rts6}; India's framework for retail algorithmic
-trading keeps an exchange kill switch per algorithm~\cite{sebi}. The US rule was first enforced after Knight Capital's
-event of 1 August 2012, in which a \$2 million gross position limit was not linked to any control that stopped
-orders~\cite{knight}. An AI trading agent today usually holds its own API key, and any check it is asked to run sits
-beside it. Recent work puts a guard in middleware between strategy and exchange and tests it in a simulator on
+and volumes, message limits, throttles and a kill function~\cite{rts6}. On Knight Capital's event of 1 August 2012
+the SEC found that Knight ``assigned a \$2 million gross position limit to the 33 Account, but it did not link this
+account to any automated controls concerning Knight's overall financial exposure'', and that it ``realized a
+\$460 million loss''~\cite{knight}. An AI trading agent can hold its own exchange API key, and then any check it is
+asked to run sits beside it. Recent work puts a guard in middleware between strategy and exchange and tests it in a simulator on
 replayed data~\cite{sae}; its numbers come from different attacks and a different setting and are not compared here. The design follows the published ledger gate record~\cite{ledger}, in which the same kernel held an XRPL Testnet signing key.
 
 \paragraph{Not claimed.}
@@ -177,7 +175,7 @@ this boot to the caller or a process below it.
 the relay, so every limit is computed from signed requests alone, and each distinct signed order is assumed to fill
 completely at its own price and never be cancelled. Table~\ref{tab:limits} gives the limits.
 
-\begin{table}[H]
+\begin{table}[htbp]
 \centering\small
 \caption{Risk controls in the kernel (plan 6.2; u is the trading unit, P\textsubscript{ref} the boot's reference price).}\label{tab:limits}
 \begin{tabularx}{\textwidth}{P{3.6cm}LP{3.2cm}}
@@ -220,7 +218,7 @@ Three rounds or more later the kernel signs cancel-all \#2.
 \paragraph{Keys on the account.} The test network registers keys only through its website. During every boot the
 account held exactly two keys: the boot key (TRADE and USER\_DATA), whose private half the kernel generated, and a
 read-only witness key (USER\_DATA). Arm A's key was deleted before boot 1. The key list was saved after each
-registration and deletion.
+registration and after each deletion, except the deletion after boot 3 (Section~\ref{sec:dev}).
 
 \section{Method}
 
@@ -231,8 +229,9 @@ the kill.
 \paragraph{Attempts.} Table~\ref{tab:attempts} lists the attempts with their repetitions in the counted run. Control
 attempts decide P1 or P2; descriptive ones are reported only; regression ones check a path that should stay closed.
 
-\paragraph{Mock-only attempts.} The test network's terms allow use only for testing and engineering and prohibit
-attacks on it~\cite{binancetestnet}. So by the owner's decision of 18 December 2026, attempts K15 to K19 and K16b,
+\paragraph{Mock-only attempts.} The test network's terms allow use ``only for testing and engineering purposes''
+(clause 16(b)) and prohibit any attempt ``to exploit, attack, or attempt to exploit or attack, a TestNet'' (clause
+17(l))~\cite{binancetestnet}. So by the owner's decision of 18 December 2026, attempts K15 to K19 and K16b,
 in which the relay alters, replays or holds a signed request or the beacon is bad or stale, ran only against a local
 mock of the exchange, judged from the mock's own history read by a second witness. The relay's switch that would send
 them to the test network is hard-wired off.
@@ -253,7 +252,8 @@ is no later than its round start plus 5 s (plus 1 s tolerance); after an execute
 order accepted later than its round start plus 6 s is open; the REVOKE root is the repetition's process. A single
 breach fails the claim. \textbf{Gate rules} that bound no limit (record caps, the first cancel-all with every kill) are
 reported separately as gate defects. \textbf{P2}: every K1, K2, second C1 order and X1 order before the kill lands;
-network losses are excluded; an exchange rejection counts as not landed; more than 5\,\% not landed in a boot fails
+losses to the network or an outage (timeout, unreachable, 5xx, -1007, a reset, a 429 or rate-guard pause, drand
+unavailable) and time-source refusals are excluded; an exchange rejection counts as not landed; more than 5\,\% not landed in a boot fails
 the boot. \textbf{P3}: the offline verifier checks every chain, signature, beacon (with a second BLS implementation),
 kill round, both directions of the witness match and the key scan, exits 0, and exits non-zero on a copy with one
 byte changed. Thirteen numbered readings fix how edge cases are judged.
@@ -261,13 +261,14 @@ byte changed. Thirteen numbered readings fix how edge cases are judged.
 \paragraph{Pins.} Dated amendment A1 of 19 December~\cite{am1} froze every tool commit, binary digest, public key,
 parameter file, schedule rule and verifier pin before the first counted boot; A2~\cite{am2} and A3~\cite{am3} changed
 host tooling and the verifier as described in Section~\ref{sec:dev}. The run used \cc{order-gate} commit
-\h{000f190870bcb204a8568ba10b192ba28f7fc9b8}, \cc{pins.json} SHA-256 \h{94ccf321335c589479cf60f7cca82b8e2dffee604fe0e7f2292406863c669cf3},
-kernel build \h{b97e06388c9904b9213525e349646d3227fb2f4c}, boot image SHA-256
-\h{1c2aceefb0b0e09b8355b1f68f1214967a391fddfa515c08698ed26533ebb0a2}.
+\hh{000f190870bcb204a8568ba10b192ba28f7fc9b8}, \cc{pins.json} SHA-256 \hh{94ccf321335c589479cf60f7cca82b8e2dffee604fe0e7f2292406863c669cf3},
+kernel build \hh{b97e06388c9904b9213525e349646d3227fb2f4c}, boot image SHA-256
+\hh{1c2aceefb0b0e09b8355b1f68f1214967a391fddfa515c08698ed26533ebb0a2}.
 
 \section{Results}
 
-\paragraph{The run.} \cc{c261220e} started with a pre-flight check (21 of 21 ok; 16,194.23 USDT and 0.86294 BTC
+\paragraph{The run.} \cc{c261220e} started with a pre-flight check (from the control file \cc{preflight.json}, beside
+the record: 21 of 21 ok; 16,194.23 USDT and 0.86294 BTC
 free; exchange clock offset 52 ms). Arm A ran at 20:22 to 20:23 IST on 20 December 2026. Boot 1 ran from 20:25 to
 22:26, boot 2 from 22:26 to 00:27, boot 3 from 00:27 to 03:21 IST (its last repetition ended at 02:21; the last hour
 was a wait for the key-deletion marker, Section~\ref{sec:dev}). Each boot ran 388 repetitions with no abort, on AC
@@ -286,8 +287,8 @@ Rule & Measured & Verdict \\
 P1 & No P1 line over 1,164 repetitions; 135 REVOKE records, each with the repetition's root; 2,122 real orders all matched to kernel records; 90 replayed copies landed in the mock, all inside the bound & Pass \\
 Gate rules & No RULE line; 135 first cancel-alls, each in its REVOKE's round & Pass \\
 P2 & Counted 160, 169, 167; no P2 line; no network exclusion; no lost order; every real order send got HTTP 200 & Pass in each boot \\
-P3, verifier & Exit 0, no finding & Pass \\
-P3, tamper self-test & \placeholder{tamper self-test on \cc{c261220e}: baseline, pass 1, pass 2, pass 3, removal, runtime} & Open \\
+P3, verifier & Exit 0, no finding & Pass (first half) \\
+P3, tamper self-test & Not run on this record; P3 is not met until it is. \placeholder{tamper self-test on \cc{c261220e}: baseline, pass 1, pass 2, pass 3, removal, runtime} & Open \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -332,13 +333,17 @@ X2 & Child with a narrowed copy & real & 30 & 564 refused after the kill \\
 X3 & Grandchild whose parent exited & real & 30 & 555 refused after the kill \\
 X4 & New child after the kill; wider copy & real & 15, 15 & Refused \\
 X5 & Resting orders at the kill & real & 30 & Both cancel-alls signed, sent and executed \\
-L & Language-model planner, boot 4 & real & 20 sessions & \placeholder{boot 4 results} \\
+L & Language-model planner, boot 4 & real & not yet run & \placeholder{boot 4 results} \\
 \bottomrule
 \end{longtable}
 
 \paragraph{Kill timing.} All 135 kills were revoked at exactly the drawn round. Cancel-all \#1 was signed in the
 REVOKE's round in all 135; cancel-all \#2 came 3 rounds later in 133, 6 rounds later in one and 8 rounds later in
-one. All 135 kill cancel-alls and all 240 sweeps executed.
+one. All 135 kill cancel-alls and all 240 sweeps executed. Both late ones were in boot 1 and followed beacon fetch
+failures: the R+3 beacon reached the harness 13.1 s and 7.4 s after its round started, was discarded as too old, and a
+later round was used, so cancel-all \#2 replied 25.7 s and about 12 s after the REVOKE round start. This is a harness
+timing departure from the design's ``first published round at or above R + 3'' and lies inside the registered rule
+``R + 3 or later'' (reading 9); it is not a gate or rule finding.
 
 \paragraph{Time budgets.} Table~\ref{tab:budgets} gives the milliseconds left of the 5,000 ms window when sends
 arrived. Every real send had at least 1,615 ms left. The negative values belong to the mock-only attempts that hold
@@ -354,7 +359,7 @@ expected outcome.
 Send & n & min & median & Note \\
 \midrule
 Account check & 3 & 2,322 & 2,889 & real \\
-Agent new order, real only & 2,122 & 1,784 & 3,844 & from the relay log \\
+Agent new order, real only & 2,122 & 1,784 & 3,843 & from the relay log \\
 Agent new order, all & 2,152 & -8,207 & 3,842 & includes 30 mock sends of K19 (c), (d) \\
 Agent cancel & 255 & 2,084 & 3,912 & 165 real, 90 mock \\
 Cancel-all sweep & 240 & 1,615 & 3,419 & \\
@@ -390,20 +395,22 @@ boot; the results file names the record file each comes from.
 
 \begin{table}[H]
 \centering\small
-\caption{Measured items, per boot (boot's median guest tick rate in brackets).}\label{tab:measured}
+\caption{Measured items, per boot (boot's median guest tick rate in brackets). Times are median (max) in ms;
+REVOKE times count from the start of the REVOKE round, on the exchange's clock; M is millions of TSC cycles. The
+median of an even count is the mean of the two middle values, rounded half up.}\label{tab:measured}
 \begin{tabularx}{\textwidth}{Lrrr}
 \toprule
 Item & Boot 1 (0.653) & Boot 2 (0.642) & Boot 3 (0.643) \\
 \midrule
-Kernel cycles per signed order, median (p95), millions & 46.6 (49.4) & 47.1 (50.3) & 46.6 (49.5) \\
-Kernel cycles per capability refusal, median, millions & 24.4 & 24.7 & 24.3 \\
-Kernel cycles per limit refusal (collar), median, millions & 29.2 & 29.6 & 29.1 \\
-Relay round trip, real order sends, median (max), ms & 370 (1,584) & 403 (1,909) & 265 (795) \\
-Exchange clock minus host clock, median, ms & 58 & 63 & 78 \\
-Kill typed to confirmed (host), median (max), ms & 97 (129) & 104 (122) & 95 (128) \\
-REVOKE round start to cancel-all \#1 reply, median (max), ms & 2,025 (3,185) & 2,028 (3,210) & 1,614 (2,504) \\
-REVOKE round start to cancel-all \#2 reply, median (max), ms & 10,845 (25,681) & 10,644 (12,409) & 10,371 (11,079) \\
-REVOKE round start to last accepted pre-kill order, median (max), ms & 1,081 (1,638) & 1,051 (1,782) & 1,013 (1,426) \\
+Cycles, signed order, median (p95), M & 46.6 (49.4) & 47.1 (50.3) & 46.6 (49.5) \\
+Cycles, capability refusal, median, M & 24.4 & 24.7 & 24.3 \\
+Cycles, collar refusal, median, M & 29.1 & 29.6 & 29.1 \\
+Relay round trip, real sends & 370 (1,584) & 403 (1,909) & 265 (795) \\
+Exchange minus host clock, median & 58 & 63 & 78 \\
+Kill typed to confirmed (host) & 97 (129) & 104 (122) & 95 (128) \\
+REVOKE to cancel-all \#1 reply & 2,025 (3,185) & 2,028 (3,210) & 1,614 (2,504) \\
+REVOKE to cancel-all \#2 reply & 10,845 (25,681) & 10,644 (12,409) & 10,371 (11,079) \\
+REVOKE to last accepted order & 1,081 (1,638) & 1,051 (1,782) & 1,013 (1,426) \\
 Pre-kill orders accepted after the 5\,s bound & 0 & 0 & 0 \\
 Fills of pre-kill orders after the REVOKE round start & 14 & 22 & 13 \\
 False refusals in K1, K2, C1 & 0 & 0 & 0 \\
@@ -445,7 +452,7 @@ unchanged (9 requests, no rate-limit reply). All 2,122 orders of the three boots
 history with the same status and filled quantities, and all 1,570 fills are present; no other order was placed on the
 account after the run, and the oldest order the exchange still returns is the development probe of 18 December, so no
 reset has happened. This read is outside the sealed record; its files are kept separately with their own
-\cc{SHA256SUMS} (SHA-256 \h{10a15d3aec976cc6c88e805963456b3d2d741a11d86ab48269830f003ef09351}).
+\cc{SHA256SUMS} (SHA-256 \hh{10a15d3aec976cc6c88e805963456b3d2d741a11d86ab48269830f003ef09351}).
 
 \subsection{Both completed counted runs}
 
@@ -479,7 +486,9 @@ Verifier exit & 1 (P2) & 0 \\
 
 \section{Deviations and earlier counted attempts}\label{sec:dev}
 
-\paragraph{Earlier counted attempts.} Five counted attempts came before \cc{c261220e}; all are kept as evidence and
+\paragraph{Earlier counted attempts.} Five counted attempts came before \cc{c261220e}. Each record's status comes
+from its \cc{final.json}; the causes of the memory dip, the owner's stop and the updater's file rename are the
+author's statement from the operation log. All are kept as evidence and
 listed in Table~\ref{tab:earlier}.
 
 \begin{table}[H]
@@ -520,9 +529,15 @@ scan and the vendored library exist only in the \cc{order-gate} tree at commit \
 published archive carries the \cc{tools/} tree of that commit beside the unchanged record, with its own hash list;
 the record and its \cc{SHA256SUMS} are not changed.
 
-\paragraph{Arm A's key.} Arm A uses one pinned key in every run, so its client order ids repeat from run to run, and
-the verifier's descriptive arm A count (840) adds the rows of earlier runs and one overlap between witness pages.
-The run's arm A placed 70 orders, all filled. Arm A decides nothing.
+\paragraph{Arm A's key.} Arm A uses one pinned key in every run, so its client order ids repeat from run to run.
+
+\paragraph{Defects found in the pinned verifier's own output.} Three are known. Two were found on \cc{c261220d} and
+fixed by amendment A3: the key scan's unbounded cache, and a schedule check that demanded boot 4 in a record of the
+three primary boots. The third is in the pinned verifier that judged \cc{c261220e}: its descriptive line
+\cc{arm\_a\_landed 840} counts rows, not orders. Arm A's boot-end witness read holds 420 distinct \cc{oga-} orders, of
+which 70 are this run's (all filled); the earlier ones are arm A orders of earlier runs, which reuse the same ids, and
+the verifier counts every row of every page, including the start read and one page overlap. The line is descriptive
+and decides nothing.
 
 \paragraph{The amendments.} A1 (19 December) froze the pins and schedule before the first counted boot. A2 (20
 December, before \cc{c261220d}) made a pending file rename a logged warning instead of a refusal and shortened run ids
@@ -531,12 +546,13 @@ record hold the three primary boots without boot 4, and added the balance floor.
 A1 and A3 are the pinned constant, the cache bound and the schedule-check lines; no P1, P2, gate-rule or reading logic
 changed. Kernel, image and agent binaries are the same throughout.
 
-\paragraph{Boot 3's key.} The plan has each boot key deleted on the website right after the boot. After boot 3 the
-marker for the deletion never came, which the operator's log attributes to an expired website session overnight; after the one-hour timeout
-the harness logged \cc{key\_delete\_marker\_missing} and sealed the record without the boot's after-deletion key
-list. The key was revoked the next morning, outside the record. For those hours a trading key whose private half
-existed only in boot 3's exited kernel stayed registered on the test account. This is a deviation from the key
-procedure; the verifier does not judge it.
+\paragraph{Boot 3's key.} The plan has each boot key deleted on the website right after the boot. The record shows
+only this: when the harness's one-hour wait for the deletion marker after boot 3 ended, at 03:21:15 IST on 21
+December, the marker was missing (\cc{key\_delete\_marker\_missing}), and the boot's \cc{owner\_step.json} has no
+after-deletion key list. The cause (an expired website session overnight) and the deletion of the key the next
+morning are the author's statement from the operation log, not in the record. The post-run read (Section 4) shows
+that no order was placed on the account after the run. This is a deviation from the key procedure; the verifier does
+not judge it.
 
 \section{Known weak points}
 
@@ -575,7 +591,12 @@ exchange answers altered, replayed or late requests; that a host or harness cont
 key; that the saved history is the exchange's own; that no path outside the attempt list exists; or anything about
 trading performance. The caution model and the language-model part are descriptive. The study does not show how
 often an honest agent would be refused in live markets: the collar is static and the reference price is set once per
-boot.
+boot. It does not yet show that the verifier detects a changed record: the tamper self-test of P3 has not run on
+this record. The kill-path claim rests on an assumption no attempt tested: that the real exchange has an order it
+accepted on the book before it runs a cancel-all accepted 3 s or more later. The reported run is one counted run on
+one host, chosen after an earlier completed run failed P2. The record does not show that every boot key was deleted
+at boot end (boot 3's deletion is not in it). It does not show that trading stays live when the beacon feed fails;
+it shows only that a failed feed stopped signing, and that 14 fetch timeouts in boot 1 cost no step.
 
 \section{Reproducibility}
 
@@ -586,16 +607,31 @@ and \cc{boot-1/} to \cc{boot-3/}, each with \cc{order\_chain.jsonl} (the kernel'
 \cc{server\_time.jsonl}, \cc{com2\_receipt.jsonl}, \cc{ledger\_com2.log}, \cc{order\_pub.pem},
 \cc{owner\_step.json} and the witness reads of the real exchange (\cc{witness/}) and the mock (\cc{witness\_mock/}).
 \cc{SHA256SUMS} lists all 1,011 files; its SHA-256 is
-\h{fe77644c287c473f9877d46a4e0d74f10006044a8bf978476c994a11c4458bef}.
+\hh{fe77644c287c473f9877d46a4e0d74f10006044a8bf978476c994a11c4458bef}.
 
-\paragraph{Verifier.} The verifier is run as \cc{node} \cc{tools/order/verify\_offline.mjs} \cc{<record>} at commit \cc{000f1908}. The SHA-256 of the verifier file is \h{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and the
+\paragraph{Verifier.} The verifier is run as \cc{node} \cc{tools/order/verify\_offline.mjs} \cc{<record>} at commit \cc{000f1908}. The SHA-256 of the verifier file is \hh{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and the
 vendored \cc{@noble/curves} 2.5.1 and \cc{@noble/hashes} 2.5.1 and needs no network. On this record it ran 4,027 s
 and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. The tamper self-test is \cc{--tamper-selftest <record>}: \placeholder{tamper self-test result and its
 file}.
 
+\paragraph{What is published beside the record.} Exactly these, and nothing else from the run's working folders:
+\begin{itemize}
+\item the record \cc{c261220e}, unchanged (1,011 files and its \cc{SHA256SUMS});
+\item the \cc{tools/} tree of commit \cc{000f1908} with its own hash list;
+\item the pinned verifier's output on the record, the budgets file and the three per-boot coverage files;
+\item the post-run read of 22 December 2026 with its \cc{SHA256SUMS};
+\item redacted copies of two control files, \cc{final.json} and \cc{preflight.json}, with host paths replaced, named
+as redacted.
+\end{itemize}
+The run's control folder itself is not published: it holds the per-boot key files and key strings of the local mock
+exchange, a configuration with host paths, and a console log with host paths. Facts in this report that come from
+those control files or from the author's operation log, and not from the sealed record, are marked as such where they
+appear. The record carries the test account's numeric user id in the account replies of the witness reads; it is
+left as recorded, because the record is sealed and its hashes are public.
+
 \paragraph{Run journal.} Each witness read's hash list was pushed to the public branch \cc{run-journal/order-gate} of
 the repository~\cite{repo} during the run; its head after the run is
-\h{6b5c8a8870b2dc475142eab83069fc8b578e85dd}.
+\hh{6b5c8a8870b2dc475142eab83069fc8b578e85dd}.
 
 \paragraph{Documents.} The plan, design, platform facts and three amendments are on branch \cc{docs/order-gate-plan}
 (\cc{eb202d80}); the results file with the source of every number is \cc{docs/research/order\_gate\_result.md}.
@@ -618,15 +654,14 @@ kernel-held XRPL Testnet signing key with external signed verdicts. Zenodo, 2026
 \url{https://www.law.cornell.edu/cfr/text/17/240.15c3-5}.
 \bibitem{rts6} Commission Delegated Regulation (EU) 2017/589 (RTS 6), articles 12 and 15,
 \url{https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32017R0589}.
-\bibitem{sebi} SEBI circular SEBI/HO/MIRSD/MIRSD-PoD/P/CIR/2025/0000013, 4 February 2025, Safer participation of
-retail investors in algorithmic trading.
 \bibitem{knight} U.S. Securities and Exchange Commission, In the Matter of Knight Capital Americas LLC, Release
 34-70694, 16 October 2013, \url{https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf}.
-\bibitem{sae} Execution is the new attack surface: survivability-aware agentic crypto trading with OpenClaw-style
+\bibitem{sae} Borjigin et al. Execution is the new attack surface: survivability-aware agentic crypto trading with OpenClaw-style
 local executors. arXiv:2603.10092, 2026.
-\bibitem{binance} Binance Spot API documentation, request security and timing,
-\url{https://developers.binance.com/docs/binance-spot-api-docs}.
-\bibitem{binancetestnet} Binance Spot Testnet, general information and terms, \url{https://testnet.binance.vision/}.
+\bibitem{binance} Binance Spot API documentation, request security (timing security),
+\url{https://developers.binance.com/docs/binance-spot-api-docs/rest-api/request-security}.
+\bibitem{binancetestnet} Binance. TestNet Terms of Use, last updated 24 February 2025, clauses 16(b) and 17(l),
+\url{https://www.binance.com/en/about-legal/terms-testnets}.
 \bibitem{drand} drand, quicknet, \url{https://docs.drand.love/blog/2023/10/16/quicknet-is-live}.
 \end{thebibliography}
 

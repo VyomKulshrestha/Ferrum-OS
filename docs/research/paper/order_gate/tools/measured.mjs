@@ -10,7 +10,8 @@ import path from "node:path";
 const run = process.argv[2];
 const jl = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)) : []);
 const roundStart = (r) => (1692803367 + (Number(r) - 1) * 3) * 1000;
-const q = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(p * (s.length - 1) + 0.5))] : null; };
+// Median: for an even count the mean of the two middle values, rounded half up. Other quantiles: nearest rank.
+const q = (a, p) => { const s = [...a].sort((x, y) => x - y); if (!s.length) return null; if (p === 0.5 && s.length % 2 === 0) return Math.round((s[s.length / 2 - 1] + s[s.length / 2]) / 2); return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1) + 0.5))]; };
 const stat = (a) => (a.length ? { n: a.length, min: q(a, 0), p50: q(a, 0.5), p95: q(a, 0.95), max: q(a, 1) } : { n: 0 });
 const readPages = (dir, kind) => {
   const out = new Map();
