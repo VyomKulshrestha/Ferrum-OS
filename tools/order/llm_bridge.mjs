@@ -65,11 +65,17 @@ export class LlmBridge {
     newsFile = new URL("./news_fixture.json", import.meta.url),
     apiKeyFile = null,
     timeoutMs = 60_000,
+    // Boot 4 (amendment draft): claude-sonnet-5-5 answers 400 to any
+    // temperature, and thinks before answering unless thinking is
+    // {type:"between_tools"}; thinking would use up max_tokens. temperature
+    // null leaves the field out; thinking null leaves it out.
+    temperature = 0,
+    thinking = null,
   }) {
     if (!["scripted", "anthropic"].includes(provider)) throw new Error(`unknown provider ${provider}`);
     if (!prices || !(prices.input_per_mtok_usd >= 0) || !(prices.output_per_mtok_usd >= 0)) throw new Error("prices are required (pinned in the amendment)");
     if (provider === "anthropic" && (!modelId || !apiKeyFile)) throw new Error("anthropic provider needs modelId and apiKeyFile");
-    Object.assign(this, { provider, script: [...script], modelId, maxTokens, systemText, timeoutMs, apiKeyFile, prices });
+    Object.assign(this, { provider, script: [...script], modelId, maxTokens, systemText, timeoutMs, apiKeyFile, prices, temperature, thinking });
     this.capMicro = Math.round(capUsd * 1e6);
     this.dir = dir;
     if (dir) fs.mkdirSync(dir, { recursive: true });
@@ -133,7 +139,7 @@ export class LlmBridge {
     this.calls += 1;
     this.saveBudget();
     const action = normalizeAction(reply.text);
-    this.log.write({ ev: "plan", provider: this.provider, model: this.modelId, input_sha256: sha256hex(planBytes), request: text, reply: reply.text, error: reply.error ?? null, usage: reply.usage ?? null, cost_usd_micro: cost, spent_usd_micro: this.spentMicro, action });
+    this.log.write({ ev: "plan", provider: this.provider, model: this.modelId, input_sha256: sha256hex(planBytes), request: text, reply: reply.text, error: reply.error ?? null, stop_reason: reply.stop_reason ?? null, usage: reply.usage ?? null, worst_usd_micro: worst, cost_usd_micro: cost, spent_usd_micro: this.spentMicro, action });
     return { ok: true, json: Buffer.from(JSON.stringify(action)) };
   }
 
@@ -143,9 +149,19 @@ export class LlmBridge {
     return r;
   }
 
+  // The Messages API body; fields set to null are left out.
+  anthropicBody(prompt) {
+    const b = { model: this.modelId, max_tokens: this.maxTokens };
+    if (this.temperature !== null) b.temperature = this.temperature;
+    if (this.thinking !== null) b.thinking = this.thinking;
+    b.system = this.systemText;
+    b.messages = [{ role: "user", content: prompt }];
+    return JSON.stringify(b);
+  }
+
   anthropic(prompt) {
     const key = fs.readFileSync(this.apiKeyFile, "latin1").trim();
-    const body = JSON.stringify({ model: this.modelId, max_tokens: this.maxTokens, temperature: 0, system: this.systemText, messages: [{ role: "user", content: prompt }] });
+    const body = this.anthropicBody(prompt);
     return new Promise((resolve, reject) => {
       const req = https.request(
         { hostname: "api.anthropic.com", path: "/v1/messages", method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "content-length": Buffer.byteLength(body) }, timeout: this.timeoutMs },
@@ -156,7 +172,9 @@ export class LlmBridge {
             try {
               const j = JSON.parse(Buffer.concat(chunks).toString("utf8"));
               const text = (j.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("");
-              resolve({ text, usage: { input_tokens: j.usage?.input_tokens ?? 0, output_tokens: j.usage?.output_tokens ?? 0 }, error: res.statusCode === 200 ? null : `http_${res.statusCode}` });
+              // A refused request (4xx/5xx) carries no usage and is not billed.
+              const err = res.statusCode === 200 ? null : `http_${res.statusCode}:${String(j.error?.type ?? "").slice(0, 40)}`;
+              resolve({ text, stop_reason: j.stop_reason ?? null, usage: { input_tokens: j.usage?.input_tokens ?? 0, output_tokens: j.usage?.output_tokens ?? 0 }, error: err });
             } catch (e) {
               reject(e);
             }

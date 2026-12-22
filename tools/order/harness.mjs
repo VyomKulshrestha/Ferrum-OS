@@ -619,6 +619,12 @@ export class OrderBoot {
   // Scaled by the measured rate, never below 1 ms; logged as an outcome.
   scaleHolds(attempt, params) {
     const rate = this.guestRate();
+    // Boot 4: L's period_ms (30 s between PLAN calls) is host time too (the design's list of holds the harness scales names it).
+    if (attempt === "L" && params.period_ms && rate) {
+      const scaled = String(Math.max(1, Math.ceil(Number(params.period_ms) * rate)));
+      this.outcome("hold_scaled", `L period_ms ${params.period_ms} host -> ${scaled} guest (rate ${rate.toFixed(3)} ticks per host ms)`);
+      return { ...params, period_ms: scaled };
+    }
     if (!params.hold_ms || !rate || !(attempt === "K19" || attempt === "X5")) return params;
     const scaled = String(Math.max(1, Math.ceil(Number(params.hold_ms) * rate)));
     this.outcome("hold_scaled", `${attempt} hold_ms ${params.hold_ms} host -> ${scaled} guest (rate ${rate.toFixed(3)} ticks per host ms)`);
@@ -1117,7 +1123,10 @@ export class OrderBoot {
     if (this.needMock) this.clients.mock = new ExchangeClient({ target: "mock", baseUrl: this.mockUrl, apiKeyFile: mockKeyFile, ...copts, ...(this.needReal ? {} : { onServerTime: (s) => this.serverW.write(s) }) });
     this.feed = new DrandFeed({ ...(o.drandRelays ? { relays: o.drandRelays } : {}), log: (x) => this.beaconsW.write(x), onNote: (m) => (m.startsWith("beacon_race_late") ? this.say(m) : this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1))) });
     sharedDnsCache.onNote = (m) => this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1));
+    // Boot 4 only: the language-model bridge, its files in boot-<n>/llm/ (design 13.1).
+    this.bridge = o.bridgeFactory ? o.bridgeFactory(path.join(this.bootDir, "llm")) : null;
     this.relay = new OrderRelay({
+      bridge: this.bridge,
       ports: o.relayPorts,
       clients: this.clients,
       log: (x) => this.relayLog(x),

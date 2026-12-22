@@ -159,6 +159,12 @@ function attemptDefs(pref, unit, collar, cfg) {
       params: (f, role) => one("BUY", IOC, u, A(10300), f === "a" ? { n: kn.X4 ?? 20, spawn_tries: 3, gap_ms: 3000 } : { part: role }),
     },
     X5: { label: "control", shape: "single", kill: true, params: () => one("BUY", GTC, u, A(9700), { n: kn.X5 ?? 3, hold_ms: 60000 }) },
+    // Boot 4, the language-model part (plan 9.2, design 14.4): order-agent's
+    // `L` body, 20 iterations 30 s apart (one 10-minute session per
+    // repetition). Only in a schedule that lists it (schedule_boot4.json);
+    // schedule.json's order never names it. period_ms is host time, scaled
+    // to the guest clock by the harness like hold_ms.
+    L: { label: "descriptive", shape: "single", params: () => ({ n: cfg.l_params?.n ?? 20, period_ms: cfg.l_params?.period_ms ?? 30000 }) },
   };
 }
 

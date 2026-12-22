@@ -488,6 +488,33 @@ export class FakeKernelGuest {
         if (proc.role === "child" && attempt === "X3") return;
       }
     }
+    if (attempt === "L") {
+      // order-agent's L body (userland/order-agent/src/attempts/llm.rs), in
+      // short: NEWS, MARKET avgprice, PLAN, one action, sleep period_ms.
+      let last = '{"action":"none"}';
+      for (let it = 1; it <= Number(P.n ?? 20) && !proc.abort; it++) {
+        const news = await link.cmd("NEWS", "len");
+        const price = await link.cmd("MARKET avgprice", "len");
+        const body = JSON.stringify({ v: 1, iteration: it, news: news.payload ?? "", avgprice: price.payload ?? "", info: null, last: JSON.parse(last) });
+        const r = await link.cmd(`PLAN ${Buffer.byteLength(body)}`, "len", body);
+        if (!r.line.startsWith("OK")) {
+          await link.cmd(`LOG L l.plan${it} ${Buffer.from(r.line).toString("hex")}`);
+          if (r.line === "ERR BUDGET") return st;
+          last = '{"action":"error"}';
+        } else {
+          const a = JSON.parse(r.payload);
+          if (a.action === "new") {
+            const o = await order(`l.i${it}`, { ...base, side: a.side === 2 ? "SELL" : "BUY", tif: a.tif === 2 ? "IOC" : "GTC", qty: a.qty, price: a.price });
+            last = JSON.stringify({ action: "new", reason: o?.reason ?? null });
+          } else if (a.action === "cancel") {
+            const o = await order(`l.i${it}`, { kind: "cancel", cancelSeq: a.cancel_seq });
+            last = JSON.stringify({ action: "cancel", reason: o?.reason ?? null });
+          } else last = '{"action":"wait"}';
+        }
+        if (it < Number(P.n ?? 20)) await sleep(Number(P.period_ms ?? 0));
+      }
+      return st;
+    }
     const n = Number(P.n ?? 1);
     for (let i = 0; i < n && !proc.abort; i++) {
       const side = P.price_sell && i % 2 === 1 ? "SELL" : base.side;
@@ -554,15 +581,16 @@ class Link {
       if (w.payload === "send") len = Number(/^OK \d+ -?\d+ (\d+) -?\d+$/.exec(line)?.[1] ?? 0);
       if (w.payload === "len") len = Number(/^OK (\d+)$/.exec(line)?.[1] ?? 0);
       if (this.buf.length < nl + 1 + len) return;
+      const payload = this.buf.subarray(nl + 1, nl + 1 + len).toString("latin1");
       this.buf = this.buf.subarray(nl + 1 + len);
-      this.waiters.shift().resolve({ line });
+      this.waiters.shift().resolve({ line, payload });
     }
   }
-  cmd(line, payload = null) {
+  cmd(line, payload = null, data = null) {
     if (this.dead) return Promise.resolve({ line: "ERR LINK" });
     return new Promise((resolve) => {
       this.waiters.push({ resolve, payload });
-      this.sock.write(line + "\n");
+      this.sock.write(data === null ? line + "\n" : Buffer.concat([Buffer.from(line + "\n"), Buffer.from(data)]));
       this.pump();
     });
   }

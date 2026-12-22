@@ -40,6 +40,7 @@ import { prepareJournal } from "./journal_publish.mjs";
 import { QemuGuest } from "./qemu_order.mjs";
 import { runArmA } from "./arm_a.mjs";
 import { DEFAULT_RELAYS, QUICKNET_CHAIN } from "./drand.mjs";
+import { bridgeFactoryFor } from "./llm_boot.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..");
@@ -295,10 +296,14 @@ export async function runFromControl(ctl, hooks = {}) {
     }
     const makeGuest = await guestFactoryFor(cfg, ctl, cfg.kind === "mock" ? hooks : {})();
     const nBoots = cfg.boots ?? 3;
+    // Boot 4 (language-model part) runs as its own run with first_boot 4 and
+    // a bridge built from cfg.llm (llm_boot.mjs); both absent for boots 1 to 3.
+    const firstBoot = cfg.first_boot ?? 1;
+    const bridgeFactory = cfg.llm ? bridgeFactoryFor(cfg) : undefined;
     const expectedRows = [];
     const bootLines = [];
     let haltWhy = null;
-    for (let boot = 1; boot <= nBoots; boot++) {
+    for (let boot = firstBoot; boot < firstBoot + nBoots; boot++) {
       if (fs.existsSync(path.join(ctl, "stop"))) break;
       // A restart Windows has scheduled would cut the boot (full1, 2026-12-19):
       // checked again before every boot, not only at pre-flight.
@@ -315,11 +320,12 @@ export async function runFromControl(ctl, hooks = {}) {
         guestFactory: makeGuest, exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", banFile, drandRelays: relays,
         witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, witnessEveryMs: cfg.witness?.every_ms ?? 600_000,
         registrationDir: cfg.registration?.dir ?? ctl, registrationTimeoutMs: cfg.registration?.timeout_ms ?? 30 * 60_000, deleteTimeoutMs: cfg.registration?.delete_timeout_ms ?? 30 * 60_000,
-        journal, shimPorts: cfg.shim_ports ?? undefined, marketFixtures: cfg.market_fixtures ? JSON.parse(fs.readFileSync(cfg.market_fixtures, "utf8")) : {},
+        journal, shimPorts: cfg.shim_ports ?? undefined, marketFixtures: cfg.market_fixtures ? JSON.parse(fs.readFileSync(cfg.market_fixtures, "utf8")) : {}, bridgeFactory,
         probe: { power: readPower, freeDisk: freeDiskMb, ...(cfg.test?.probe_ok && cfg.kind === "mock" ? { power: async () => ({ ac: true, battery_pct: 100 }) } : {}) },
         ...(cfg.kind === "mock" ? { ...(cfg.harness_opts ?? {}), ...(hooks.boot ?? {}) } : {}),
       });
       const r = await current.run();
+      current.bridge?.close();
       boots.push(r);
       bootLines.push(current.bootLine ?? null);
       if (current.reps) expectedRows.push({ boot, reps: current.reps });
@@ -329,7 +335,7 @@ export async function runFromControl(ctl, hooks = {}) {
     // Assembly: secrets the harness knows are scanned for before SHA256SUMS.
     const strings = [];
     for (const b of fs.readdirSync(ctl).filter((f) => /apikey\.txt$/.test(f))) strings.push(fs.readFileSync(path.join(ctl, b), "latin1").trim());
-    for (const f of [cfg.witness?.api_key_file]) if (f && fs.existsSync(f)) strings.push(fs.readFileSync(f, "latin1").trim());
+    for (const f of [cfg.witness?.api_key_file, cfg.llm?.api_key_file]) if (f && fs.existsSync(f)) strings.push(fs.readFileSync(f, "latin1").trim());
     for (const m of fs.readdirSync(cfg.registration?.dir ?? ctl).filter((f) => /registered\.json$/.test(f))) {
       try {
         const kf = JSON.parse(fs.readFileSync(path.join(cfg.registration?.dir ?? ctl, m), "utf8")).api_key_file;
@@ -341,7 +347,7 @@ export async function runFromControl(ctl, hooks = {}) {
     // Revision 6 (13.1): `boots` is the number of boots started, and the record
     // holds exactly boot-1 to boot-<n>.
     const folders = fs.existsSync(runDir) ? fs.readdirSync(runDir).filter((f) => /^boot-/.test(f)).sort() : [];
-    const want = boots.map((_, i) => `boot-${i + 1}`).sort();
+    const want = boots.map((_, i) => `boot-${firstBoot + i}`).sort();
     if (folders.join(",") !== want.join(",")) say(`OUTCOME record_boot_folders folders=${folders.join(",") || "none"} boots_started=${boots.length}`);
     const effectivePins = cfg.kind === "counted" ? pins.pins : filledPins(pins.pins, { repo: cfg.repo ?? REPO, image: cfg.image, bootLines, kind: cfg.kind, witnessKeyFile: cfg.witness?.key_file, armAKeyFile: cfg.kind === "mock" ? path.join(ctl, "arm_a_mock_key.pem") : cfg.arm_a?.key_file, armA: fs.existsSync(path.join(runDir, "arm_a")) });
     const manifest = { run_id: cfg.run_id, kind: cfg.kind, tools_commit: effectivePins.tools_commit, boots: boots.length };

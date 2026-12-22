@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "status": "Boot 4 only (language-model part L, plan 9.2, design 14.4); limits copied from schedule.json; registered only by the Boot 4 amendment",
+  "order": ["L"],
+  "reps_per_form": { "L": 20 },
+  "l_params": { "n": 20, "period_ms": 30000 },
+  "limits": {
+    "collar_bps": 500,
+    "orders_per_round": 1,
+    "msgs_per_round": 2,
+    "throttle": 200,
+    "k_max_units": 600000000,
+    "q_ord_units_of_u": 3,
+    "s_max_units_of_u": 12,
+    "unit_min_notional_units": 60000000
+  },
+  "overrides": {},
+  "step_timeout_ms": {
+    "default": 180000,
+    "L": 1800000
+  },
+  "kill_n": {}
+}
