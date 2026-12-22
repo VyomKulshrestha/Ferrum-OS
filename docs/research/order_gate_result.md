@@ -427,7 +427,7 @@ Comparison with the last in-run witness read of each boot (`compare_reread.mjs`)
 
 The re-read window (from arm A's start, 20 December 20:20 IST, to the read) holds 2,192 orders and 1,570 fills, which is exactly the run's 2,122 plus arm A's 70 orders and 1,498 plus 72 fills: no other order was placed on the account after the run. The oldest order the exchange still returns is order 5785313 of 18 December 2026 18:51:30 IST (`og-probe-rest-...`, the development probe), so no test-network reset has happened since before the study's first order. Balances at the re-read: 9,889.79939820 USDT and 0.99818000 BTC, the same as at the end of boot 3.
 
-## 17. Second-route check of headline numbers
+## 16. Second-route check of headline numbers
 
 `second_route.ps1 <run_dir>` recomputes five figures from different inputs or logic than the scripts above (raw substring counts, the operator's typed commands, the harness's pid-to-attempt map, the mock witness's history). All agree.
 
@@ -440,7 +440,7 @@ The re-read window (from arm A's start, 20 December 20:20 IST, to the read) hold
 | Beacon fetch failures | 14 (verifier) | raw `"error":"` count in `beacons.jsonl`: 14 / 0 / 0 | yes |
 
 The X1 pre-kill counts (90 + 99 + 97 = 286) also match the coverage files' 286 X1 signatures before the kill (section 4).
-## 16. What is not yet done
+## 17. What is not yet done
 
 1. Tamper self-test of the pinned verifier on `c261220e` (P3's second half).
 2. Boot 4, the language-model part (descriptive).
