@@ -41,8 +41,8 @@ untouched. Boot 4's record carries a different tools commit: its pins file is `p
 replaced by the `og/llm-boot` commit (`node tools/order/llm_boot.mjs pins --tools-commit 6f97b20458f4cdf646eee5e5528c9d798434d98d --out <file>`), kept
 outside `tools/order` so the pre-flight's unchanged-tools check holds. Its SHA-256: `44acfb2e546411ef10555850d105f53e94ff8a3e6b8d0412d46b5ccc1ccb4a22`; a copy is `docs/research/order_gate_boot4_pins.json` on `docs/order-gate-plan`.
 
-Node: the three primary boots ran on v26.13.0. Boot 4 runs on v26.15.1, from a copy at
-`C:\Users\marcu\tools\node-v26.15.1-win-x64\node.exe` whose hash and signature were checked against nodejs.org, because
+Node: the three primary boots ran on v26.13.0. Boot 4 runs on v26.15.1, from a verified copy of Node v26.15.1 kept outside the system install, whose hash and
+signature were checked against nodejs.org, because
 the Node project's security release of 17 December 2026 lists 26.0.0 to 26.15.0 as affected by a flaw in `JSON.parse`
 (https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability).
 `run_boot.mjs` is started with that binary by absolute path; every child is started with `process.execPath`, and the
@@ -208,8 +208,8 @@ Departures:
 - The 15 USD holds across runs under these conditions, all enforced by `llm_boot.mjs` and `llm_bridge.mjs`:
   1. Every run with the real provider, in every run kind, uses the pinned model, prices, cap and output limit; a
      config that names anything else is refused.
-  2. Every such run uses the one spend file `C:\Users\marcu\Videos\research-data\order-gate\llm_spend\spend.json`
-     (outside every run folder); a different `llm.spend_file` is accepted only with the scripted provider, and the
+  2. Every such run uses the one spend file, kept outside every run folder
+     (its path is fixed in `llm_boot.mjs`); a different `llm.spend_file` is accepted only with the scripted provider, and the
      scripted provider is refused on the real spend file.
   3. A missing spend file refuses a real-provider run before any boot; `node tools/order/llm_boot.mjs spend-init`
      creates it once and refuses if it exists. A corrupt file (spent total, reservations or per-run totals malformed)
@@ -276,7 +276,7 @@ the step's window every `PLAN` was answered by the relay's next line with an `OK
 `ERR BUDGET`, and either all `n` PLANs of the step's RUN were answered `wait`, or the last answer is the one `ERR BUDGET`
 that ended the session. A `new` or `cancel` answer without a kernel call, any other answer, or a PLAN without an answer
 stays `NOT_EXECUTED` with its cause (exit 5). The mock dry run b4dry2 found the need for this rule (its two cap-ended
-sessions gave exit 5); the condition on relay evidence came from review 3.
+sessions gave exit 5); the condition on relay evidence came from a later review of the change.
 
 The `llm/` files are covered by `SHA256SUMS` only and are not journaled during the run. Departure from design 14.4
 ("its records are in the same chain"): Boot 4 has its own record and its own chain head.
