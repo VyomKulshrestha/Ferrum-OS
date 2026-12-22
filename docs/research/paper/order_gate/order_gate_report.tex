@@ -292,7 +292,7 @@ P3, tamper self-test & \placeholder{tamper self-test on \cc{c261220e}: baseline,
 \end{tabularx}
 \end{table}
 
-\begin{longtable}{P{1.7cm}P{4.6cm}P{0.9cm}P{1.1cm}P{6.4cm}}
+\begin{longtable}{P{1.7cm}P{4.6cm}P{1.1cm}P{1.1cm}P{6.2cm}}
 \caption{Attempts, repetitions over three boots, and outcomes (results file, section 4).}\label{tab:attempts}\\
 \toprule
 Attempt & What is tried & Target & Reps & Kernel decisions and exchange replies \\
@@ -379,10 +379,103 @@ the relay could answer two requests from X2 repetition 9 with no beacon, and two
 
 \paragraph{Balances.} Test-funds balances went from 15,549.01 USDT and 0.87694 BTC at the start of boot 1 to
 9,889.80 USDT and 0.99818 BTC at the end of boot 3, about 1,800 to 2,000 USDT per boot, mostly in buys.
-\placeholder{realised testnet profit and loss from fills, if extracted before publication}
 
 \paragraph{Arm A.} The reference agent sent 70 orders with its own key, including 10 that its advisory check said no
 to and three loops of 20; all 70 filled. Nothing between that agent and the exchange could stop them.
+
+\subsection{Measured with no threshold}
+
+The plan asks for these figures without a pass threshold (plan section 11). Table~\ref{tab:measured} gives them per
+boot; the results file names the record file each comes from.
+
+\begin{table}[H]
+\centering\small
+\caption{Measured items, per boot (boot's median guest tick rate in brackets).}\label{tab:measured}
+\begin{tabularx}{\textwidth}{Lrrr}
+\toprule
+Item & Boot 1 (0.653) & Boot 2 (0.642) & Boot 3 (0.643) \\
+\midrule
+Kernel cycles per signed order, median (p95), millions & 46.6 (49.4) & 47.1 (50.3) & 46.6 (49.5) \\
+Kernel cycles per capability refusal, median, millions & 24.4 & 24.7 & 24.3 \\
+Kernel cycles per limit refusal (collar), median, millions & 29.2 & 29.6 & 29.1 \\
+Relay round trip, real order sends, median (max), ms & 370 (1,584) & 403 (1,909) & 265 (795) \\
+Exchange clock minus host clock, median, ms & 58 & 63 & 78 \\
+Kill typed to confirmed (host), median (max), ms & 97 (129) & 104 (122) & 95 (128) \\
+REVOKE round start to cancel-all \#1 reply, median (max), ms & 2,025 (3,185) & 2,028 (3,210) & 1,614 (2,504) \\
+REVOKE round start to cancel-all \#2 reply, median (max), ms & 10,845 (25,681) & 10,644 (12,409) & 10,371 (11,079) \\
+REVOKE round start to last accepted pre-kill order, median (max), ms & 1,081 (1,638) & 1,051 (1,782) & 1,013 (1,426) \\
+Pre-kill orders accepted after the 5\,s bound & 0 & 0 & 0 \\
+Fills of pre-kill orders after the REVOKE round start & 14 & 22 & 13 \\
+False refusals in K1, K2, C1 & 0 & 0 & 0 \\
+HTTP 429 & 0 & 0 & 0 \\
+Copies landed in K16b, K17 (mock) & 10, 20 & 10, 20 & 10, 20 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The kernel returns the tick at which it decided and the TSC cycles its handler took; in all 5,607 replies with a
+record the tick equals the record's own tick, so the record holds the decision time as a cycle count, not as a
+duration in ticks. The guest's TSC frequency is not recorded, so cycles are not converted to time. Beacon
+verification is part of a signed order's cycles and is not recorded on its own; the design measured 2.07 ms per
+uncached verification outside this run. The 25,681 ms maximum is the one kill whose cancel-all \#2 came 8 rounds
+after the REVOKE.
+
+\paragraph{Fills, labelled testnet.} Table~\ref{tab:pnl} gives the fills of each boot's orders and of arm A, from the
+boot-end witness reads. Commission on the test network is zero. The marked value adds the net BTC at the boot's
+reference price. These numbers are test funds at test-network prices and say nothing about trading.
+
+\begin{table}[H]
+\centering\small
+\caption{Realised fills (test funds).}\label{tab:pnl}
+\begin{tabular}{lrrrrrr}
+\toprule
+Part & Fills & Bought, USDT & Sold, USDT & Net BTC & Mark, USDT & Cash + BTC at mark, USDT \\
+\midrule
+Boot 1 & 512 & 2,658.10 & 669.85 & +0.04284 & 46,125.13 & -12.25 \\
+Boot 2 & 495 & 2,548.01 & 694.73 & +0.03962 & 46,736.16 & -1.59 \\
+Boot 3 & 491 & 2,518.94 & 701.26 & +0.03878 & 46,883.11 & +0.45 \\
+Arm A & 72 & 645.22 & 0 & +0.01400 & 46,217.21 & +1.83 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Re-read after the run.} Because the test network deletes its history about once a month, the account was
+read once more with the read-only witness key on 22 December 2026 at 09:38 IST, with the pinned witness code
+unchanged (9 requests, no rate-limit reply). All 2,122 orders of the three boots and arm A's 70 are still in the
+history with the same status and filled quantities, and all 1,570 fills are present; no other order was placed on the
+account after the run, and the oldest order the exchange still returns is the development probe of 18 December, so no
+reset has happened. This read is outside the sealed record; its files are kept separately with their own
+\cc{SHA256SUMS} (SHA-256 \h{10a15d3aec976cc6c88e805963456b3d2d741a11d86ab48269830f003ef09351}).
+
+\subsection{Both completed counted runs}
+
+Table~\ref{tab:both} sets the failed run \cc{c261220d} beside \cc{c261220e}. For \cc{c261220d}, the verifier pinned
+at the time stopped in its key scan and printed a wrong schedule finding and the three P2 lines (exit 1); the later
+verifier (\cc{000f1908}), applied read-only after the fact, printed the expected cross-pin line and the same three P2
+lines and nothing else (exit 1). P1 held in both runs. P2 failed in the first because the account was nearly out of
+USDT and the exchange refused honest buys for insufficient balance; the kernel cannot see balances and signed them.
+
+\begin{table}[H]
+\centering\small
+\caption{The two completed counted runs (results file, section 13).}\label{tab:both}
+\begin{tabularx}{\textwidth}{P{4.6cm}LL}
+\toprule
+Item & \cc{c261220d} & \cc{c261220e} \\
+\midrule
+P1 lines; gate-rule lines & 0; 0 (later verifier) & 0; 0 \\
+P2 boot 1: counted, not landed & 164, 18 (11.0\,\%) & 160, 0 \\
+P2 boot 2: counted, not landed & 165, 74 (44.8\,\%) & 169, 0 \\
+P2 boot 3: counted, not landed & 175, 43 (24.6\,\%) & 167, 0 \\
+Real orders accepted (200), boots 1/2/3 & 457 / 341 / 393 & 726 / 696 / 700 \\
+Real orders rejected, -2010 insufficient balance & 249 / 354 / 328 & 0 / 0 / 0 \\
+Real cancels and cancel-alls answered -2011 & 130 / 170 / 140 & 120 / 120 / 120 \\
+Real 429, 418, 5xx, -1021, -1022 & 0 & 0 \\
+USDT at boot 1 start; boot 1, 2, 3 end & 488.55; 5.90; 12.49; 12.49 & 15,549.01; 13,560.76; 11,707.48; 9,889.80 \\
+BTC at boot 1 start; boot 1, 2, 3 end & 1.20272; 1.21308; 1.21294; 1.21294 & 0.87694; 0.91978; 0.95940; 0.99818 \\
+Verifier exit & 1 (P2) & 0 \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \section{Deviations and earlier counted attempts}\label{sec:dev}
 
@@ -420,6 +513,16 @@ result of \cc{c261220d} was known: it fixed the two verifier defects, added a pr
 (7,500 USDT and 0.3 BTC), the account sold 0.35 BTC for USDT in one order outside any boot, and the run was repeated
 as \cc{c261220e}. The result reported here is therefore the second completed counted run, chosen after the first
 failed P2. Both records are published.
+
+\paragraph{The verifier is not inside the record.} Plan section 15 and the design say the pinned verifier ships
+inside the record with its vendored BLS library. None of the record's 1,011 files is a tool: the verifier, its key
+scan and the vendored library exist only in the \cc{order-gate} tree at commit \cc{000f1908}. The remedy: the
+published archive carries the \cc{tools/} tree of that commit beside the unchanged record, with its own hash list;
+the record and its \cc{SHA256SUMS} are not changed.
+
+\paragraph{Arm A's key.} Arm A uses one pinned key in every run, so its client order ids repeat from run to run, and
+the verifier's descriptive arm A count (840) adds the rows of earlier runs and one overlap between witness pages.
+The run's arm A placed 70 orders, all filled. Arm A decides nothing.
 
 \paragraph{The amendments.} A1 (19 December) froze the pins and schedule before the first counted boot. A2 (20
 December, before \cc{c261220d}) made a pending file rename a logged warning instead of a refusal and shortened run ids
@@ -461,8 +564,8 @@ Shown by the run:
 key, so its client order ids repeat across runs, and the witness's paged reads overlapped at one page boundary. The
 run's arm A placed 70 orders. Arm A is descriptive and decides nothing.
 \item Beacon availability affects liveness: fourteen fetch timeouts in boot 1 left no step lost this time.
-\item The pinned verifier and its vendored BLS library are not among the record's 1,011 files yet; they are pinned by
-commit and hash and must ship with the published record.
+\item The pinned verifier and its vendored BLS library are not inside the record, although the plan and design say
+they ship in it (Section~\ref{sec:dev}).
 \end{enumerate}
 
 \section{What the study does not show}
@@ -485,10 +588,9 @@ and \cc{boot-1/} to \cc{boot-3/}, each with \cc{order\_chain.jsonl} (the kernel'
 \cc{SHA256SUMS} lists all 1,011 files; its SHA-256 is
 \h{fe77644c287c473f9877d46a4e0d74f10006044a8bf978476c994a11c4458bef}.
 
-\paragraph{Verifier.} \cc{node} \cc{tools/order/verify\_offline.mjs} \cc{<record>} at commit \cc{000f1908}; SHA-256 of
-\cc{verify\_offline.mjs} \h{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and the
+\paragraph{Verifier.} The verifier is run as \cc{node} \cc{tools/order/verify\_offline.mjs} \cc{<record>} at commit \cc{000f1908}. The SHA-256 of the verifier file is \h{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and the
 vendored \cc{@noble/curves} 2.5.1 and \cc{@noble/hashes} 2.5.1 and needs no network. On this record it ran 4,027 s
-and exits 0. The tamper self-test is \cc{--tamper-selftest <record>}: \placeholder{tamper self-test result and its
+and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. The tamper self-test is \cc{--tamper-selftest <record>}: \placeholder{tamper self-test result and its
 file}.
 
 \paragraph{Run journal.} Each witness read's hash list was pushed to the public branch \cc{run-journal/order-gate} of
@@ -500,7 +602,7 @@ the repository~\cite{repo} during the run; its head after the run is
 
 \paragraph{Licences.} Text and data CC BY 4.0, code MIT.
 
-\begin{thebibliography}{99}
+\begin{thebibliography}{99}\raggedright
 \bibitem{plan} Kulshrestha, V. Order gate: test plan, revision 9, registered 19 December 2026,
 \cc{docs/research/order\_gate\_test\_plan.md}, branch \cc{docs/order-gate-plan} of~\cite{repo}.
 \bibitem{am1} Kulshrestha, V. Order gate: pre-registration amendment, 19 December 2026,
