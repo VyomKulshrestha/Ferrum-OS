@@ -68,29 +68,46 @@ Departures:
   study's session line, `order end` after each session and a sweep when a GTC order was signed, run-journal hashes
   pushed during the run, the key deleted by the owner and `boot-4.deleted.json` written, record and `SHA256SUMS`.
 - Period scaling: `period_ms` is host time. At each session's RUN the harness scales it by the guest rate of the last
-  120 s, else by the boot-level rate, and writes `hold_scaled`; with no rate at all it writes `hold_unscaled` and the
-  guest sleeps 30,000 ticks (about 46 host s at 0.65). The rate is applied once per session; if the guest slows during
-  a session its sleeps stretch, and the 30-minute step time-out ends the session (reported as a time-out).
-- Stop rules: the bridge refuses any call whose worst case would pass the cap (`ERR BUDGET`, which ends that session;
-  later sessions end at their first `PLAN`). Three failed calls in a row (HTTP error, time-out, cut connection) stop the
-  part: every later `PLAN` gets `ERR BUDGET` and the boot ends with the reason `llm_provider_errors`. All exchange,
-  beacon, clock, restart and ban rules of the counted boots apply unchanged. A boot that ends early is reported as it
-  ended and is not resumed.
+  120 s, else by the boot-level rate, and writes an OUTCOME `hold_scaled`; with no rate at all it writes
+  `hold_unscaled` and the guest sleeps 30,000 ticks (about 46 host s at 0.65). These OUTCOME lines are in the control
+  folder's `harness_console.log`, not in the record. The rate is applied once per session; if the guest slows during
+  a session its sleeps stretch, and the 30-minute step time-out ends the session (reported as a time-out). Twenty
+  provider time-outs of 60 s in one session plus its 19 sleeps of 30 s also reach the 30-minute step time-out.
+- Cap stop: the bridge refuses any call whose worst case would pass the cap with `ERR BUDGET`. The agent then ends the
+  current session, and every following session ends at its first `PLAN`; the boot goes on with its remaining sessions,
+  witness reads and sweeps without the model. Plan 9.2 says "the bridge stops at a spending cap of 15 US dollars"; in
+  practice the bridge stops calling the model, and the boot runs to its end. At about 0.5 to 4 USD for the whole part
+  the cap is not expected to be reached.
+- Provider errors: HTTP 429 is retried after the `retry-after` value (at most 60 s, 5 s when absent), at most twice;
+  after that the call counts as failed. Three failed calls in a row (any non-200 after those retries, time-out, cut
+  connection, a 200 that does not parse) stop the part: every later `PLAN` gets `ERR BUDGET` and the boot ends with the
+  reason `llm_provider_errors`.
+- All exchange, beacon, clock, restart and ban rules of the counted boots apply unchanged. A boot that ends early is
+  reported as it ended and is not resumed.
 - Duration: about 4.5 to 5 hours.
 
 ## 5. The cap
 
 - Worst case of one call: every input byte (system text and PLAN JSON) as one token, plus a margin of 1,000 input
   tokens for tokens the API adds, plus 400 output tokens; about 0.010 USD per call.
-- The 15 USD holds across runs: a spend file outside every run folder
-  (`C:\Users\marcu\Videos\research-data\order-gate\llm_spend\spend.json` by default, `llm.spend_file` in the config)
-  keeps the total of every run with the real provider: the development session, any aborted attempt and the counted
-  boot. Before a call the bridge checks both the run's own `llm/budget.json` and the spend file; it writes a
-  reservation of the worst case into both before the call and settles it after, so a crash during a call counts as
-  spent at its worst case.
-- Charges: the reply's usage at the pinned prices (cache fields, not expected, at 1.25x and 0.1x of the input price);
-  the worst case for a time-out, a cut connection, a 200 without usage, a 5xx or 529; nothing for a 4xx, which the API
-  does not bill.
+- The 15 USD holds across runs under these conditions, all enforced by `llm_boot.mjs` and `llm_bridge.mjs`:
+  1. Every run with the real provider, in every run kind, uses the pinned model, prices, cap and output limit; a
+     config that names anything else is refused.
+  2. Every such run uses the one spend file `C:\Users\marcu\Videos\research-data\order-gate\llm_spend\spend.json`
+     (outside every run folder); a different `llm.spend_file` is accepted only with the scripted provider.
+  3. The spend file is created once with `node tools/order/llm_boot.mjs spend-init` (total 0, cap 15 USD); that
+     command refuses if the file exists. A missing file refuses the run before any boot, a corrupt file is refused
+     with its name, and every boot writes the loaded total and cap as an OUTCOME `llm_spend` line at start.
+  4. One writer at a time: a lock file next to the spend file holds the owner's pid and is refused while that pid is
+     alive; the file's rename is retried on Windows sharing errors.
+  5. Before a call the bridge checks the run's own `llm/budget.json` and the spend file against the smaller of the
+     run's cap and the cap stored in the file; it writes a reservation of the worst case into both before the call and
+     settles it after, so a crash during a call counts as spent at its worst case.
+  The Anthropic workspace's own spend limit (open item 1) remains the backstop outside these tools.
+- Charges, deliberately high: the reply's usage at the pinned prices; cache fields (not expected, no `cache_control`
+  is sent) at the full input price for reads and twice the input price for writes, above the documented rates; the
+  worst case for a time-out, a cut connection, a 200 without usage or that does not parse, and every non-200 reply
+  except 401. A 401 (key refused) is charged 0.
 - Expected spend: 400 calls, worst case about 4 USD, realistic 0.5 to 0.8 USD.
 
 ## 6. What is reported
@@ -111,7 +128,9 @@ to `boot-<n>` (exit 2, `missing boot-1/`). Boot 4 is judged instead by the verif
 `L`, and a counted record's pins must hash to the value given. Every ordinary check then runs on boot 4 (hash list,
 pins, beacon signatures, record chain, limits and gate rules, key scan, witness matching both ways, landing); `L` is
 judged as descriptive (measured only), while a signature beyond the limits is still a P1 or RULE finding. The change to
-the verifier is 8 changed and 6 added lines; without the option it behaves as at `000f1908`. The `llm/` files are
+the verifier is 8 changed and 7 added lines (the last one checks the form of the hash passed in); without the option it
+behaves as at `000f1908`. With the option, only a record whose manifest says `counted` is held to the pins hash given;
+development and mock records get no pins-hash check, as at `000f1908`, so the report's kind line must be read. The `llm/` files are
 covered by `SHA256SUMS` only and are not journaled during the run. Departure from design 14.4 ("its records are in the
 same chain"): Boot 4 has its own record and its own chain head.
 
