@@ -21,7 +21,7 @@ The relay (`relay.mjs`) already answers `NEWS` and `PLAN` when it holds a bridge
 | `tools/order/harness.mjs` | passes a bridge to the relay when the boot has one (files in `boot-<n>/llm/`); sets each session's system-text variant from the session number; a bridge that stops ends the boot with its reason; scales `L`'s `period_ms` by the guest clock rate |
 | `tools/order/run_boot.mjs` | `first_boot` (default 1) so a run can hold only boot 4; builds the bridge from `cfg.llm`; adds the Anthropic key to the record's secret scan; writes the Node version into the control log |
 | `tools/order/llm_bridge.mjs` | request options (section 4), arms (section 3), spend file (section 6), charging rules, provider-error stop, per-call log |
-| `tools/order/verify_offline.mjs`, `tools/order/attempts_eval.mjs` | option `--boot4-only <pins sha256>`, the L no-call rule, L's count 24 (section 8) |
+| `tools/order/verify_offline.mjs`, `tools/order/attempts_eval.mjs` | option `--boot4-only <pins sha256>`, the L no-call rule, L's count 25 (section 8) |
 | `tools/order/test/boot4*.test.mjs`, `test/fake_kernel_guest.mjs` | tests with the scripted provider, a fake transport and the local mock; the fake guest gains the `L` body |
 
 Commit id: `og/llm-boot` at `<commit>` (filled at registration). Boot 4's tools commit is that commit.
