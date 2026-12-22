@@ -7,8 +7,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { LlmBridge, readKeyFile, readSpend } from "../llm_bridge.mjs";
-import { PINNED, bridgeOptions, reportL, BOOT4_SCHEDULE_FILE } from "../llm_boot.mjs";
+import { LlmBridge, readKeyFile, readSpend, spendInit, takeSpendLock, writeSpend } from "../llm_bridge.mjs";
+import { PINNED, bridgeOptions, bridgeFactoryFor, reportL, BOOT4_SCHEDULE_FILE, DEFAULT_SPEND_FILE } from "../llm_boot.mjs";
 import { makeCfg, runCfg } from "./harness_env.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "og-b4b-"));
@@ -28,8 +28,11 @@ function bridge(replies, extra = {}) {
     if (r instanceof Error) throw r;
     return { status: r.status, headers: r.headers ?? {}, body: Buffer.from(typeof r.body === "string" ? r.body : JSON.stringify(r.body)) };
   };
-  const o = bridgeOptions({ kind: "development", run_id: "t", llm: { provider: "anthropic", api_key_file: extra.keyFile ?? keyFile(), spend_file: extra.spendFile ?? path.join(tmp(), "spend.json") } });
-  const b = new LlmBridge({ ...o, dir: extra.dir ?? tmp(), transport, ...(extra.opts ?? {}) });
+  const o = bridgeOptions({ kind: "development", run_id: "t", llm: { provider: "anthropic", api_key_file: extra.keyFile ?? keyFile() } });
+  // Tests only: the pinned spend file is replaced by a temporary one, created as spend-init would.
+  const spendFile = extra.spendFile ?? path.join(tmp(), "spend.json");
+  if (!fs.existsSync(spendFile)) spendInit(spendFile, 15_000_000);
+  const b = new LlmBridge({ ...o, spendFile, dir: extra.dir ?? tmp(), transport, sleep: async () => {}, ...(extra.opts ?? {}) });
   return { b, seen };
 }
 const lines = (b) => fs.readFileSync(path.join(b.dir, "requests.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -61,7 +64,7 @@ test("charging: a 200 without usage and a 529 are charged their worst case, a 4x
   const L = lines(b);
   const worst = (Buffer.byteLength(b.systemText) + PLAN.length + PINNED.margin_input_tokens) * 2 + 400 * 10;
   assert.deepEqual(L.map((l) => l.worst_usd_micro), [worst, worst, worst]);
-  assert.deepEqual(L.map((l) => l.cost_usd_micro), [worst, worst, 0]);
+  assert.deepEqual(L.map((l) => l.cost_usd_micro), [worst, worst, worst]);
   assert.deepEqual(L.map((l) => l.error), [null, "http_529:overloaded_error", "http_400:invalid_request_error"]);
   b.close();
 });
@@ -136,9 +139,75 @@ test("key file: byte-order mark and whitespace removed before the header", async
   b.close();
 });
 
-test("counted Boot 4 refuses a spend file inside the runs root", () => {
-  assert.throws(() => bridgeOptions({ kind: "counted", runs_root: "C:/x/og-runs", llm: { provider: "anthropic", api_key_file: "k", spend_file: "C:/x/og-runs/s.json" } }), /outside the runs root/);
-  assert.equal(bridgeOptions({ kind: "counted", llm: { provider: "anthropic", api_key_file: "k" } }).spendFile, "C:/Users/marcu/Videos/research-data/order-gate/llm_spend/spend.json");
+test("real provider in every kind: pinned model, prices, cap and the one spend file (R2-M1)", () => {
+  for (const kind of ["development", "counted", "mock"]) {
+    const base = { provider: "anthropic", api_key_file: "k" };
+    assert.throws(() => bridgeOptions({ kind, llm: { ...base, model_id: "claude-opus-5-6" } }), /model must be/);
+    assert.throws(() => bridgeOptions({ kind, llm: { ...base, cap_usd: 50 } }), /cap must be 15/);
+    assert.throws(() => bridgeOptions({ kind, llm: { ...base, prices: { input_per_mtok_usd: 4, output_per_mtok_usd: 20 } } }), /prices/);
+    assert.throws(() => bridgeOptions({ kind, llm: { ...base, spend_file: "C:/elsewhere/spend.json" } }), /may not be changed/);
+    assert.equal(bridgeOptions({ kind, llm: base }).spendFile, DEFAULT_SPEND_FILE);
+  }
+  assert.equal(bridgeOptions({ kind: "mock", llm: { provider: "scripted", spend_file: "C:/t/s.json" } }).spendFile, "C:/t/s.json");
+});
+
+test("the smaller of the run's cap and the spend file's cap applies", async () => {
+  const spendFile = path.join(tmp(), "spend.json");
+  spendInit(spendFile, 5_000); // 0.005 USD in the file (below one worst case), 15 USD in the run
+  const reply = { status: 200, body: { id: "m", content: [{ type: "text", text: '{"action":"wait"}' }], usage: { input_tokens: 1, output_tokens: 1 } } };
+  const { b } = bridge([reply], { spendFile });
+  assert.deepEqual(await b.plan(PLAN), { ok: false, err: "BUDGET" });
+  b.close();
+});
+
+test("missing spend file refuses a real-provider start; spend-init creates it once (R2-M2)", () => {
+  const spendFile = path.join(tmp(), "llm_spend", "spend.json");
+  const o = { ...bridgeOptions({ kind: "development", llm: { provider: "anthropic", api_key_file: keyFile() } }), spendFile };
+  assert.throws(() => new LlmBridge({ ...o, dir: tmp() }), /is missing: a real-provider run never starts from zero/);
+  spendInit(spendFile, 15_000_000);
+  assert.throws(() => spendInit(spendFile, 15_000_000), /exists; it is never re-created/);
+  const b = new LlmBridge({ ...o, dir: tmp() });
+  assert.deepEqual([b.spendInfo.spent_usd_micro, b.spendInfo.cap_usd_micro], [0, 15_000_000]);
+  b.close();
+  // The run driver refuses before any boot when the pinned file is absent (only checked if it is absent here).
+  if (!fs.existsSync(DEFAULT_SPEND_FILE)) assert.throws(() => bridgeFactoryFor({ kind: "development", llm: { provider: "anthropic", api_key_file: "k" } }), /spend-init/);
+});
+
+test("spend file: a corrupt file is refused by name; one writer at a time; the rename is retried on EPERM", () => {
+  const dir = tmp();
+  const spendFile = path.join(dir, "spend.json");
+  fs.writeFileSync(spendFile, "{not json");
+  assert.throws(() => readSpend(spendFile), new RegExp(`spend file .*spend\\.json does not parse.*do not delete it`));
+  fs.writeFileSync(spendFile, JSON.stringify({ cap_usd_micro: 15_000_000, spent_usd_micro: 0, runs: {}, reserved: [] }));
+  // A live owner (this process) holds the lock: a second taker is refused.
+  const release = takeSpendLock(spendFile);
+  assert.throws(() => takeSpendLock(spendFile), /is locked by pid \d+/);
+  release();
+  // A lock whose owner is gone is taken over.
+  fs.writeFileSync(spendFile + ".lock", "2147483646\n");
+  const r2 = takeSpendLock(spendFile);
+  assert.equal(fs.readFileSync(spendFile + ".lock", "utf8").trim(), String(process.pid));
+  r2();
+  let n = 0;
+  writeSpend(spendFile, { cap_usd_micro: 1, spent_usd_micro: 7, runs: {}, reserved: [] }, { rename: (a, b) => { if (++n < 3) throw Object.assign(new Error("busy"), { code: "EPERM" }); fs.renameSync(a, b); } });
+  assert.equal(n, 3);
+  assert.equal(readSpend(spendFile).spent_usd_micro, 7);
+});
+
+test("HTTP 429: waits for retry-after (at most 60 s) and retries twice, then the call counts as failed", async () => {
+  const waits = [];
+  const ok = { status: 200, body: { id: "m", content: [{ type: "text", text: '{"action":"wait"}' }], usage: { input_tokens: 1, output_tokens: 1 } } };
+  const r429 = (s) => ({ status: 429, headers: { "retry-after": String(s) }, body: { type: "error", error: { type: "rate_limit_error" } } });
+  const { b } = bridge([r429(3), r429(500), ok, r429(1), r429(1), r429(1)], { opts: { sleep: async (ms) => waits.push(ms) } });
+  assert.ok((await b.plan(PLAN)).ok);
+  assert.deepEqual(waits, [3000, 60000]);
+  assert.equal(b.errorsInRow, 0);
+  await b.plan(PLAN);
+  assert.equal(b.errorsInRow, 1);
+  const L = lines(b).filter((l) => l.ev === "plan");
+  assert.equal(L[1].error, "http_429:rate_limit_error");
+  assert.equal(L[1].cost_usd_micro, L[1].worst_usd_micro);
+  b.close();
 });
 
 test("engine: the Anthropic key in the record is found by the scan (fake key)", async () => {

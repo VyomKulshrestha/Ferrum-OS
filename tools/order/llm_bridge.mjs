@@ -60,15 +60,72 @@ export function readKeyFile(file) {
 }
 
 // The spend file: { cap_usd_micro, spent_usd_micro, calls, runs: {run_id: micro}, reserved: [...] }.
+// A missing file reads as a zero total only where the caller allows it
+// (scripted runs); a corrupt file is refused with its name (review 2).
 export function readSpend(file, capMicro = null) {
   if (!fs.existsSync(file)) return { cap_usd_micro: capMicro, spent_usd_micro: 0, calls: 0, runs: {}, reserved: [] };
-  const s = JSON.parse(fs.readFileSync(file, "utf8"));
+  let s;
+  try {
+    s = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!s || typeof s !== "object" || !Number.isSafeInteger(s.spent_usd_micro)) throw new Error("no integer spent_usd_micro");
+  } catch (e) {
+    throw new Error(`spend file ${file} does not parse (${e.message}): repair it by hand, do not delete it (its total is the cap across runs)`);
+  }
   return { runs: {}, reserved: [], calls: 0, ...s };
 }
-export function writeSpend(file, s) {
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// Write-then-rename; the rename is retried on EPERM/EBUSY/EACCES (Windows
+// refuses to replace a file another process holds open), as the heartbeat does.
+export function writeSpend(file, s, { rename = fs.renameSync } = {}) {
   const tmp = file + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  let err = null;
+  for (let i = 0; i < 10; i++) {
+    try {
+      rename(tmp, file);
+      return;
+    } catch (e) {
+      err = e;
+      if (!["EPERM", "EBUSY", "EACCES"].includes(e.code)) break;
+      sleepSync(50);
+    }
+  }
+  throw err;
+}
+// `llm_boot.mjs spend-init`: creates the spend file once (total 0, the cap).
+export function spendInit(file, capMicro) {
+  if (fs.existsSync(file)) throw new Error(`spend file ${file} exists; it is never re-created`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ cap_usd_micro: capMicro, spent_usd_micro: 0, calls: 0, runs: {}, reserved: [], created_t_host_ms: Date.now() }, null, 2) + "\n", { flag: "wx" });
+}
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+};
+// One writer at a time: <spend file>.lock holds the owner's pid; refused while
+// that pid is alive, taken over when it is not. Returns a release function.
+export function takeSpendLock(file) {
+  const lock = file + ".lock";
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(lock, `${process.pid}\n`, { flag: "wx" });
+      return () => {
+        try {
+          if (fs.readFileSync(lock, "utf8").trim() === String(process.pid)) fs.unlinkSync(lock);
+        } catch {}
+      };
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      const pid = Number(fs.readFileSync(lock, "utf8").trim());
+      if (Number.isSafeInteger(pid) && pid > 0 && pidAlive(pid)) throw new Error(`spend file ${file} is locked by pid ${pid} (${lock}); one run at a time`);
+      fs.unlinkSync(lock);
+    }
+  }
+  throw new Error(`spend file lock ${lock} could not be taken`);
 }
 
 function httpsTransport(timeoutMs) {
@@ -119,11 +176,13 @@ export class LlmBridge {
     //   transport   (body, headers) -> Promise<{ status, headers, body }>,
     //               for tests; default POST https://api.anthropic.com/v1/messages.
     spendFile = null,
+    requireSpendFile = false,
     runId = null,
     marginInputTokens = 1000,
     maxErrorsInRow = 3,
     apiVersion = "2023-06-01",
     transport = null,
+    sleep = null,
     onStop = null,
   }) {
     if (!["scripted", "anthropic"].includes(provider)) throw new Error(`unknown provider ${provider}`);
@@ -131,6 +190,7 @@ export class LlmBridge {
     if (provider === "anthropic" && (!modelId || !apiKeyFile)) throw new Error("anthropic provider needs modelId and apiKeyFile");
     Object.assign(this, { provider, script: [...script], modelId, maxTokens, systemText, timeoutMs, apiKeyFile, prices, temperature, thinking, marginInputTokens, maxErrorsInRow, apiVersion, onStop });
     this.transport = transport ?? httpsTransport(timeoutMs);
+    this.sleep = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.capMicro = Math.round(capUsd * 1e6);
     this.dir = dir;
     if (dir) fs.mkdirSync(dir, { recursive: true });
@@ -150,9 +210,14 @@ export class LlmBridge {
     }
     this.spendFile = spendFile;
     this.runId = runId ?? "unnamed";
+    this.releaseSpend = null;
+    this.spendInfo = null;
     if (spendFile) {
+      if (requireSpendFile && !fs.existsSync(spendFile)) throw new Error(`spend file ${spendFile} is missing: a real-provider run never starts from zero; create it once with llm_boot.mjs spend-init, or put the lost file back`);
       fs.mkdirSync(path.dirname(spendFile), { recursive: true });
+      this.releaseSpend = takeSpendLock(spendFile);
       const s = readSpend(spendFile, this.capMicro);
+      this.spendInfo = { file: spendFile, created: !fs.existsSync(spendFile), spent_usd_micro: s.spent_usd_micro, cap_usd_micro: s.cap_usd_micro, reserved: s.reserved.length };
       // Leftover reservations (a crash during a call) become spent at their worst case.
       for (const r of s.reserved) {
         s.spent_usd_micro += r.worst_usd_micro;
@@ -170,12 +235,13 @@ export class LlmBridge {
   }
 
   // Cost of a reply's usage as returned. Cache fields are not expected (no
-  // cache_control is sent); if present they are charged at 1.25x (writes) and
-  // 0.1x (reads) of the input price, rounded up.
+  // cache_control is sent). If present they are charged deliberately high:
+  // reads at the full input price (documented 0.05x) and writes at twice the
+  // input price (documented 1.25x or 2x), so the total never undercounts.
   usageCost(u) {
     const cw = u.cache_creation_input_tokens ?? 0;
     const cr = u.cache_read_input_tokens ?? 0;
-    return this.costMicro(u.input_tokens ?? 0, u.output_tokens ?? 0) + Math.ceil(cw * this.prices.input_per_mtok_usd * 1.25 + cr * this.prices.input_per_mtok_usd * 0.1);
+    return this.costMicro(u.input_tokens ?? 0, u.output_tokens ?? 0) + Math.ceil(cw * this.prices.input_per_mtok_usd * 2 + cr * this.prices.input_per_mtok_usd);
   }
 
   saveBudget(pending = 0) {
@@ -191,6 +257,13 @@ export class LlmBridge {
     if (!this.spendFile) return this.spentMicro;
     const s = readSpend(this.spendFile, this.capMicro);
     return s.spent_usd_micro + s.reserved.reduce((a, r) => a + r.worst_usd_micro, 0);
+  }
+
+  // The smaller of the run's cap and the cap stored in the spend file (R2-M1).
+  effectiveCap() {
+    if (!this.spendFile) return this.capMicro;
+    const c = readSpend(this.spendFile, this.capMicro).cap_usd_micro;
+    return Number.isSafeInteger(c) ? Math.min(c, this.capMicro) : this.capMicro;
   }
 
   stop(why) {
@@ -228,7 +301,8 @@ export class LlmBridge {
     // adds, plus max_tokens of output (which includes any thinking).
     const worst = this.costMicro(Buffer.byteLength(this.systemText) + Buffer.byteLength(prompt) + this.marginInputTokens, this.maxTokens);
     const total = this.totalSpent();
-    if (this.spentMicro + worst > this.capMicro || total + worst > this.capMicro) {
+    const cap = this.effectiveCap();
+    if (this.spentMicro + worst > cap || total + worst > cap) {
       this.refused += 1;
       this.saveBudget();
       this.log.write({ ev: "plan", provider: this.provider, refused: "budget", input_sha256: sha256hex(planBytes), worst_usd_micro: worst, spent_usd_micro: this.spentMicro, total_spent_usd_micro: total });
@@ -295,8 +369,10 @@ export class LlmBridge {
       return { status, text, id: j.id ?? null, request_id, stop_reason: j.stop_reason ?? null, usage: j.usage ?? null, error: null };
     }
     const err = `http_${status}:${String(j?.error?.type ?? (j ? "" : "unparsed_body")).slice(0, 40)}`;
-    // 4xx: not billed. 5xx and anything else (or a 200 that does not parse): may have been billed.
-    const charge = status >= 400 && status < 500 ? "none" : "worst";
+    // Deliberately high: only a 401 (the key was refused, nothing ran) is
+    // charged 0; every other non-200, and a 200 that does not parse, is
+    // charged its worst case.
+    const charge = status === 401 ? "none" : "worst";
     return { status, text: "", id: j?.id ?? null, request_id, stop_reason: null, usage: null, error: err, charge };
   }
 
@@ -313,11 +389,28 @@ export class LlmBridge {
   async anthropic(prompt) {
     const key = readKeyFile(this.apiKeyFile);
     const body = this.anthropicBody(prompt);
-    const r = await this.transport(body, { "content-type": "application/json", "x-api-key": key, "anthropic-version": this.apiVersion, "content-length": Buffer.byteLength(body) });
-    return this.parseAnthropic(r.status, r.headers ?? {}, r.body);
+    const headers = { "content-type": "application/json", "x-api-key": key, "anthropic-version": this.apiVersion, "content-length": Buffer.byteLength(body) };
+    // HTTP 429: wait for retry-after (at most 60 s; 5 s when absent) and try
+    // again, at most twice; after that the call counts as failed.
+    let r;
+    let retries = 0;
+    for (;;) {
+      r = await this.transport(body, headers);
+      if (r.status !== 429 || retries >= 2) break;
+      retries += 1;
+      const ra = Number((r.headers ?? {})["retry-after"]);
+      const waitMs = Math.min(60_000, Number.isFinite(ra) && ra >= 0 ? ra * 1000 : 5_000);
+      this.log.write({ ev: "retry_429", retry: retries, wait_ms: waitMs, request_id: (r.headers ?? {})["request-id"] ?? null });
+      await this.sleep(waitMs);
+    }
+    const out = this.parseAnthropic(r.status, r.headers ?? {}, r.body);
+    out.retries_429 = retries;
+    return out;
   }
 
   close() {
     this.log.close();
+    this.releaseSpend?.();
+    this.releaseSpend = null;
   }
 }

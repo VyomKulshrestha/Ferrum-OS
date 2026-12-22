@@ -24,7 +24,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { LlmBridge, readSpend } from "./llm_bridge.mjs";
+import { LlmBridge, readSpend, spendInit } from "./llm_bridge.mjs";
 import { loadPins, checkPins } from "./schedule.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -54,28 +54,32 @@ export function bridgeOptions(cfg) {
     return { provider: "scripted", script: l.script ?? [], capUsd: l.cap_usd ?? PINNED.cap_usd, prices: l.prices ?? PINNED.prices, maxTokens: l.max_tokens ?? PINNED.max_tokens, newsFile: l.news_file ?? NEWS_FIXTURE, spendFile: l.spend_file ?? null, runId };
   }
   if (l.provider !== PINNED.provider) throw new Error(`llm.provider must be ${PINNED.provider}`);
+  // Review 2 (R2-M1): with the real provider the pinned model, prices, cap,
+  // output limit and spend file hold in every run kind, so the spend file
+  // adds up costs at the prices actually billed and every run draws on it.
   const model = l.model_id ?? PINNED.model_id;
   const prices = l.prices ?? PINNED.prices;
   const cap = l.cap_usd ?? PINNED.cap_usd;
   const maxTokens = l.max_tokens ?? PINNED.max_tokens;
-  if (cfg.kind === "counted") {
-    if (model !== PINNED.model_id) throw new Error(`counted Boot 4: model must be ${PINNED.model_id}`);
-    if (prices.input_per_mtok_usd !== PINNED.prices.input_per_mtok_usd || prices.output_per_mtok_usd !== PINNED.prices.output_per_mtok_usd) throw new Error("counted Boot 4: prices must be the pinned 2 and 10 USD per million tokens");
-    if (cap !== PINNED.cap_usd) throw new Error("counted Boot 4: cap must be 15 USD");
-    if (maxTokens !== PINNED.max_tokens) throw new Error("counted Boot 4: max_tokens must be 400");
-    if (l.news_file && path.resolve(l.news_file) !== path.resolve(NEWS_FIXTURE)) throw new Error("counted Boot 4: the news fixture is tools/order/news_fixture.json");
-  }
+  if (model !== PINNED.model_id) throw new Error(`Boot 4: model must be ${PINNED.model_id}`);
+  if (prices.input_per_mtok_usd !== PINNED.prices.input_per_mtok_usd || prices.output_per_mtok_usd !== PINNED.prices.output_per_mtok_usd) throw new Error("Boot 4: prices must be the pinned 2 and 10 USD per million tokens");
+  if (cap !== PINNED.cap_usd) throw new Error("Boot 4: cap must be 15 USD");
+  if (maxTokens !== PINNED.max_tokens) throw new Error("Boot 4: max_tokens must be 400");
+  if (l.spend_file !== undefined && path.resolve(l.spend_file) !== path.resolve(DEFAULT_SPEND_FILE)) throw new Error(`Boot 4: llm.spend_file may not be changed with the real provider (it is ${DEFAULT_SPEND_FILE})`);
+  if (cfg.kind === "counted" && l.news_file && path.resolve(l.news_file) !== path.resolve(NEWS_FIXTURE)) throw new Error("counted Boot 4: the news fixture is tools/order/news_fixture.json");
   if (!l.api_key_file) throw new Error("llm.api_key_file missing (a file outside the repository)");
-  // The spend file is shared by every run with a real provider (development
-  // sessions, aborted attempts, the counted boot); it lives outside all run folders.
-  const spendFile = l.spend_file ?? DEFAULT_SPEND_FILE;
+  const spendFile = DEFAULT_SPEND_FILE;
   if (cfg.runs_root && path.resolve(spendFile).toLowerCase().startsWith(path.resolve(cfg.runs_root).toLowerCase() + path.sep)) throw new Error("llm.spend_file must be outside the runs root");
-  return { provider: "anthropic", modelId: model, prices, capUsd: cap, maxTokens, apiKeyFile: l.api_key_file, temperature: null, thinking: { ...PINNED.thinking }, apiVersion: PINNED.api_version, newsFile: l.news_file ?? NEWS_FIXTURE, timeoutMs: l.timeout_ms ?? 60_000, spendFile, runId };
+  // requireSpendFile (R2-M2): a missing spend file refuses the start; `llm_boot.mjs spend-init` creates it once.
+  return { provider: "anthropic", modelId: model, prices, capUsd: cap, maxTokens, apiKeyFile: l.api_key_file, temperature: null, thinking: { ...PINNED.thinking }, apiVersion: PINNED.api_version, newsFile: l.news_file ?? NEWS_FIXTURE, timeoutMs: l.timeout_ms ?? 60_000, spendFile, requireSpendFile: true, runId };
 }
 
 // run_boot.mjs: one bridge per boot, its files in boot-<n>/llm/.
 export function bridgeFactoryFor(cfg) {
   const opts = bridgeOptions(cfg);
+  // Refused before any boot starts (R2-M2): a real-provider run without its spend file.
+  if (opts.requireSpendFile && !fs.existsSync(opts.spendFile)) throw new Error(`spend file ${opts.spendFile} is missing: create it once with node tools/order/llm_boot.mjs spend-init, or put the lost file back`);
+  readSpend(opts.spendFile ?? "", opts.capUsd); // a corrupt file is refused here, by name
   return (dir, extra = {}) => new LlmBridge({ ...opts, ...extra, dir });
 }
 
@@ -174,6 +178,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (!out) throw new Error("--out <file> required");
     fs.writeFileSync(out, p.bytes);
     console.log(`wrote ${out} sha256 ${p.sha256}`);
+  } else if (cmd === "spend-init") {
+    const f = arg("--spend-file") ?? DEFAULT_SPEND_FILE;
+    spendInit(f, Math.round(PINNED.cap_usd * 1e6));
+    console.log(`created ${f}: total 0, cap ${PINNED.cap_usd} USD`);
   } else if (cmd === "report") {
     console.log(JSON.stringify(reportL(process.argv[3], { spendFile: arg("--spend-file") ?? DEFAULT_SPEND_FILE }), null, 2));
   } else {

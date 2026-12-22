@@ -229,6 +229,7 @@ export async function verifyRecord(files, { pinsFile = null, allowMock = false, 
     return finish(R, allowMock);
   }
   try {
+    if (boot4Only !== null && !/^[0-9a-f]{64}$/.test(String(boot4Only))) throw new InputError("boot4Only must be the 64-hex SHA-256 of Boot 4's pins file");
     run(files, R, { pinsFile, boot4Only });
   } catch (e) {
     if (e instanceof InputError) {

@@ -1147,6 +1147,10 @@ export class OrderBoot {
           },
         })
       : null;
+    if (this.bridge) {
+      const si = this.bridge.spendInfo;
+      this.outcome("llm_spend", si ? `loaded ${si.file} total_usd_micro=${si.spent_usd_micro} cap_usd_micro=${si.cap_usd_micro} reserved=${si.reserved} run_cap_usd_micro=${this.bridge.capMicro}` : `no spend file (scripted run) run_cap_usd_micro=${this.bridge.capMicro}`);
+    }
     this.relay = new OrderRelay({
       bridge: this.bridge,
       ports: o.relayPorts,

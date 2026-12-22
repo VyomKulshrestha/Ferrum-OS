@@ -324,8 +324,12 @@ export async function runFromControl(ctl, hooks = {}) {
         probe: { power: readPower, freeDisk: freeDiskMb, ...(cfg.test?.probe_ok && cfg.kind === "mock" ? { power: async () => ({ ac: true, battery_pct: 100 }) } : {}) },
         ...(cfg.kind === "mock" ? { ...(cfg.harness_opts ?? {}), ...(hooks.boot ?? {}) } : {}),
       });
-      const r = await current.run();
-      current.bridge?.close();
+      let r;
+      try {
+        r = await current.run();
+      } finally {
+        current.bridge?.close();
+      }
       boots.push(r);
       bootLines.push(current.bootLine ?? null);
       if (current.reps) expectedRows.push({ boot, reps: current.reps });
