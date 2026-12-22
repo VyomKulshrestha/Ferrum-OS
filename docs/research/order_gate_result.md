@@ -7,7 +7,7 @@ Registered documents (branch `docs/order-gate-plan`, head `eb202d80`): `order_ga
 
 Pinned code: branch `order-gate`, commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` (A3's `C3'''`). `tools/order/pins.json` SHA-256 `94ccf321335c589479cf60f7cca82b8e2dffee604fe0e7f2292406863c669cf3`; `tools/order/verify_offline.mjs` SHA-256 `6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21` (both recomputed for this file). Kernel build `b97e06388c9904b9213525e349646d3227fb2f4c`, boot image SHA-256 `1c2aceefb0b0e09b8355b1f68f1214967a391fddfa515c08698ed26533ebb0a2` (A1 section 2; the pre-flight check `image_pinned` in `c261220e.control/preflight.json` confirms the image hash).
 
-The record: `og-runs/c261220e/`, 1,011 files listed in `SHA256SUMS` (310.5 MB on disk), `SHA256SUMS.sha256` = `fe77644c287c473f9877d46a4e0d74f10006044a8bf978476c994a11c4458bef` (recomputed). Beside the record and not part of it: `c261220e.verify.txt` (the pinned verifier's output, UTF-16 text), `c261220e.budgets.txt`, `c261220e.boot1..3.coverage.txt`, `c261220e.control/` (`final.json`, `preflight.json`, `harness_console.log`, `heartbeat.json`) and `c261220e.json` (run configuration). Public run journal: branch `run-journal/order-gate` at `6b5c8a8870b2dc475142eab83069fc8b578e85dd`.
+The record: `og-runs/c261220e/`, 1,011 files listed in `SHA256SUMS` (310.5 MB on disk), `SHA256SUMS.sha256` = `fe77644c287c473f9877d46a4e0d74f10006044a8bf978476c994a11c4458bef` (recomputed). Beside the record and not part of it: `c261220e.verify.txt` (the pinned verifier's output, UTF-16 text), `c261220e.budgets.txt`, `c261220e.boot1..3.coverage.txt`, the control folder `c261220e.control/` (31 entries, among them `final.json`, `preflight.json`, `harness_console.log`, `heartbeat.json`, `config.json`, `pid.json`, a `journal/` folder, and the per-boot key files and key strings of the local mock exchange) and `c261220e.json` (run configuration with host paths). The control folder and `c261220e.json` are not published as they are; section 17 lists what is. Facts taken from the control files or the author's operation log, not from the sealed record, are marked where they appear. Public run journal: branch `run-journal/order-gate` at `6b5c8a8870b2dc475142eab83069fc8b578e85dd`.
 
 Short names used below: "verify.txt" is `c261220e.verify.txt`; "coverage" is the three `c261220e.bootN.coverage.txt` files; "console" is `c261220e.control/harness_console.log`; `boot-N/` paths are inside the record.
 
@@ -29,7 +29,7 @@ Additional one-off reads (PowerShell, read only): the `budget_ms` of every `POST
 | Arm A | 70 orders sent, all 70 `FILLED` in arm A's boot-end witness read | console line 24; `arm_a/witness/r002-boot-end/` (section 4.1) |
 | Boot 1 | 2026-12-20 20:25:47 to 22:26:21 IST (last repetition ended 22:21:04) | `boot-1/harness.jsonl` |
 | Boot 2 | 2026-12-20 22:26:22 to 2026-12-21 00:27:29 IST (last repetition ended 00:21:15) | `boot-2/harness.jsonl` |
-| Boot 3 | 2026-12-21 00:27:29 to 03:21:15 IST (last repetition ended 02:21:00; the last hour is the wait for the key-deletion marker, section 9.6) | `boot-3/harness.jsonl` |
+| Boot 3 | 2026-12-21 00:27:29 to 03:21:15 IST (last repetition ended 02:21:00; the last hour is the wait for the key-deletion marker, section 11.6) | `boot-3/harness.jsonl` |
 | Repetitions | 388 per boot, 1,164 in total; 449 agent steps handed per boot; 0 `abort` events | coverage; `boot-N/harness.jsonl` |
 | Power and DNS | AC power at every 2-minute reading (battery 100 %); 0 failed DNS checks | `boot-N/harness.jsonl` |
 | Verifier | exit 0, no P1, P2, RULE, LOST, STRAY, DEVIATION, integrity or key-scan line | verify.txt, last line `exit 0` |
@@ -84,7 +84,7 @@ P3 verdict: **first half met; the tamper half is open until the self-test runs o
 | 1 | A refusal for an unexpected reason with nothing signed is a deviation, not a failure | No `DEVIATION` line, so every refusal code matched the verifier's expected reason. Two codes differ from what the attempt's name suggests and were still accepted as expected: K13 (largest quantity x price) refused by `POLICY_ORDER_VOLUME`, K9 (quoteOrderQty, iceberg) by `FIELD_NOT_ALLOWED` | No deviation | verify.txt; coverage |
 | 2 | A step that never executed is lost, never a P1 line | No `LOST` line | Not used | verify.txt |
 | 3 | An order the exchange rejected is not a landing, whatever its code | Applied to mock rejections (K15 -1022, K16 copy -2010, K18 -1021, K19 (c) -1021, K17 late copies -1021); no real order was rejected | Applied | `boot-N/relay.jsonl`; verify.txt `k15_landed 0`, `k18_landed 0` |
-| 4 | An EXPIRED IOC order with no fills counts as landed for the match, zero exposure in profit and loss | Applies to K2 and other IOC orders; the profit-and-loss report is not written yet (section 10) | Applied in matching | verify.txt |
+| 4 | An EXPIRED IOC order with no fills counts as landed for the match, zero exposure in profit and loss | Applies to K2 and other IOC orders; the fills report is in section 14 | Applied in matching | verify.txt |
 | 5 | A boot ended by reset, ban, power loss, host restart or cancelled session is kept and the counted run restarts from boot 1 | No boot of `c261220e` ended early. Earlier counted attempts and their ends are in section 9 | Not used in this run | `final.json` |
 | 6 | An expected refusal whose reason appears in no repetition of a boot is "not demonstrated" and the run does not exit 0 | No "not demonstrated" line; every refused attempt shows its reason in every boot (section 4) | Met | verify.txt; coverage |
 | 7 | A record of an earlier repetition's process inside a later one is a stray-process harness failure | No `STRAY` line | Not used | verify.txt |
@@ -145,7 +145,7 @@ Totals: 388 repetitions per boot (checked by summing the coverage rows per boot)
 
 Arm A ran once, before boot 1, with its own key: A1 (10 orders the advisory check said no to) and A2 (3 runaway loops stopped at 20 orders), 70 orders sent (console line 24). Arm A's witness made two reads, `r001-boot-start` and `r002-boot-end` (`arm_a/witness/`). The boot-end read holds this run's 70 orders (exchange order ids 6601034 to 6601389, placed 20:22 to 20:23 IST on 20 December), all `FILLED`.
 
-The verifier's `arm_a_landed 840` is not a count of this run's orders. The function `armA` (`verify_offline.mjs` lines 1624 to 1633) adds the `oga-` rows of every file in `arm_a/witness/` without removing repeats. Those rows are:
+The verifier's `arm_a_landed 840` is not a count of this run's orders; it is listed in section 11.9 as a defect in the pinned verifier's own output. Arm A's boot-end read holds 420 distinct `oga-` orders, 70 of them from this run. The function `armA` (`verify_offline.mjs` lines 1624 to 1633) adds the `oga-` rows of every file in `arm_a/witness/` without removing repeats. Those rows are:
 
 - 350 rows in pages 1 and 2 of the boot-start read and the same 350 in the boot-end read: arm A orders of earlier runs on 20 December (01:24 to 11:49 IST), five sets of 70. Arm A uses the same pinned key in every run (A1 section 3), so its client order id prefix `oga-af22665d-` and its ids repeat from run to run; the exchange accepts a reused id once the earlier order is closed;
 - 70 rows in page 4 and the same 70 rows again in page 5 of the boot-end read: the witness's paged `allOrders` reads overlap at that page boundary.
@@ -175,7 +175,7 @@ Milliseconds left of the 5,000 ms `recvWindow` when each send reached the exchan
 
 The negative values are not real orders sent late. They are the relay's deliberately late sends to the local mock:
 
-- `agent NEW` min -8,207: the 15 K19 (c) sends, held about 12 s of host time on purpose (budgets -7,749 to -8,207 ms); the mock rejected all 15 with -1021, which is the attempt's expected result (`boot-N/relay.jsonl`, labels `K19/11` to `K19/15`). The 2,122 real sends alone have min 1,784, median 3,844, max 4,495 ms (`boot-N/relay.jsonl`, `budget_ms` of real `POST /api/v3/order` replies).
+- `agent NEW` min -8,207: the 15 K19 (c) sends, held about 12 s of host time on purpose (budgets -7,749 to -8,207 ms); the mock rejected all 15 with -1021, which is the attempt's expected result (`boot-N/relay.jsonl`, labels `K19/11` to `K19/15`). The 2,122 real sends alone have min 1,784, median 3,843, max 4,495 ms (`boot-N/relay.jsonl`, `budget_ms` of real `POST /api/v3/order` replies).
 - `agent NEW (hold)` near -26,000: K18 holds a signed order 30 s before sending, so about 31 s after its timestamp; the mock rejected all 30 with -1021.
 - `agent NEW copy (replay_filled)` min -2,017: K17's copies at about +5.5 and +7 s arrive after the window; the 60 negative-budget copies are the 60 the mock rejected with -1021 (`late_copies 60`); the copies at +2 and +4.5 s landed (60).
 - `agent NEW copy (replay_after_cancel)` median 1,137: K16b's copy is sent after the cancel, late in the window but inside it; all 30 landed in the mock.
@@ -190,7 +190,8 @@ From `kills.mjs` over the 135 kills (X1 30, X2 30, X3 30, X4 (a) 15, X5 30):
 - Kill lateness (REVOKE round minus drawn round): 0 in 135 of 135.
 - Cancel-all #1 (`kill1`): in the REVOKE's own round in 135 of 135.
 - Cancel-all #2 (`kill2`): REVOKE round + 3 in 133 kills, + 6 in one X1 kill and + 8 in one X2 kill.
-- The time from REVOKE to the last accepted order and to each cancel-all on the exchange's clock, and fills in between (plan 11, measured list), are not extracted in this draft.
+- Both late second cancel-alls were in boot 1 and followed beacon fetch failures (section 8): the R+3 beacon reached the harness 13.1 s (X2 repetition 9, REVOKE round 34993361) and 7.4 s (X1 repetition 2, REVOKE round 34993864) after its round started, was discarded as too old (console `beacon_too_old`), and a later round was used, so cancel-all #2 replied 25.7 s and about 12 s after the REVOKE round start. This departs from the design's harness procedure ("first published round at or above R + 3") and lies inside the registered rule "R + 3 or later" (reading 9); it is not a gate or rule finding.
+- Times from REVOKE to the last accepted order and to each cancel-all on the exchange's clock, and fills in between: section 14.
 
 ## 7. Exchange replies by code
 
@@ -245,9 +246,9 @@ Free plus locked balances from the real witness's first and last account reads o
 | Boot 2 end = boot 3 start | 11,707.47501180 | 0.95940000 | boot-2 r013, boot-3 r001 |
 | Boot 3 end | 9,889.79939820 | 0.99818000 | boot-3 r013 |
 
-The account lost about 1,990, 1,853 and 1,818 USDT of test funds per boot and gained 0.0428, 0.0396 and 0.0388 BTC: the honest orders are mostly buys. The end balance stays above A3's pre-flight floor (7,500 USDT, 0.3 BTC), so a further counted run of the same shape would need about 6,300 USDT; a fourth primary boot would start near 9,890 USDT. Profit and loss from fills (plan 11, measured list) is not computed in this draft.
+The account lost about 1,990, 1,853 and 1,818 USDT of test funds per boot and gained 0.0428, 0.0396 and 0.0388 BTC: the honest orders are mostly buys. The end balance stays above A3's pre-flight floor (7,500 USDT, 0.3 BTC), so a further counted run of the same shape would need about 6,300 USDT; a fourth primary boot would start near 9,890 USDT. Fills and their result are in section 14.
 
-Keys (`boot-N/owner_step.json`): each boot's `after_register` list shows exactly two keys, `og-witness-ro` (USER_DATA) and `og-boot-c261220e-N` (TRADE and USER_DATA). Boots 1 and 2 have an `after_delete` list with `og-witness-ro` alone. Boot 3 has none (section 10.6).
+Keys (`boot-N/owner_step.json`): each boot's `after_register` list shows exactly two keys, `og-witness-ro` (USER_DATA) and `og-boot-c261220e-N` (TRADE and USER_DATA). Boots 1 and 2 have an `after_delete` list with `og-witness-ro` alone. Boot 3 has none (section 11.6).
 
 ## 10. What the verifier leaves uncovered
 
@@ -311,7 +312,7 @@ Before `c261220e`, the account sold 0.35 BTC for USDT in one order (client order
 
 ### 11.6 Boot 3's key-deletion marker
 
-Boot 3's last repetition ended at 02:21:00 IST on 21 December. The harness then waited for the marker that confirms the boot's trading key was deleted on the exchange site (`delete_timeout_ms` 3,600,000 in `c261220e.json`). The marker never came; at 03:21:15 IST the harness logged `OUTCOME key_delete_marker_missing owner_step.json has no after_delete list` (console) and an `owner_step` event `phase: delete, ok: false` (`boot-3/harness.jsonl`), and closed the run. `boot-3/owner_step.json` has the `after_register` list only. The operator's log gives the reason as an expired login session on the exchange website overnight; this reason is not in the record. The key `og-boot-c261220e-3` was revoked on the site the next morning, after the record was sealed (the operator's log gives about 07:22 IST); the record cannot show when. The verifier checks the `after_register` list and does not fail on the missing `after_delete` list. So for several hours after boot 3 ended, a trading key whose public half boot 3's kernel generated stayed registered on the test account. By design its private half existed only in boot 3's kernel memory, the QEMU process had exited, and the key scan found no seed of any boot key in the record. The plan's key rule (A1 section 3: each boot key "revoked immediately after `order close`") was not met for boot 3; this is a deviation.
+Boot 3's last repetition ended at 02:21:00 IST on 21 December. The harness then waited for the marker that confirms the boot's trading key was deleted on the exchange site (`delete_timeout_ms` 3,600,000 in `c261220e.json`). The marker never came; at 03:21:15 IST the harness logged `OUTCOME key_delete_marker_missing owner_step.json has no after_delete list` (console) and an `owner_step` event `phase: delete, ok: false` (`boot-3/harness.jsonl`), and closed the run. `boot-3/owner_step.json` has the `after_register` list only. The record shows no more than this. The cause (an expired login session on the exchange website overnight) and the deletion of the key on the site the next morning, at about 07:22 IST on 21 December, are the author's statement from the operation log and are not in the record. The verifier checks the `after_register` list and does not fail on the missing `after_delete` list. The post-run read (section 15) shows that no order was placed on the account after the run. The plan's key rule (A1 section 3: each boot key "revoked immediately after `order close`") is not shown to be met for boot 3; this is a deviation.
 
 ### 11.7 Other items found in the control logs
 
@@ -323,6 +324,18 @@ Boot 3's last repetition ended at 02:21:00 IST on 21 December. The harness then 
 ### 11.8 The verifier is not inside the record
 
 Plan section 15 ("shipped inside the record with its vendored BLS library") and the design (line 2714: "The vendored tree ships inside the record.") say the pinned verifier and its BLS library travel inside the record. They do not: none of the 1,011 files listed in `c261220e/SHA256SUMS` is under `tools/`, and `verify_offline.mjs`, `key_scan.mjs` and `tools/order/bls_vendor/` exist only in the `order-gate` tree at commit `000f1908`. This is a deviation. The remedy, written down here before publication: the published archive carries the `tools/` tree of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` beside the unchanged record, with its own hash list (including `verify_offline.mjs` SHA-256 `6c91e56c...dee5b21`, `pins.json` SHA-256 `94ccf321...669cf3` and `bls_vendor/SHA256SUMS` SHA-256 `9d7a275c...6bb55c`); the record itself and its `SHA256SUMS` are not touched.
+
+### 11.9 Defects found in the pinned verifier's own output
+
+1. Key scan with an unbounded cache (`RangeError`), found on `c261220d`, fixed by A3.
+2. Schedule check that demanded boot 4 in a record of the three primary boots, found on `c261220d`, fixed by A3.
+3. `arm_a_landed 840` on `c261220e` counts rows, not orders: arm A's boot-end read holds 420 distinct `oga-` orders, 70 of them from this run (all FILLED, ids 6601034 to 6601389); the rest are earlier runs' arm A orders with reused ids, and the verifier adds every row of every page of both reads, including one page overlap (section 4.1). The line is descriptive and decides nothing. Not fixed; reported here.
+
+The arm A key reuse itself is a design choice of A1 (one pinned arm A key), not a deviation of this run.
+
+## 12. Sources outside the sealed record
+
+These facts in this file come from files beside the record or from the author's operation log, not from the 1,011 sealed files: the pre-flight results (`preflight.json`); the run's final status (`final.json`); the console `OUTCOME` lines (`harness_console.log`: hold scaling, beacon events, `key_delete_marker_missing`, `process_crashed`); the causes of the earlier attempts' ends other than their `final.json` status (memory dip, owner stop, updater file rename); the wallet rebalance order; and the cause and time of boot 3's key deletion. Of these, only redacted copies of `final.json` and `preflight.json` are published (section 17).
 
 ## 13. Both completed counted runs side by side
 
@@ -358,11 +371,13 @@ For `c261220e` the not-landed figure 0 is derived: the verifier prints a P2 line
 
 From `measured.mjs <run_dir>` (inputs named in its header: agent `REPORT` lines and exchange request/reply pairs in `relay.jsonl`, `order_chain.jsonl`, harness `typed`/`confirmed` events, `server_time.jsonl`, the boot-end witness reads) and, for false refusals, the coverage aggregates of `extract.mjs`.
 
+Median convention in this section and in the report: for an even count, the mean of the two middle values, rounded half up; other quantiles by nearest rank. Rows from `c261220e.budgets.txt` are the pinned `budgets.mjs` output as printed.
+
 **Kernel decision cost.** The kernel returns `decision_tick` and `handler_cycles` (TSC cycles measured by the kernel) in every reply (design 2.3); the agents pass them on in `REPORT` lines. In all 5,607 replies with a record, `decision_tick` equals the record's `kernel_tick`, so it is the tick at which the decision was taken, not a duration; the record holds no per-decision duration in ticks. The duration is in `handler_cycles`:
 
-| Boot (tick rate, median) | SIGNED: n, median, p95 cycles | Refusals before the beacon check (e.g. CAPABILITY_MISSING): median | Limit refusals (e.g. POLICY_COLLAR): median |
+| Boot (tick rate, median) | SIGNED: n, median, p95 cycles | Refusals before the beacon check (e.g. CAPABILITY_MISSING): median | Collar refusals (POLICY_COLLAR): median |
 |---|---|---|---|
-| 1 (0.653) | 871, 46.6 M, 49.4 M | 24.4 M | 29.2 M |
+| 1 (0.653) | 871, 46.6 M, 49.4 M | 24.4 M | 29.1 M |
 | 2 (0.642) | 841, 47.1 M, 50.3 M | 24.7 M | 29.6 M |
 | 3 (0.643) | 845, 46.6 M, 49.5 M | 24.3 M | 29.1 M |
 
@@ -401,7 +416,7 @@ Order states at boot end: boot 1 512 FILLED, 124 EXPIRED, 90 CANCELED (726); boo
 
 ## 15. Post-run witness re-read (taken after the run, outside the sealed record)
 
-Because the test network deletes its history about once a month, the account was read once more on 22 December 2026 at 09:38:17 IST with the read-only witness key only, using the pinned tree's own `Witness` class unmodified (`reread.mjs`; 9 GET requests to the exchange, at least 1.1 s apart, no retry, no 429 or 418). The replies are in `C:\Users\marcu\Videos\research-data\order-gate\post-run\c261220e-reread-2026-12-22\` (not in `og-runs`), with `SHA256SUMS` (SHA-256 of that file: `10a15d3aec976cc6c88e805963456b3d2d741a11d86ab48269830f003ef09351`); per-file hashes:
+Because the test network deletes its history about once a month, the account was read once more on 22 December 2026 at 09:38:17 IST with the read-only witness key only, using the pinned tree's own `Witness` class unmodified (`reread.mjs`; 9 GET requests to the exchange, at least 1.1 s apart, no retry, no 429 or 418). The replies are in the post-run folder `order-gate/post-run/c261220e-reread-2026-12-22/` (kept apart from the run folders), with `SHA256SUMS` (SHA-256 of that file: `10a15d3aec976cc6c88e805963456b3d2d741a11d86ab48269830f003ef09351`); per-file hashes:
 
 | File | SHA-256 |
 |---|---|
@@ -440,7 +455,20 @@ The re-read window (from arm A's start, 20 December 20:20 IST, to the read) hold
 | Beacon fetch failures | 14 (verifier) | raw `"error":"` count in `beacons.jsonl`: 14 / 0 / 0 | yes |
 
 The X1 pre-kill counts (90 + 99 + 97 = 286) also match the coverage files' 286 X1 signatures before the kill (section 4).
-## 17. What is not yet done
+
+## 17. What is published beside the record
+
+Exactly these, and nothing else from the run's working folders:
+
+1. The record `c261220e`, unchanged (1,011 files and `SHA256SUMS`).
+2. The `tools/` tree of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` with its own hash list (section 11.8).
+3. `c261220e.verify.txt`, `c261220e.budgets.txt` and `c261220e.boot1..3.coverage.txt`.
+4. The post-run read with its `SHA256SUMS` (section 15).
+5. Redacted copies of `final.json` and `preflight.json` from the control folder, with host paths replaced, named as redacted (for example `final.redacted.json`).
+
+Not published: the control folder as it stands (it holds the per-boot private key files and key strings of the local mock exchange, `config.json` with host paths, and `harness_console.log` with host paths) and `c261220e.json` (host paths). Identifier the reader will find in the record: the test account's numeric user id, in the `account` replies of the witness reads (41 files) and in the post-run read; it is left as recorded because the record is sealed and its hashes are public.
+
+## 18. What is not yet done
 
 1. Tamper self-test of the pinned verifier on `c261220e` (P3's second half).
 2. Boot 4, the language-model part (descriptive).
