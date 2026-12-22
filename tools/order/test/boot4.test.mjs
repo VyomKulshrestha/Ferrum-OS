@@ -97,6 +97,8 @@ test("Boot 4 through the engine (mock kind, fake guest, scripted model): boot-4 
   assert.equal(Object.values(rep.kernel_call71).reduce((a, b) => a + b, 0), 2);
   const H = fs.readFileSync(path.join(boot4, "harness.jsonl"), "utf8");
   assert.match(H, /og-b4-l-1/);
+  // The control log names the Node binary of the run.
+  assert.ok(r.console().includes(`node ${process.version} ${process.execPath}`), r.console().slice(0, 400));
 });
 
 test("Boot 4 cap through the engine: ERR BUDGET ends each session, no call past the cap", async () => {

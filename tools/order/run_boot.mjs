@@ -228,6 +228,8 @@ export async function runFromControl(ctl, hooks = {}) {
     const banFile = cfg.ban_file ?? path.join("C:/Users/marcu/Videos/og-locks", "exchange_ban.json");
     const relays = drand.relays ?? DEFAULT_RELAYS;
     say(`run ${cfg.run_id} kind=${cfg.kind} pins ${pins.sha256}`);
+    // The Node binary every study process of this run uses (children are started with process.execPath).
+    say(`node ${process.version} ${process.execPath}`);
     const pf = await preflight({
       kind: cfg.kind, repo: cfg.repo ?? REPO, runsRoot: cfg.runs_root, pinsFile: cfg.pins_file, expectPinsSha256: cfg.expect_pins_sha256, image: cfg.image, guest: cfg.guest,
       exchangeUrl: cfg.exchange_url ?? "https://testnet.binance.vision", witnessKeyFile: cfg.witness?.key_file, witnessApiKeyFile: cfg.witness?.api_key_file, banFile, drandRelays: relays,
