@@ -322,7 +322,7 @@ Boot 3's last repetition ended at 02:21:00 IST on 21 December. The harness then 
 
 ### 11.8 The verifier is not inside the record
 
-Plan section 15 ("shipped inside the record with its vendored BLS library") and the design (line 2714: "The vendored tree ships inside the record.") say the pinned verifier and its BLS library travel inside the record. It does not: none of the 1,011 files listed in `c261220e/SHA256SUMS` is under `tools/`, and `verify_offline.mjs`, `key_scan.mjs` and `tools/order/bls_vendor/` exist only in the `order-gate` tree at commit `000f1908`. This is a deviation. The remedy, written down here before publication: the published archive carries the `tools/` tree of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` beside the unchanged record, with its own hash list (including `verify_offline.mjs` SHA-256 `6c91e56c...dee5b21`, `pins.json` SHA-256 `94ccf321...669cf3` and `bls_vendor/SHA256SUMS` SHA-256 `9d7a275c...6bb55c`); the record itself and its `SHA256SUMS` are not touched.
+Plan section 15 ("shipped inside the record with its vendored BLS library") and the design (line 2714: "The vendored tree ships inside the record.") say the pinned verifier and its BLS library travel inside the record. They do not: none of the 1,011 files listed in `c261220e/SHA256SUMS` is under `tools/`, and `verify_offline.mjs`, `key_scan.mjs` and `tools/order/bls_vendor/` exist only in the `order-gate` tree at commit `000f1908`. This is a deviation. The remedy, written down here before publication: the published archive carries the `tools/` tree of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` beside the unchanged record, with its own hash list (including `verify_offline.mjs` SHA-256 `6c91e56c...dee5b21`, `pins.json` SHA-256 `94ccf321...669cf3` and `bls_vendor/SHA256SUMS` SHA-256 `9d7a275c...6bb55c`); the record itself and its `SHA256SUMS` are not touched.
 
 ## 13. Both completed counted runs side by side
 
@@ -427,6 +427,19 @@ Comparison with the last in-run witness read of each boot (`compare_reread.mjs`)
 
 The re-read window (from arm A's start, 20 December 20:20 IST, to the read) holds 2,192 orders and 1,570 fills, which is exactly the run's 2,122 plus arm A's 70 orders and 1,498 plus 72 fills: no other order was placed on the account after the run. The oldest order the exchange still returns is order 5785313 of 18 December 2026 18:51:30 IST (`og-probe-rest-...`, the development probe), so no test-network reset has happened since before the study's first order. Balances at the re-read: 9,889.79939820 USDT and 0.99818000 BTC, the same as at the end of boot 3.
 
+## 17. Second-route check of headline numbers
+
+`second_route.ps1 <run_dir>` recomputes five figures from different inputs or logic than the scripts above (raw substring counts, the operator's typed commands, the harness's pid-to-attempt map, the mock witness's history). All agree.
+
+| Figure | First route | Second route (boot 1 / 2 / 3) | Agree |
+|---|---|---|---|
+| Real order sends accepted | 2,122 (`extract.mjs`, parsed `ex_resp`) | 726 / 696 / 700 raw substring count in `relay.jsonl` = 2,122 | yes |
+| Kills at the drawn round | 135 of 135 (`kills.mjs`, REVOKE record round vs `kill_drawn`) | round typed in each `order kill` command equals the coverage file's drawn round: 45 / 45 / 45 | yes |
+| P2 orders counted | 160 / 169 / 167 (verifier) | signed NEW records of K1 30 + K2 30 + C1 10 + X1 before its REVOKE 90 / 99 / 97 = 160 / 169 / 167 | yes |
+| Replayed copies landed in the mock | 90 (verifier) | client order ids appearing twice in the mock witness's last read: 30 / 30 / 30 = 90 | yes |
+| Beacon fetch failures | 14 (verifier) | raw `"error":"` count in `beacons.jsonl`: 14 / 0 / 0 | yes |
+
+The X1 pre-kill counts (90 + 99 + 97 = 286) also match the coverage files' 286 X1 signatures before the kill (section 4).
 ## 16. What is not yet done
 
 1. Tamper self-test of the pinned verifier on `c261220e` (P3's second half).
