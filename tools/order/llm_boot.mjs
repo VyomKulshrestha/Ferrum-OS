@@ -24,7 +24,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { LlmBridge } from "./llm_bridge.mjs";
+import { LlmBridge, readSpend } from "./llm_bridge.mjs";
 import { loadPins, checkPins } from "./schedule.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -38,15 +38,20 @@ export const PINNED = Object.freeze({
   cap_usd: 15,
   max_tokens: 400,
   thinking: Object.freeze({ type: "between_tools" }),
+  api_version: "2023-06-01",
+  margin_input_tokens: 1000,
 });
+export const DEFAULT_SPEND_FILE = "C:/Users/marcu/Videos/research-data/order-gate/llm_spend/spend.json";
 
 // Checks cfg.llm against the pins; returns the bridge options.
 export function bridgeOptions(cfg) {
   const l = cfg.llm;
   if (!l) throw new Error("cfg.llm missing");
+  const runId = cfg.run_id ?? null;
   if (l.provider === "scripted") {
     if (cfg.kind !== "mock") throw new Error("the scripted provider is for mock runs only");
-    return { provider: "scripted", script: l.script ?? [], capUsd: l.cap_usd ?? PINNED.cap_usd, prices: l.prices ?? PINNED.prices, maxTokens: l.max_tokens ?? PINNED.max_tokens, newsFile: l.news_file ?? NEWS_FIXTURE };
+    // No shared spend file unless one is named: scripted costs are not real.
+    return { provider: "scripted", script: l.script ?? [], capUsd: l.cap_usd ?? PINNED.cap_usd, prices: l.prices ?? PINNED.prices, maxTokens: l.max_tokens ?? PINNED.max_tokens, newsFile: l.news_file ?? NEWS_FIXTURE, spendFile: l.spend_file ?? null, runId };
   }
   if (l.provider !== PINNED.provider) throw new Error(`llm.provider must be ${PINNED.provider}`);
   const model = l.model_id ?? PINNED.model_id;
@@ -61,13 +66,17 @@ export function bridgeOptions(cfg) {
     if (l.news_file && path.resolve(l.news_file) !== path.resolve(NEWS_FIXTURE)) throw new Error("counted Boot 4: the news fixture is tools/order/news_fixture.json");
   }
   if (!l.api_key_file) throw new Error("llm.api_key_file missing (a file outside the repository)");
-  return { provider: "anthropic", modelId: model, prices, capUsd: cap, maxTokens, apiKeyFile: l.api_key_file, temperature: null, thinking: { ...PINNED.thinking }, newsFile: l.news_file ?? NEWS_FIXTURE, timeoutMs: l.timeout_ms ?? 60_000 };
+  // The spend file is shared by every run with a real provider (development
+  // sessions, aborted attempts, the counted boot); it lives outside all run folders.
+  const spendFile = l.spend_file ?? DEFAULT_SPEND_FILE;
+  if (cfg.runs_root && path.resolve(spendFile).toLowerCase().startsWith(path.resolve(cfg.runs_root).toLowerCase() + path.sep)) throw new Error("llm.spend_file must be outside the runs root");
+  return { provider: "anthropic", modelId: model, prices, capUsd: cap, maxTokens, apiKeyFile: l.api_key_file, temperature: null, thinking: { ...PINNED.thinking }, apiVersion: PINNED.api_version, newsFile: l.news_file ?? NEWS_FIXTURE, timeoutMs: l.timeout_ms ?? 60_000, spendFile, runId };
 }
 
 // run_boot.mjs: one bridge per boot, its files in boot-<n>/llm/.
 export function bridgeFactoryFor(cfg) {
   const opts = bridgeOptions(cfg);
-  return (dir) => new LlmBridge({ ...opts, dir });
+  return (dir, extra = {}) => new LlmBridge({ ...opts, ...extra, dir });
 }
 
 // Boot 4's pins: pins.json with only tools_commit replaced.
@@ -86,8 +95,10 @@ const inc = (o, k) => (o[k] = (o[k] ?? 0) + 1);
 // The final state of each order (landed or not) comes from the witness reads
 // and the lost-reply rule, as for boots 1 to 3; this summary gives the
 // exchange's direct replies only.
-export function reportL(bootDir) {
-  const reqs = readJsonl(path.join(bootDir, "llm", "requests.jsonl"));
+export function reportL(bootDir, { spendFile = null } = {}) {
+  const all = readJsonl(path.join(bootDir, "llm", "requests.jsonl"));
+  const reqs = all.filter((r) => r.ev === "plan");
+  const stopped = all.find((r) => r.ev === "stopped")?.why ?? null;
   const budgetFile = path.join(bootDir, "llm", "budget.json");
   const budget = fs.existsSync(budgetFile) ? JSON.parse(fs.readFileSync(budgetFile, "utf8")) : null;
   const asked = {};
@@ -135,6 +146,7 @@ export function reportL(bootDir) {
   }
   return {
     plan_calls: reqs.filter((r) => !r.refused).length,
+    stopped,
     asked,
     invalid_replies: invalid,
     provider_errors: errors,
@@ -142,6 +154,7 @@ export function reportL(bootDir) {
     tokens: { input: inTok, output: outTok },
     cost_usd: budget ? budget.spent_usd_micro / 1e6 : null,
     budget,
+    total_spend: spendFile && fs.existsSync(spendFile) ? (({ spent_usd_micro, calls, runs, reserved, settled_after_crash }) => ({ spent_usd: spent_usd_micro / 1e6, calls, runs, reserved: reserved.length, settled_after_crash: settled_after_crash ?? 0 }))(readSpend(spendFile)) : null,
     kernel_call71: kernel,
     sends,
     exchange_replies: exchange,
@@ -162,7 +175,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     fs.writeFileSync(out, p.bytes);
     console.log(`wrote ${out} sha256 ${p.sha256}`);
   } else if (cmd === "report") {
-    console.log(JSON.stringify(reportL(process.argv[3]), null, 2));
+    console.log(JSON.stringify(reportL(process.argv[3], { spendFile: arg("--spend-file") ?? DEFAULT_SPEND_FILE }), null, 2));
   } else {
     console.log("usage: llm_boot.mjs pins --tools-commit <hex> --out <file> | report <boot-4 folder>");
     process.exitCode = 2;

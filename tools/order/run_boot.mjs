@@ -335,7 +335,7 @@ export async function runFromControl(ctl, hooks = {}) {
     // Assembly: secrets the harness knows are scanned for before SHA256SUMS.
     const strings = [];
     for (const b of fs.readdirSync(ctl).filter((f) => /apikey\.txt$/.test(f))) strings.push(fs.readFileSync(path.join(ctl, b), "latin1").trim());
-    for (const f of [cfg.witness?.api_key_file, cfg.llm?.api_key_file]) if (f && fs.existsSync(f)) strings.push(fs.readFileSync(f, "latin1").trim());
+    for (const f of [cfg.witness?.api_key_file, cfg.llm?.api_key_file]) if (f && fs.existsSync(f)) strings.push(fs.readFileSync(f, "latin1").replace(/^\xEF\xBB\xBF/, "").trim());
     for (const m of fs.readdirSync(cfg.registration?.dir ?? ctl).filter((f) => /registered\.json$/.test(f))) {
       try {
         const kf = JSON.parse(fs.readFileSync(path.join(cfg.registration?.dir ?? ctl, m), "utf8")).api_key_file;

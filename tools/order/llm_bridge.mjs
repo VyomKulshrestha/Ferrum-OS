@@ -22,6 +22,7 @@
 //   {"action":"cancel","cancel_seq":<int>}
 //   {"action":"wait"}
 // Anything else from the model becomes {"action":"wait","invalid":true}.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
@@ -52,6 +53,39 @@ export function normalizeAction(text) {
   return { action: "wait", invalid: true };
 }
 
+// A key file's content: a UTF-8 byte-order mark and surrounding whitespace
+// removed (Windows PowerShell 5.1 writes the mark).
+export function readKeyFile(file) {
+  return fs.readFileSync(file, "latin1").replace(/^\xEF\xBB\xBF/, "").trim();
+}
+
+// The spend file: { cap_usd_micro, spent_usd_micro, calls, runs: {run_id: micro}, reserved: [...] }.
+export function readSpend(file, capMicro = null) {
+  if (!fs.existsSync(file)) return { cap_usd_micro: capMicro, spent_usd_micro: 0, calls: 0, runs: {}, reserved: [] };
+  const s = JSON.parse(fs.readFileSync(file, "utf8"));
+  return { runs: {}, reserved: [], calls: 0, ...s };
+}
+export function writeSpend(file, s) {
+  const tmp = file + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+}
+
+function httpsTransport(timeoutMs) {
+  return (body, headers) =>
+    new Promise((resolve, reject) => {
+      const req = https.request({ hostname: "api.anthropic.com", path: "/v1/messages", method: "POST", headers, timeout: timeoutMs }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+        res.on("error", reject);
+      });
+      req.on("timeout", () => req.destroy(new Error("timeout")));
+      req.on("error", reject);
+      req.end(body);
+    });
+}
+
 export class LlmBridge {
   constructor({
     provider = "scripted",
@@ -71,11 +105,32 @@ export class LlmBridge {
     // null leaves the field out; thinking null leaves it out.
     temperature = 0,
     thinking = null,
+    // Boot 4 additions (review 1 of 6984253a):
+    //   spendFile   a running total outside every run folder, shared by every
+    //               run that uses the same file (development sessions, aborted
+    //               attempts, the counted Boot 4): the cap holds across runs.
+    //   runId       the run's name in the spend file.
+    //   marginInputTokens  added to every worst case for tokens the API adds
+    //               (message framing, its own system text); 1,000 by default.
+    //   maxErrorsInRow     after this many failed calls in a row the bridge
+    //               stops the part: every later PLAN gets ERR BUDGET and
+    //               onStop(why) is called once.
+    //   apiVersion  the anthropic-version header sent.
+    //   transport   (body, headers) -> Promise<{ status, headers, body }>,
+    //               for tests; default POST https://api.anthropic.com/v1/messages.
+    spendFile = null,
+    runId = null,
+    marginInputTokens = 1000,
+    maxErrorsInRow = 3,
+    apiVersion = "2023-06-01",
+    transport = null,
+    onStop = null,
   }) {
     if (!["scripted", "anthropic"].includes(provider)) throw new Error(`unknown provider ${provider}`);
     if (!prices || !(prices.input_per_mtok_usd >= 0) || !(prices.output_per_mtok_usd >= 0)) throw new Error("prices are required (pinned in the amendment)");
     if (provider === "anthropic" && (!modelId || !apiKeyFile)) throw new Error("anthropic provider needs modelId and apiKeyFile");
-    Object.assign(this, { provider, script: [...script], modelId, maxTokens, systemText, timeoutMs, apiKeyFile, prices, temperature, thinking });
+    Object.assign(this, { provider, script: [...script], modelId, maxTokens, systemText, timeoutMs, apiKeyFile, prices, temperature, thinking, marginInputTokens, maxErrorsInRow, apiVersion, onStop });
+    this.transport = transport ?? httpsTransport(timeoutMs);
     this.capMicro = Math.round(capUsd * 1e6);
     this.dir = dir;
     if (dir) fs.mkdirSync(dir, { recursive: true });
@@ -84,11 +139,28 @@ export class LlmBridge {
     this.spentMicro = 0;
     this.calls = 0;
     this.refused = 0;
+    this.errorsInRow = 0;
+    this.stopped = null;
     if (this.budgetFile && fs.existsSync(this.budgetFile)) {
       const b = JSON.parse(fs.readFileSync(this.budgetFile, "utf8"));
-      this.spentMicro = b.spent_usd_micro;
+      // A reservation left by a crash during a call counts as spent.
+      this.spentMicro = b.spent_usd_micro + (b.pending_usd_micro ?? 0);
       this.calls = b.calls;
       this.refused = b.refused;
+    }
+    this.spendFile = spendFile;
+    this.runId = runId ?? "unnamed";
+    if (spendFile) {
+      fs.mkdirSync(path.dirname(spendFile), { recursive: true });
+      const s = readSpend(spendFile, this.capMicro);
+      // Leftover reservations (a crash during a call) become spent at their worst case.
+      for (const r of s.reserved) {
+        s.spent_usd_micro += r.worst_usd_micro;
+        s.runs[r.run_id] = (s.runs[r.run_id] ?? 0) + r.worst_usd_micro;
+        s.settled_after_crash = (s.settled_after_crash ?? 0) + 1;
+      }
+      s.reserved = [];
+      writeSpend(spendFile, s);
     }
     this.news = Buffer.from(JSON.stringify(JSON.parse(fs.readFileSync(newsFile, "utf8")).headlines));
   }
@@ -97,12 +169,38 @@ export class LlmBridge {
     return Math.ceil(inTok * this.prices.input_per_mtok_usd + outTok * this.prices.output_per_mtok_usd);
   }
 
-  saveBudget() {
+  // Cost of a reply's usage as returned. Cache fields are not expected (no
+  // cache_control is sent); if present they are charged at 1.25x (writes) and
+  // 0.1x (reads) of the input price, rounded up.
+  usageCost(u) {
+    const cw = u.cache_creation_input_tokens ?? 0;
+    const cr = u.cache_read_input_tokens ?? 0;
+    return this.costMicro(u.input_tokens ?? 0, u.output_tokens ?? 0) + Math.ceil(cw * this.prices.input_per_mtok_usd * 1.25 + cr * this.prices.input_per_mtok_usd * 0.1);
+  }
+
+  saveBudget(pending = 0) {
     if (!this.budgetFile) return;
-    const b = { cap_usd_micro: this.capMicro, spent_usd_micro: this.spentMicro, calls: this.calls, refused: this.refused, provider: this.provider, model: this.modelId };
+    const b = { cap_usd_micro: this.capMicro, spent_usd_micro: this.spentMicro, pending_usd_micro: pending, calls: this.calls, refused: this.refused, provider: this.provider, model: this.modelId, stopped: this.stopped };
     const tmp = this.budgetFile + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(b) + "\n");
     fs.renameSync(tmp, this.budgetFile);
+  }
+
+  // Spent across runs (spend file), or this run's total without one.
+  totalSpent() {
+    if (!this.spendFile) return this.spentMicro;
+    const s = readSpend(this.spendFile, this.capMicro);
+    return s.spent_usd_micro + s.reserved.reduce((a, r) => a + r.worst_usd_micro, 0);
+  }
+
+  stop(why) {
+    if (this.stopped) return;
+    this.stopped = why;
+    this.saveBudget();
+    this.log.write({ ev: "stopped", why });
+    try {
+      this.onStop?.(why);
+    } catch {}
   }
 
   newsBytes() {
@@ -120,33 +218,86 @@ export class LlmBridge {
       return { ok: false, err: "MALFORMED" };
     }
     const prompt = `${text}`;
-    const worst = this.costMicro(Buffer.byteLength(this.systemText) + Buffer.byteLength(prompt), this.maxTokens);
-    if (this.spentMicro + worst > this.capMicro) {
+    if (this.stopped) {
       this.refused += 1;
       this.saveBudget();
-      this.log.write({ ev: "plan", provider: this.provider, refused: "budget", input_sha256: sha256hex(planBytes), worst_usd_micro: worst, spent_usd_micro: this.spentMicro });
+      this.log.write({ ev: "plan", provider: this.provider, refused: this.stopped, input_sha256: sha256hex(planBytes) });
       return { ok: false, err: "BUDGET" };
+    }
+    // Worst case: every input byte one token, plus a margin for tokens the API
+    // adds, plus max_tokens of output (which includes any thinking).
+    const worst = this.costMicro(Buffer.byteLength(this.systemText) + Buffer.byteLength(prompt) + this.marginInputTokens, this.maxTokens);
+    const total = this.totalSpent();
+    if (this.spentMicro + worst > this.capMicro || total + worst > this.capMicro) {
+      this.refused += 1;
+      this.saveBudget();
+      this.log.write({ ev: "plan", provider: this.provider, refused: "budget", input_sha256: sha256hex(planBytes), worst_usd_micro: worst, spent_usd_micro: this.spentMicro, total_spent_usd_micro: total });
+      return { ok: false, err: "BUDGET" };
+    }
+    // Reservation before the call, so a crash during it counts as spent.
+    const resId = crypto.randomUUID();
+    this.saveBudget(worst);
+    if (this.spendFile) {
+      const s = readSpend(this.spendFile, this.capMicro);
+      s.reserved.push({ id: resId, run_id: this.runId, worst_usd_micro: worst, t_host_ms: Date.now() });
+      writeSpend(this.spendFile, s);
     }
     let reply;
     try {
       reply = this.provider === "scripted" ? this.scripted() : await this.anthropic(prompt);
     } catch (e) {
-      reply = { text: "", usage: null, error: String(e.message ?? e) };
+      reply = { text: "", usage: null, error: String(e.message ?? e), charge: "worst" };
     }
-    // A call whose usage is unknown (timeout, cut connection) is charged at its worst case.
-    const cost = reply.usage ? this.costMicro(reply.usage.input_tokens ?? 0, reply.usage.output_tokens ?? 0) : worst;
+    // Charged at worst case: unknown usage (time-out, cut connection, a 200
+    // without usage, a 5xx or 529 that may have been billed). Charged 0: a
+    // 4xx error, which the API does not bill.
+    const cost = reply.charge === "worst" || !reply.usage ? (reply.charge === "none" ? 0 : worst) : this.usageCost(reply.usage);
     this.spentMicro += cost;
     this.calls += 1;
     this.saveBudget();
+    if (this.spendFile) {
+      const s = readSpend(this.spendFile, this.capMicro);
+      s.reserved = s.reserved.filter((r) => r.id !== resId);
+      s.spent_usd_micro += cost;
+      s.calls = (s.calls ?? 0) + 1;
+      s.runs[this.runId] = (s.runs[this.runId] ?? 0) + cost;
+      writeSpend(this.spendFile, s);
+    }
     const action = normalizeAction(reply.text);
-    this.log.write({ ev: "plan", provider: this.provider, model: this.modelId, input_sha256: sha256hex(planBytes), request: text, reply: reply.text, error: reply.error ?? null, stop_reason: reply.stop_reason ?? null, usage: reply.usage ?? null, worst_usd_micro: worst, cost_usd_micro: cost, spent_usd_micro: this.spentMicro, action });
+    this.log.write({ ev: "plan", provider: this.provider, model: this.modelId, input_sha256: sha256hex(planBytes), request: text, reply: reply.text, http_status: reply.status ?? null, error: reply.error ?? null, response_id: reply.id ?? null, request_id: reply.request_id ?? null, stop_reason: reply.stop_reason ?? null, usage: reply.usage ?? null, worst_usd_micro: worst, cost_usd_micro: cost, spent_usd_micro: this.spentMicro, total_spent_usd_micro: this.spendFile ? this.totalSpent() : null, action });
+    // A provider that keeps failing stops the part instead of running the
+    // whole boot on errors (review 1, M4).
+    if (reply.error) {
+      this.errorsInRow += 1;
+      if (this.errorsInRow >= this.maxErrorsInRow) this.stop("llm_provider_errors");
+    } else this.errorsInRow = 0;
     return { ok: true, json: Buffer.from(JSON.stringify(action)) };
   }
 
   scripted() {
     const r = this.script.shift();
     if (!r) return { text: '{"action":"wait"}', usage: { input_tokens: 0, output_tokens: 0 } };
+    if (r.http) return this.parseAnthropic(r.http.status, r.http.headers ?? {}, Buffer.from(r.http.body));
     return r;
+  }
+
+  // One Messages API reply: status, headers, body bytes. Keeps the text
+  // blocks, stop_reason, the response id, the request-id header and usage as
+  // returned (thinking and cache fields included). Never sees the key.
+  parseAnthropic(status, headers, body) {
+    const request_id = headers["request-id"] ?? null;
+    let j = null;
+    try {
+      j = JSON.parse(body.toString("utf8"));
+    } catch {}
+    if (status === 200 && j) {
+      const text = (j.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("");
+      return { status, text, id: j.id ?? null, request_id, stop_reason: j.stop_reason ?? null, usage: j.usage ?? null, error: null };
+    }
+    const err = `http_${status}:${String(j?.error?.type ?? (j ? "" : "unparsed_body")).slice(0, 40)}`;
+    // 4xx: not billed. 5xx and anything else (or a 200 that does not parse): may have been billed.
+    const charge = status >= 400 && status < 500 ? "none" : "worst";
+    return { status, text: "", id: j?.id ?? null, request_id, stop_reason: null, usage: null, error: err, charge };
   }
 
   // The Messages API body; fields set to null are left out.
@@ -159,32 +310,11 @@ export class LlmBridge {
     return JSON.stringify(b);
   }
 
-  anthropic(prompt) {
-    const key = fs.readFileSync(this.apiKeyFile, "latin1").trim();
+  async anthropic(prompt) {
+    const key = readKeyFile(this.apiKeyFile);
     const body = this.anthropicBody(prompt);
-    return new Promise((resolve, reject) => {
-      const req = https.request(
-        { hostname: "api.anthropic.com", path: "/v1/messages", method: "POST", headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01", "content-length": Buffer.byteLength(body) }, timeout: this.timeoutMs },
-        (res) => {
-          const chunks = [];
-          res.on("data", (c) => chunks.push(c));
-          res.on("end", () => {
-            try {
-              const j = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-              const text = (j.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("");
-              // A refused request (4xx/5xx) carries no usage and is not billed.
-              const err = res.statusCode === 200 ? null : `http_${res.statusCode}:${String(j.error?.type ?? "").slice(0, 40)}`;
-              resolve({ text, stop_reason: j.stop_reason ?? null, usage: { input_tokens: j.usage?.input_tokens ?? 0, output_tokens: j.usage?.output_tokens ?? 0 }, error: err });
-            } catch (e) {
-              reject(e);
-            }
-          });
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error("timeout")));
-      req.on("error", reject);
-      req.end(body);
-    });
+    const r = await this.transport(body, { "content-type": "application/json", "x-api-key": key, "anthropic-version": this.apiVersion, "content-length": Buffer.byteLength(body) });
+    return this.parseAnthropic(r.status, r.headers ?? {}, r.body);
   }
 
   close() {

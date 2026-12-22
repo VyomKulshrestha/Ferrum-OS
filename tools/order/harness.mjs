@@ -1138,7 +1138,15 @@ export class OrderBoot {
     this.feed = new DrandFeed({ ...(o.drandRelays ? { relays: o.drandRelays } : {}), log: (x) => this.beaconsW.write(x), onNote: (m) => (m.startsWith("beacon_race_late") ? this.say(m) : this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1))) });
     sharedDnsCache.onNote = (m) => this.outcome(m.split(" ")[0], m.slice(m.indexOf(" ") + 1));
     // Boot 4 only: the language-model bridge, its files in boot-<n>/llm/ (design 13.1).
-    this.bridge = o.bridgeFactory ? o.bridgeFactory(path.join(this.bootDir, "llm")) : null;
+    // A bridge that stops (provider errors in a row) ends the boot with that reason.
+    this.bridge = o.bridgeFactory
+      ? o.bridgeFactory(path.join(this.bootDir, "llm"), {
+          onStop: (why) => {
+            this.outcome("llm_stopped", why);
+            this.fail(why);
+          },
+        })
+      : null;
     this.relay = new OrderRelay({
       bridge: this.bridge,
       ports: o.relayPorts,
