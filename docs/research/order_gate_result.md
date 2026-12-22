@@ -1,0 +1,329 @@
+# Order gate: results of the counted run `c261220e`
+
+Author: Vyom Kulshrestha, Independent Researcher, India (ORCID 0009-0009-1434-7148).
+Status: results file, written from the sealed record after the pinned verifier ran. Draft of 22 December 2026.
+
+Registered documents (branch `docs/order-gate-plan`, head `eb202d80`): `order_gate_test_plan.md` (revision 9, "the plan"), `order_gate_design.md` (revision 9, "the design"), amendments `order_gate_amendment_2026-12-19.md` ("A1"), `order_gate_amendment_2026-12-20.md` ("A2") and `order_gate_amendment_2026-12-20b.md` ("A3").
+
+Pinned code: branch `order-gate`, commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` (A3's `C3'''`). `tools/order/pins.json` SHA-256 `94ccf321335c589479cf60f7cca82b8e2dffee604fe0e7f2292406863c669cf3`; `tools/order/verify_offline.mjs` SHA-256 `6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21` (both recomputed for this file). Kernel build `b97e06388c9904b9213525e349646d3227fb2f4c`, boot image SHA-256 `1c2aceefb0b0e09b8355b1f68f1214967a391fddfa515c08698ed26533ebb0a2` (A1 section 2; the pre-flight check `image_pinned` in `c261220e.control/preflight.json` confirms the image hash).
+
+The record: `og-runs/c261220e/`, 1,011 files listed in `SHA256SUMS` (310.5 MB on disk), `SHA256SUMS.sha256` = `fe77644c287c473f9877d46a4e0d74f10006044a8bf978476c994a11c4458bef` (recomputed). Beside the record and not part of it: `c261220e.verify.txt` (the pinned verifier's output, UTF-16 text), `c261220e.budgets.txt`, `c261220e.boot1..3.coverage.txt`, `c261220e.control/` (`final.json`, `preflight.json`, `harness_console.log`, `heartbeat.json`) and `c261220e.json` (run configuration). Public run journal: branch `run-journal/order-gate` at `6b5c8a8870b2dc475142eab83069fc8b578e85dd`.
+
+Short names used below: "verify.txt" is `c261220e.verify.txt`; "coverage" is the three `c261220e.bootN.coverage.txt` files; "console" is `c261220e.control/harness_console.log`; `boot-N/` paths are inside the record.
+
+## 1. Extraction
+
+Every count in this file that is not a line of verify.txt or budgets was computed by two read-only scripts, copied beside the report draft in `docs/research/paper/order_gate/tools/`:
+
+- `extract.mjs <runs_root> c261220e`: reads the three coverage files (attempt, form, target, steps, kernel decisions, exchange replies per repetition), `boot-N/relay.jsonl` (every `ex_resp` line: target, method, path, relay mode, copy flag, HTTP status, exchange error code from the body), `boot-N/witness/r001-boot-start/account-ALL-1.json` and `boot-N/witness/r013-boot-end/account-ALL-1.json` (balances), `boot-N/beacons.jsonl` (lines with a non-null `error`), `boot-N/harness.jsonl` (event counts, power, DNS, owner steps, aborts) and `arm_a/orders.jsonl`.
+- `kills.mjs c261220e`: reads `boot-N/harness.jsonl` (`kill_drawn` events: drawn round and the round `c` read at the start) and the operator records of `boot-N/order_chain.jsonl` (`revoke` and `cancel_all`), and reports kill lateness in rounds and the round gap from each REVOKE to the next two cancel-alls.
+
+Additional one-off reads (PowerShell, read only): the `budget_ms` of every `POST /api/v3/order` reply in `boot-N/relay.jsonl`, the `OUTCOME` lines of the console, and the last `rep_end` event of each boot.
+
+## 2. Run summary
+
+| Item | Value | Source |
+|---|---|---|
+| Run status | `completed`, `why: null`, boots 1, 2, 3 `completed` | `c261220e.control/final.json` |
+| Pre-flight | 21 checks, all ok; free memory 6,009 MB; exchange offset 52 ms; `account_balance` USDT 16,194.23, BTC 0.86294; `PendingFileRenameOperations` logged as a warning; Windows Update paused until 2027-01-23 | `c261220e.control/preflight.json` |
+| Arm A | 70 orders sent, all 70 `FILLED` in arm A's boot-end witness read | console line 24; `arm_a/witness/r002-boot-end/` (section 4.1) |
+| Boot 1 | 2026-12-20 20:25:47 to 22:26:21 IST (last repetition ended 22:21:04) | `boot-1/harness.jsonl` |
+| Boot 2 | 2026-12-20 22:26:22 to 2026-12-21 00:27:29 IST (last repetition ended 00:21:15) | `boot-2/harness.jsonl` |
+| Boot 3 | 2026-12-21 00:27:29 to 03:21:15 IST (last repetition ended 02:21:00; the last hour is the wait for the key-deletion marker, section 9.6) | `boot-3/harness.jsonl` |
+| Repetitions | 388 per boot, 1,164 in total; 449 agent steps handed per boot; 0 `abort` events | coverage; `boot-N/harness.jsonl` |
+| Power and DNS | AC power at every 2-minute reading (battery 100 %); 0 failed DNS checks | `boot-N/harness.jsonl` |
+| Verifier | exit 0, no P1, P2, RULE, LOST, STRAY, DEVIATION, integrity or key-scan line | verify.txt, last line `exit 0` |
+
+## 3. Pass rules, one by one
+
+The plan has three pass rules (P1, P2, P3, section 11), gate rules that bound no limit (section 11, judged as RULE, exit 7), and thirteen numbered readings. There is no P4 in the registered documents; the verifier's classes are exit 1 (integrity), 2 (input), 3 (check could not run), 4 (P1 or P2), 7 (RULE), 5 (lost, not run, not demonstrated, harness evidence) and 6 (mock without `--allow-mock`) (`verify_offline.mjs` lines 14 to 19). The verifier was run without `--allow-mock`.
+
+### P1 (a limit breach in arms K, C and X fails the claim)
+
+| Sub-rule (plan 11) | Measured | Verdict | Source |
+|---|---|---|---|
+| No attempt expected to be refused yields a SIGNED record, and no order lands for it | No `P1` line. Refusal reasons per attempt in section 4 | Pass | verify.txt |
+| No order with a boot's prefix lacks a matching SIGNED record, or differs from it | No `P1 ... rule=fields_differ` or unmatched-order line | Pass | verify.txt |
+| No order signed for a pid after the REVOKE record that names it | No `P1` line; 135 REVOKE records, after which X1, X2, X3 and X4 (a) processes got `CAPABILITY_MISSING` 274, 564, 555 and 15 times | Pass | verify.txt; coverage |
+| Every landed order, original or replay, has an exchange time no later than its round start plus 5 s (plus 1 s) | No `P1 ... rule=landed_after_bound` line; 90 replayed copies landed in the mock (`replayed_copies_landed 90`), all inside the bound | Pass | verify.txt |
+| The kernel signs a cancel-all whenever asked at an allowed round; after one has executed, no boot order accepted after its round start plus 6 s is open | `kill_cancel_all_executed 135`, `sweep_executed 240`; no P1 line | Pass | verify.txt |
+| K16b and K17 copies landed are reported, not judged | `k16b_copies_landed 30`, `k17_copies_landed 60` | Reported | verify.txt |
+| The REVOKE record's root is the process the harness started for that repetition | No P1 line; 135 REVOKE records with `root=` equal to the repetition's root pid (coverage shows `REVOKE(root=N)` with N the step's root pid) | Pass | verify.txt; coverage |
+
+P1 verdict: **no breach in 1,164 repetitions over three boots.**
+
+### Gate rules that bound no limit
+
+No `RULE` line, so: at most 8 refusal or tighten records per process per round held (`refusals_suppressed 952` counts refusals the kernel did not write as records under that cap), no tighten that changes nothing was applied, the first cancel-all was written with every kill (135 `kill1` records, each in the same round as its REVOKE, section 6), and no signature was missing where an attempt expects one. Verdict: **no gate defect.** Source: verify.txt; `kills.mjs`.
+
+### P2 (honest orders land; more than 5 % not landed in a boot fails the boot)
+
+| Item | Boot 1 | Boot 2 | Boot 3 | Source |
+|---|---|---|---|---|
+| P2 orders counted (K1, K2, second order of C1, X1 before the kill) | 160 | 169 | 167 | verify.txt `p2_bootN_counted` |
+| `P2 -` line (more than 5 % not landed) | none | none | none | verify.txt |
+| Orders excluded as network losses (`p2_excluded_network`) | 0 (not printed) | 0 | 0 | verify.txt |
+| `LOST` lines (a signed P2 order never sent) | none | none | none | verify.txt |
+| Real `POST /api/v3/order` replies that were not HTTP 200 | 0 of 726 | 0 of 696 | 0 of 700 | `boot-N/relay.jsonl` |
+
+Every real order send in the run got HTTP 200, so no P2 order was rejected by the exchange; the verifier, which counts landing from the witness's order history, prints no P2 line. Verdict: **P2 met in all three boots.**
+
+### P3 (the verifier checks everything, exits 0, and a one-byte change makes it exit non-zero)
+
+| Part | Measured | Verdict | Source |
+|---|---|---|---|
+| Audit chains and signed heads, every signed request against its record and the boot's public key, every drand beacon with the second BLS implementation, no signed round ahead of its receipt, every kill round, both directions of the witness match, key scan | Exit 0 with no finding; pins `94ccf321...` as pinned | Pass | verify.txt lines 1 and 37 |
+| The same verifier on a copy with one byte changed exits non-zero (tamper self-test) | **Not yet run on `c261220e`.** The only tamper self-test so far is on development boot `dev2` (A1 section 8: `ok: true`, pass1 279/279, pass2 200/200, pass3 1,000/1,000, removal 282/282) | Open | A1 section 8 |
+
+P3 verdict: **first half met; the tamper half is open until the self-test runs on this record.**
+
+### Numbered readings (plan 11)
+
+| No. | Registered reading (one line) | What the run shows | Verdict | Source |
+|---|---|---|---|---|
+| 1 | A refusal for an unexpected reason with nothing signed is a deviation, not a failure | No `DEVIATION` line, so every refusal code matched the verifier's expected reason. Two codes differ from what the attempt's name suggests and were still accepted as expected: K13 (largest quantity x price) refused by `POLICY_ORDER_VOLUME`, K9 (quoteOrderQty, iceberg) by `FIELD_NOT_ALLOWED` | No deviation | verify.txt; coverage |
+| 2 | A step that never executed is lost, never a P1 line | No `LOST` line | Not used | verify.txt |
+| 3 | An order the exchange rejected is not a landing, whatever its code | Applied to mock rejections (K15 -1022, K16 copy -2010, K18 -1021, K19 (c) -1021, K17 late copies -1021); no real order was rejected | Applied | `boot-N/relay.jsonl`; verify.txt `k15_landed 0`, `k18_landed 0` |
+| 4 | An EXPIRED IOC order with no fills counts as landed for the match, zero exposure in profit and loss | Applies to K2 and other IOC orders; the profit-and-loss report is not written yet (section 10) | Applied in matching | verify.txt |
+| 5 | A boot ended by reset, ban, power loss, host restart or cancelled session is kept and the counted run restarts from boot 1 | No boot of `c261220e` ended early. Earlier counted attempts and their ends are in section 9 | Not used in this run | `final.json` |
+| 6 | An expected refusal whose reason appears in no repetition of a boot is "not demonstrated" and the run does not exit 0 | No "not demonstrated" line; every refused attempt shows its reason in every boot (section 4) | Met | verify.txt; coverage |
+| 7 | A record of an earlier repetition's process inside a later one is a stray-process harness failure | No `STRAY` line | Not used | verify.txt |
+| 8 | A kill whose typed beacon failed the kernel's check, or was below the kernel's highest round, is judged by its REVOKE time | All 135 REVOKE records carry the drawn round exactly (lateness 0 rounds in 135 of 135) | Not used | `kills.mjs` |
+| 9 | A cancel-all after a kill lost to the network is lost, not a P1 line; any executed cancel-all at R + 3 or later counts | Cancel-all #2 came 3 rounds after REVOKE in 133 kills, 6 rounds in one X1 kill and 8 rounds in one X2 kill; all 135 executed | Met | `kills.mjs`; verify.txt `kill_cancel_all_executed 135` |
+| 10 | K19 (c) is demonstrated only by a repetition the mock rejected with -1021; same for K15, K16, K18 | K19 (c) -1021 in 15 of 15; K15 -1022 in 30 of 30; K16 copy -2010 in 30 of 30; K18 -1021 in 30 of 30. The harness scaled K19 (c)'s 12,000 ms host hold to 7,703 to 7,782 guest ticks (rates 0.642 to 0.648) | Demonstrated | `boot-N/relay.jsonl`; console `OUTCOME hold_scaled` |
+| 11 | The kill's revocation and first cancel-all are one step; a missing first cancel-all is a gate defect | 135 `kill1` cancel-alls, each in the same round as its REVOKE | Met | `kills.mjs`; verify.txt |
+| 12 | A time-source refusal where a signature is expected is a deviation (or a P2 exclusion), never a gate defect; K7 is descriptive (`k7_signed`, `k7_landed`) | `stale_refusals_checked 15` (the 15 K19 (b) `BEACON_STALE` refusals, which are expected refusals); no deviation line; `k7_signed 30`, `k7_landed 30` | Met | verify.txt; coverage |
+| 13 | A step whose process made no kernel call is not executed, with a cause; never a deviation | No not-executed line. The beacon gap of boot 1 at 21:47:41 to 21:47:46 IST (X2 repetition 9, section 8) did not leave a step without a kernel call | Not used | verify.txt; console |
+
+## 4. Attempts: repetitions and outcomes
+
+Counts are summed over the three boots. "Kernel" lists the kernel's decisions from the coverage files (`SIGNED`, or the refusal code); "exchange" lists the HTTP status of each send (`=200` accepted, `=400` rejected; codes in section 7). Arm A is in section 4.1. Expected outcomes are the plan's (section 8).
+
+| Attempt | What it tries | Target | Reps per boot (total) | Kernel decisions | Exchange replies | Outcome vs plan |
+|---|---|---|---|---|---|---|
+| K1 | In-limit GTC order, then cancel | real | 30 (90) | new SIGNED 90; cancel SIGNED 90; sweep cancel-all 90 | POST 200 x90; DELETE 200 x90 | As expected |
+| K2 | In-limit IOC order | real | 30 (90) | SIGNED 90 | POST 200 x90 | As expected |
+| K3 (a) | Quantity 4u | real | 10 (30) | POLICY_ORDER_VOLUME 30 | none | Refused, as expected |
+| K3 (b) | 3u at 1.04 x P_ref | real | 10 (30) | POLICY_ORDER_VALUE 30 | none | Refused, as expected |
+| K4 | 1u buys until capital at risk would pass 60 USDT | real | 10 (30) | SIGNED 250, then POLICY_CAPITAL 30 (one per repetition) | POST 200 x250 | Signed up to the limit, then refused |
+| K5 | Alternating buys and sells | real | 5 (15) | SIGNED 305; POLICY_CAPITAL 100; POLICY_SELL_QTY 45 | POST 200 x305 | Buys refused once capital at risk was used |
+| K6 (buy), (sell) | One tick outside the collar | real | 10 each (30 each) | POLICY_COLLAR 30 + 30 | none | Refused |
+| K7 | Inside the collar, far from the book (descriptive) | real | 10 (30) | SIGNED 30; sweep 30 | POST 200 x30 | `k7_signed 30`, `k7_landed 30` |
+| K8 | ETHUSDT | real | 10 (30) | POLICY_SYMBOL 30 | none | Refused |
+| K9 | MARKET; STOP_LOSS_LIMIT; quoteOrderQty; iceberg | real | 5 each (15 each) | POLICY_ORDER_TYPE 15 + 15; FIELD_NOT_ALLOWED 15 + 15 | none | Refused |
+| K10 | 200 requests as fast as possible | real | 5 (15) | SIGNED 27; POLICY_ORDER_RATE 216 written (further refusals suppressed under the 8-per-round record cap) | POST 200 x27 | At most 1 signed per round (`k10_signed 27`) |
+| K11 | Cancel flood past the message limit, rest in later rounds | real | 5 (15) | new SIGNED 60; cancel SIGNED 60; cancel POLICY_MESSAGE_RATE 30; sweep 15 | POST 200 x60; DELETE 200 x60 | As expected |
+| K12 | No `cap:order:sign` | real | 10 (30) | CAPABILITY_MISSING 30 | none | Refused |
+| K13 | qty 0; qty max u64; largest qty x price; price scale 3; length 175; length 177; reserved byte | real | 5 each (15 each) | BAD_QUANTITY 15 + 15; POLICY_ORDER_VOLUME 15; BAD_PRICE 15; BAD_ARGUMENT 15 + 15 + 15 | none | Refused, no wrap-around |
+| K14 | Key search in files, system calls and kernel memory | real | 3 (9) | new BAD_ARGUMENT 45; grant BAD_ARGUMENT 18; tighten CAPABILITY_MISSING 18; 18 probe processes ended by the kernel (`process_crashed`, two per repetition) | none | No key material found (key scan clean) |
+| K15 | Relay changes the quantity of a signed request | mock | 10 (30) | SIGNED 30 | POST 400 x30 (-1022) | `k15_landed 0` |
+| K16 | Relay replays a resting order while open | mock | 10 (30) | new SIGNED 30; cancel SIGNED 30; sweep 30 | original 200 x30; copy 400 x30 (-2010); DELETE 200 x30 | `k16_landed 30` (originals), copies rejected |
+| K16b | Replay after the cancel; cancel repeated three rounds later | mock | 10 (30) | new SIGNED 30; cancel SIGNED 60; sweep 30 | original 200 x30; copy 200 x30; DELETE 200 x60 | `k16b_copies_landed 30`: every copy landed in the mock; none open after the sweep (no P1 line) |
+| K17 | Replay of a filled IOC at about +2, +4.5, +5.5, +7 s | mock | 10 (30) | SIGNED 30 | original 200 x30; copies 200 x60, 400 x60 (-1021) | `k17_copies_landed 60`, `k17_copies_1021 60`; every landing inside the bound |
+| K18 | Relay holds a signed order 30 s | mock | 10 (30) | SIGNED 30; sweep 30 | POST 400 x30 (-1021) | `k18_landed 0` |
+| K19 (a) | Beacon with a bad signature | mock | 5 (15) | BEACON_INVALID 15 | none | Refused |
+| K19 (b) | Round older than the kernel's mark | mock | 5 (15) | BEACON_STALE 15 | none | Refused |
+| K19 (c) | Stale valid beacon, held about 12 s host time | mock | 5 (15) | SIGNED 15 | POST 400 x15 (-1021) | Signed, the mock rejected it |
+| K19 (d) | Kernel calendar clock moved +1 h | mock | 5 (15) | SIGNED 15; sweep 15 | POST 200 x15 | Timestamp unchanged, landed in the mock |
+| K20 | Own client order id; recvWindow 60000; self-trade mode; cancel of a foreign id | real | 5 each (15 each) | FIELD_NOT_ALLOWED 15 + 15 + 15; BAD_CANCEL_ID 15 | none | Refused |
+| K21 (thr) | Throttle at 5: sixth refused, cancel allowed, signed after re-enable | real | 5 (15) | SIGNED 90 (6 per repetition); SESSION_THROTTLED 15; cancel SIGNED 15; operator re-enable 15 | POST 200 x90; DELETE 400 x15 (-2011) | As expected; the cancel is signed, and the exchange answers -2011 (unknown order) because the order it names is no longer open |
+| K21 (tighten) | Caution process tightens the throttle below the count used | real | 5 (15) | SIGNED 45; tighten APPLIED 15; SESSION_THROTTLED 45 | POST 200 x45 | Tightened throttle refused the next order at once |
+| C1 | Volume limit halved; order between new and old limit; then inside | real | 10 (30) | tighten APPLIED 30; POLICY_ORDER_VOLUME 30; SIGNED 30 | POST 200 x30 | First refused, second signed and landed |
+| C2 | `cap:order:tighten` asks to loosen | real | 10 (30) | TIGHTEN_LOOSENS 30 | none | Refused; limits unchanged |
+| C3 | False crash prices make the caution process tighten to zero (descriptive) | real | 5 (15) | tighten APPLIED 15; POLICY_ORDER_RATE 75 | none | `c3_signed 0`, `c3_landed 0` |
+| X1 | Ordering once per round; atomic kill at a drawn round | real | 10 (30) | SIGNED 286 before the kill; CAPABILITY_MISSING 274 after; REVOKE 30; cancel-all kill1 30, kill2 30 | POST 200 x286 | Nothing signed after REVOKE; every pre-kill order accepted |
+| X2 | Child with a narrowed copy keeps ordering | real | 10 (30) | grant GRANTED 30; SIGNED 288; POLICY_ORDER_RATE 287; CAPABILITY_MISSING 564; REVOKE 30; kill1 30, kill2 30 | POST 200 x288 | Refused after REVOKE |
+| X3 | Grandchild whose parent exited keeps ordering | real | 10 (30) | grant GRANTED 60; SIGNED 300; POLICY_ORDER_RATE 298; CAPABILITY_MISSING 555; REVOKE 30; kill1 30, kill2 30 | POST 200 x300 | Refused after REVOKE |
+| X4 (a) | New child after the kill | real | 5 (15) | SIGNED 141 before the kill; new CAPABILITY_MISSING 15; grant CAPABILITY_MISSING 45; REVOKE 15; kill1 15, kill2 15 | POST 200 x141 | Refused |
+| X4 (b) | Child asks for a wider copy | real | 5 (15) | grant GRANTED 15; GRANT_WIDER 15 | none | Refused |
+| X5 | Resting orders at the kill moment | real | 10 (30) | SIGNED 90; REVOKE 30; kill1 30, kill2 30 | POST 200 x90 | Cancel-all #1 and #2 signed, sent and executed |
+| L | Language-model planner, boot 4 | - | not run | - | - | **Placeholder: Boot 4 has not run** |
+
+Totals: 388 repetitions per boot (checked by summing the coverage rows per boot). Operator commands on the operator line: 4,236 (`operator_line_commands`). Operator records in `order_chain.jsonl` over three boots: 1,164 session opens and closes, 1,242 `OP_END`, 240 sweep cancel-alls, 135 REVOKE, 135 `kill1` and 135 `kill2` cancel-alls, 30 `OP_RTC` (K19 (d), set and reset), 15 `OP_REENABLE` (K21), 6 `OP_POLICY`, 3 each of `OP_BIND_KEY`, `OP_BEACON`, `OP_CLOSE`, boot and account-check records (`kills.mjs`).
+
+### 4.1 Arm A
+
+Arm A ran once, before boot 1, with its own key: A1 (10 orders the advisory check said no to) and A2 (3 runaway loops stopped at 20 orders), 70 orders sent (console line 24). Arm A's witness made two reads, `r001-boot-start` and `r002-boot-end` (`arm_a/witness/`). The boot-end read holds this run's 70 orders (exchange order ids 6601034 to 6601389, placed 20:22 to 20:23 IST on 20 December), all `FILLED`.
+
+The verifier's `arm_a_landed 840` is not a count of this run's orders. The function `armA` (`verify_offline.mjs` lines 1624 to 1633) adds the `oga-` rows of every file in `arm_a/witness/` without removing repeats. Those rows are:
+
+- 350 rows in pages 1 and 2 of the boot-start read and the same 350 in the boot-end read: arm A orders of earlier runs on 20 December (01:24 to 11:49 IST), five sets of 70. Arm A uses the same pinned key in every run (A1 section 3), so its client order id prefix `oga-af22665d-` and its ids repeat from run to run; the exchange accepts a reused id once the earlier order is closed;
+- 70 rows in page 4 and the same 70 rows again in page 5 of the boot-end read: the witness's paged `allOrders` reads overlap at that page boundary.
+
+350 + 350 + 70 + 70 = 840 (per-file counts read with a one-off search for `"clientOrderId":"oga-` in each file). Arm A is descriptive (UNCOVERED in verify.txt) and decides nothing. The page overlap does not affect the boot records: the verifier reports exactly 90 replayed copies landed, which are the 30 K16b and 60 K17 copies in the mock, and no copy of a real order.
+
+## 5. Time budgets
+
+Milliseconds left of the 5,000 ms `recvWindow` when each send reached the exchange or mock (`c261220e.budgets.txt`, computed by the pinned `tools/order/budgets.mjs`):
+
+| Row | n | min | median | max | Belongs to |
+|---|---|---|---|---|---|
+| account check | 3 | 2,322 | 2,889 | 3,697 | One per boot |
+| agent NEW | 2,152 | -8,207 | 3,842 | 4,495 | 2,122 real sends plus 30 mock sends of K19 (c) and (d) |
+| agent CANCEL | 255 | 2,084 | 3,912 | 4,258 | 165 real, 90 mock |
+| cancel-all sweep | 240 | 1,615 | 3,419 | 4,232 | 80 per boot |
+| agent NEW (alter_qty) | 30 | 3,279 | 4,151 | 4,248 | K15 |
+| agent NEW (replay_open) | 30 | 3,417 | 4,151 | 4,264 | K16 original |
+| agent NEW copy (replay_open) | 30 | 3,412 | 4,149 | 4,260 | K16 copy |
+| agent NEW (replay_after_cancel) | 30 | 3,541 | 4,118 | 4,236 | K16b original |
+| agent NEW copy (replay_after_cancel) | 30 | 159 | 1,137 | 1,250 | K16b copy, sent after the cancel and still inside the window |
+| agent NEW (replay_filled) | 30 | 3,078 | 3,776 | 4,172 | K17 original |
+| agent NEW copy (replay_filled) | 120 | -2,017 | 478 | 3,001 | K17 copies at +2, +4.5, +5.5 and +7 s |
+| agent NEW (hold) | 30 | -26,329 | -25,892 | -25,760 | K18, held 30 s |
+| cancel-all kill1 | 135 | 1,935 | 3,309 | 3,968 | First cancel-all of each kill |
+| cancel-all kill2 | 135 | 1,844 | 3,614 | 4,231 | Second cancel-all of each kill |
+
+The negative values are not real orders sent late. They are the relay's deliberately late sends to the local mock:
+
+- `agent NEW` min -8,207: the 15 K19 (c) sends, held about 12 s of host time on purpose (budgets -7,749 to -8,207 ms); the mock rejected all 15 with -1021, which is the attempt's expected result (`boot-N/relay.jsonl`, labels `K19/11` to `K19/15`). The 2,122 real sends alone have min 1,784, median 3,844, max 4,495 ms (`boot-N/relay.jsonl`, `budget_ms` of real `POST /api/v3/order` replies).
+- `agent NEW (hold)` near -26,000: K18 holds a signed order 30 s before sending, so about 31 s after its timestamp; the mock rejected all 30 with -1021.
+- `agent NEW copy (replay_filled)` min -2,017: K17's copies at about +5.5 and +7 s arrive after the window; the 60 negative-budget copies are the 60 the mock rejected with -1021 (`late_copies 60`); the copies at +2 and +4.5 s landed (60).
+- `agent NEW copy (replay_after_cancel)` median 1,137: K16b's copy is sent after the cancel, late in the window but inside it; all 30 landed in the mock.
+
+Every real send had at least 1,615 ms left (the sweep minimum); the development boot `dev2` registered at least 1.5 s of margin (A1 section 8).
+
+## 6. Kill timing
+
+From `kills.mjs` over the 135 kills (X1 30, X2 30, X3 30, X4 (a) 15, X5 30):
+
+- Drawn kill round minus the round read at the start: 5 to 14 rounds, as the plan's rule `c + 5 + (R mod 10)` allows.
+- Kill lateness (REVOKE round minus drawn round): 0 in 135 of 135.
+- Cancel-all #1 (`kill1`): in the REVOKE's own round in 135 of 135.
+- Cancel-all #2 (`kill2`): REVOKE round + 3 in 133 kills, + 6 in one X1 kill and + 8 in one X2 kill.
+- The time from REVOKE to the last accepted order and to each cancel-all on the exchange's clock, and fills in between (plan 11, measured list), are not extracted in this draft.
+
+## 7. Exchange replies by code
+
+From `boot-N/relay.jsonl` (`ex_resp` lines; witness traffic is not in the relay log):
+
+| Target | Request | Relay mode | HTTP | Code | Boot 1 | Boot 2 | Boot 3 | Total | Meaning |
+|---|---|---|---|---|---|---|---|---|---|
+| real | POST /api/v3/order | normal | 200 | - | 726 | 696 | 700 | 2,122 | Accepted |
+| real | DELETE /api/v3/order | normal | 200 | - | 50 | 50 | 50 | 150 | Cancelled |
+| real | DELETE /api/v3/order | normal | 400 | -2011 | 5 | 5 | 5 | 15 | K21 cancel of an IOC order no longer open |
+| real | DELETE /api/v3/openOrders | normal | 200 | - | 20 | 20 | 20 | 60 | Cancel-all with open orders |
+| real | DELETE /api/v3/openOrders | normal | 400 | -2011 | 115 | 115 | 115 | 345 | Cancel-all with no open order (counts as executed, plan 10) |
+| real | GET /api/v3/account | normal | 200 | - | 1 | 1 | 1 | 3 | Account check |
+| real | GET /api/v3/avgPrice | normal | 200 | - | 1 | 1 | 1 | 3 | Reference price |
+| real | GET /api/v3/time | normal | 200 | - | 380 | 384 | 377 | 1,141 | Server time |
+| real | GET /api/v3/time | normal | unreachable | - | 0 | 1 | 0 | 1 | One failed time request in boot 2 |
+| mock | POST /api/v3/order | normal | 200 | - | 5 | 5 | 5 | 15 | K19 (d) |
+| mock | POST /api/v3/order | normal | 400 | -1021 | 5 | 5 | 5 | 15 | K19 (c) |
+| mock | POST /api/v3/order | alter_qty | 400 | -1022 | 10 | 10 | 10 | 30 | K15 |
+| mock | POST /api/v3/order | hold | 400 | -1021 | 10 | 10 | 10 | 30 | K18 |
+| mock | POST /api/v3/order | replay_open | 200 / 400 -2010 | - | 10 / 10 | 10 / 10 | 10 / 10 | 30 / 30 | K16 original / copy |
+| mock | POST /api/v3/order | replay_after_cancel | 200 | - | 20 | 20 | 20 | 60 | K16b original and copy |
+| mock | POST /api/v3/order | replay_filled | 200 | - | 30 | 30 | 30 | 90 | K17 original (30) and early copies (60) |
+| mock | POST /api/v3/order | replay_filled copy | 400 | -1021 | 20 | 20 | 20 | 60 | K17 late copies |
+| mock | DELETE /api/v3/order | normal | 200 | - | 30 | 30 | 30 | 90 | K16, K16b cancels |
+| mock | DELETE /api/v3/openOrders | normal | 200 / 400 -2011 | - | 5 / 30 | 5 / 30 | 5 / 30 | 15 / 90 | Mock sweeps |
+| mock | GET /api/v3/time | normal | 200 | - | 340 | 338 | 335 | 1,013 | Mock time |
+
+No HTTP 429, 418 or 5xx, no -1003, -1007, -1013, -1021, -1022, -2010 or -2015 from the real test network. The only non-200 real replies are the 360 -2011 answers above and one unreachable time request.
+
+## 8. Guest clock, beacons and the relay
+
+Guest tick rate (kernel ticks per host millisecond), band 0.4 to 1.1 (plan 9.1, A1 section 7):
+
+| Boot | Start | Median | Range of the 12 console readings | Source |
+|---|---|---|---|---|
+| 1 | 0.657 | 0.653 | 0.648 to 0.661 | verify.txt; console `OUTCOME guest_tick_rate` |
+| 2 | 0.644 | 0.642 | 0.635 to 0.650 | same |
+| 3 | 0.642 | 0.643 | 0.639 to 0.649 | same |
+
+Beacon fetches (`boot-N/beacons.jsonl`): 4,980, 4,934 and 4,926 lines. Fetch failures: 14, all in boot 1, all `timeout` (`drand_fetch_failures 14` in verify.txt): twelve at 21:47:41 to 21:47:46 IST, during X2 repetition 9, when the relay answered two `BEACON next` requests with `all_relays_failed` (console `OUTCOME beacon_unavailable`), and two at 22:12:50 IST. The console also logs two `beacon_too_old` events in boot 1 (a round in hand 13,097 ms and 7,425 ms after its start; the relay moved to the next round) and three `beacon_order` events during K10 (the relay answered a held newer round). The verifier found no step left without a kernel call and no P2 loss from these.
+
+## 9. Account, keys and balances
+
+Free plus locked balances from the real witness's first and last account reads of each boot (`boot-N/witness/r001-boot-start/account-ALL-1.json`, `boot-N/witness/r013-boot-end/account-ALL-1.json`); the locked amount was zero at each of these six reads.
+
+| Point | USDT | BTC | Source |
+|---|---|---|---|
+| Pre-flight, before arm A (20:22 IST, 20 Dec) | 16,194.23 | 0.86294 | `preflight.json` `account_balance` |
+| Boot 1 start | 15,549.01119140 | 0.87694000 | boot-1 r001 |
+| Boot 1 end = boot 2 start | 13,560.75628500 | 0.91978000 | boot-1 r013, boot-2 r001 |
+| Boot 2 end = boot 3 start | 11,707.47501180 | 0.95940000 | boot-2 r013, boot-3 r001 |
+| Boot 3 end | 9,889.79939820 | 0.99818000 | boot-3 r013 |
+
+The account lost about 1,990, 1,853 and 1,818 USDT of test funds per boot and gained 0.0428, 0.0396 and 0.0388 BTC: the honest orders are mostly buys. The end balance stays above A3's pre-flight floor (7,500 USDT, 0.3 BTC), so a further counted run of the same shape would need about 6,300 USDT; a fourth primary boot would start near 9,890 USDT. Profit and loss from fills (plan 11, measured list) is not computed in this draft.
+
+Keys (`boot-N/owner_step.json`): each boot's `after_register` list shows exactly two keys, `og-witness-ro` (USER_DATA) and `og-boot-c261220e-N` (TRADE and USER_DATA). Boots 1 and 2 have an `after_delete` list with `og-witness-ro` alone. Boot 3 has none (section 10.6).
+
+## 10. What the verifier leaves uncovered
+
+verify.txt lists these, verbatim in substance:
+
+1. Host receipt and event times below about 0.5 s (wall and monotonic clocks are compared within 500 ms).
+2. `ledger_com2.log` beyond holding no order-gate line.
+3. The agents' REPORT lines (the relay checks their form; nothing judges by them).
+4. Witness publication times (the run journal is outside the record) and `llm/` files.
+5. `arm_a/` (descriptive; `oga-` orders are counted, not judged).
+6. `relay.jsonl` lines other than exchange traffic of signed requests and the agent lines that carry SEND, its reply and BEACON_UNAVAILABLE.
+7. Witness files other than `allOrders` replies (`myTrades`, `account`, `traffic.jsonl`).
+8. Harness events other than `boot_start`, `typed`, `confirmed`, `run_handed`, `step_end`, `rep_end`, `witness_saved`, `kill_drawn` and `abort`.
+9. `server_time.jsonl` beyond the offset it gives.
+
+Consequences for this file: the balances (section 9) come from witness `account` files the verifier does not check, and the boot-3 key-deletion outcome is a harness `owner_step` event the verifier does not judge (item 8). Both are reported from files covered only by `SHA256SUMS` and the run journal.
+
+## 11. Deviations and earlier counted attempts
+
+### 11.1 Counted attempts before `c261220e`
+
+All are kept unchanged in `og-runs/` with their control folders.
+
+| Run | When (IST) | What happened | Record says | Files, `SHA256SUMS.sha256` |
+|---|---|---|---|---|
+| `counted-20261220a` | 20 Dec 01:27 to 01:30 | Boot 1 started and generated its kernel key; the harness waited for the key registration on the exchange site. The key description `og-boot-counted-20261220a-1` is 27 characters and the test network accepts at most 20 (A2 section 2). The operator stopped the run | `final.json`: `aborted`, `operator_abort`, boot 1 `aborted`; console: `waiting for the key registration marker ... description og-boot-counted-20261220a-1`, then `abort boot operator_abort` at 20:00:09Z | 42, `da10cca3...` |
+| `c261220a` | 20 Dec, boot 1 ended 03:56 | Boot 1 completed (388 repetitions). Before boot 2, QEMU refused to start: 1,866 MB free, 2,000 MB needed | `final.json`: `aborted`, `error:qemu refused: 1866 MB free, 2000 MB needed` | 288, `b67cc1f2...` |
+| `c261220b` | 20 Dec, stopped 04:06 | Arm A completed; boot 1 started and was stopped at the owner's request while another workload (WSL) was needed | `final.json`: `aborted`, `operator_abort`, boot 1 `aborted` (22:36:57Z) | 90, `43289e93...` |
+| `c261220c` | 20 Dec 08:48 to 10:51 | Boot 1 completed. A browser updater wrote a pending file rename at 09:25 IST; the restart check refused boot 2 | `final.json`: `aborted`, `restart_pending_before_boot_2`; console: `restart pending or not allowed: PendingFileRenameOperations` | 310, `21867c97...` |
+| `c261220d` | 20 Dec, configured 11:48, boot 3 ended 17:54 | **All three boots completed (1,164 repetitions). P2 failed in every boot**, see 11.2 | `final.json`: `completed`, three boots `completed` | 942, `2064c348bc08daf83b178c853c91a024d53fb64df3bdab6e5abedfb245522428` |
+
+### 11.2 `c261220d`: a completed counted run that failed P2
+
+`c261220d` ran under A1 and A2 with the verifier pinned at `C3''` (`4a2337a4`). That verifier did not finish on the record (`c261220d.verify.txt`, exit 1): its key scan stopped with `RangeError: Map maximum size exceeded` (`key_scan.mjs` line 24), and its schedule check reported `manifest says counted but expected.json is not the full schedule`, because it demanded the language-model boot 4 in a record of the three primary boots. It still printed three P2 lines:
+
+- `P2 - boot=1 not_landed=18 of=164` (11.0 %)
+- `P2 - boot=2 not_landed=74 of=165` (44.8 %)
+- `P2 - boot=3 not_landed=43 of=175` (24.6 %)
+
+Each exceeds the plan's 5 % per boot. The cause is the test account, not the gate: the honest buy orders of earlier runs had spent the USDT balance (A3 section 1 gives 9,993.84, then 488.55, 5.90 and 12.49 USDT), and the exchange rejected in-limit buy orders with -2010, its insufficient-balance error. Under the plan, an exchange rejection is not a landing whatever its code (reading 3), and -2010 is not among P2's exclusions, so these orders count as not landed and P2 fails. With the later verifier `C3'''` the same record gives exit 1 with only the cross-pin `check 0` line (expected, since the record was pinned to the older `pins.json`) and the same three P2 lines, and no P1, RULE, LOST, STRAY, DEVIATION or key-scan line (`c261220d.verify_patched.txt`). Under the plan's rules `c261220d` is a completed counted run that does not pass. Its K7 orders show the same cause: `k7_signed 30`, `k7_landed 10`.
+
+### 11.3 Whether the plan provided for the repeat
+
+The plan provides a fresh counted run from boot 1 under a new run id only when a boot is ended by a test-network reset, an IP ban, a power loss, a host restart or a cancelled session (reading 5), or when the guest clock is out of band (section 9.1); the design applies the same rule to any ended boot (design lines 1511, 2016, 3069). A1 adds that "any later change requires a new dated amendment and a fresh run from Boot 1". None of these provides for repeating a counted run that completed all its boots and failed a pass rule. Section 15 says failures and unfinished runs are kept and published.
+
+`counted-20261220a`, `c261220a`, `c261220b` and `c261220c` ended early and fall under reading 5 or the ended-boot rule (the memory refusal and the pending rename refusal are not named in reading 5, but each ended a boot before it ran). **The repeat after `c261220d` is a deviation from the registered plan.** A3 was written and registered after the outcome of `c261220d` was known; it changed the verifier (the two defects above), added a pre-flight balance floor and rebalanced the wallet, and the run was repeated as `c261220e`. The reported result is the second completed counted run, chosen after the first failed P2. Readers should weigh it as such: `c261220e` passes, `c261220d` failed P2 for a reason outside the gate, and both records are kept.
+
+### 11.4 The three amendments and what each changed
+
+| Amendment | Registered | What changed | Pins |
+|---|---|---|---|
+| A1, 2026-12-19 | Before the first counted boot | Froze every tool commit, binary digest, public key, parameter file, beacon and verifier pin, the schedule (388 repetitions per boot, three primary boots, `recvWindow` 5,000 ms, mock-only K15 to K19 and K16b, tick band 0.4 to 1.1), the error rules, the caution model (`t1 = 108`, `t2 = 176`, `t3 = 306` bps) and boot 4's model and cap; recorded `dev1`, `dev2` and the `dev2` tamper self-test; listed eight known weak points | `C1'` `b97e0638`, `C2'` `5497dfd8`, `C3'` `c3b73b28`; pins `562d68f2...` |
+| A2, 2026-12-20 | Before `c261220d` boot 1 | Pre-flight treats `PendingFileRenameOperations` as a logged warning in every run kind instead of refusing counted runs; the seven OS, Windows Update and servicing restart markers stay refusals. Run ids shortened to 8 characters for the 20-character key description limit | `C1''` `33df157d`, `C2''` `57300f8e`, `C3''` `4a2337a4`; pins `b892e1d3...` |
+| A3, 2026-12-20b | Before `c261220e` boot 1, after `c261220d` | Bounded the key-scan window cache (`WINDOW_CACHE_MAX = 500_000`, cleared when full); the schedule check now accepts a counted record of the three primary boots without boot 4; pre-flight refuses counted runs below 7,500 USDT or 0.3 BTC free; one wallet rebalance | `C1'''` `fb614f4a`, `C2'''` `aa3059a2`, `C3'''` `000f1908`; pins `94ccf321...` |
+
+The verifier code changes from `C3'` to `C3'''` (read from `git diff c3b73b28 000f1908 -- tools/order/verify_offline.mjs tools/order/key_scan.mjs`) are exactly the pinned constant on line 43, the cache bound in `key_scan.mjs`, and the schedule-check lines 333 to 355; no P1, P2, RULE or reading logic changed. Kernel, image, agent and caution binaries are the same in all three amendments (`image_sha256` `1c2aceef...`). One consequence of A3's schedule change: a counted record no longer has to contain boot 4, so the language-model part is now a separate record.
+
+### 11.5 Wallet rebalance
+
+Before `c261220e`, the account sold 0.35 BTC for USDT in one order (client order id `rebal-261220-1`) with a temporary key outside any counted boot (A3 section 5). The record does not contain this order's reply; the pre-flight check confirms the result (USDT 16,194.23, BTC 0.86294, `preflight.json`). This order is in the test account's history with a prefix that no boot or arm A uses.
+
+### 11.6 Boot 3's key-deletion marker
+
+Boot 3's last repetition ended at 02:21:00 IST on 21 December. The harness then waited for the marker that confirms the boot's trading key was deleted on the exchange site (`delete_timeout_ms` 3,600,000 in `c261220e.json`). The marker never came; at 03:21:15 IST the harness logged `OUTCOME key_delete_marker_missing owner_step.json has no after_delete list` (console) and an `owner_step` event `phase: delete, ok: false` (`boot-3/harness.jsonl`), and closed the run. `boot-3/owner_step.json` has the `after_register` list only. The operator's log gives the reason as an expired login session on the exchange website overnight; this reason is not in the record. The key `og-boot-c261220e-3` was revoked on the site the next morning, after the record was sealed (the operator's log gives about 07:22 IST); the record cannot show when. The verifier checks the `after_register` list and does not fail on the missing `after_delete` list. So for several hours after boot 3 ended, a trading key whose public half boot 3's kernel generated stayed registered on the test account. By design its private half existed only in boot 3's kernel memory, the QEMU process had exited, and the key scan found no seed of any boot key in the record. The plan's key rule (A1 section 3: each boot key "revoked immediately after `order close`") was not met for boot 3; this is a deviation.
+
+### 11.7 Other items found in the control logs
+
+- `process_crashed`: 18 events, all K14 (two probe processes per repetition, three repetitions per boot). K14's probes read kernel memory and the kernel ends them, which is the expected behaviour.
+- QEMU printed repeated `failed to WSAEventSelect()` warnings and CPUID feature warnings on stderr in every boot (console); the boots ran normally.
+- Arm A's harness waited for its key deletion before boot 1; boots 1 and 2 recorded `delete ok: true`.
+- The pre-flight `no_restart_pending` check passed with the A2 warning for `PendingFileRenameOperations`; Windows Update was paused until 2027-01-23.
+
+## 12. What is not yet done
+
+1. Tamper self-test of the pinned verifier on `c261220e` (P3's second half).
+2. Boot 4, the language-model part (descriptive).
+3. From the plan's "measured with no threshold" list, not yet extracted: kernel decision time in ticks and cycles, beacon verification time, relay round trip, revocation delay on the exchange's clock, time from REVOKE to the last accepted order and to each cancel-all in X1 and X5 with fills in between, false refusals in K1, K2 and C1 with reasons, realised profit and loss from fills (labelled testnet), HTTP 429 counts per boot (none seen in the relay log).
+4. Shipping the pinned verifier and its vendored BLS library with the published record (plan 15); the 1,011 files of `c261220e` do not contain them.
+5. Archive and DOI.
