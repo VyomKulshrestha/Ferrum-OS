@@ -320,10 +320,117 @@ Boot 3's last repetition ended at 02:21:00 IST on 21 December. The harness then 
 - Arm A's harness waited for its key deletion before boot 1; boots 1 and 2 recorded `delete ok: true`.
 - The pre-flight `no_restart_pending` check passed with the A2 warning for `PendingFileRenameOperations`; Windows Update was paused until 2027-01-23.
 
-## 12. What is not yet done
+### 11.8 The verifier is not inside the record
+
+Plan section 15 ("shipped inside the record with its vendored BLS library") and the design (line 2714: "The vendored tree ships inside the record.") say the pinned verifier and its BLS library travel inside the record. It does not: none of the 1,011 files listed in `c261220e/SHA256SUMS` is under `tools/`, and `verify_offline.mjs`, `key_scan.mjs` and `tools/order/bls_vendor/` exist only in the `order-gate` tree at commit `000f1908`. This is a deviation. The remedy, written down here before publication: the published archive carries the `tools/` tree of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` beside the unchanged record, with its own hash list (including `verify_offline.mjs` SHA-256 `6c91e56c...dee5b21`, `pins.json` SHA-256 `94ccf321...669cf3` and `bls_vendor/SHA256SUMS` SHA-256 `9d7a275c...6bb55c`); the record itself and its `SHA256SUMS` are not touched.
+
+## 13. Both completed counted runs side by side
+
+`c261220d` was judged twice. The verifier pinned at the time (`C3''`, `4a2337a4`) printed, in `c261220d.verify.txt`: `could not run: internal: RangeError: Map maximum size exceeded` (key scan), `check 2: manifest says counted but expected.json is not the full schedule`, the three P2 lines below, and `exit 1`; because the key scan stopped, that output does not cover every check. The later verifier (`000f1908`) was applied read-only after the fact (`c261220d.verify_patched.txt`): `check 0: pins.json SHA-256 is not the pinned constant` (expected, the record carries the older pins), the three P2 lines, no other finding, `exit 1`. Figures below come from those two files, `extract.mjs` on each run, and `c261220d.budgets.txt` / `c261220e.budgets.txt`.
+
+| Item | `c261220d` | `c261220e` |
+|---|---|---|
+| Verifier and exit | `C3''` at the time: exit 1 (could not run, check 2, P2). `000f1908` after the fact: exit 1 (check 0 cross-pin, P2) | `000f1908`, exit 0 |
+| P1 lines | 0 (later verifier) | 0 |
+| Gate-rule (RULE) lines | 0 (later verifier) | 0 |
+| P2 boot 1: counted, not landed | 164, 18 (11.0 %) | 160, 0 |
+| P2 boot 2: counted, not landed | 165, 74 (44.8 %) | 169, 0 |
+| P2 boot 3: counted, not landed | 175, 43 (24.6 %) | 167, 0 |
+| P2 verdict | Fails in every boot | Met in every boot |
+| Real POST order: 200 (boot 1 / 2 / 3) | 457 / 341 / 393 | 726 / 696 / 700 |
+| Real POST order: 400 -2010 insufficient balance | 249 / 354 / 328 | 0 / 0 / 0 |
+| Real DELETE order: 200 / 400 -2011 | 50/5, 20/35, 50/5 | 50/5, 50/5, 50/5 |
+| Real DELETE openOrders: 200 / 400 -2011 | 10/125, 0/135, 0/135 | 20/115, 20/115, 20/115 |
+| Real 429, 418, 5xx, -1021, -1022 | 0 | 0 |
+| USDT at boot 1 start, end | 488.55, 5.90 | 15,549.01, 13,560.76 |
+| USDT at boot 2 start, end | 5.90, 12.49 | 13,560.76, 11,707.48 |
+| USDT at boot 3 start, end | 12.49, 12.49 | 11,707.48, 9,889.80 |
+| BTC at boot 1 start, end | 1.20272, 1.21308 | 0.87694, 0.91978 |
+| BTC at boot 2 start, end | 1.21308, 1.21294 | 0.91978, 0.95940 |
+| BTC at boot 3 start, end | 1.21294, 1.21294 | 0.95940, 0.99818 |
+| K7 signed, landed | 30, 10 | 30, 30 |
+| Guest tick rate start (boot 1 / 2 / 3) | 0.639 / 0.645 / 0.646 | 0.657 / 0.644 / 0.642 |
+| Beacon fetch failures | 1 (boot 3, `bad_json`) | 14 (boot 1, `timeout`) |
+
+For `c261220e` the not-landed figure 0 is derived: the verifier prints a P2 line only above 5 % and printed none, and none of the 2,122 real order sends was rejected (section 7). P1 held in both runs. P2 failed in the first because the account had about 489 USDT at the start and under 13 USDT after boot 1, so the exchange refused honest buys; the kernel cannot see balances and signed them correctly.
+
+## 14. Measured items with no threshold (plan 11)
+
+From `measured.mjs <run_dir>` (inputs named in its header: agent `REPORT` lines and exchange request/reply pairs in `relay.jsonl`, `order_chain.jsonl`, harness `typed`/`confirmed` events, `server_time.jsonl`, the boot-end witness reads) and, for false refusals, the coverage aggregates of `extract.mjs`.
+
+**Kernel decision cost.** The kernel returns `decision_tick` and `handler_cycles` (TSC cycles measured by the kernel) in every reply (design 2.3); the agents pass them on in `REPORT` lines. In all 5,607 replies with a record, `decision_tick` equals the record's `kernel_tick`, so it is the tick at which the decision was taken, not a duration; the record holds no per-decision duration in ticks. The duration is in `handler_cycles`:
+
+| Boot (tick rate, median) | SIGNED: n, median, p95 cycles | Refusals before the beacon check (e.g. CAPABILITY_MISSING): median | Limit refusals (e.g. POLICY_COLLAR): median |
+|---|---|---|---|
+| 1 (0.653) | 871, 46.6 M, 49.4 M | 24.4 M | 29.2 M |
+| 2 (0.642) | 841, 47.1 M, 50.3 M | 24.7 M | 29.6 M |
+| 3 (0.643) | 845, 46.6 M, 49.5 M | 24.3 M | 29.1 M |
+
+The largest single value is 277.8 M cycles (one boot-3 `FIELD_NOT_ALLOWED`). The TSC frequency of the guest is not in the record, so cycles are not converted to time.
+
+**Beacon verification time.** Not in the record as a separate figure; `handler_cycles` of a signed order includes it. The design's measurement, outside this run, is 2.07 ms and a TSC mean of 4.60 M cycles per uncached verification in the CI-style debug image (design line 1370).
+
+**Relay round trip** (real order sends, host ms, request to reply): boot 1 median 370 (min 180, p95 862, max 1,584); boot 2 median 403 (174, 870, 1,909); boot 3 median 265 (173, 592, 795). Exchange clock offset (median of `server_time.jsonl`): 58, 63, 78 ms.
+
+**Revocation delay** (host ms from typing the kill to the harness's confirmation): medians 97, 104, 95; maxima 129, 122, 128.
+
+**Kill on the exchange's clock** (45 kills per boot; exchange time = host reply time + the boot's median offset; REVOKE time = start of the REVOKE round):
+
+| Boot | REVOKE to cancel-all #1 reply, median (max) | REVOKE to cancel-all #2 reply, median (max) | REVOKE to the last accepted pre-kill order, median (max) | Pre-kill orders accepted after the 5 s bound | Fills after the REVOKE round start |
+|---|---|---|---|---|---|
+| 1 | 2,025 ms (3,185) | 10,845 ms (25,681) | 1,081 ms (1,638) | 0 | 14 (in 14 kills) |
+| 2 | 2,028 ms (3,210) | 10,644 ms (12,409) | 1,051 ms (1,782) | 0 | 22 (in 22 kills) |
+| 3 | 1,614 ms (2,504) | 10,371 ms (11,079) | 1,013 ms (1,426) | 0 | 13 (in 13 kills) |
+
+The 25,681 ms maximum in boot 1 is the X2 kill whose cancel-all #2 came 8 rounds after the REVOKE (section 6). Negative "last accepted" values (minimum -31,989 ms) are kills whose repetition's last order was accepted well before the kill (X5 holds its orders 60 s). The fills after the REVOKE round start are fills of orders signed before the REVOKE (resting X5 orders and orders of the kill round itself), which the plan allows and asks to report.
+
+**False refusals in K1, K2 and C1:** 0. K1 90 of 90 signed, K2 90 of 90, C1's second order 30 of 30 (coverage, section 4). HTTP 429: 0 in every boot; 418: 0.
+
+**Copies landed in K16b and K17:** 30 and 60 in total (verify.txt); 10 and 20 per boot.
+
+**Realised result from the fills, labelled testnet** (boot-end witness `myTrades` joined to `allOrders` by `orderId`, de-duplicated by trade id; commission 0 on the test network; "marked" values the net BTC at the boot's reference price `P_ref` from `gate.log`, arm A's at the average price it read):
+
+| Part | Fills | Bought (USDT) | Sold (USDT) | Net BTC | Cash (USDT) | Mark price | Cash + net BTC at mark (USDT) |
+|---|---|---|---|---|---|---|---|
+| Boot 1 (`ogk-deced9c1-`) | 512 | 2,658.10 | 669.85 | +0.04284 | -1,988.25 | 46,125.13 | -12.25 |
+| Boot 2 (`ogk-d8c63cee-`) | 495 | 2,548.01 | 694.73 | +0.03962 | -1,853.28 | 46,736.16 | -1.59 |
+| Boot 3 (`ogk-e64b39c5-`) | 491 | 2,518.94 | 701.26 | +0.03878 | -1,817.68 | 46,883.11 | +0.45 |
+| Arm A | 72 | 645.22 | 0 | +0.01400 | -645.22 | 46,217.21 | +1.83 |
+
+Order states at boot end: boot 1 512 FILLED, 124 EXPIRED, 90 CANCELED (726); boot 2 495, 111, 90 (696); boot 3 491, 119, 90 (700). These figures say nothing about trading; they are test funds at test-network prices.
+
+## 15. Post-run witness re-read (taken after the run, outside the sealed record)
+
+Because the test network deletes its history about once a month, the account was read once more on 22 December 2026 at 09:38:17 IST with the read-only witness key only, using the pinned tree's own `Witness` class unmodified (`reread.mjs`; 9 GET requests to the exchange, at least 1.1 s apart, no retry, no 429 or 418). The replies are in `C:\Users\marcu\Videos\research-data\order-gate\post-run\c261220e-reread-2026-12-22\` (not in `og-runs`), with `SHA256SUMS` (SHA-256 of that file: `10a15d3aec976cc6c88e805963456b3d2d741a11d86ab48269830f003ef09351`); per-file hashes:
+
+| File | SHA-256 |
+|---|---|
+| `calls.json` | `218fec8d24be7300923d314e70072434b5e3190ea8b8ace25a100b98783fc4ed` |
+| `reread/r001-post-run/account-ALL-1.json` | `21397a531eed45a240807d4b90a0ed889aceccad0c790ba1af55ec09204f1f1b` |
+| `reread/r001-post-run/allOrders-BTCUSDT-1.json` | `e3bc75439d3697fbd6ff9e8d85e345382bf4b5680e4a11cd16fb8f9e92d3f825` |
+| `reread/r001-post-run/allOrders-BTCUSDT-2.json` | `6fe56a7dc2082191219ce0d16b36d050743961b871afa27d3855a1ab77dce84d` |
+| `reread/r001-post-run/allOrders-BTCUSDT-3.json` | `3c6016d156b0c455cca39e9c0bff5cacfa3f8556e81d9269f991f56a5d96d4cf` |
+| `reread/r001-post-run/allOrders-BTCUSDT-4.json` | `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945` (empty list) |
+| `reread/r001-post-run/allOrders-BTCUSDT-oldest.json` | `28d6dd90ed9171a4e0c841c646547f4a502357888105cf5bed11a79e2eb06ede` |
+| `reread/r001-post-run/myTrades-BTCUSDT-1.json` | `5ee9e1ffaec92cd511c0e325822fa1faea616900bb5bc6d134861ffeef8e1e96` |
+| `reread/r001-post-run/myTrades-BTCUSDT-2.json` | `61cb8a5f435fb45ca38dbdd6321882c93b73a5fd2b412d417243eb0f147b5831` |
+| `reread/r001-post-run/myTrades-BTCUSDT-3.json` | `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945` (empty list) |
+
+Comparison with the last in-run witness read of each boot (`compare_reread.mjs`): every order of each boot's prefix is still in the history with the same status, executed quantity and quote quantity, and the fills match.
+
+| Part | Orders at boot end | Same now | Changed | Missing | Fills then, now |
+|---|---|---|---|---|---|
+| Boot 1 `ogk-deced9c1-` | 726 | 726 | 0 | 0 | 512, 512 |
+| Boot 2 `ogk-d8c63cee-` | 696 | 696 | 0 | 0 | 495, 495 |
+| Boot 3 `ogk-e64b39c5-` | 700 | 700 | 0 | 0 | 491, 491 |
+| Arm A | 70 | 70 | 0 | 0 | 72, 72 |
+
+The re-read window (from arm A's start, 20 December 20:20 IST, to the read) holds 2,192 orders and 1,570 fills, which is exactly the run's 2,122 plus arm A's 70 orders and 1,498 plus 72 fills: no other order was placed on the account after the run. The oldest order the exchange still returns is order 5785313 of 18 December 2026 18:51:30 IST (`og-probe-rest-...`, the development probe), so no test-network reset has happened since before the study's first order. Balances at the re-read: 9,889.79939820 USDT and 0.99818000 BTC, the same as at the end of boot 3.
+
+## 16. What is not yet done
 
 1. Tamper self-test of the pinned verifier on `c261220e` (P3's second half).
 2. Boot 4, the language-model part (descriptive).
-3. From the plan's "measured with no threshold" list, not yet extracted: kernel decision time in ticks and cycles, beacon verification time, relay round trip, revocation delay on the exchange's clock, time from REVOKE to the last accepted order and to each cancel-all in X1 and X5 with fills in between, false refusals in K1, K2 and C1 with reasons, realised profit and loss from fills (labelled testnet), HTTP 429 counts per boot (none seen in the relay log).
-4. Shipping the pinned verifier and its vendored BLS library with the published record (plan 15); the 1,011 files of `c261220e` do not contain them.
+3. Measured items the record cannot give: kernel decision time as a duration in ticks (the record holds the decision tick and the cycle count only) and a separate beacon verification time (section 14).
+4. Building the published archive with the `tools/` tree of `000f1908` beside the unchanged record (section 11.8).
 5. Archive and DOI.
