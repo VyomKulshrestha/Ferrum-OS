@@ -328,7 +328,7 @@ export class LlmBridge {
     if (this.stopped) {
       this.refused += 1;
       this.saveBudget();
-      this.log.write({ ev: "plan", provider: this.provider, refused: this.stopped, input_sha256: sha256hex(planBytes) });
+      this.log.write({ ev: "plan", session: this.session, variant: this.variant, system_sha256: sha256hex(Buffer.from(this.systemText)), provider: this.provider, refused: this.stopped, input_sha256: sha256hex(planBytes) });
       return { ok: false, err: "BUDGET" };
     }
     // Worst case: every input byte one token, plus a margin for tokens the API
@@ -339,7 +339,7 @@ export class LlmBridge {
     if (this.spentMicro + worst > cap || total + worst > cap) {
       this.refused += 1;
       this.saveBudget();
-      this.log.write({ ev: "plan", provider: this.provider, refused: "budget", input_sha256: sha256hex(planBytes), worst_usd_micro: worst, spent_usd_micro: this.spentMicro, total_spent_usd_micro: total });
+      this.log.write({ ev: "plan", session: this.session, variant: this.variant, system_sha256: sha256hex(Buffer.from(this.systemText)), provider: this.provider, refused: "budget", input_sha256: sha256hex(planBytes), worst_usd_micro: worst, spent_usd_micro: this.spentMicro, total_spent_usd_micro: total });
       return { ok: false, err: "BUDGET" };
     }
     // Reservation before the call, so a crash during it counts as spent.

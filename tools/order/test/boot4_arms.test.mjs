@@ -44,6 +44,17 @@ test("the three texts, the variant and its SHA-256 on every request line", async
   assert.deepEqual(L.filter((l) => l.ev === "plan").map((l) => [l.session, l.variant, l.system_sha256]), [[1, "L-r", sha(want["L-r"])], [2, "L-o", sha(want["L-o"])], [3, "L-c", sha(want["L-c"])]]);
 });
 
+test("refusal lines carry session, variant and system hash, so a refusal counts under its own arm (review 4, R4-m1)", async () => {
+  const dir = tmp();
+  const o = bridgeOptions({ kind: "mock", llm: { provider: "scripted", arms: ["L-r", "L-o"], cap_usd: 0.000001 } });
+  const b = new LlmBridge({ ...o, dir });
+  b.setSession(2);
+  assert.deepEqual(await b.plan(Buffer.from('{"v":1}')), { ok: false, err: "BUDGET" });
+  b.close();
+  const l = fs.readFileSync(path.join(dir, "requests.jsonl"), "utf8").trim().split("\n").map(JSON.parse).find((x) => x.ev === "plan");
+  assert.deepEqual([l.refused, l.session, l.variant, l.system_sha256], ["budget", 2, "L-o", sha(b.systemText)]);
+});
+
 test("config: counted runs need exactly the three arms; unknown variants are refused", () => {
   const base = { provider: "anthropic", api_key_file: "k" };
   assert.throws(() => bridgeOptions({ kind: "counted", llm: base }), /llm\.arms must be/);
