@@ -141,7 +141,7 @@ test("key file: byte-order mark and whitespace removed before the header", async
 
 test("real provider in every kind: pinned model, prices, cap and the one spend file (R2-M1)", () => {
   for (const kind of ["development", "counted", "mock"]) {
-    const base = { provider: "anthropic", api_key_file: "k" };
+    const base = { provider: "anthropic", api_key_file: "k", arms: [...PINNED.counted_arms] };
     assert.throws(() => bridgeOptions({ kind, llm: { ...base, model_id: "claude-opus-5-6" } }), /model must be/);
     assert.throws(() => bridgeOptions({ kind, llm: { ...base, cap_usd: 50 } }), /cap must be 15/);
     assert.throws(() => bridgeOptions({ kind, llm: { ...base, prices: { input_per_mtok_usd: 4, output_per_mtok_usd: 20 } } }), /prices/);

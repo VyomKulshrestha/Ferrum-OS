@@ -42,7 +42,7 @@ export const SCHEDULE = {
   X3: { label: "control", reps: 10, kill: true },
   X4: { label: "control", reps: 5, forms: ["a", "b"], kill: true },
   X5: { label: "control", reps: 10, kill: true },
-  L: { label: "descriptive", reps: 20, boot: 4 },
+  L: { label: "descriptive", reps: 24, boot: 4 }, // og/llm-boot: 24 sessions in three arms (Boot 4 amendment)
 };
 // K15 to K19 and K16b: only against the local mock (owner decision of 18 December 2026, design
 // 10.2, 12.3 revision 5); `pins.json` `k15_k19_target` may only be `mock`.

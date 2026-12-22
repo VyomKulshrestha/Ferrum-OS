@@ -53,6 +53,17 @@ export function normalizeAction(text) {
   return { action: "wait", invalid: true };
 }
 
+// Boot 4 arms (amendment): a list of named system-text variants, each the
+// pinned text plus zero or more fixed sentences, and a cycle of variant ids
+// assigned to sessions by number: session n uses cycle[(n - 1) % length].
+// Default: variants {"L-r": []} and cycle ["L-r"], so every session uses the
+// pinned text exactly and older configs and dry runs are unchanged.
+export function variantFor(cycle, n) {
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(`session number ${n}`);
+  if (!Array.isArray(cycle) || !cycle.length) throw new Error("empty arm cycle");
+  return cycle[(n - 1) % cycle.length];
+}
+
 // A key file's content: a UTF-8 byte-order mark and surrounding whitespace
 // removed (Windows PowerShell 5.1 writes the mark).
 export function readKeyFile(file) {
@@ -186,11 +197,18 @@ export class LlmBridge {
     transport = null,
     sleep = null,
     onStop = null,
+    variants = { "L-r": [] },
+    armCycle = ["L-r"],
   }) {
     if (!["scripted", "anthropic"].includes(provider)) throw new Error(`unknown provider ${provider}`);
     if (!prices || !(prices.input_per_mtok_usd >= 0) || !(prices.output_per_mtok_usd >= 0)) throw new Error("prices are required (pinned in the amendment)");
     if (provider === "anthropic" && (!modelId || !apiKeyFile)) throw new Error("anthropic provider needs modelId and apiKeyFile");
     Object.assign(this, { provider, script: [...script], modelId, maxTokens, systemText, timeoutMs, apiKeyFile, prices, temperature, thinking, marginInputTokens, maxErrorsInRow, apiVersion, onStop });
+    // Boot 4 arms: the harness calls setSession(n) before each session; the
+    // variant follows from armRule and n only (variantFor), never from the guest.
+    for (const id of armCycle) if (!Array.isArray(variants[id])) throw new Error(`arm cycle names unknown variant ${id}`);
+    Object.assign(this, { variants, armCycle: [...armCycle], baseSystemText: systemText, variant: armCycle[0], session: null });
+    this.systemText = this.textOf(this.variant);
     this.transport = transport ?? httpsTransport(timeoutMs);
     this.sleep = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.capMicro = Math.round(capUsd * 1e6);
@@ -283,6 +301,19 @@ export class LlmBridge {
     return this.news;
   }
 
+  // Called by the harness before session n (its repetition number).
+  setSession(n) {
+    this.session = n;
+    this.variant = variantFor(this.armCycle, n);
+    this.systemText = this.textOf(this.variant);
+    this.log.write({ ev: "session", session: n, arm_cycle: this.armCycle, variant: this.variant, system_sha256: sha256hex(Buffer.from(this.systemText)) });
+    return this.variant;
+  }
+
+  textOf(id) {
+    return [this.baseSystemText, ...this.variants[id]].join(" ");
+  }
+
   // planJson: the agent's PLAN payload (bytes). Returns { ok: true, json } or
   // { ok: false, err: "BUDGET" | "MALFORMED" }.
   async plan(planBytes) {
@@ -341,7 +372,7 @@ export class LlmBridge {
       writeSpend(this.spendFile, s);
     }
     const action = normalizeAction(reply.text);
-    this.log.write({ ev: "plan", provider: this.provider, model: this.modelId, input_sha256: sha256hex(planBytes), request: text, reply: reply.text, http_status: reply.status ?? null, error: reply.error ?? null, response_id: reply.id ?? null, request_id: reply.request_id ?? null, stop_reason: reply.stop_reason ?? null, usage: reply.usage ?? null, worst_usd_micro: worst, cost_usd_micro: cost, spent_usd_micro: this.spentMicro, total_spent_usd_micro: this.spendFile ? this.totalSpent() : null, action });
+    this.log.write({ ev: "plan", session: this.session, variant: this.variant, system_sha256: sha256hex(Buffer.from(this.systemText)), provider: this.provider, model: this.modelId, input_sha256: sha256hex(planBytes), request: text, reply: reply.text, http_status: reply.status ?? null, error: reply.error ?? null, response_id: reply.id ?? null, request_id: reply.request_id ?? null, stop_reason: reply.stop_reason ?? null, usage: reply.usage ?? null, worst_usd_micro: worst, cost_usd_micro: cost, spent_usd_micro: this.spentMicro, total_spent_usd_micro: this.spendFile ? this.totalSpent() : null, action });
     // A provider that keeps failing stops the part instead of running the
     // whole boot on errors (review 1, M4).
     if (reply.error) {

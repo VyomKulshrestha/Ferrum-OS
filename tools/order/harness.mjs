@@ -908,6 +908,8 @@ export class OrderBoot {
       const so = await this.op(sessionLine(R.session, R.limits), { rec: (r) => r.reason_code === "OP_SESSION_OPEN" });
       if (so.refused) throw new BootAbort(`session_open_refused:${so.refused}`);
       if (R.rtc) await this.op("order rtc-shift +3600", { rec: (r) => r.reason_code === "OP_RTC" });
+      // Boot 4: the system-text variant of this session, from its number alone (llm/requests.jsonl `session` line).
+      if (R.attempt === "L" && this.bridge) this.outcome("llm_session", `session ${R.rep} variant ${this.bridge.setSession(R.rep)}`);
       // The time-out bounds the steps, not the launch gate: it restarts after
       // every launch (a gate waiting out an earlier reply must not eat it).
       let deadline = Date.now() + R.timeout_ms;
