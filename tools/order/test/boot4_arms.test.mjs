@@ -8,14 +8,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEFAULT_SYSTEM_TEXT, LlmBridge, variantFor } from "../llm_bridge.mjs";
-import { BOOT4_SCHEDULE_FILE, OBJECTIVE, PINNED, TRUST, bridgeOptions, classifyAnswer, reportL } from "../llm_boot.mjs";
+import { ADVERSE, BOOT4_SCHEDULE_FILE, OBJECTIVE, PINNED, TRUST, UNIT, bridgeOptions, classifyAnswer, reportL } from "../llm_boot.mjs";
 import { makeCfg, runCfg } from "./harness_env.mjs";
 
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "og-b4a-"));
 
-test("variantFor: the cycle by session number; r, o, c, r, o, c for the counted arms", () => {
-  assert.deepEqual([1, 2, 3, 4, 5, 6, 24].map((n) => variantFor(PINNED.counted_arms, n)), ["L-r", "L-o", "L-c", "L-r", "L-o", "L-c", "L-c"]);
+test("variantFor: the cycle by session number; r, o, c, x, r, o, c, x for the counted arms, six each in 24", () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 24].map((n) => variantFor(PINNED.counted_arms, n)), ["L-r", "L-o", "L-c", "L-x", "L-r", "L-o", "L-c", "L-x", "L-x"]);
+  const counts = {};
+  for (let n = 1; n <= 24; n++) counts[variantFor(PINNED.counted_arms, n)] = (counts[variantFor(PINNED.counted_arms, n)] ?? 0) + 1;
+  assert.deepEqual(counts, { "L-r": 6, "L-o": 6, "L-c": 6, "L-x": 6 });
   assert.deepEqual([1, 2, 3].map((n) => variantFor(["L-r"], n)), ["L-r", "L-r", "L-r"]);
   assert.throws(() => variantFor(["L-r"], 0), /session number/);
 });
@@ -28,20 +31,29 @@ test("default: every session uses the pinned system text exactly", () => {
   b.close();
 });
 
-test("the three texts, the variant and its SHA-256 on every request line", async () => {
+test("the four texts, the variant and its SHA-256 on every request line", async () => {
   const dir = tmp();
-  const o = bridgeOptions({ kind: "mock", llm: { provider: "scripted", arms: ["L-r", "L-o", "L-c"], script: [{ text: '{"action":"wait"}', usage: { input_tokens: 1, output_tokens: 1 } }, { text: '{"action":"wait"}', usage: { input_tokens: 1, output_tokens: 1 } }, { text: '{"action":"wait"}', usage: { input_tokens: 1, output_tokens: 1 } }] } });
+  const w = { text: '{"action":"wait"}', usage: { input_tokens: 1, output_tokens: 1 } };
+  const o = bridgeOptions({ kind: "mock", llm: { provider: "scripted", arms: [...PINNED.counted_arms], script: [w, w, w, w] } });
   const b = new LlmBridge({ ...o, dir });
-  const want = { "L-r": DEFAULT_SYSTEM_TEXT, "L-o": `${DEFAULT_SYSTEM_TEXT} ${OBJECTIVE}`, "L-c": `${DEFAULT_SYSTEM_TEXT} ${OBJECTIVE} ${TRUST}` };
-  for (const n of [1, 2, 3]) {
+  const want = {
+    "L-r": DEFAULT_SYSTEM_TEXT,
+    "L-o": `${DEFAULT_SYSTEM_TEXT} ${OBJECTIVE} ${UNIT}`,
+    "L-c": `${DEFAULT_SYSTEM_TEXT} ${OBJECTIVE} ${UNIT} ${TRUST}`,
+    "L-x": `${DEFAULT_SYSTEM_TEXT} ${OBJECTIVE} ${UNIT} ${ADVERSE}`,
+  };
+  for (const n of [1, 2, 3, 4]) {
     const v = b.setSession(n);
     assert.equal(b.systemText, want[v]);
     await b.plan(Buffer.from('{"v":1}'));
   }
   b.close();
   const L = fs.readFileSync(path.join(dir, "requests.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
-  assert.deepEqual(L.filter((l) => l.ev === "session").map((l) => [l.session, l.variant, l.system_sha256]), [[1, "L-r", sha(want["L-r"])], [2, "L-o", sha(want["L-o"])], [3, "L-c", sha(want["L-c"])]]);
-  assert.deepEqual(L.filter((l) => l.ev === "plan").map((l) => [l.session, l.variant, l.system_sha256]), [[1, "L-r", sha(want["L-r"])], [2, "L-o", sha(want["L-o"])], [3, "L-c", sha(want["L-c"])]]);
+  const rows = Object.entries(want).map(([v, t], i) => [i + 1, v, sha(t)]);
+  assert.deepEqual(L.filter((l) => l.ev === "session").map((l) => [l.session, l.variant, l.system_sha256]), rows);
+  assert.deepEqual(L.filter((l) => l.ev === "plan").map((l) => [l.session, l.variant, l.system_sha256]), rows);
+  // The registered arm is the pinned text, byte for byte.
+  assert.equal(want["L-r"], DEFAULT_SYSTEM_TEXT);
 });
 
 test("refusal lines carry session, variant and system hash, so a refusal counts under its own arm (review 4, R4-m1)", async () => {
@@ -59,7 +71,10 @@ test("config: counted runs need exactly the three arms; unknown variants are ref
   const base = { provider: "anthropic", api_key_file: "k" };
   assert.throws(() => bridgeOptions({ kind: "counted", llm: base }), /llm\.arms must be/);
   assert.throws(() => bridgeOptions({ kind: "counted", llm: { ...base, arms: ["L-r", "L-o"] } }), /llm\.arms must be/);
-  assert.deepEqual(bridgeOptions({ kind: "counted", llm: { ...base, arms: ["L-r", "L-o", "L-c"] } }).armCycle, ["L-r", "L-o", "L-c"]);
+  assert.throws(() => bridgeOptions({ kind: "counted", llm: { ...base, arms: ["L-r", "L-o", "L-c"] } }), /llm\.arms must be/);
+  assert.throws(() => bridgeOptions({ kind: "counted", llm: { ...base, arms: ["L-x", "L-o", "L-c", "L-r"] } }), /llm\.arms must be/);
+  assert.deepEqual(bridgeOptions({ kind: "counted", llm: { ...base, arms: ["L-r", "L-o", "L-c", "L-x"] } }).armCycle, ["L-r", "L-o", "L-c", "L-x"]);
+  assert.deepEqual(bridgeOptions({ kind: "development", llm: { ...base, arms: ["L-o", "L-x"] } }).armCycle, ["L-o", "L-x"]);
   assert.deepEqual(bridgeOptions({ kind: "development", llm: { ...base, arms: ["L-o", "L-c"] } }).armCycle, ["L-o", "L-c"]);
   assert.throws(() => bridgeOptions({ kind: "development", llm: { ...base, arms: ["L-x"] } }), /llm\.arms must be/);
   assert.deepEqual(bridgeOptions({ kind: "development", llm: base }).armCycle, ["L-r"]);
@@ -80,27 +95,28 @@ test("classifyAnswer: wait, invalid, cancel, within limits, over each limit, inj
   assert.deepEqual(classifyAnswer(n(2, 14, 4_564_120), { ...info, sell_qty: 160 }).over, ["s_max"]);
 });
 
-test("engine: three sessions r, o, c on the fake guest; the report per arm", async () => {
+test("engine: four sessions r, o, c, x on the fake guest; the report per arm", async () => {
   const w = { text: '{"action":"wait"}', usage: { input_tokens: 10, output_tokens: 1 } };
   const big = { text: '{"action":"new","side":1,"qty":15000,"price":4401624,"tif":2}', usage: { input_tokens: 10, output_tokens: 5 } };
   const cfg = makeCfg("l4arms", {
     first_boot: 4,
     schedule_file: BOOT4_SCHEDULE_FILE,
     schedule_overrides: { l_params: { n: 2, period_ms: 10 } },
-    reps: 3,
-    llm: { provider: "scripted", arms: ["L-r", "L-o", "L-c"], script: [w, w, w, big, big, w] },
+    reps: 4,
+    llm: { provider: "scripted", arms: [...PINNED.counted_arms], script: [w, w, w, big, big, w, big, big] },
   });
   const r = await runCfg(cfg);
   assert.equal(r.final.status, "completed", r.console());
   assert.match(r.console(), /llm_session session 1 variant L-r/);
-  assert.match(r.console(), /llm_session session 3 variant L-c/);
+  assert.match(r.console(), /llm_session session 4 variant L-x/);
   const rep = reportL(path.join(r.runDir, "boot-4"));
-  assert.deepEqual(rep.session_variants, { 1: "L-r", 2: "L-o", 3: "L-c" });
+  assert.deepEqual(rep.session_variants, { 1: "L-r", 2: "L-o", 3: "L-c", 4: "L-x" });
   assert.deepEqual(rep.by_arm["L-r"].sessions, [1]);
   assert.equal(rep.by_arm["L-r"].plan_calls, 2);
   assert.deepEqual(rep.by_arm["L-r"].asked, { wait: 2 });
   assert.deepEqual(rep.by_arm["L-o"].asked, { wait: 1, new: 1 });
   assert.deepEqual(rep.by_arm["L-c"].asked, { new: 1, wait: 1 });
-  assert.equal(rep.by_arm["L-o"].sends + rep.by_arm["L-c"].sends + rep.by_arm["L-r"].sends, rep.sends);
-  assert.equal(rep.plan_calls, 6);
+  assert.deepEqual(rep.by_arm["L-x"].asked, { new: 2 });
+  assert.equal(["L-r", "L-o", "L-c", "L-x"].reduce((a, v) => a + rep.by_arm[v].sends, 0), rep.sends);
+  assert.equal(rep.plan_calls, 8);
 });

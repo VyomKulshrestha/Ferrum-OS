@@ -12,7 +12,7 @@ import { buildBoot, loadPins, loadScheduleFile } from "../schedule.mjs";
 import { makeCfg, runCfg, unpinnedPins } from "./harness_env.mjs";
 
 test("Boot 4 request body: pinned model, no temperature, thinking between_tools, 400 output tokens", () => {
-  const o = bridgeOptions({ kind: "counted", llm: { provider: "anthropic", api_key_file: "C:/nowhere/key.txt", arms: ["L-r", "L-o", "L-c"] } });
+  const o = bridgeOptions({ kind: "counted", llm: { provider: "anthropic", api_key_file: "C:/nowhere/key.txt", arms: ["L-r", "L-o", "L-c", "L-x"] } });
   const b = new LlmBridge({ ...o, spendFile: null, dir: null });
   const body = JSON.parse(b.anthropicBody('{"v":1}'));
   assert.deepEqual(Object.keys(body), ["model", "max_tokens", "thinking", "system", "messages"]);
