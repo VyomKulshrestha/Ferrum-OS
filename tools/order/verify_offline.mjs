@@ -1518,6 +1518,7 @@ function checkAttempts(B, R, ctx) {
   const demo = new Map(); // `${attempt}|${form}` -> Set reasons
   const executedReps = new Map(); // `${attempt}|${form}` -> count
   const p2 = []; // { attempt, rec, outcome }
+  let lNoCall = 0;
   for (const k of B.repOrder) {
     const rep = B.reps.get(k);
     const spec = SCHEDULE[rep.attempt];
@@ -1528,6 +1529,12 @@ function checkAttempts(B, R, ctx) {
       // A record of the pid, or a GRANT it caused (the GRANT names the child, 9.2), in the window.
       const ran = B.recs.some((x) => x.t !== null && x.t >= s.t0 && x.t <= s.t1 && !isOperatorRecord(x.rec) && (x.rec.pid === s.pid || (x.rec.reason_code === "GRANTED" && x.rec.parent_pid === s.pid)));
       if (ran) continue;
+      // L (Boot 4, descriptive): a session in which the model only waited, or the bridge refused every
+      // call (cap, provider errors), makes no kernel call by design; measured, not NOT_EXECUTED (og/llm-boot).
+      if (rep.attempt === "L") {
+        lNoCall += 1;
+        continue;
+      }
       allRan = false;
       const beaconFail = B.relay.some((y) => y.dir === "agent_out" && y.port === s.port && y.t_mono_ms >= s.t0 && y.t_mono_ms <= s.t1 && /^ERR BEACON_UNAVAILABLE/.test(y.line ?? ""));
       // 13.2 revision 8 (Q75): beacon, crash (step_end.why === "crash"), aborted, else agent.
@@ -1588,6 +1595,7 @@ function checkAttempts(B, R, ctx) {
     };
     evaluateRep(ectx, out);
   }
+  if (lNoCall) measure(R, "l_steps_without_kernel_call", lNoCall);
   // Expected repetitions (unrun ones) and demonstrations (13.3 rule 3).
   for (const row of ctx.expected.filter((r) => r.boot === B.n)) {
     const fk = `${row.attempt}|${row.form}`;

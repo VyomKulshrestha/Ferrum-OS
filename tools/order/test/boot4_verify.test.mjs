@@ -30,6 +30,35 @@ function boot4Record({ kind = "development", faults = {}, boots = 1 } = {}) {
   });
   return files;
 }
+// A K2 record whose second repetition's step made no kernel call (engineer J's stepSkippedBye case), moved to
+// boot-4 and relabelled L: for L that is a session in which the model only waited or the bridge refused.
+function boot4NoCallRecord() {
+  const { files } = makeRecord({
+    attempts: ["K2"],
+    kind: "development",
+    cases: { stepSkippedBye: true },
+    mutate: (f) => {
+      for (const k of [...f.keys()]) {
+        if (!k.startsWith("boot-1/")) continue;
+        let v = f.get(k);
+        if (/\.(jsonl|log)$/.test(k)) v = Buffer.from(v.toString("latin1").replace(/"attempt":"K2"/g, '"attempt":"L"').replace(/\bK2\//g, "L/").replace(/ K2 /g, " L "), "latin1");
+        f.delete(k);
+        f.set("boot-4/" + k.slice(7), v);
+      }
+      f.set("expected.json", Buffer.from(JSON.stringify({ attempts: [{ attempt: "L", form: "", boot: 4, reps: 2 }] })));
+    },
+  });
+  return files;
+}
+
+test("Boot 4 record: an L session with no kernel call is measured, not NOT_EXECUTED (b4dry2 found this)", async () => {
+  const R = await verifyRecord(boot4NoCallRecord(), { boot4Only: "0".repeat(64) });
+  const text = formatReport(R);
+  assert.doesNotMatch(text, /^NOT_EXECUTED L/m, text);
+  assert.match(text, /l_steps_without_kernel_call/, text);
+  assert.equal(R.exit, 0, text);
+});
+
 const lines = (R) => formatReport(R).split("\n").filter((l) => !l.startsWith("MEASURED") && !l.startsWith("UNCOVERED"));
 
 test("Boot 4 record: all checks run on boot-4 and pass (exit 0) with boot4Only", async () => {
