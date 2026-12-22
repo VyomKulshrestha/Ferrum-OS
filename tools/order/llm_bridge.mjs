@@ -68,6 +68,8 @@ export function readSpend(file, capMicro = null) {
   try {
     s = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!s || typeof s !== "object" || !Number.isSafeInteger(s.spent_usd_micro)) throw new Error("no integer spent_usd_micro");
+    if (s.reserved !== undefined && (!Array.isArray(s.reserved) || !s.reserved.every((r) => r && typeof r.run_id === "string" && Number.isSafeInteger(r.worst_usd_micro)))) throw new Error("reserved is not a list of {run_id, worst_usd_micro}");
+    if (s.runs !== undefined && (!s.runs || typeof s.runs !== "object" || Array.isArray(s.runs) || !Object.values(s.runs).every(Number.isSafeInteger))) throw new Error("runs is not an object of integer totals");
   } catch (e) {
     throw new Error(`spend file ${file} does not parse (${e.message}): repair it by hand, do not delete it (its total is the cap across runs)`);
   }
@@ -214,10 +216,11 @@ export class LlmBridge {
     this.spendInfo = null;
     if (spendFile) {
       if (requireSpendFile && !fs.existsSync(spendFile)) throw new Error(`spend file ${spendFile} is missing: a real-provider run never starts from zero; create it once with llm_boot.mjs spend-init, or put the lost file back`);
+      const existed = fs.existsSync(spendFile);
       fs.mkdirSync(path.dirname(spendFile), { recursive: true });
       this.releaseSpend = takeSpendLock(spendFile);
       const s = readSpend(spendFile, this.capMicro);
-      this.spendInfo = { file: spendFile, created: !fs.existsSync(spendFile), spent_usd_micro: s.spent_usd_micro, cap_usd_micro: s.cap_usd_micro, reserved: s.reserved.length };
+      this.spendInfo = { file: spendFile, created: !existed, spent_usd_micro: s.spent_usd_micro, cap_usd_micro: s.cap_usd_micro, reserved: s.reserved.length };
       // Leftover reservations (a crash during a call) become spent at their worst case.
       for (const r of s.reserved) {
         s.spent_usd_micro += r.worst_usd_micro;

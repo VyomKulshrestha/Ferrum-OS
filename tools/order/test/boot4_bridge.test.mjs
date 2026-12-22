@@ -149,6 +149,23 @@ test("real provider in every kind: pinned model, prices, cap and the one spend f
     assert.equal(bridgeOptions({ kind, llm: base }).spendFile, DEFAULT_SPEND_FILE);
   }
   assert.equal(bridgeOptions({ kind: "mock", llm: { provider: "scripted", spend_file: "C:/t/s.json" } }).spendFile, "C:/t/s.json");
+  assert.throws(() => bridgeOptions({ kind: "mock", llm: { provider: "scripted", spend_file: DEFAULT_SPEND_FILE } }), /may not use the real spend file/);
+});
+
+test("review 3 minors: reserved and runs validated with the file named; spendInfo.created tells the truth", () => {
+  const dir = tmp();
+  const f = path.join(dir, "spend.json");
+  fs.writeFileSync(f, JSON.stringify({ spent_usd_micro: 0, reserved: {}, runs: {} }));
+  assert.throws(() => readSpend(f), /spend file .*spend\.json does not parse \(reserved/);
+  fs.writeFileSync(f, JSON.stringify({ spent_usd_micro: 0, reserved: [], runs: [] }));
+  assert.throws(() => readSpend(f), /spend file .*spend\.json does not parse \(runs/);
+  const g = path.join(dir, "new.json");
+  const b = new LlmBridge({ provider: "scripted", prices: PINNED.prices, spendFile: g });
+  assert.equal(b.spendInfo.created, true);
+  b.close();
+  const c = new LlmBridge({ provider: "scripted", prices: PINNED.prices, spendFile: g });
+  assert.equal(c.spendInfo.created, false);
+  c.close();
 });
 
 test("the smaller of the run's cap and the spend file's cap applies", async () => {

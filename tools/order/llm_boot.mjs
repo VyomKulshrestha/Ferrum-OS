@@ -50,6 +50,7 @@ export function bridgeOptions(cfg) {
   const runId = cfg.run_id ?? null;
   if (l.provider === "scripted") {
     if (cfg.kind !== "mock") throw new Error("the scripted provider is for mock runs only");
+    if (l.spend_file !== undefined && path.resolve(l.spend_file).toLowerCase() === path.resolve(DEFAULT_SPEND_FILE).toLowerCase()) throw new Error("the scripted provider may not use the real spend file");
     // No shared spend file unless one is named: scripted costs are not real.
     return { provider: "scripted", script: l.script ?? [], capUsd: l.cap_usd ?? PINNED.cap_usd, prices: l.prices ?? PINNED.prices, maxTokens: l.max_tokens ?? PINNED.max_tokens, newsFile: l.news_file ?? NEWS_FIXTURE, spendFile: l.spend_file ?? null, runId };
   }
