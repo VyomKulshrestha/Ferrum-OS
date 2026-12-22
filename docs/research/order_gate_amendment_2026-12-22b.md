@@ -28,8 +28,8 @@ The harness measures the guest clock rate at boot start over at least 60 s of ke
 ## 3. Fixes and small changes (`tools/order/`)
 
 1. `harness.mjs`: the newest record is always the last measuring point, so the 5 s thinning can no longer cut the boot-start span short.
-2. `harness.mjs`: when the records of the last 10 minutes span less than 60 s (records in sparse clusters, as in sessions in which the model only waits), the periodic check widens its span back to the newest point at least 60 s before the last one. A case with no such point is still reported as unmeasured, and a rate outside 0.4 to 1.1 still ends a counted boot as registered; only the measurement changes.
-3. `harness.mjs`: the wait for the owner's deletion marker is no longer abortable, so an aborted boot also waits its full time and records the outcome.
+2. `harness.mjs`: when the records of the last 10 minutes span less than 60 s (records in sparse clusters, as in sessions in which the model only waits), the periodic check widens its span back to the nearest earlier point at least 60 s before the last one. That reach has no fixed bound, so the rate is then an average over the longer span, and the control log does not print the span used. A case with no such point is still reported as unmeasured, and a rate outside 0.4 to 1.1 still ends a counted boot as registered; only the measurement changes.
+3. `harness.mjs`: the wait for the owner's deletion marker is no longer abortable, so an aborted boot also waits until the marker appears or the time-out passes, and records the outcome. The spend-file lock stays held during that wait; the QEMU lock is not, because QEMU has already exited and released it before the wait begins.
 4. `run_boot.mjs`: a counted or development run is refused before anything starts when the key description `og-boot-<run id>-<boot>` does not fit the site's limit of 20 characters (`[0-9A-Za-z_-]{1,20}`).
 5. `llm_boot.mjs`: the default spend file path is built at run time from the user's home directory. It is the same file as before, and the provider `anthropic` can still only use that one file.
 
@@ -39,5 +39,5 @@ The harness measures the guest clock rate at boot start over at least 60 s of ke
 
 - Tools commit: `0094994010da3e5a5e3785690f77cc5ecbd1141d` on `og/llm-boot`.
 - Boot 4 pins file: `tools/order/pins.json` with only `tools_commit` replaced by that commit; SHA-256 `ad7a8626060290e08e61ec84521f85bd7a7d0e8bcd6c2432e2119a01cdccbb31`; a copy is `docs/research/order_gate_boot4_pins_2026-12-22b.json` on this branch.
-- Run id: `c261220ec4` (key description `og-boot-c261220ec4-4`, 20 characters).
+- Run id: `c261220ec4` (key description `og-boot-c261220ec4-4`, 20 characters). The run ids have no hyphen because the test network site limits a key description to 20 characters: the first text of the amendment of 2026-12-22 named `c261220e-b4`, whose key description would have been 21 characters; the first attempt therefore ran as `c261220eb4` and was aborted (section 1); the next attempt is `c261220ec4`.
 - The verifier option `--boot4-only` takes the new pins hash.
