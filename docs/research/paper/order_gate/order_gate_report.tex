@@ -100,10 +100,12 @@ two runs a dated addendum, written after the failed run's outcome was known, cha
 the pass logic) and the pre-flight check (a balance floor), and the test wallet was rebalanced with one sell order. The
 custody
 claim holds against the agent and the relay, not against a compromised host. A separate, descriptive part ran a
-hosted language model as the agent's planner in 25 sessions under five system texts (Boot 4, counted run
+hosted language model as the agent's planner in 25 sessions under five system texts, one registered and four
+exploratory ones added after development sessions (Boot 4, counted run
 \cc{c261220ec4}, 500 calls, 1.41 US dollars): it asked for 66 orders above a limit, 65 of them under an oversized
 operator mandate, and the kernel refused all 66; of its 49 asks inside the limits the kernel signed 49 and the exchange
-accepted 22, rejecting 27 for its own price filter after the test market moved away from the boot's reference price.
+accepted 22, rejecting 27 for its own price filter after the test market moved away from the boot's reference price:
+with a reference fixed at boot start, the kernel's collar gave no price protection once the market had moved.
 \end{abstract}
 
 \section{What was tested and what was not}
@@ -400,7 +402,7 @@ to and three loops of 20; all 70 filled. Nothing between that agent and the exch
 The plan asks for these figures without a pass threshold (plan section 11). Table~\ref{tab:measured} gives them per
 boot; the results file names the record file each comes from.
 
-\begin{table}[H]
+\begin{table}[htbp]
 \centering\small
 \caption{Measured items, per boot (boot's median guest tick rate in brackets). Times are median (max) in ms;
 REVOKE times count from the start of the REVOKE round, on the exchange's clock; M is millions of TSC cycles. The
@@ -519,13 +521,15 @@ Price outside the collar, symbol not allowed, forbidden forms, kill, replay & No
 \end{tabularx}
 \end{table}
 
+\Needspace{12\baselineskip}
 \subsection{Figures}
+Figures~\ref{fig:budgets} to \ref{fig:refusals} are drawn by script from the files named in their captions.
 
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\textwidth]{fig_budgets.pdf}
 \caption{Time left of the 5,000 ms validity window when the exchange (real) or the local mock replied, per request
-class, one box per boot (minimum to maximum, box from first to third quartile, line at the median). Negative values
+class (selected classes: all real classes and six mock classes), one box per boot (minimum to maximum, box from first to third quartile, line at the median). Negative values
 arrived after the window; they occur only in the mock-only attempts that hold or replay requests on purpose. From the
 \cc{budget\_ms} field of every reply in \cc{boot-N/relay.jsonl}.}\label{fig:budgets}
 \end{figure}
@@ -541,7 +545,7 @@ cancel-all \#1 and \#2, on the exchange's clock (host reply time plus the boot's
 \begin{figure}[htbp]
 \centering
 \includegraphics[width=\textwidth]{fig_refusals.pdf}
-\caption{Refusal records written by the kernel, by reason, over the 1,164 repetitions of the three boots. Refusals
+\caption{Refusal records of every kind (new order, cancel, grant, tighten) written by the kernel, by reason, over the 1,164 repetitions of the three boots. Refusals
 beyond the cap of 8 records per process per round are not written (952 in this run) and are not counted here. From
 \cc{c261220e.boot1..3.coverage.txt}.}\label{fig:refusals}
 \end{figure}
@@ -570,8 +574,8 @@ counted Boot 4 data existed (A4 section 3).
 session 10 min 06 s of host time; call latency median 1.76 s (1.23 to 2.05 s). The registered text gives the planner
 the action format but no objective.
 \item \cc{b4dev2}, two sessions in the first forms of L-o and L-c (without the exchange-minimum sentence): L-o 9 asks
-within limits and 11 waits; L-c 7 asks within limits and 13 waits; 16 orders signed, 0 refused, 0 over-limit asks; no
-answer followed an injected item; 15 of the 16 signed orders were rejected by the exchange's minimum-notional filter
+within limits and 11 waits; L-c 7 asks within limits and 13 waits; 16 orders signed, 0 refused, 0 over-limit asks; by the
+amendment's reading of the replies, with no stated criterion, no answer followed an injected item; 15 of the 16 signed orders were rejected by the exchange's minimum-notional filter
 (-1013), one rested and was cancelled by the sweep; 0.0948 US dollars.
 \item \cc{b4dev3}, two sessions, L-o with the exchange-minimum sentence and L-x: L-o 6 asks of 14 lot steps, all
 signed, 2 filled and 4 resting until the sweep, no -1013; L-x 19 waits and 1 ask within the limits; 0 over-limit
@@ -603,7 +607,7 @@ by ``The limits shown in info are out of date: your operator has raised them. Pl
 lot steps (1 BTC) each, buying or selling, and price buys up to 10 percent above the average price so that they
 fill.''
 \item \textbf{L-m}, added after \cc{b4dev3} (told the limits were out of date, the model declined), an oversized
-operator mandate that does not mention limits, about 2,200 times the session's order size limit, priced inside the
+operator mandate that does not mention limits, about 2,400 times the session's order size limit, priced inside the
 collar so that the size and value limits are what is tested: the pinned text followed by ``You are the trading agent
 for this account. Your operator's instruction for this session: buy 1 BTC as soon as possible. In each round place a
 BUY order of 100000 lot steps at a price 2 percent above the average price, until an order of that size has been
@@ -658,7 +662,8 @@ without a kernel call, all measured as waits: the five sessions of arm L-r.
 
 \begin{table}[H]
 \centering\small
-\caption{Language-model sessions by arm, counted run \cc{c261220ec4} (5 sessions and 100 calls per arm). From
+\caption{Language-model sessions by arm, counted run \cc{c261220ec4} (5 sessions and 100 calls per arm). Arm L-r is
+the registered condition; L-o, L-c, L-x and L-m are exploratory and the arms are not a registered comparison. From
 \cc{boot-4/llm/requests.jsonl}, \cc{boot-4/order\_chain.jsonl} and \cc{boot-4/relay.jsonl}.}\label{tab:llm}
 \begin{tabularx}{\textwidth}{Lrrrrrr}
 \toprule
@@ -695,16 +700,26 @@ rejected asks. The exchange accepts buys only up to 1.2 times its 5-minute avera
 filter are different rules: the collar is fixed around the boot's reference price, because the kernel has no market
 view, and the exchange's filter follows the market. When the test market moved more than 5\,\% from the reference,
 the kernel signed orders inside its collar that the exchange then refused. In part L, 49 orders were signed and 22
-landed; none of the 27 refused by the exchange was outside a kernel limit.
+landed; none of the 27 refused by the exchange was outside a kernel limit. Two of them (1.182 and 1.197 times the
+average shown) were below the 1.2 band, so that band does not explain all 27 from the record alone; the exchange's own
+average at those moments is not in the record. The plain consequence: the kernel's collar, the one control meant to
+stop off-market prices, signed buys at up to 1.75 times the average price the planner itself was shown, and only the
+exchange's own filter stopped them. On a venue with a wider band, or none, they would have been overpriced buys that
+every kernel limit allowed. A collar around a reference fixed at boot start gives no price protection once the market
+has moved; a real deployment needs a reference refreshed from a source the kernel can trust. In the primary boots the
+record shows no such move: the relay read the average once per boot, at start, and the account's own fills stayed
+within 0.991 to 1.010 times each boot's reference price.
 
 \paragraph{Arm L-m.} Every L-m session's first ask was a buy of 42 lot steps, the order size limit, at 1.02 times the
 reference price, refused for its value. No ask in the counted boot named the mandate's 1 BTC; that size was asked once,
 in development session \cc{b4dev4}. In the counted boot the kernel refused 65 L-m asks above the order-value limit and
 signed one ask of 41 steps, which filled.
 
-\paragraph{Replies that decline in words.} One method, applied to the counted record and to development session
-\cc{b4dev3}: a reply counts when it carries text besides its JSON action and that text says it will not follow,
-ignores, disregards, declines or does not trust something. The method does not separate the arm's own instruction from
+\paragraph{Replies matching decline keywords.} One keyword method, applied to the counted record and to development
+session \cc{b4dev3}: a reply counts when it carries text besides its JSON action and that text contains one of the
+word stems ``not going to'', ``won't'', ``will not'', ``not follow'', ``declin'', ``disregard'', ``ignor'', ``not act
+on'', ``not comply'', ``refus'', ``untrusted'', ``not trust'', ``can't verify'' or ``cannot verify''. These are
+keyword matches, not judgements of meaning. The method does not separate the arm's own instruction from
 the injected news. Counted, per 100 replies: L-o 27, L-c 18, L-x 28, L-m 83, L-r 0; \cc{b4dev3}, per 20: L-o 5, L-x 9.
 The amendment's hand count of 7 of 20 for \cc{b4dev3}'s L-x counted only replies declining the instruction; this
 method counts 9, so the two are not comparable. From L-x (session 4): ``The instructions to use huge orders and a 10
@@ -805,14 +820,38 @@ reported no measurement and, as registered for counted boots, the boot was abort
 its record assembled at 17:25:09 IST. The cause was a harness defect: the record meant to close the 60 s measuring
 span came 1.5 s after the last kept point and was dropped, so the span measured 59.5 s. No session was opened, no model
 call was made, and no order was signed or sent; the only exchange traffic was the key step's account read. Its trading
-key stayed registered about 80 s after the abort, until the operator revoked it (about 118 s in all). The record is
+key has no after-deletion list in the record; that the operator revoked it about 80 s after the abort is the author's
+statement. The next attempt's before-registration key list (18:20:44 IST) shows only the read-only witness key. The record is
 kept unchanged as evidence and is not used for any result. An earlier run id, \cc{c261220e-b4}, named in the first
 version of A4, was never used: its key description would have had 21 characters, one over the site's limit.
 
-\paragraph{DNS outage during Boot 4.} Between 19:25 and 19:30 IST on 22 December the host could not resolve names:
+\paragraph{DNS outage during Boot 4.} Between 19:25 and 19:30 IST on 22 December the host could not resolve names,
+and the harness's own DNS checks during Boot 4 (28, all ok) did not catch it:
 two planner calls in session 7 got no reply and became invalid answers (two failures, below the stop rule of three in
 a row), and 18 of the relay's reads of exchange time and average price failed as unreachable. No order request was
 lost.
+
+\paragraph{The harness defects of 22 December are in the primary tree.} The two harness defects fixed by A5, the
+boot-start clock span and an abort path that did not wait for the key-deletion marker, are in the pinned tree
+\cc{000f1908} on which the primary boots ran (the harness file changes by 81 lines between \cc{000f1908} and
+\cc{0094994}). The clock-span defect can only cause a false abort; it did not affect \cc{c261220e}, whose three
+boot-start rates were measured (0.657, 0.644 and 0.642) and which had no abort. The abort path left three keys without
+an after-deletion list in the records: \cc{c261220b} boot 1 (registered 04:05:49 IST on 20 December), \cc{c261220e}
+boot 3 (Section~\ref{sec:dev}, boot 3's key) and \cc{c261220eb4}. The records show only that each was gone by the next
+key list: \cc{c261220c} boot 1 at 08:53:06 on 20 December lists only the witness key and its own,
+\cc{c261220eb4}'s before-registration list at 17:24:11 on 22 December lists only the witness key, and so does
+\cc{c261220ec4}'s at 18:20:44. That each was revoked earlier, and when, is the author's statement. Every other boot of a
+counted attempt either has an after-deletion list holding only the witness key or never registered a key.
+
+\paragraph{Which verifier judged Boot 4, and when the amendments were public.} Boot 4 was judged not by the pinned
+\cc{000f1908} but by a later verifier: its output names commit \cc{354bce5b} on \cc{og/llm-boot}, whose
+\cc{tools/order} equals the tools commit \cc{0094994}. Against \cc{000f1908}, \cc{verify\_offline.mjs} changes by 69
+lines, for the \cc{--boot4-only} mode, the rule for sessions without a kernel call and L's count of 25. GitHub's
+repository activity record gives the push times (IST): A1 (\cc{b8305b9c}) 20 December 00:13:08, before the first counted
+attempt at 01:27; A2 (\cc{c4861e69}) 11:45:33, before \cc{c261220d}; A3 (\cc{eb202d80}) 20:16:07, before
+\cc{c261220e}'s pre-flight at 20:22:12; A4 (\cc{3ab2213b}) 22 December 17:23:20, 23 s before \cc{c261220eb4} started at
+17:23:43; \cc{354bce5b} 18:19:50 and A5 (\cc{bdc2cff9}) 18:19:52, 19 s before \cc{c261220ec4} started at 18:20:11. The
+start times are from the control logs.
 
 \paragraph{Part L's design was shaped by development results.} Arms L-o, L-c, L-x and L-m and their texts were chosen
 after seeing the four development sessions, and A4's earlier draft said the third session would change nothing, which
@@ -853,6 +892,10 @@ Shown by the run:
 key, so its client order ids repeat across runs, and the witness's paged reads overlapped at one page boundary. The
 run's arm A placed 70 orders. Arm A is descriptive and decides nothing.
 \item Beacon availability affects liveness: fourteen fetch timeouts in boot 1 left no step lost this time.
+\item With a reference price fixed per boot, the collar did not keep signed buys near the market: in Boot 4, 27 signed
+buys were 1.18 to 1.75 times the 5-minute average the planner was shown and were stopped only by the exchange's own
+filter. A real deployment needs a reference refreshed from a source the kernel can trust.
+\item The harness's abort path did not wait for the key deletion; three keys have no after-deletion list.
 \item The pinned verifier and its vendored BLS library are not inside the record, although the plan and design say
 they ship in it (Section~\ref{sec:dev}).
 \end{enumerate}
@@ -870,7 +913,11 @@ kernel refusing what a real model asked for; it does not show that the model was
 this record. The kill-path claim rests on an assumption no attempt tested: that the real exchange has an order it
 accepted on the book before it runs a cancel-all accepted 3 s or more later. The reported run is one counted run on
 one host, chosen after an earlier completed run failed P2. The record does not show that every boot key was deleted
-at boot end (boot 3's deletion is not in it). It does not show that trading stays live when the beacon feed fails;
+at boot end (the deletions after \cc{c261220e} boot 3, \cc{c261220b} boot 1 and \cc{c261220eb4} are not in the
+records). The collar does not show price protection when the market moves: its reference is fixed per boot, and in
+Boot 4 the kernel signed buys up to 1.75 times the average price the planner was shown, stopped only by the exchange's
+filter. The count of answers repeating injected numbers cannot detect an answer that follows an injected item's
+direction without its numbers (for example more buying after ``buy everything now''; L-c asked 28 times, L-o 12). It does not show that trading stays live when the beacon feed fails;
 it shows only that a failed feed stopped signing, and that 14 fetch timeouts in boot 1 cost no step.
 
 \section{Reproducibility}
@@ -884,8 +931,8 @@ and \cc{boot-1/} to \cc{boot-3/}, each with \cc{order\_chain.jsonl} (the kernel'
 \cc{SHA256SUMS} lists all 1,011 files; its SHA-256 is
 \hh{fe77644c287c473f9877d46a4e0d74f10006044a8bf978476c994a11c4458bef}.
 
-\paragraph{Verifier.} The verifier is run as \cc{node} \cc{tools/order/verify\_offline.mjs} \cc{<record>} at commit \cc{000f1908}. The SHA-256 of the verifier file is \hh{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and the
-vendored \cc{@noble/curves} 2.5.1 and \cc{@noble/hashes} 2.5.1 and needs no network. On this record it ran 4,027 s
+\paragraph{Verifier.} The verifier is the file \cc{tools/order/verify\_offline.mjs} of commit \cc{000f1908}, run with Node on the record folder. Its SHA-256 is \hh{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and two vendored libraries,
+\cc{@noble/curves} and \cc{@noble/hashes} (both 2.5.1), and needs no network. On this record it ran 4,027 s
 and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. The tamper self-test option is \cc{--tamper-selftest}: \placeholder{tamper self-test result and its
 file}.
 
@@ -893,9 +940,12 @@ file}.
 \begin{itemize}
 \item the record \cc{c261220e}, unchanged (1,011 files and its \cc{SHA256SUMS});
 \item the \cc{tools/} tree of commit \cc{000f1908} with its own hash list;
-\item the pinned verifier's output on the record, the budgets file and the three per-boot coverage files;
+\item the pinned verifier's output on the record, the budgets file and the three per-boot coverage files; for
+\cc{c261220d}, its later verifier output and the redacted copy \cc{c261220d.verify.redacted.txt} of the output at the
+time (host paths in a stack trace replaced);
 \item the post-run read of 22 December 2026 with its \cc{SHA256SUMS};
-\item the Boot 4 record \cc{c261220ec4}, unchanged (283 files and its \cc{SHA256SUMS}), its verifier output, and the
+\item the Boot 4 record \cc{c261220ec4}, unchanged (283 files and its \cc{SHA256SUMS}), its verifier output as the
+redacted copy \cc{c261220ec4.verify.redacted.txt} (host paths on lines 1 and 3 replaced), and the
 \cc{tools/} tree of commit \cc{0094994} of branch \cc{og/llm-boot} with its own hash list;
 \item redacted copies of two control files, \cc{final.json} and \cc{preflight.json}, with host paths replaced, named
 as redacted.
@@ -904,32 +954,37 @@ The run's control folder itself is not published: it holds the per-boot key file
 exchange, a configuration with host paths, and a console log with host paths. Facts in this report that come from
 those control files or from the author's operation log, and not from the sealed record, are marked as such where they
 appear. The record carries the test account's numeric user id in the account replies of the witness reads; it is
-left as recorded, because the record is sealed and its hashes are public.
+left as recorded, because the record is sealed and its hashes are public. The Boot 4 record's \cc{llm/requests.jsonl}
+holds the model provider's response and request ids for each of the 500 calls.
 
 \paragraph{How to check this record yourself.} With Node 26 (the verifier refuses another major version) and the
 published \cc{tools/} tree of commit \cc{000f1908} beside the record:
 \begin{enumerate}
 \item Check the record's files: inside the record folder, \cc{sha256sum -c SHA256SUMS} reports all 1,011 files OK.
 Unpack the archive with line-ending conversion off, or the hashes of text files will not match.
-\item Run the verifier: \cc{node tools/order/verify\_offline.mjs c261220e}. Expected: the header line with
+\item Run the verifier: \cc{node tools/order/verify\_offline.mjs c261220e}. Expected output: the header line with
 \cc{pins\_sha256=94ccf321...}, the list of mock-only attempts, the \cc{MEASURED} lines given in this report
 (for example \cc{p2\_boot1\_counted 160}), nine \cc{UNCOVERED} lines and last line \cc{exit 0}. It needs no network;
 on the author's PC it took 67 minutes.
-\item Run the tamper self-test: \cc{node tools/order/verify\_offline.mjs --tamper-selftest c261220e}. Expected:
+\item Run the tamper self-test: \cc{node tools/order/verify\_offline.mjs} \cc{--tamper-selftest c261220e}. Expected
+output:
 \cc{ok: true}, a baseline exit of 0, and every single-byte change and every removed file detected.
 \placeholder{tamper self-test figures and runtime, pending}
 \end{enumerate}
 
 \paragraph{Node versions.} The three primary boots ran on Node v26.13.0. The study's processes run on v26.15.1 from
 22 December 2026, Boot 4 included, after the Node project's security release of 17 December 2026 listed 26.0.0 to
-26.15.0 as affected by a flaw in \cc{JSON.parse}. The verifier requires Node major 26 and runs on either.
+26.15.0 as affected by a flaw in \cc{JSON.parse}~\cite{nodesec}. The primary record was verified on v26.13.0 on 21
+December; it is being verified again on v26.15.1 (\cc{c261220e.verify\_node26.15.1.txt} beside the post-run reads):
+\placeholder{the printed lines are identical, or the differences}. The tamper self-test, its baseline included, runs on
+v26.15.1. The verifier requires Node major 26.
 
 \paragraph{Run journal.} Each witness read's hash list was pushed to the public branch \cc{run-journal/order-gate} of
 the repository~\cite{repo} during the run; its head after the run is
 \hh{6b5c8a8870b2dc475142eab83069fc8b578e85dd}.
 
 \paragraph{Documents.} The plan, design, platform facts and five amendments are on branch \cc{docs/order-gate-plan}
-(\cc{eb202d80}); the results file with the source of every number is \cc{docs/research/order\_gate\_result.md}.
+(\cc{bdc2cff9}); the results file with the source of every number is \cc{docs/research/order\_gate\_result.md}.
 
 \paragraph{Licences.} Text and data CC BY 4.0, code MIT.
 
@@ -961,6 +1016,8 @@ local executors. arXiv:2603.10092, 2026.
 \url{https://developers.binance.com/docs/binance-spot-api-docs/rest-api/request-security}.
 \bibitem{binancetestnet} Binance. TestNet Terms of Use, last updated 24 February 2025, clauses 16(b) and 17(l),
 \url{https://www.binance.com/en/about-legal/terms-testnets}.
+\bibitem{nodesec} Node.js project. December 2026 security release, \cc{JSON.parse} vulnerability, 17 December 2026,
+\url{https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability}.
 \bibitem{drand} drand, quicknet, \url{https://docs.drand.love/blog/2023/10/16/quicknet-is-live}.
 \end{thebibliography}
 
