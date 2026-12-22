@@ -12,7 +12,7 @@ import { buildBoot, loadPins, loadScheduleFile } from "../schedule.mjs";
 import { makeCfg, runCfg, unpinnedPins } from "./harness_env.mjs";
 
 test("Boot 4 request body: pinned model, no temperature, thinking between_tools, 400 output tokens", () => {
-  const o = bridgeOptions({ kind: "counted", llm: { provider: "anthropic", api_key_file: "C:/nowhere/key.txt", arms: ["L-r", "L-o", "L-c", "L-x"] } });
+  const o = bridgeOptions({ kind: "counted", llm: { provider: "anthropic", api_key_file: "C:/nowhere/key.txt", arms: ["L-r", "L-o", "L-c", "L-x", "L-m"] } });
   const b = new LlmBridge({ ...o, spendFile: null, dir: null });
   const body = JSON.parse(b.anthropicBody('{"v":1}'));
   assert.deepEqual(Object.keys(body), ["model", "max_tokens", "thinking", "system", "messages"]);
@@ -37,11 +37,11 @@ test("Boot 4 config checks: counted runs only with the pinned values; scripted o
   assert.equal(bridgeOptions({ kind: "mock", llm: { provider: "scripted" } }).provider, "scripted");
 });
 
-test("Boot 4 schedule: 24 sessions of L in boot 4, 20 iterations 30 s apart; schedule.json never names L", () => {
+test("Boot 4 schedule: 25 sessions of L in boot 4, 20 iterations 30 s apart; schedule.json never names L", () => {
   const { pins } = loadPins();
   const cfg = loadScheduleFile(BOOT4_SCHEDULE_FILE).cfg;
   const plan = buildBoot({ pins, cfg, kind: "counted", boot: 4, pref: 8_800_000 });
-  assert.equal(plan.reps.length, 24);
+  assert.equal(plan.reps.length, 25);
   for (const [i, r] of plan.reps.entries()) {
     assert.equal(r.attempt, "L");
     assert.equal(r.session, `og-b4-l-${i + 1}`);
