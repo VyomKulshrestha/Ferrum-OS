@@ -1,6 +1,6 @@
 # Order gate: pre-registration amendment, Boot 4 (2026-12-22)
 
-Date: 2026-12-22 (IST), registered before Boot 4 (run `c261220e-b4`).
+Date: 2026-12-22 (IST), registered before Boot 4 (run `c261220eb4`).
 Author: Vyom Kulshrestha, Independent Researcher, India.
 Prior amendments:
 - `docs/research/order_gate_amendment_2026-12-19.md` (`b8305b9cc540f799f5bb7017f2602efe66c5dda5` on `docs/order-gate-plan`)
@@ -169,12 +169,14 @@ Departures:
 
 ## 5. Run id, sequence, timing and stop rules
 
-- Run id `c261220e-b4`, kind `counted`, `first_boot` 4, `boots` 1, schedule
+- Run id `c261220eb4` (no hyphen: the test network site limits a key description to 20 characters, pattern
+  `[0-9A-Za-z_-]{1,20}`, and the key is named `og-boot-<run id>-4`; the id `c261220e-b4` named in this file's first
+  pushed version gave 21 characters and was never used), kind `counted`, `first_boot` 4, `boots` 1, schedule
   `schedule_boot4.json`, `llm.arms` `["L-r", "L-o", "L-c", "L-x", "L-m"]` (a counted config with any other cycle is refused). The
   record is a separate folder under `og-runs`; it holds `boot-4/` only.
 - Sequence as for boots 1 to 3: pre-flight (clean tree at the Boot 4 tools commit, pins hash, AC power, no restart
   pending, Windows Update paused past `planned_end_ms`, which the config sets to start plus 6 hours), guest clock check
-  (band 0.4 to 1.1), the owner registers the boot key as `og-boot-c261220e-b4-4` and writes `boot-4.registered.json`,
+  (band 0.4 to 1.1), the owner registers the boot key as `og-boot-c261220eb4-4` and writes `boot-4.registered.json`,
   witness reads at start, every 10 minutes and at the end, 25 sessions `og-b4-l-1` to `og-b4-l-25` each opened with the
   study's session line, `order end` after each session and a sweep when a GTC order was signed, run-journal hashes
   pushed during the run, the key deleted by the owner and `boot-4.deleted.json` written, record and `SHA256SUMS`.
