@@ -1,4 +1,4 @@
-%% FerrumOS order gate: technical report, draft. Build: tectonic order_gate_report.tex (XeTeX).
+%% FerrumOS order gate: technical report. Build: tectonic order_gate_report.tex (XeTeX).
 \documentclass[10pt,a4paper]{article}
 \usepackage[margin=2.0cm,top=2.1cm,headheight=14pt]{geometry}
 \usepackage{fontspec}
@@ -22,12 +22,12 @@
 \usepackage[hidelinks]{hyperref}
 \usepackage{xurl}
 
-\newcommand{\reportdate}{December 2026}
-\newcommand{\recorddoi}{\placeholder{archive DOI}}
+\newcommand{\reportdate}{23 December 2026}
+\newcommand{\recorddoi}{10.5281/zenodo.25563610}
 
 \hypersetup{
   pdftitle={FerrumOS order gate: pre-trade risk controls enforced by the kernel that holds an agent's only exchange key},
-  pdfsubject={Technical report, draft},
+  pdfsubject={Technical report},
   pdfauthor={Vyom Kulshrestha},
   pdfkeywords={kernel, exchange API key, pre-trade risk controls, kill switch, drand, Ed25519, Binance Spot Testnet}
 }
@@ -49,15 +49,11 @@
 \newcommand{\h}[1]{{\ttfamily\seqsplit{#1}}}
 \newcommand{\hh}[1]{\newline{\footnotesize\ttfamily\seqsplit{#1}}}
 \newcommand{\cc}[1]{\texttt{#1}}
-%% A part that does not exist yet. Must be gone before publication.
-\newcommand{\placeholder}[1]{\textcolor{red}{\textbf{[PLACEHOLDER: #1]}}}
-%% A short marker for a pending table cell.
-\newcommand{\ph}{\textcolor{red}{\textbf{[tbd]}}}
 
 \pagestyle{fancy}
 \fancyhf{}
 \fancyhead[L]{\small FerrumOS order gate}
-\fancyhead[R]{\small Technical report, DRAFT, \reportdate}
+\fancyhead[R]{\small Technical report, \reportdate}
 \fancyfoot[C]{\small Page \thepage\ of \pageref{LastPage}}
 \renewcommand{\headrulewidth}{0.4pt}
 \fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small Page \thepage\ of \pageref{LastPage}}\renewcommand{\headrulewidth}{0pt}}
@@ -69,7 +65,8 @@
 pre-trade risk controls enforced by the kernel\\[3pt] that holds an agent's only exchange key}\\[10pt]
 {\large Vyom Kulshrestha}\\
 Independent Researcher, India. ORCID \href{https://orcid.org/0009-0009-1434-7148}{0009-0009-1434-7148}\\[8pt]
-Technical report, \reportdate. Zenodo record, DOI \recorddoi
+Technical report, version 1.0, \reportdate\\
+Zenodo record: \url{https://doi.org/\recorddoi}
 \end{center}
 
 \thispagestyle{plain}
@@ -804,7 +801,7 @@ failed P2. Every counted record, the aborted ones included, is published (Sectio
 \paragraph{The verifier is not inside the record.} Plan section 15 and the design say the pinned verifier ships
 inside the record with its vendored BLS library. None of the record's 1,011 files is a tool: the verifier, its key
 scan and the vendored library exist only in the \cc{order-gate} tree at commit \cc{000f1908}. The remedy: the
-published archive carries the \cc{tools/} tree of that commit beside the unchanged record, with its own hash list;
+published archive carries the directory \cc{tools/order} of that commit beside the unchanged record, with its own hash list;
 the record and its \cc{SHA256SUMS} are not changed.
 
 \paragraph{Arm A's key.} Arm A uses one pinned key in every run, so its client order ids repeat from run to run.
@@ -839,7 +836,7 @@ its record assembled at 17:25:09 IST. The cause was a harness defect: the record
 span came 1.5 s after the last kept point and was dropped, so the span measured 59.5 s. No session was opened, no model
 call was made, and no order was signed or sent; the only exchange traffic was the key step's account read. Its trading
 key has no after-deletion list in the record; that the operator revoked it about 80 s after the abort is the author's
-statement. The next attempt's before-registration key list (18:20:44 IST) shows only the read-only witness key. The record is
+statement, with a key list saved at 17:26:29 IST, published beside the record, that shows only the witness key. The next attempt's before-registration key list (18:20:44 IST) shows only the read-only witness key. The record is
 kept unchanged as evidence and is not used for any result. An earlier run id, \cc{c261220e-b4}, named in the first
 version of A4, was never used: its key description would have had 21 characters, one over the site's limit.
 
@@ -952,9 +949,13 @@ and \cc{boot-1/} to \cc{boot-3/}, each with \cc{order\_chain.jsonl} (the kernel'
 
 \paragraph{Verifier.} The verifier is the file \cc{tools/order/verify\_offline.mjs} of commit \cc{000f1908}, run with Node on the record folder. Its SHA-256 is \hh{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and two vendored libraries,
 \cc{@noble/curves} and \cc{@noble/hashes} (both 2.5.1), and needs no network. On this record it ran 4,027 s
-and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. Its tamper self-test (option \cc{--tamper-selftest}) is reported in Section~\ref{sec:tamper}.
+and exits 0. The published archive carries
+\cc{tools/order} of this commit at \cc{tools/000f1908/tools/order}. Its tamper self-test (option \cc{--tamper-selftest}) is reported in Section~\ref{sec:tamper}.
 
-\paragraph{What is published beside the record.} Exactly these, and nothing else from the run's working folders.
+\paragraph{What is published beside the record.} The archive is at \url{https://doi.org/\recorddoi}. It unpacks to
+one folder, \cc{order-gate-v1.0}, whose \cc{README.md} describes every part and names the commit of this report. It
+holds this report, the results file, the plan documents and the following, and nothing else from the run's working
+folders.
 Every record is published unchanged with its own \cc{SHA256SUMS}; every attempt below has an assembled record folder.
 \begin{itemize}
 \item Records: the primary record \cc{c261220e} (1,011 files); the Boot 4 record \cc{c261220ec4} (283 files); the
@@ -983,39 +984,64 @@ appear. The record carries the test account's numeric user id in the account rep
 left as recorded, because the record is sealed and its hashes are public. The Boot 4 record's \cc{llm/requests.jsonl}
 holds the model provider's response and request ids for each of the 500 calls.
 
-\paragraph{How to check this record yourself.} With Node 26 (the verifier refuses another major version) and the
-published \cc{tools/} tree of commit \cc{000f1908} beside the record:
+\paragraph{How to check this record yourself.} You need Node 26 (the verifier refuses another major version) and no
+network. Unpack every \cc{.tar.gz} file of the archive (\url{https://doi.org/\recorddoi}) into one folder with
+\cc{tar -xzf}, with no line-ending conversion, or the hashes of text files will not match. All commands run from inside
+\cc{order-gate-v1.0}; the archive's \cc{README.md} gives them with the expected output of each.
 \begin{enumerate}
-\item Check the record's files: inside the record folder, \cc{sha256sum -c SHA256SUMS} reports all 1,011 files OK.
-Unpack the archive with line-ending conversion off, or the hashes of text files will not match.
-\item Run the verifier: \cc{node tools/order/verify\_offline.mjs c261220e}. Expected output: the header line with
-\cc{pins\_sha256=94ccf321...}, the list of mock-only attempts, the \cc{MEASURED} lines given in this report
-(for example \cc{p2\_boot1\_counted 160}), nine \cc{UNCOVERED} lines and last line \cc{exit 0}. It needs no network;
-on the author's PC it took 67 minutes.
-\item Run the tamper self-test: \cc{node tools/order/verify\_offline.mjs} \cc{--tamper-selftest c261220e}. Expected
-output, after several hours:
-\cc{ok: true}, a baseline exit of 0, and every single-byte change and every removed file detected.
-On this record it printed \cc{ok: true} after 27,006 s on the author's PC, beside other jobs.
+\item Check the files. The first command covers the whole archive, the second the primary record, for which it reports
+1,011 files OK.
+{\footnotesize
+\begin{verbatim}
+node check_sums.mjs MANIFEST_SHA256.txt
+node check_sums.mjs records/c261220e/SHA256SUMS
+\end{verbatim}
+}
+\item Run the pinned verifier on the primary record.
+{\footnotesize
+\begin{verbatim}
+node tools/000f1908/tools/order/verify_offline.mjs records/c261220e
+\end{verbatim}
+}
+Expected output: 38 lines, with the header line with \cc{pins\_sha256=94ccf321...}, the list of mock-only attempts, the
+\cc{MEASURED} lines given in this report (for example \cc{p2\_boot1\_counted 160}), nine \cc{UNCOVERED} lines and last
+line \cc{exit 0}. On the author's PC it took 67 minutes.
+\item Run the Boot 4 verifier on the Boot 4 record, with the Boot 4 pins hash of Section~\ref{sec:llm} in place of
+\cc{<pins sha256>}.
+{\footnotesize
+\begin{verbatim}
+node tools/0094994/tools/order/verify_offline.mjs records/c261220ec4 --boot4-only <pins sha256>
+\end{verbatim}
+}
+Expected output: 19 lines, with the \cc{MEASURED} lines of Section~\ref{sec:llm} and last line \cc{exit 0}, in about two
+minutes.
+\item Optional, several hours: run the tamper self-test on the primary record. It alters copies of the files in
+memory and does not write to the record folder.
+{\footnotesize
+\begin{verbatim}
+node tools/000f1908/tools/order/verify_offline.mjs --tamper-selftest records/c261220e
+\end{verbatim}
+}
+Expected output: \cc{ok: true}, a baseline exit of 0, and every single-byte change and every removed file detected. It
+took 27,006 s on the author's PC, beside other jobs. It cannot be run on the Boot 4 record with this code: it does not
+pass \cc{--boot4-only} through and stops at its baseline with exit 2. P3 concerns the primary record and is met there.
 \end{enumerate}
-
-\paragraph{The Boot 4 record.} Run \cc{node tools/order/verify\_offline.mjs c261220ec4} \cc{--boot4-only <pins sha256>}
-with the \cc{tools/} tree of commit \cc{0094994}; expected output: the \cc{MEASURED} lines of Section~\ref{sec:llm}
-and \cc{exit 0}. The tamper self-test cannot be run on this record with that code: it does not pass
-\cc{--boot4-only} through and stops at its baseline with exit 2. P3 concerns the primary record and is met there.
 
 \paragraph{Node versions.} The three primary boots ran on Node v26.13.0. The study's processes run on v26.15.1 from
 22 December 2026, Boot 4 included, after the Node project's security release of 17 December 2026 listed 26.0.0 to
 26.15.0 as affected by a flaw in \cc{JSON.parse}~\cite{nodesec}. The primary record was verified on v26.13.0 on 21
-December; it is being verified again on v26.15.1 (\cc{c261220e.verify\_node26.15.1.txt} beside the post-run reads):
-its 38 printed verifier lines are identical to those of 21 December. The tamper self-test, its baseline included, ran on
+December and again on v26.15.1 on 22 and 23 December (\cc{c261220e.verify\_node26.15.1.txt}): the
+38 printed verifier lines of the two runs are identical. The tamper self-test, its baseline included, ran on
 v26.15.1. The verifier requires Node major 26.
 
 \paragraph{Run journal.} Each witness read's hash list was pushed to the public branch \cc{run-journal/order-gate} of
 the repository~\cite{repo} during the run; its head after the run is
 \hh{6b5c8a8870b2dc475142eab83069fc8b578e85dd}.
 
-\paragraph{Documents.} The plan, design, platform facts and five amendments are on branch \cc{docs/order-gate-plan}
-(\cc{bdc2cff9}); the results file with the source of every number is \cc{docs/research/order\_gate\_result.md}.
+{\raggedright\paragraph{Documents.} The plan, design, platform facts and five amendments are on branch \cc{docs/order-gate-plan}
+(\cc{bdc2cff9}). This report and the results file, which gives the source of every number, are on branch
+\cc{docs/order-gate-report} of the same public repository~\cite{repo}; the results file is
+\cc{docs/research/order\_gate\_result.md}. The archive's \cc{README.md} names the commit.\par}
 
 \paragraph{Licences.} Text and data CC BY 4.0, code MIT.
 

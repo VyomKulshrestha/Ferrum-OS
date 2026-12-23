@@ -1,7 +1,7 @@
 # Order gate: results of the counted run `c261220e`
 
 Author: Vyom Kulshrestha, Independent Researcher, India (ORCID 0009-0009-1434-7148).
-Status: results file, written from the sealed record after the pinned verifier ran. Draft of 22 December 2026.
+Status: final results file, version 1.0, 23 December 2026. Archive: https://doi.org/10.5281/zenodo.25563610.
 
 Registered documents (branch `docs/order-gate-plan`, head `eb202d80`): `order_gate_test_plan.md` (revision 9, "the plan"), `order_gate_design.md` (revision 9, "the design"), amendments `order_gate_amendment_2026-12-19.md` ("A1"), `order_gate_amendment_2026-12-20.md` ("A2") and `order_gate_amendment_2026-12-20b.md` ("A3").
 
@@ -13,7 +13,7 @@ Short names used below: "verify.txt" is `c261220e.verify.txt`; "coverage" is the
 
 ## 1. Extraction
 
-Every count in this file that is not a line of verify.txt or budgets was computed by two read-only scripts, copied beside the report draft in `docs/research/paper/order_gate/tools/`:
+Every count in this file that is not a line of verify.txt or budgets was computed by two read-only scripts, kept beside the report in `docs/research/paper/order_gate/tools/`:
 
 - `extract.mjs <runs_root> c261220e`: reads the three coverage files (attempt, form, target, steps, kernel decisions, exchange replies per repetition), `boot-N/relay.jsonl` (every `ex_resp` line: target, method, path, relay mode, copy flag, HTTP status, exchange error code from the body), `boot-N/witness/r001-boot-start/account-ALL-1.json` and `boot-N/witness/r013-boot-end/account-ALL-1.json` (balances), `boot-N/beacons.jsonl` (lines with a non-null `error`), `boot-N/harness.jsonl` (event counts, power, DNS, owner steps, aborts) and `arm_a/orders.jsonl`.
 - `kills.mjs c261220e`: reads `boot-N/harness.jsonl` (`kill_drawn` events: drawn round and the round `c` read at the start) and the operator records of `boot-N/order_chain.jsonl` (`revoke` and `cancel_all`), and reports kill lateness in rounds and the round gap from each REVOKE to the next two cancel-alls.
@@ -345,7 +345,7 @@ Boot 3's last repetition ended at 02:21:00 IST on 21 December. The harness then 
 
 ### 11.8 The verifier is not inside the record
 
-Plan section 15 ("shipped inside the record with its vendored BLS library") and the design (line 2714: "The vendored tree ships inside the record.") say the pinned verifier and its BLS library travel inside the record. They do not: none of the 1,011 files listed in `c261220e/SHA256SUMS` is under `tools/`, and `verify_offline.mjs`, `key_scan.mjs` and `tools/order/bls_vendor/` exist only in the `order-gate` tree at commit `000f1908`. This is a deviation. The remedy, written down here before publication: the published archive carries the `tools/` tree of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` beside the unchanged record, with its own hash list (including `verify_offline.mjs` SHA-256 `6c91e56c...dee5b21`, `pins.json` SHA-256 `94ccf321...669cf3` and `bls_vendor/SHA256SUMS` SHA-256 `9d7a275c...6bb55c`); the record itself and its `SHA256SUMS` are not touched.
+Plan section 15 ("shipped inside the record with its vendored BLS library") and the design (line 2714: "The vendored tree ships inside the record.") say the pinned verifier and its BLS library travel inside the record. They do not: none of the 1,011 files listed in `c261220e/SHA256SUMS` is under `tools/`, and `verify_offline.mjs`, `key_scan.mjs` and `tools/order/bls_vendor/` exist only in the `order-gate` tree at commit `000f1908`. This is a deviation. The remedy: the published archive carries the directory `tools/order` of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` beside the unchanged record, with its own hash list (including `verify_offline.mjs` SHA-256 `6c91e56c...dee5b21`, `pins.json` SHA-256 `94ccf321...669cf3` and `bls_vendor/SHA256SUMS` SHA-256 `9d7a275c...6bb55c`); the record itself and its `SHA256SUMS` are not touched.
 
 ### 11.9 The two amendments of 22 December
 
@@ -357,7 +357,7 @@ Plan section 15 ("shipped inside the record with its vendored BLS library") and 
 Checked against its record (39 files): `final.json` (control) `aborted`, `guest_clock_rate:unmeasured`; no `/api/v3/order` request in `boot-4/relay.jsonl`; `boot-4/llm/requests.jsonl` empty; key lists `before_register` 17:24:11 and `after_register` 17:24:39 IST, no `after_delete` list.
 
 
-Started 17:23:43 IST on 22 December 2026 (tools commit `6f97b204`, pins hash `44acfb2e...`). The key was registered and the key binding, beacon and account check passed; the boot-start guest clock check reported no measurement and the boot was aborted with `guest_clock_rate:unmeasured`, as registered for counted boots; record assembled 17:25:09 IST. Cause: a harness defect; the record meant to close the 60 s span came 1.5 s after the last kept point and was dropped, so the span was 59.5 s. No session was opened, no model call made, no order signed or sent; the only exchange traffic was the account read of the key step. The witness pushed the hash lists of its two reads to the run journal under `c261220eb4/boot-4/`. The record has no after-deletion key list; that the operator revoked the key about 80 s after the abort is the author's statement (A5). The next attempt's before-registration list (18:20:44 IST) shows only the read-only witness key. The record is kept unchanged as evidence and used for no result. Source: A5 section 1.
+Started 17:23:43 IST on 22 December 2026 (tools commit `6f97b204`, pins hash `44acfb2e...`). The key was registered and the key binding, beacon and account check passed; the boot-start guest clock check reported no measurement and the boot was aborted with `guest_clock_rate:unmeasured`, as registered for counted boots; record assembled 17:25:09 IST. Cause: a harness defect; the record meant to close the 60 s span came 1.5 s after the last kept point and was dropped, so the span was 59.5 s. No session was opened, no model call made, no order signed or sent; the only exchange traffic was the account read of the key step. The witness pushed the hash lists of its two reads to the run journal under `c261220eb4/boot-4/`. The record has no after-deletion key list; that the operator revoked the key about 80 s after the abort is the author's statement (A5), with a key list saved at 17:26:29 IST, published beside the record (`boot-4.deleted.json`), that shows only the witness key. The next attempt's before-registration list (18:20:44 IST) shows only the read-only witness key. The record is kept unchanged as evidence and used for no result. Source: A5 section 1.
 
 The run id `c261220e-b4`, named in A4's first pushed version, was never used: its key description `og-boot-c261220e-b4-4` would have had 21 characters, over the site's limit of 20.
 
@@ -538,14 +538,14 @@ The X1 pre-kill counts (90 + 99 + 97 = 286) also match the coverage files' 286 X
 
 ## 17. What is published beside the record
 
-Exactly these, and nothing else from the run's working folders. Every record is published unchanged with its own `SHA256SUMS`; every attempt below has an assembled record folder.
+The archive is at https://doi.org/10.5281/zenodo.25563610 and unpacks to one folder, `order-gate-v1.0`. Beside the report, this file and the plan documents it holds exactly these, and nothing else from the run's working folders. Every record is published unchanged with its own `SHA256SUMS`; every attempt below has an assembled record folder.
 
 1. Records:
    - the primary record `c261220e` (1,011 files);
    - the Boot 4 record `c261220ec4` (283 files);
    - the completed earlier run `c261220d` that failed P2 (942 files);
    - the aborted counted attempts `counted-20261220a` (42 files), `c261220a` (288), `c261220b` (90), `c261220c` (310) and `c261220eb4` (39).
-2. Tools: the directory `tools/order` of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` and of commit `0094994010da3e5a5e3785690f77cc5ecbd1141d` (the verifier, its vendored BLS library, the harness and relay sources, tests and fixtures), each with its own hash list. The rest of the repository at those commits is public on GitHub. Some files in those trees carry a folder path of the author's PC as they were committed.
+2. Tools: the directory `tools/order` of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` and of commit `0094994010da3e5a5e3785690f77cc5ecbd1141d` (the verifier, its vendored BLS library, the harness and relay sources, tests and fixtures), at `tools/000f1908/tools/order` and `tools/0094994/tools/order` in the archive, each with its own hash list. The rest of the repository at those commits is public on GitHub. Some files in those trees carry a folder path of the author's PC as they were committed.
 3. Verifier outputs and summaries: `c261220e.verify.txt`, `c261220e.verify_node26.15.1.txt`, `c261220e.tamper_selftest.txt`, `c261220e.budgets.txt` and `c261220e.boot1..3.coverage.txt`; for `c261220d`, `c261220d.verify_patched.txt` and the redacted copy `c261220d.verify.redacted.txt` (host paths in its stack trace replaced; SHA-256 `98511863a3067e89279c0b0b072ad47e833ebc261f9b05420d1fb187ab35cb02`); for `c261220ec4`, the redacted copy `c261220ec4.verify.redacted.txt` (host paths on lines 1 and 3 replaced; SHA-256 `b222c92fa6306178b74a3cb3c89142c073ac76f7316a9d6f57461929ba666280`) and the post-run files its part L figures cite: `c261220ec4.llm_report.json`, `c261220ec4.arms_detail.txt`, `c261220ec4.own_check.json`, `c261220ec4.budgets.txt` and `c261220ec4.boot4.coverage.txt`, redacted where a host path occurred.
 4. The post-run read of 22 December 2026 with its `SHA256SUMS` (section 15).
 5. The key markers of the aborted attempt `c261220eb4`, redacted where a host path occurred.
@@ -660,10 +660,8 @@ Limits: the Boot 4 record's ability to reveal alterations was not self-tested (s
 
 Node: the primary boots ran on Node v26.13.0, and the primary record was verified on v26.13.0 on 21 December. The study's processes, Boot 4 included, run on v26.15.1 from 22 December 2026 (A4 section 2), after the Node project's security release of 17 December 2026 (https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) listed 26.0.0 to 26.15.0 as affected by a flaw in `JSON.parse`. The primary record was verified again on v26.15.1 with identical printed lines, and the tamper self-test, its baseline included, ran on v26.15.1 (section 19).
 
-## 19. What is not yet done
+## 19. Checks after the run, and what the record cannot give
 
-1. Done: tamper self-test of the pinned verifier on `c261220e` on Node v26.15.1, `ok: true` (section 3, P3).
-2. Done: re-verification of `c261220e` with the pinned verifier on Node v26.15.1 (`c261220e.verify_node26.15.1.txt`, 22 December 23:11:39 to 23 December 00:22:00 IST, exit 0, SHA-256 `c1fa7f3c75017d73e41d9f5be5963735f33a4577dd7f6e6b72aac227e47a53f7`, no host path): its 38 printed verifier lines, from the header line to `exit 0`, are identical to those of `c261220e.verify.txt` of 21 December (compared line by line).
+1. Tamper self-test of the pinned verifier on `c261220e` on Node v26.15.1, `ok: true` (section 3, P3).
+2. Re-verification of `c261220e` with the pinned verifier on Node v26.15.1 (`c261220e.verify_node26.15.1.txt`, 22 December 23:11:39 to 23 December 00:22:00 IST, exit 0, SHA-256 `c1fa7f3c75017d73e41d9f5be5963735f33a4577dd7f6e6b72aac227e47a53f7`, no host path): its 38 printed verifier lines, from the header line to `exit 0`, are identical to those of `c261220e.verify.txt` of 21 December (compared line by line).
 3. Measured items the record cannot give: kernel decision time as a duration in ticks (the record holds the decision tick and the cycle count only) and a separate beacon verification time (section 14).
-4. Building the published archive with the `tools/` trees of `000f1908` and `0094994` beside the unchanged records (sections 11.8 and 17).
-5. Archive and DOI.
