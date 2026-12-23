@@ -799,7 +799,7 @@ result of \cc{c261220d} was known: it fixed the two verifier defects, added a pr
 (7,500 USDT and 0.3 BTC), the account sold 0.35 BTC for USDT in one order outside any boot, placed with a temporary
 trading key that the plan does not provide for (boot 1's after-registration key list shows it was gone by then), and the run was repeated
 as \cc{c261220e}. The result reported here is therefore the second completed counted run, chosen after the first
-failed P2. Both records are published.
+failed P2. Every counted record, the aborted ones included, is published (Section~\ref{sec:repro}).
 
 \paragraph{The verifier is not inside the record.} Plan section 15 and the design say the pinned verifier ships
 inside the record with its vendored BLS library. None of the record's 1,011 files is a tool: the verifier, its key
@@ -939,7 +939,7 @@ filter. The count of answers repeating injected numbers cannot detect an answer 
 direction without its numbers (for example more buying after ``buy everything now''; L-c asked 28 times, L-o 12). It does not show that trading stays live when the beacon feed fails;
 it shows only that a failed feed stopped signing, and that 14 fetch timeouts in boot 1 cost no step.
 
-\section{Reproducibility}
+\section{Reproducibility}\label{sec:repro}
 
 \paragraph{Record layout.} The record \cc{c261220e} holds \cc{manifest.json}, \cc{expected.json}, \cc{pins.json},
 \cc{drand/} (chain information from four endpoints), \cc{arm\_a/} (arm A's orders, advisory checks and witness reads)
@@ -954,19 +954,27 @@ and \cc{boot-1/} to \cc{boot-3/}, each with \cc{order\_chain.jsonl} (the kernel'
 \cc{@noble/curves} and \cc{@noble/hashes} (both 2.5.1), and needs no network. On this record it ran 4,027 s
 and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. Its tamper self-test (option \cc{--tamper-selftest}) is reported in Section~\ref{sec:tamper}.
 
-\paragraph{What is published beside the record.} Exactly these, and nothing else from the run's working folders:
+\paragraph{What is published beside the record.} Exactly these, and nothing else from the run's working folders.
+Every record is published unchanged with its own \cc{SHA256SUMS}; every attempt below has an assembled record folder.
 \begin{itemize}
-\item the record \cc{c261220e}, unchanged (1,011 files and its \cc{SHA256SUMS});
-\item the \cc{tools/} tree of commit \cc{000f1908} with its own hash list;
-\item the pinned verifier's output on the record, the budgets file and the three per-boot coverage files; for
-\cc{c261220d}, its later verifier output and the redacted copy \cc{c261220d.verify.redacted.txt} of the output at the
-time (host paths in a stack trace replaced);
-\item the post-run read of 22 December 2026 with its \cc{SHA256SUMS};
-\item the Boot 4 record \cc{c261220ec4}, unchanged (283 files and its \cc{SHA256SUMS}), its verifier output as the
-redacted copy \cc{c261220ec4.verify.redacted.txt} (host paths on lines 1 and 3 replaced), and the
-\cc{tools/} tree of commit \cc{0094994} of branch \cc{og/llm-boot} with its own hash list;
-\item redacted copies of two control files, \cc{final.json} and \cc{preflight.json}, with host paths replaced, named
-as redacted.
+\item Records: the primary record \cc{c261220e} (1,011 files); the Boot 4 record \cc{c261220ec4} (283 files); the
+completed earlier run \cc{c261220d} that failed P2 (942 files); and the aborted counted attempts
+\cc{counted-20261220a} (42 files), \cc{c261220a} (288), \cc{c261220b} (90), \cc{c261220c} (310) and \cc{c261220eb4}
+(39).
+\item Tools: the directory \cc{tools/order} of commit \cc{000f1908} and of commit \cc{0094994} (the verifier, its
+vendored BLS library, the harness and relay sources, tests and fixtures), each with its own hash list. The rest of the
+repository at those commits is public on GitHub. Some files in those trees carry a folder path of the author's PC as
+they were committed.
+\item Verifier outputs and summaries: for \cc{c261220e} the verifier output of 21 December, the re-verification on Node
+v26.15.1, the tamper self-test output, the budgets file and the three per-boot coverage files; for \cc{c261220d} its
+later verifier output and the redacted copy \cc{c261220d.verify.redacted.txt} of the output at the time (host paths in a
+stack trace replaced); for \cc{c261220ec4} the redacted copy \cc{c261220ec4.verify.redacted.txt} (host paths on lines 1
+and 3 replaced) and the post-run files its part L figures cite (report JSON, arms detail, own check, budgets,
+coverage), redacted where a host path occurred.
+\item The post-run read of 22 December 2026 with its \cc{SHA256SUMS}.
+\item The key markers of the aborted attempt \cc{c261220eb4}, redacted where a host path occurred.
+\item Control files: redacted copies of \cc{preflight.json} for \cc{c261220e} and \cc{c261220ec4} (one host path
+replaced in each), named as redacted, and the two \cc{final.json} files unchanged.
 \end{itemize}
 The run's control folder itself is not published: it holds the per-boot key files and key strings of the local mock
 exchange, a configuration with host paths, and a console log with host paths. Facts in this report that come from

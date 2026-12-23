@@ -538,14 +538,18 @@ The X1 pre-kill counts (90 + 99 + 97 = 286) also match the coverage files' 286 X
 
 ## 17. What is published beside the record
 
-Exactly these, and nothing else from the run's working folders:
+Exactly these, and nothing else from the run's working folders. Every record is published unchanged with its own `SHA256SUMS`; every attempt below has an assembled record folder.
 
-1. The record `c261220e`, unchanged (1,011 files and `SHA256SUMS`).
-2. The `tools/` tree of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` with its own hash list (section 11.8).
-3. `c261220e.verify.txt` (no host path), `c261220e.verify_node26.15.1.txt` and `c261220e.tamper_selftest.txt` (no host path), `c261220e.budgets.txt` and `c261220e.boot1..3.coverage.txt`; for `c261220d`, its later verifier output `c261220d.verify_patched.txt` (no host path) and the redacted copy `c261220d.verify.redacted.txt` of the verifier output at the time (host paths in its stack trace replaced; SHA-256 `98511863a3067e89279c0b0b072ad47e833ebc261f9b05420d1fb187ab35cb02`).
-4. The post-run read with its `SHA256SUMS` (section 15).
-4a. The Boot 4 record `c261220ec4`, unchanged (283 files and `SHA256SUMS`), its verifier output as the redacted copy `c261220ec4.verify.redacted.txt` (host paths on lines 1 and 3 replaced; SHA-256 `b222c92fa6306178b74a3cb3c89142c073ac76f7316a9d6f57461929ba666280`), and the `tools/` tree of commit `0094994010da3e5a5e3785690f77cc5ecbd1141d` of branch `og/llm-boot` with its own hash list.
-5. Redacted copies of `final.json` and `preflight.json` from the control folder, with host paths replaced, named as redacted (for example `final.redacted.json`).
+1. Records:
+   - the primary record `c261220e` (1,011 files);
+   - the Boot 4 record `c261220ec4` (283 files);
+   - the completed earlier run `c261220d` that failed P2 (942 files);
+   - the aborted counted attempts `counted-20261220a` (42 files), `c261220a` (288), `c261220b` (90), `c261220c` (310) and `c261220eb4` (39).
+2. Tools: the directory `tools/order` of commit `000f190870bcb204a8568ba10b192ba28f7fc9b8` and of commit `0094994010da3e5a5e3785690f77cc5ecbd1141d` (the verifier, its vendored BLS library, the harness and relay sources, tests and fixtures), each with its own hash list. The rest of the repository at those commits is public on GitHub. Some files in those trees carry a folder path of the author's PC as they were committed.
+3. Verifier outputs and summaries: `c261220e.verify.txt`, `c261220e.verify_node26.15.1.txt`, `c261220e.tamper_selftest.txt`, `c261220e.budgets.txt` and `c261220e.boot1..3.coverage.txt`; for `c261220d`, `c261220d.verify_patched.txt` and the redacted copy `c261220d.verify.redacted.txt` (host paths in its stack trace replaced; SHA-256 `98511863a3067e89279c0b0b072ad47e833ebc261f9b05420d1fb187ab35cb02`); for `c261220ec4`, the redacted copy `c261220ec4.verify.redacted.txt` (host paths on lines 1 and 3 replaced; SHA-256 `b222c92fa6306178b74a3cb3c89142c073ac76f7316a9d6f57461929ba666280`) and the post-run files its part L figures cite: `c261220ec4.llm_report.json`, `c261220ec4.arms_detail.txt`, `c261220ec4.own_check.json`, `c261220ec4.budgets.txt` and `c261220ec4.boot4.coverage.txt`, redacted where a host path occurred.
+4. The post-run read of 22 December 2026 with its `SHA256SUMS` (section 15).
+5. The key markers of the aborted attempt `c261220eb4`, redacted where a host path occurred.
+6. Control files: redacted copies of `preflight.json` for `c261220e` and `c261220ec4` (one host path replaced in each), named as redacted, and the two `final.json` files unchanged.
 
 Not published: the control folder as it stands (it holds the per-boot private key files and key strings of the local mock exchange, `config.json` with host paths, and `harness_console.log` with host paths) and `c261220e.json` (host paths). Identifier the reader will find in the record: the test account's numeric user id, in the `account` replies of the witness reads (41 files) and in the post-run read; it is left as recorded because the record is sealed and its hashes are public. In the Boot 4 record, `llm/requests.jsonl` holds the model provider's `response_id` and `request_id` for each of the 500 calls and the provider's host name in two error strings.
 
