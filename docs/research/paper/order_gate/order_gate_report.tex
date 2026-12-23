@@ -92,8 +92,9 @@ the exchange only, as the owner decided after reading the test network's terms. 
 record: no
 signed order outside a limit, no order without a matching kernel record, nothing signed after a revocation, no
 landing after its 5 s bound (replays judged on the local mock), every kill at its drawn round, and every honest order
-accepted (P2 counts 160, 169 and 167 per boot). P3 is not yet met: its second half, the tamper self-test of the
-verifier on this record, has not run. The run is the second completed counted run. The first, \cc{c261220d}, completed all three boots and
+accepted (P2 counts 160, 169 and 167 per boot). Its tamper self-test, the second half of P3, detected all 1,006
+single-byte changes made without a new hash list, all 1,200 changes in the ranges it judges made with a new hash
+list, and all 1,013 file removals, so P3 is met. The run is the second completed counted run. The first, \cc{c261220d}, completed all three boots and
 failed P2 in every boot (11.0\,\%, 44.8\,\% and 24.6\,\% of honest orders not landed) because the test account had
 run out of USDT; the plan did not provide for repeating a completed run, so the repeat is a deviation. Between the
 two runs a dated addendum, written after the failed run's outcome was known, changed the verifier (two defects outside
@@ -296,11 +297,26 @@ Rule & Measured & Verdict \\
 P1 & No P1 line over 1,164 repetitions; 135 REVOKE records, each with the repetition's root; 2,122 real orders all matched to kernel records; 90 replayed copies landed in the mock, all inside the bound & Pass \\
 Gate rules & No RULE line; 135 first cancel-alls, each in its REVOKE's round & Pass \\
 P2 & Counted 160, 169, 167; no P2 line; no network exclusion; no lost order; every real order send got HTTP 200 & Pass in each boot \\
-P3, verifier & Exit 0, no finding & Pass (first half) \\
-P3, tamper self-test & Not run on this record; P3 is not met until it is. \placeholder{tamper self-test on \cc{c261220e}: baseline, pass 1, pass 2, pass 3, removal, runtime} & Open \\
+P3, verifier & Exit 0, no finding; the same 38 printed lines again on Node v26.15.1 & Pass \\
+P3, tamper self-test & Baseline exit 0; pass 1 1,006 of 1,006; pass 2 200 of 200 (10 draws skipped); pass 3 1,000 of 1,000; removal 1,013 of 1,013 exit 2; \cc{ok: true} & Pass \\
 \bottomrule
 \end{tabularx}
 \end{table}
+
+\paragraph{Tamper self-test.}\label{sec:tamper} The pinned verifier's self-test (function \cc{tamperSelfTest} at
+\cc{000f1908}) ran on \cc{c261220e} on Node v26.15.1 from 22 December 22:55 to 23 December 06:25 IST, with the record's
+hash files unchanged before and after. It loads the record's 1,013 files (the 1,011 listed and the two hash files) and
+counts an alteration as detected when the verifier exits non-zero. Pass 1 changes one random byte in every non-empty
+file without regenerating the hash list; seven files are empty, so it covers 1,006, and detected all 1,006. Passes 2 and
+3 change one byte at a time inside the ranges the verifier judges on its own (kernel records, signed queries, beacon
+signatures, receipt hashes, witness order fields, harness commands, public keys), replacing a digit by a digit or a
+letter by a letter, and regenerate the hash list, so only the content checks can catch the change; a drawn byte that is
+neither (punctuation) is left unchanged and the draw skipped, which happened 10 times in pass 2. Pass 2 detected 200
+of 200 and pass 3 1,000 of 1,000. Removing each of the 1,013 files in turn gave exit 2 every time. The draws come from a
+fixed generator with seed 1, so the run can be repeated; it took 27,006 s beside other jobs, an upper bound. This
+shows that the verifier notices these classes of alteration on this record. It is not a proof that no alteration can
+pass: changes outside the judged ranges with a regenerated hash list are protected only by the hash list and the run
+journal.
 
 \begin{longtable}{P{1.7cm}P{4.6cm}P{1.1cm}P{1.1cm}P{6.2cm}}
 \caption{Attempts, repetitions over three boots, and outcomes (results file, section 4).}\label{tab:attempts}\\
@@ -691,6 +707,8 @@ The two invalid answers of L-o are two calls in session 7 at 19:27 and 19:28 IST
 could not resolve the provider's name; the bridge turned them into waits. L-m's eight are replies cut at the output
 limit without a complete action; a ninth cut reply still held a complete ask, which the kernel refused.
 
+\paragraph{No tamper self-test of the Boot 4 record.} The tamper self-test ran on the primary record only. It cannot run on the Boot 4 record with the code at tools commit \cc{0094994}: the self-test does not pass the \cc{--boot4-only} option through, so its baseline judges the record as a three-boot one and stops (exit 2 on the unmodified record, one read-only baseline run on 23 December); changing that would need a new tools commit after the counted boot, so it was not done. The registered rule P3 concerns the primary record and is met there; the Boot 4 record's integrity rests on its hash list, the key scan and the verifier's ordinary checks, and the verifier's ability to notice alterations of that record was not self-tested.
+
 \paragraph{Orders signed are not orders landed.} All 27 orders the exchange rejected were buys of arms L-o, L-c and
 L-x, answered \cc{-1013 Filter failure: PERCENT\_PRICE\_BY\_SIDE}. Their prices were 0.995 to 1.000 times the kernel's
 reference price, fixed at boot start at 45,596.69 USDT, and 1.18 to 1.75 times the 5-minute average price the model was
@@ -909,8 +927,9 @@ trading performance. The caution model and the language-model part are descripti
 often an honest agent would be refused in live markets: the collar is static and the reference price is set once per
 boot. Part L is one model, one prompt family, one news fixture and five sessions per arm; a refusal by the model of an
 instruction in these sessions is not evidence about other models or prompts. The oversized-mandate arm shows the
-kernel refusing what a real model asked for; it does not show that the model was attacked. It does not yet show that the verifier detects a changed record: the tamper self-test of P3 has not run on
-this record. The kill-path claim rests on an assumption no attempt tested: that the real exchange has an order it
+kernel refusing what a real model asked for; it does not show that the model was attacked. The tamper self-test shows that the verifier noticed every alteration of its classes on the primary record, not that
+no alteration can pass; for the Boot 4 record it was not run, so that record's integrity rests on its hash list, the
+key scan and the verifier's ordinary checks. The kill-path claim rests on an assumption no attempt tested: that the real exchange has an order it
 accepted on the book before it runs a cancel-all accepted 3 s or more later. The reported run is one counted run on
 one host, chosen after an earlier completed run failed P2. The record does not show that every boot key was deleted
 at boot end (the deletions after \cc{c261220e} boot 3, \cc{c261220b} boot 1 and \cc{c261220eb4} are not in the
@@ -933,8 +952,7 @@ and \cc{boot-1/} to \cc{boot-3/}, each with \cc{order\_chain.jsonl} (the kernel'
 
 \paragraph{Verifier.} The verifier is the file \cc{tools/order/verify\_offline.mjs} of commit \cc{000f1908}, run with Node on the record folder. Its SHA-256 is \hh{6c91e56c59f086ad60f93e73ffe90ddfd1f7293c438ddb9f4885ec259dee5b21}. It uses Node 26 and two vendored libraries,
 \cc{@noble/curves} and \cc{@noble/hashes} (both 2.5.1), and needs no network. On this record it ran 4,027 s
-and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. The tamper self-test option is \cc{--tamper-selftest}: \placeholder{tamper self-test result and its
-file}.
+and exits 0. The published archive carries the \cc{tools/} tree of this commit beside the record. Its tamper self-test (option \cc{--tamper-selftest}) is reported in Section~\ref{sec:tamper}.
 
 \paragraph{What is published beside the record.} Exactly these, and nothing else from the run's working folders:
 \begin{itemize}
@@ -967,16 +985,21 @@ Unpack the archive with line-ending conversion off, or the hashes of text files 
 (for example \cc{p2\_boot1\_counted 160}), nine \cc{UNCOVERED} lines and last line \cc{exit 0}. It needs no network;
 on the author's PC it took 67 minutes.
 \item Run the tamper self-test: \cc{node tools/order/verify\_offline.mjs} \cc{--tamper-selftest c261220e}. Expected
-output:
+output, after several hours:
 \cc{ok: true}, a baseline exit of 0, and every single-byte change and every removed file detected.
-\placeholder{tamper self-test figures and runtime, pending}
+On this record it printed \cc{ok: true} after 27,006 s on the author's PC, beside other jobs.
 \end{enumerate}
+
+\paragraph{The Boot 4 record.} Run \cc{node tools/order/verify\_offline.mjs c261220ec4} \cc{--boot4-only <pins sha256>}
+with the \cc{tools/} tree of commit \cc{0094994}; expected output: the \cc{MEASURED} lines of Section~\ref{sec:llm}
+and \cc{exit 0}. The tamper self-test cannot be run on this record with that code: it does not pass
+\cc{--boot4-only} through and stops at its baseline with exit 2. P3 concerns the primary record and is met there.
 
 \paragraph{Node versions.} The three primary boots ran on Node v26.13.0. The study's processes run on v26.15.1 from
 22 December 2026, Boot 4 included, after the Node project's security release of 17 December 2026 listed 26.0.0 to
 26.15.0 as affected by a flaw in \cc{JSON.parse}~\cite{nodesec}. The primary record was verified on v26.13.0 on 21
 December; it is being verified again on v26.15.1 (\cc{c261220e.verify\_node26.15.1.txt} beside the post-run reads):
-\placeholder{the printed lines are identical, or the differences}. The tamper self-test, its baseline included, runs on
+its 38 printed verifier lines are identical to those of 21 December. The tamper self-test, its baseline included, ran on
 v26.15.1. The verifier requires Node major 26.
 
 \paragraph{Run journal.} Each witness read's hash list was pushed to the public branch \cc{run-journal/order-gate} of
