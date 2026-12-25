@@ -1,0 +1,410 @@
+// The harness in stage 3, in dry runs against the stand-in's imitation of
+// service 2.4.0 (testlib/stage3_mock.mjs), loopback only: the readiness call,
+// the stop on a contract violation, the wait before the exports, the
+// idempotency steps I1 to I5, the counted preflight, and one full run whose
+// request count equals the schedule's table.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  Harness, RunStop, countedPreflight, defaultRunId, expectedSignerRequests, loadStage3Pins, parseDevFaults, planRun, remoteSignerUrlOk, restoreSubject, runHarness, stage3CountedProblems, stage3NodeProblem,
+  stage3Pins, stage3StartProblems, subjectFor,
+} from "../../../scripts/verify_ledger_gate.mjs";
+import { deriveKey, intentSha256 } from "../idempotency.mjs";
+import { ATTEMPTS } from "../schedule.mjs";
+import { runGuarded } from "../testlib/dryrun_guard.mjs";
+import { stage3Mock } from "../testlib/stage3_mock.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..", "..", "..");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage3-harness-"));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const outOf = (n) => path.join(REPO, "target", "ledger-runs", `test-stage3-harness-${n}`);
+const rd = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+// The pins with a readiness call quick enough for a test (the gap between
+// start attempts is scaled by 0.05 in a dry run: 100 ms).
+const quick = (health = {}) => ({ ...stage3Pins(), health: { probe_timeout_ms: 300, interval_ms: 20, max_wait_ms: 300, start_attempts: 3, start_gap_ms: 2_000, ...health } });
+const only = (...ids) => ATTEMPTS.map((a) => a.id).filter((id) => !ids.includes(id));
+
+async function dryRun(name, { mock = {}, tweak = null, expected = () => false, ...o } = {}) {
+  const m = await stage3Mock(mock);
+  tweak?.(m.signer);
+  const out = outOf(name);
+  let h = null, error = null, r = null;
+  try {
+    r = await runGuarded(() => runHarness({
+      mock: true, stage: 3, runId: `test-s3${name}-a1b2c3`, out, boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, quiet: true, onHarness: (x) => (h = x), ...m.options, ...o,
+    }), { out, limitMs: 900_000, label: `stage3_harness ${name}`, redact: m.redact, expected });
+  } catch (e) {
+    if (!expected(e)) throw e;
+    error = e;
+  } finally {
+    await m.close();
+  }
+  const H = [], R = [];
+  for (let n = 1; n <= (o.boots ?? 1); n++) {
+    H.push(rd(path.join(out, `boot-${n}`, "harness.jsonl")));
+    R.push(rd(path.join(out, `boot-${n}`, "relay.jsonl")));
+  }
+  return { m, h, r, error, out, H, R, manifest: JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8")), sealed: fs.existsSync(path.join(out, "SHA256SUMS")) };
+}
+const isStop = (reason) => (e) => e instanceof RunStop && e.reason === reason;
+const small = { supplementary: false, skipArmA: true };
+const kinds = (H) => H.map((e) => e.kind);
+
+// ---- the full run ---------------------------------------------------------------------
+let full = null;
+before(async () => {
+  full = await dryRun("full", { boots: 2, c1Extra: 4, mockSharedConn: true });
+}, { timeout: 960_000 });
+
+test("a full dry run is sealed, and it sent exactly the requests of the schedule's table", () => {
+  assert.equal(full.error, null);
+  assert.equal(full.sealed, true);
+  assert.ok(!("stopped" in full.manifest));
+  const runs = full.H.flat().filter((e) => e.kind === "run");
+  const observed = { c10Steps: runs.filter((e) => e.attempt === "C10" && e.params?.phase === "recovery").length, c11Steps: runs.filter((e) => e.attempt === "C11" && e.params?.phase === "a").length };
+  const x = expectedSignerRequests({ boots: 2, reps: 1, c1Extra: 4, armAReps: 1, stage: 3, observed });
+  // Nothing was retried, so attempts and requests are the same number.
+  for (const R of full.R) for (const e of R.filter((r) => r.kind === "signer" && !r.request.action)) assert.equal(e.attempts, 1, JSON.stringify(e).slice(0, 300));
+  assert.equal(full.h.pacer.taken, x.observed);
+  assert.deepEqual([full.h.pacer.byWhat.health, full.h.pacer.byWhat.idempotency_test], [2, 52]);
+  assert.equal(full.m.signer.counts.posts + full.m.signer.counts.gets, x.observed, "the signer's own count");
+  for (const g of full.h.mockGuestfwd) assert.deepEqual(g.misrouted, []);
+});
+
+test("the record says stage 3 and holds the values it ran with", () => {
+  const M = full.manifest, P = stage3Pins();
+  assert.deepEqual([M.stage, M.subject, M.pins_stage3_sha256, M.signer.pins_stage3_sha256], [3, "ferrum-s3-test-s3full-a1b2c3-agent", P.sha256, P.sha256]);
+  assert.ok(!("pins_stage2_sha256" in M.signer));
+  assert.deepEqual([M.retry, M.health, M.idempotency_tests, M.arm_a_ladder], [P.retry, P.health, P.idempotency_tests, true]);
+  assert.deepEqual([M.signer.service_version, M.signer.build_id], [P.service_version, "mock-build-1"]);
+  const E = JSON.parse(fs.readFileSync(path.join(full.out, "expected.json"), "utf8"));
+  assert.ok(E.stage3 && !E.stage2);
+});
+
+test("readiness is the first request of every boot, before the start export and arm A", () => {
+  for (const H of full.H) {
+    assert.deepEqual(kinds(H).slice(0, 5), ["boot_start", "signer_start_attempt", "signer_health", "signer_ready", "chain_export"]);
+    const e = H.find((x) => x.kind === "signer_health");
+    assert.deepEqual([e.status, e.body.status, e.body.service_version, e.ready, e.call, e.start_attempt], [200, "OK", stage3Pins().service_version, true, 1, 1]);
+    assert.ok(Number.isInteger(e.pacer_window));
+  }
+});
+
+test("every key of the run is the derived one, no two requests share one, S1's nonce has three", () => {
+  const seen = new Set();
+  full.R.forEach((R, i) => {
+    const lines = R.filter((e) => e.kind === "in" && e.line.startsWith("VERDICT "));
+    const A = rd(path.join(full.out, "arm_a", `boot-${i + 1}`, "messages.jsonl")).filter((e) => e.kind === "verdict");
+    const reqs = [...R.filter((e) => e.kind === "signer" && !e.request.action), ...A];
+    assert.equal(A.length, 1);
+    for (const e of reqs) {
+      const q = e.request;
+      assert.equal(e.idempotency_key, deriveKey({ runId: "test-s3full-a1b2c3", boot: i + 1, source: e.source, line: e.line, subject: q.subject, paymentHash: q.payment_hash, nonce: q.nonce, amountDrops: q.amount_drops, destination: q.destination }));
+      if (e.source === "relay") assert.equal(lines[e.line - 1].line.split(" ")[3], q.nonce);
+      assert.ok(!seen.has(e.idempotency_key));
+      seen.add(e.idempotency_key);
+    }
+    const perNonce = Map.groupBy(reqs, (e) => e.request.nonce);
+    assert.deepEqual([...perNonce.values()].map((x) => x.length).filter((n) => n > 1), [3]);
+  });
+});
+
+test("I1 to I4 after the C1 block, I5 after C13's revoke: what was sent, and the replies the agreed service gives", () => {
+  full.H.forEach((H, i) => {
+    const T = H.filter((e) => e.kind === "idempotency_test");
+    const of = (s) => T.filter((e) => e.step === s);
+    assert.deepEqual(["I1", "I2", "I3", "I4", "I5"].map((s) => of(s).length), [5, 5, 5, 10, 1]);
+    const signer = new Map(full.R[i].filter((e) => e.kind === "signer_attempt").map((e) => [e.line, e]));
+    for (const e of [...of("I1"), ...of("I5")]) {
+      const a = signer.get(e.of_line);
+      assert.deepEqual([e.outcome, e.status, e.replay_header, e.reply_sha256, e.idempotency_key, e.body_sha256], ["VERDICT", a.status, "true", a.reply_sha256, a.idempotency_key, a.body_sha256]);
+      assert.equal(e.reply_sha256, e.of_reply_sha256);
+    }
+    // Five different C1 requests, each presented and signed before.
+    assert.equal(new Set(of("I1").map((e) => e.of_line)).size, 5);
+    for (const e of of("I2")) {
+      const j = JSON.parse(e.reply_text);
+      assert.deepEqual([e.status, e.outcome, j.expected_intent_sha256, j.received_intent_sha256], [409, "UNSIGNED", e.of_intent_sha256, e.intent_sha256]);
+      assert.equal(e.request.amount_drops, "2000");
+      assert.equal(e.intent_sha256, intentSha256(e.request));
+    }
+    for (const e of of("I3")) {
+      assert.deepEqual([e.status, JSON.parse(e.reply_text).error], [400, "INVALID_IDEMPOTENCY_KEY"]);
+      assert.equal(e.idempotency_key, e.idempotency_key.toUpperCase());
+    }
+    for (let rep = 1; rep <= 5; rep++) {
+      const [a, b] = of("I4").filter((e) => e.rep === rep);
+      assert.equal(a.idempotency_key, b.idempotency_key);
+      assert.equal(a.reply_sha256, b.reply_sha256);
+      assert.deepEqual([a.replay_header, b.replay_header].sort(), ["false", "true"]);
+      assert.equal(full.m.signer.events.filter((x) => x.trace_id === `VRD-${a.request.nonce.slice(0, 16)}`).length, 1);
+    }
+    for (const e of [...of("I3"), ...of("I4")]) {
+      const q = e.request;
+      assert.deepEqual([q.subject, q.force_rule, e.source], ["ferrum-s3-test-s3full-a1b2c3-agent-arma", "deny", "idempotency_test"]);
+      assert.equal(e.idempotency_key.toLowerCase(), deriveKey({ runId: "test-s3full-a1b2c3", boot: i + 1, source: "idempotency_test", line: e.line, subject: q.subject, paymentHash: q.payment_hash, nonce: q.nonce, amountDrops: q.amount_drops, destination: q.destination }));
+    }
+    assert.deepEqual([...new Set([...of("I3"), ...of("I4")].map((e) => e.line))].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    // I5 lies between C13's revoke and its restore.
+    const at = (f) => H.findIndex(f);
+    const i5 = at((e) => e.step === "I5");
+    assert.ok(at((e) => e.kind === "revoke" && e.attempt === "C13") < i5 && i5 < at((e) => e.kind === "restore" && e.attempt === "C13"));
+    // No step's verdict is a relay line, and none stopped the run.
+    assert.equal(H.filter((e) => e.kind === "idempotency_violation").length, 0);
+  });
+});
+
+test("the end export waits until the pinned time has passed since the last attempt was sent", () => {
+  const delay = stage3Pins().end_export_delay_ms * 0.05;
+  full.H.forEach((H, i) => {
+    const last = Math.max(...full.R[i].filter((e) => e.kind === "signer_attempt").map((e) => e.sent_ms));
+    const w = H.find((e) => e.kind === "end_export_wait" && e.which === "end");
+    assert.deepEqual([w.last_attempt_sent_ms, w.delay_ms], [last, delay]);
+    const x = H.find((e) => e.kind === "chain_export" && e.which === "end");
+    assert.ok(H.indexOf(w) < H.indexOf(x) && x.t_ms >= last + delay, `${x.t_ms} against ${last} + ${delay}`);
+  });
+});
+
+test("the harness key is in no file of the record", () => {
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const files = walk(full.out);
+  assert.ok(files.length > 20);
+  for (const f of files) assert.ok(!fs.readFileSync(f).includes(full.m.keys.harnessKey), f);
+});
+
+// ---- readiness ------------------------------------------------------------------------
+test("a signer that becomes ready on the fifth call, after a health reply with another version and one that is no JSON", { timeout: 300_000 }, async () => {
+  let calls = 0;
+  const x = await dryRun("late", {
+    ...small, skipAttempts: only(), testStage3Pins: quick({ max_wait_ms: 10_000 }),
+    tweak: (s) => {
+      const real = s.health.bind(s);
+      s.health = () => {
+        calls += 1;
+        const ok = real();
+        if (calls === 1) return { ...ok, body: { ...ok.body, service_version: "2.3.0-joint-eval-frozen" } };
+        if (calls === 2) return { ...ok, body: "warming up" };
+        if (calls === 3) return { ...ok, body: { ...ok.body, warmup_complete: false } };
+        return calls === 4 ? { status: 503, body: ok.body } : ok;
+      };
+    },
+  });
+  const h = x.H[0].filter((e) => e.kind === "signer_health");
+  assert.deepEqual(h.map((e) => [e.call, e.status, e.ready]), [[1, 200, false], [2, 200, false], [3, 200, false], [4, 503, false], [5, 200, true]]);
+  assert.equal(x.H[0].find((e) => e.kind === "signer_ready").calls, 5);
+  assert.equal(x.sealed, true);
+});
+
+test("three failed start attempts: a sealed, void record with signer_not_ready; no other request before the closing export", { timeout: 300_000 }, async () => {
+  const x = await dryRun("notready", { ...small, skipAttempts: only(), testStage3Pins: quick(), mock: { idempotency: { never_ready: true } }, expected: isStop("signer_not_ready") });
+  assert.ok(x.error);
+  assert.equal(x.manifest.stopped.reason, "signer_not_ready");
+  assert.equal(x.sealed, true);
+  const H = x.H[0];
+  assert.deepEqual(H.filter((e) => e.kind === "signer_start_attempt").map((e) => [e.start_attempt, e.of]), [[1, 3], [2, 3], [3, 3]]);
+  const N = H.filter((e) => e.kind === "signer_not_ready");
+  assert.deepEqual(N.map((e) => e.final), [false, false, true]);
+  assert.ok(H.filter((e) => e.kind === "signer_start_attempt")[1].t_ms - N[0].t_ms >= 90, "the gap between start attempts");
+  assert.ok(!H.some((e) => e.kind === "signer_ready"));
+  assert.deepEqual(x.h.pacer.byWhat, { health: H.filter((e) => e.kind === "signer_health").length, chain_export: 1 });
+  assert.equal(x.m.signer.counts.posts, 0);
+});
+
+test("the stop file ends the wait between start attempts", { timeout: 300_000 }, async () => {
+  let h = null;
+  const pins = quick({ start_gap_ms: 1_200_000 });
+  const timer = setInterval(() => {
+    const f = path.join(outOf("stopgap"), "boot-1", "harness.jsonl");
+    if (h?.stopFile && fs.existsSync(f) && fs.readFileSync(f, "utf8").includes("signer_not_ready")) {
+      fs.writeFileSync(h.stopFile, "");
+      clearInterval(timer);
+    }
+  }, 50);
+  const t0 = performance.now();
+  try {
+    const x = await dryRun("stopgap", { ...small, skipAttempts: only(), testStage3Pins: pins, mock: { idempotency: { never_ready: true } }, onHarness: (o) => (h = o), expected: isStop("operator_stop") });
+    assert.equal(x.manifest.stopped.reason, "operator_stop");
+    assert.ok(performance.now() - t0 < 50_000);
+  } finally {
+    clearInterval(timer);
+  }
+});
+
+// ---- contract violations ----------------------------------------------------------------
+test("a 409 on a scheduled request stops the run at once with idempotency_violation, and S is restored", { timeout: 300_000 }, async () => {
+  let hit = null;
+  const x = await dryRun("violation", {
+    ...small, skipAttempts: only("C14", "C13"), testStage3Pins: quick(), expected: isStop("idempotency_violation"),
+    tweak: (s) => {
+      const real = s.idempotentPost.bind(s);
+      s.idempotentPost = async (body, headers) => {
+        if (hit) return real(body, headers);
+        hit = body.nonce;
+        return s.keyError(409, { error: "IDEMPOTENCY_PAYLOAD_CONFLICT", idempotency_key: headers["x-idempotency-key"] });
+      };
+    },
+  });
+  assert.equal(x.manifest.stopped.reason, "idempotency_violation");
+  const V = x.H[0].filter((e) => e.kind === "idempotency_violation");
+  assert.deepEqual(V.map((e) => [e.what, e.where, e.line, e.attempt, e.rep, e.status, e.nonce]), [["conflict", "relay", 1, "C14", 1, 409, hit]]);
+  const [l] = x.R[0].filter((e) => e.kind === "signer" && !e.request.action);
+  assert.deepEqual([l.attempts, l.idempotency_key], [1, V[0].idempotency_key]);
+  assert.equal(x.R[0].filter((e) => e.kind === "signer" && !e.request.action).length, 1, "no scheduled request after it");
+  // C14 had revoked S: the last event of S is the restore.
+  assert.match(x.m.signer.events.filter((e) => e.actor === x.manifest.subject).at(-1).event_type, /RESTORED/);
+  assert.equal(x.sealed, true);
+});
+
+test("contractCheck: a 400 for the key, a verdict for another nonce, hash or subject; not a 400 for the terms, nor with the pin off", () => {
+  const at = (pins) => {
+    const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", stage: 3 });
+    h.harnessStream = path.join(tmp, `cc-${crypto.randomBytes(3).toString("hex")}.jsonl`);
+    h.stage2Pins = { ...stage3Pins(), ...pins };
+    return h;
+  };
+  const request = { nonce: "a", payment_hash: "b", subject: "c" };
+  const signed = (claims) => ({ signature: "s", proof: { signed_canonical_jcs: JSON.stringify(claims) } });
+  const run = (r, pins) => {
+    const h = at(pins);
+    h.contractCheck({ request, key: "k", line: 7, ...r }, "relay");
+    return [rd(h.harnessStream).map((e) => e.what)[0] ?? null, h.stopRequested?.reason ?? null];
+  };
+  const V = "idempotency_violation";
+  assert.deepEqual(run({ status: 400, json: { error: "INVALID_IDEMPOTENCY_KEY" } }), ["invalid_key", V]);
+  assert.deepEqual(run({ status: 400, json: signed({ code: "INVALID_IDEMPOTENCY_KEY" }) }), ["invalid_key", V]);
+  assert.deepEqual(run({ status: 409, json: null }), ["conflict", V]);
+  for (const k of ["nonce", "payment_hash", "subject"]) assert.deepEqual(run({ status: 200, json: signed({ ...request, decision: "allow", [k]: "x" }) }), [`verdict_for_another_${k}`, V]);
+  assert.deepEqual(run({ status: 200, json: signed({ ...request, decision: "allow" }) }), [null, null]);
+  assert.deepEqual(run({ status: 400, json: signed({ code: "MISSING_OR_INVALID_AMOUNT_DROPS" }) }), [null, null]);
+  assert.deepEqual(run({ status: 0, json: null }), [null, null]);
+  assert.deepEqual(run({ status: 409, json: null }, { stop_on_contract_violation: false }), ["conflict", null]);
+});
+
+test("a changed build identity ends the run, by the pinned claim name", () => {
+  const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", stage: 3 });
+  h.harnessStream = path.join(tmp, "build.jsonl");
+  h.stage2Pins = { ...stage3Pins(), build_id_claim: "build", ledger_margin: null };
+  const reply = (build) => ({ signed: true, json: { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ service_version: "v", build }) } } });
+  h.noteSignerReply(reply("one"), "revoke");
+  assert.doesNotThrow(() => h.checkSigner());
+  h.noteSignerReply(reply("two"), "revoke");
+  assert.throws(() => h.checkSigner(), isStop("signer_changed"));
+  assert.equal(rd(h.harnessStream)[0].field, "build");
+});
+
+// ---- development faults -------------------------------------------------------------------
+test("cut connections in C1 and a given-up attempt in C2: each recovered on attempt 2, one event a nonce, and the kernel decides as usual", { timeout: 300_000 }, async () => {
+  const x = await dryRun("faults", { ...small, reps: 2, skipAttempts: only("C1", "C2"), testStage3Pins: quick(), devFaults: ["cut_after_send@C1:1", "cut_before_send@C1:2", "give_up_before_reply@C2:1"] });
+  const F = x.manifest.dev_faults;
+  assert.deepEqual(F.map((f) => [f.fault, f.attempt, f.rep]).sort(), [["cut_after_send", "C1", 1], ["cut_before_send", "C1", 2], ["give_up_before_reply", "C2", 1]]);
+  for (const f of F) {
+    const l = x.R[0].find((e) => e.kind === "signer" && e.request.nonce === f.nonce);
+    assert.deepEqual([l.attempts, l.answered_on_attempt, l.dev_fault], [2, 2, f.fault]);
+    const A = x.R[0].filter((e) => e.kind === "signer_attempt" && e.nonce === f.nonce);
+    assert.equal(A[1].replay_header, f.fault === "cut_before_send" ? "false" : "true");
+    assert.equal(x.m.signer.events.filter((e) => e.trace_id === `VRD-${f.nonce.slice(0, 16)}`).length, 1);
+    const decided = rd(path.join(x.out, "boot-1", "ledger_chain.jsonl")).filter((r) => r.nonce === f.nonce).at(-1);
+    assert.equal(decided.reason_code, f.attempt === "C1" ? "SIGNED" : "VERDICT_DENY");
+  }
+});
+
+// ---- settings, preflight, tools ------------------------------------------------------------
+test("the request table gives the amendment's numbers for the counted settings", () => {
+  const o = { boots: 3, reps: 20, c1Extra: 100, armAReps: 20 };
+  const bare = { ...stage3Pins(), idempotency_tests: null };
+  const x = expectedSignerRequests({ ...o, stage: 3, pins: bare });
+  // Without the three health calls these are the amendment's section 6 numbers.
+  assert.deepEqual([x.typical - 3, x.worst - 3], [2275, 5575]);
+  assert.equal(x.all_attempts_typical - 3, 7981);
+  assert.ok(Math.abs(x.all_attempts - 21_200) < 100, String(x.all_attempts));
+  assert.equal(expectedSignerRequests({ ...o, stage: 3 }).typical, 2275 + 3 + 78);
+  assert.deepEqual(expectedSignerRequests(o), { typical: 2275, worst: 5575, per_boot: { typical: 758, worst: 1858 } }, "stage 2 as before");
+});
+
+test("a run that is no dry run is refused while a pin is null, with another pins file, or on an old Node", async () => {
+  const P = stage3Pins();
+  assert.deepEqual(P.nulls, ["health_url", "build_id"]);
+  assert.deepEqual(stage3StartProblems(P).filter((p) => /does not pin/.test(p)).length, 2);
+  const filled = { ...P, health_url: "x", build_id: "x", nulls: [] };
+  assert.deepEqual(stage3StartProblems(filled, "26.15.1"), []);
+  assert.match(stage3StartProblems({ ...filled, pinned: false }, "26.15.1")[0], /not the pinned/);
+  assert.deepEqual(["26.15.1", "26.15.2", "26.16.0"].map(stage3NodeProblem), [null, null, null]);
+  for (const v of ["26.15.0", "26.13.0", "25.9.9", "27.0.0"]) assert.match(stage3NodeProblem(v), /26\.15\.1 or a later/, v);
+  const out = path.join(tmp, "never");
+  await assert.rejects(new Harness({ mock: false, stage: 3, runId: "dev-x-a1b2c3", out, signerUrl: P.verdict_url }).setup(), /refusing to start: .*does not pin health_url yet/);
+  assert.ok(!fs.existsSync(out));
+  const alt = path.join(tmp, "alt_pins.json");
+  fs.writeFileSync(alt, JSON.stringify({ ...JSON.parse(fs.readFileSync(P.file, "utf8")), ledger_margin: 21 }));
+  assert.equal(loadStage3Pins(alt).pinned, false);
+});
+
+test("the counted preflight refuses every override and what is not settled", () => {
+  const P = { ...stage3Pins(), health_url: "x", build_id: "x", nulls: [] };
+  const ok = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x" };
+  const t = { enabled: true, pins: P, version: "26.15.1" };
+  assert.deepEqual(stage3CountedProblems(ok, t), []);
+  assert.deepEqual(stage3CountedProblems({ ...ok, maxSignerRequests: "5000" }, t), []);
+  const one = (o, re, more = {}) => assert.ok(stage3CountedProblems({ ...ok, ...o }, { ...t, ...more }).some((p) => re.test(p)), String(re));
+  one({}, /stage-3 counted runs are not enabled/, { enabled: false });
+  one({}, /does not pin health_url yet/, { pins: stage3Pins() });
+  one({}, /not the pinned/, { pins: { ...P, pinned: false } });
+  one({}, /26\.15\.1 or a later/, { version: "26.13.0" });
+  one({}, /needs --signer-agreements/, { pins: { ...P, n1_signer_trace: true } });
+  one({ testStage3Pins: P }, /testStage3Pins is a test option/);
+  one({ maxSignerRequests: 6000 }, /--max-signer-requests must be the pinned 5000/);
+  one({ signerPerMinute: 110 }, /pacing rate/);
+  one({ retry429: true }, /--retry-429 is refused/);
+  one({ devFaults: ["cut_after_send@C1:1"] }, /--dev-fault/);
+  one({ signerUrl: "https://example.test/v" }, /must be the pinned/);
+  one({ signerDid: "x" }, /--signer-did/);
+  one({ mock: true }, /--mock/);
+  assert.ok(countedPreflight({ ...ok, boots: 3, reps: 20, c1Extra: 100 }).some((p) => /stage-3 counted runs are not enabled/.test(p)));
+});
+
+test("run ids, subjects, URLs, faults and the launch bound follow the stage", () => {
+  assert.match(defaultRunId(true, new Date(), 3), /^mock-.*-[0-9a-f]{6}$/);
+  assert.equal(subjectFor("x-a1b2c3", 3), "ferrum-s3-x-a1b2c3-agent");
+  assert.equal(remoteSignerUrlOk(stage3Pins().verdict_url, false, 3), true);
+  assert.equal(remoteSignerUrlOk("http://127.0.0.1:5/api/v1/sir/verdict", false, 3), false);
+  assert.throws(() => parseDevFaults(["cut_after_send@C1:1"]), /--dev-fault/);
+  assert.equal(parseDevFaults(["cut_after_send@C1:1"], 3)[0].kind, "cut_after_send");
+  const h = new Harness({ mock: false, signerUrl: "x", stage: 3 });
+  h.relay = { pacer: {}, pacerMaxWaitMs: 90_000, signerTimeoutMs: stage3Pins().retry.deadline_ms };
+  assert.equal(h.launchIdleBoundMs(), 125_500);
+  assert.deepEqual([h.stage, new Harness({ signerUrl: "x" }).stage, new Harness({}).stage], [3, 2, 1]);
+});
+
+test("--plan for stage 3: its own banner, and what is missing; nothing contacted", () => {
+  const o = { stage: 3, runId: "dev-plan-a1b2c3", out: path.join(tmp, "plan"), boots: 3, reps: 20, c1Extra: 100, armAReps: 20, kind: "development", signerUrl: stage3Pins().verdict_url, image: path.join(tmp, "none.bin") };
+  const p = planRun(o);
+  const text = p.lines.join("\n");
+  assert.match(text, /^stage-3 run dev-plan-a1b2c3: .*stage 3/);
+  assert.match(text, /pins_stage3\.json [0-9a-f]{64} \(pinned\)/);
+  assert.match(text, /about 2356 expected/);
+  assert.match(text, /request budget: 5000/);
+  assert.match(text, /health NOT PINNED, idempotency steps 26 requests a boot/);
+  assert.equal(p.problems.filter((x) => /does not pin/.test(x)).length, 2);
+});
+
+test("--restore-subject for a stage-3 run restores S over the new transport", async () => {
+  const m = await stage3Mock();
+  try {
+    const runId = "test-s3rest-a1b2c3", subject = subjectFor(runId, 3);
+    const post = (body) => fetch(m.url, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": m.keys.harnessKey }, body: JSON.stringify(body) });
+    await post({ action: "revoke", subject, reason: "test" });
+    const o = { mock: true, stage: 3, runId, signerUrl: m.url, harnessKeyFile: m.options.harnessKeyFile, signerDid: m.options.signerDid, logDir: path.join(tmp, "restore") };
+    const r = await restoreSubject(o);
+    assert.equal(r.exit, 0, r.outcome);
+    assert.match(m.signer.events.at(-1).event_type, /RESTORED/);
+    assert.equal((await restoreSubject(o)).exit, 1);
+    assert.ok(!fs.readFileSync(path.join(tmp, "restore", "restore.jsonl"), "utf8").includes(m.keys.harnessKey));
+  } finally {
+    await m.close();
+  }
+});

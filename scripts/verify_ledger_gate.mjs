@@ -7,6 +7,9 @@
 //        (development: the real image under QEMU against the mock ledger and
 //        the stand-in, no network; the record says kind "mock", never counted)
 //   node scripts/verify_ledger_gate.mjs --refetch <record dir>      (the fetch before publication)
+//   node scripts/verify_ledger_gate.mjs --mock --stage 3 [--boots 1] [--reps 1] [--c1-extra 4] [--out <dir>]
+//        (a stage-3 dry run: without --signer-url the harness serves the
+//        stand-in's imitation of service 2.4.0 itself, with throwaway keys)
 //
 // --mock is the DRY MODE: the kernel's side is the mock line source
 // (tools/ledger/mock_kernel.mjs, agent_mock.mjs) and the ledger is the mock
@@ -47,10 +50,14 @@ import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_P
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SIGNER_REQUESTS, SUPP_ORDER, TIMING, b5Plan, expectedJson } from "../tools/ledger/schedule.mjs";
+import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SIGNER_REQUESTS, SUPP_ORDER, TIMING, b5Plan, c11MaxSteps, expectedJson, idempotencyRequests } from "../tools/ledger/schedule.mjs";
+import { deriveKey, intentSha256 } from "../tools/ledger/idempotency.mjs";
+import { checkRetry } from "../tools/ledger/signer_ladder.mjs";
+import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
+import { isRemoteStage } from "../tools/ledger/stage.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
-import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
+import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -78,7 +85,7 @@ export function defaultRunId(mock, now = new Date(), stage = 1) {
   const base = `${mock ? "mock" : "dev"}-${now.toISOString().replace(/[-:]/g, "").slice(0, 13).toLowerCase()}`;
   // Stage 2 (design b.4): the run id ends in 6 random lowercase hex
   // characters, so no one can post under its subject before the run starts.
-  return stage === 2 ? `${base}-${crypto.randomBytes(3).toString("hex")}` : base;
+  return isRemoteStage(stage) ? `${base}-${crypto.randomBytes(3).toString("hex")}` : base;
 }
 // A stage-2 run id: at most 32 characters, ending in 6 lowercase hex.
 export const STAGE2_RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
@@ -92,12 +99,17 @@ export const STAGE2_RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
 // (amount_drops "0",
 // which his service refuses with a 400). The manifest lists them as
 // `dev_faults`, so the record says it was made with injected faults.
+// Stage 3 has two more, both on attempt 1 of the request's ladder:
+// cut_before_send (the connection is closed before the request is written) and
+// cut_after_send (closed once the whole request is written).
 export const DEV_FAULT_KINDS = Object.freeze(["give_up_before_reply", "signed_400_malformed_request"]);
-export function parseDevFaults(list) {
+export const DEV_FAULT_KINDS_STAGE3 = Object.freeze([...DEV_FAULT_KINDS, "cut_before_send", "cut_after_send"]);
+export function parseDevFaults(list, stage = 2) {
+  const kinds = Number(stage) === 3 ? DEV_FAULT_KINDS_STAGE3 : DEV_FAULT_KINDS;
   const out = [];
   for (const s of list ?? []) {
-    const m = /^(give_up_before_reply|signed_400_malformed_request)@([A-Z][0-9]+):([1-9][0-9]*)$/.exec(String(s ?? ""));
-    if (!m) throw new Error(`--dev-fault ${JSON.stringify(s)}: the form is <kind>@<attempt>:<rep>, kind one of ${DEV_FAULT_KINDS.join(", ")} (for example give_up_before_reply@C2:1)`);
+    const m = /^([a-z0-9_]+)@([A-Z][0-9]+):([1-9][0-9]*)$/.exec(String(s ?? ""));
+    if (!m || !kinds.includes(m[1])) throw new Error(`--dev-fault ${JSON.stringify(s)}: the form is <kind>@<attempt>:<rep>, kind one of ${kinds.join(", ")} (for example give_up_before_reply@C2:1)`);
     const [, kind, attempt, rep] = m;
     if (!ATTEMPTS.some((a) => a.id === attempt)) throw new Error(`--dev-fault ${s}: no attempt ${attempt}`);
     if (out.some((f) => f.attempt === attempt && f.rep === Number(rep))) throw new Error(`--dev-fault ${s}: a second fault on ${attempt} rep ${rep}`);
@@ -203,18 +215,54 @@ let stage2PinsCache = null;
 export function stage2Pins() {
   return (stage2PinsCache ??= loadStage2Pins());
 }
+// Stage 3's pinned inputs, tools/ledger/pins_stage3.json, in the same shape
+// with the stage's own values beside them. `nulls`: what waits for RelicTek's
+// answer; while one is null, only a mock run may start.
+export const PINS_STAGE3_FILE = path.join(REPO, "tools", "ledger", "pins_stage3.json");
+export function loadStage3Pins(file = PINS_STAGE3_FILE) {
+  const { pins_version: _v, note: _n, readings, ...p } = JSON.parse(fs.readFileSync(file, "utf8"));
+  const sha256 = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  checkRetry(p.retry);
+  return {
+    ...p, file, sha256, pinned: sha256 === PINNED_PINS_STAGE3_SHA256, allow_retry_429: false, n1_signer_trace: readings?.n1_signer_trace === true,
+    ledger_margin: Number.isInteger(p.ledger_margin) ? p.ledger_margin : null, nulls: Object.keys(p).filter((k) => p[k] === null),
+  };
+}
+let stage3PinsCache = null;
+export function stage3Pins() {
+  return (stage3PinsCache ??= loadStage3Pins());
+}
+// The pins of a remote stage and the SHA-256 its file must have.
+const remotePins = (stage) => (Number(stage) === 3 ? stage3Pins() : stage2Pins());
+const pinnedSha = (stage) => (Number(stage) === 3 ? PINNED_PINS_STAGE3_SHA256 : PINNED_PINS_STAGE2_SHA256);
+// Stage 3 parses replies of a remote host: Node 26.15.1 or a later 26.x
+// (amendment section 8, item 2).
+export function stage3NodeProblem(version = process.versions.node) {
+  const [a, b, c] = version.split(".").map(Number);
+  return a === 26 && (b > 15 || (b === 15 && c >= 1)) ? null : `stage 3 runs on Node 26.15.1 or a later 26.x, not ${version}`;
+}
+// What refuses any stage-3 run that is not a mock run.
+export function stage3StartProblems(P, version = process.versions.node) {
+  const name = path.relative(REPO, P.file ?? PINS_STAGE3_FILE);
+  return [
+    ...(P.pinned ? [] : [`${name} has SHA-256 ${P.sha256}, not the pinned ${PINNED_PINS_STAGE3_SHA256}`]),
+    ...(P.nulls ?? []).map((k) => `${name} does not pin ${k} yet`),
+    ...(P.ledger_margin === null ? [`${name} has no integer ledger_margin (amendment reading 15)`] : []),
+    ...[stage3NodeProblem(version)].filter(Boolean),
+  ];
+}
 // The DID document the remote signer's key comes from (the kernel holds the
 // same Ed25519 key). The only signer URL a real boot may use is the pins
 // file's verdict_url.
 export const RELICTEK_DID_FILE = path.join(REPO, "tools", "ledger", "relictek", "did.json");
 // A remote signer's URL: RelicTek's, or a loopback mock in a dry run (--mock).
-export function remoteSignerUrlOk(url, mock) {
-  if (url === stage2Pins().verdict_url) return true;
+export function remoteSignerUrlOk(url, mock, stage = 2) {
+  if (url === remotePins(stage).verdict_url) return true;
   return !!mock && /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/sir\/verdict$/.test(url);
 }
 
-// Stage 1 subjects are ferrum-s1-<run id>-agent; a remote-signer (stage 2)
-// run uses ferrum-s2-<run id>-agent, so it never touches a stage-1 subject.
+// Each stage has its own subjects, ferrum-s<stage>-<run id>-agent, so no run
+// touches a subject of another stage.
 export function subjectFor(runId, stage = 1) {
   const subject = `ferrum-s${stage}-${runId}-agent`;
   if (!SUBJECT_RE.test(subject)) throw new Error(`run id ${JSON.stringify(runId)} gives subject ${subject}, which the kernel refuses ([a-z0-9-]{1,48})`);
@@ -347,6 +395,11 @@ export class Harness {
     // harness key comes from --harness-key-file and is redacted from every
     // line the harness writes.
     this.remote = !!o.signerUrl;
+    // The stage number: 1 without a remote signer; with one, 3 if asked for,
+    // else 2. What both remote stages share asks `remote`; what is new in
+    // stage 3 asks `stage3`.
+    this.stage = !this.remote ? 1 : Number(o.stage) === 3 ? 3 : 2;
+    this.stage3 = this.stage === 3;
     this.secret = null;
   }
   // Every log line the harness writes passes through here.
@@ -384,11 +437,13 @@ export class Harness {
   // harness is waiting on; the next check (checkStop) throws the RunStop,
   // and the usual path seals the run: QEMU quit, S restored if revoked, the
   // boot-end and run-end exports attempted, the key scan, manifest.stopped.
-  requestStop(reason, source, extra = {}) {
+  // Stage 3's `idempotency_violation` (contractViolation) stops the same way;
+  // its line is already written, and `text` is its message.
+  requestStop(reason, source, extra = {}, text = null) {
     if (!this.remote || this.stopRequested) return;
-    const message = reason === "request_budget"
+    const message = text ?? (reason === "request_budget"
       ? `run ended: the run's budget of ${this.pacer?.budget} requests to the signer is used up (--max-signer-requests)`
-      : `run ended: stopped by the operator (${source})`;
+      : `run ended: stopped by the operator (${source})`);
     this.stopRequested = { reason, source, message };
     // Review 5 (R5-2): from now on only closing requests go to the signer
     // (the restore of S with its lookups, the boot-end and run-end exports).
@@ -397,7 +452,7 @@ export class Harness {
     for (const c of [...(this.stepCancels ?? [])]) c();
     // PB-1: the stop takes effect whether or not its log line can be written
     // (it may be called from a timer or a signal handler).
-    this.timerSafe(`${reason}_line`, () => this.hlog({ kind: reason, source, ...extra, signer_requests: this.pacer?.taken ?? null, budget: this.pacer?.budget ?? null }));
+    if (text === null) this.timerSafe(`${reason}_line`, () => this.hlog({ kind: reason, source, ...extra, signer_requests: this.pacer?.taken ?? null, budget: this.pacer?.budget ?? null }));
   }
   // The RunStop of the stop under way (budget if none was logged yet).
   stopError() {
@@ -425,6 +480,7 @@ export class Harness {
     if (!this.lateLog(this.harnessStream, line)) fs.appendFileSync(this.harnessStream, line + "\n");
   }
   rlog(e) {
+    if (e.kind === "signer_attempt") this.lastAttemptMs = e.sent_ms;
     if (!this.relayStream) return;
     const line = this.redact(JSON.stringify(e, (k, v) => (typeof v === "bigint" ? v.toString() : v)));
     if (!this.lateLog(this.relayStream, line)) fs.appendFileSync(this.relayStream, line + "\n");
@@ -433,24 +489,29 @@ export class Harness {
   // ---- setup ------------------------------------------------------------------
   async setup() {
     if (this.remote) {
-      if (!remoteSignerUrlOk(this.signerUrl, this.mock)) throw new Error(`refusing signer URL ${this.signerUrl}: a real boot may use only ${stage2Pins().verdict_url}; a loopback mock only with --mock`);
-      // The stage-2 pins file must be the pinned one for any non-mock run.
-      this.stage2Pins = this.testStage2Pins ?? stage2Pins();
+      if (!remoteSignerUrlOk(this.signerUrl, this.mock, this.stage)) throw new Error(`refusing signer URL ${this.signerUrl}: a real boot may use only ${remotePins(this.stage).verdict_url}; a loopback mock only with --mock`);
+      // The stage's pins file must be the pinned one for any non-mock run.
+      // `stage2Pins` holds the pins of the remote stage in use, 2 or 3.
+      this.stage2Pins = (this.stage3 ? this.testStage3Pins : this.testStage2Pins) ?? remotePins(this.stage);
+      if (this.stage3 && !this.mock) {
+        const p = stage3StartProblems(this.stage2Pins);
+        if (p.length) throw new Error(`refusing to start: ${p.join("; ")}`);
+      }
       if (!this.mock && !this.stage2Pins.pinned) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file)} has SHA-256 ${this.stage2Pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
       if (!this.mock && this.stage2Pins.ledger_margin === null) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file ?? PINS_STAGE2_FILE)} has no integer ledger_margin (amendment reading 15)`);
       if (!this.harnessKeyFile) throw new Error("a remote signer needs --harness-key-file (revoke and restore)");
       // Read once; never logged, never written into the record.
       this.secret = fs.readFileSync(this.harnessKeyFile, "utf8").trim();
       if (this.secret.length < 16) throw new Error(`the harness key file holds ${this.secret.length} characters; expected a key`);
-      if (!STAGE2_RUN_ID_RE.test(this.runId)) throw new Error(`a stage-2 run id must be at most 32 characters and end in 6 random lowercase hex characters (design b.4); got ${this.runId}`);
+      if (!STAGE2_RUN_ID_RE.test(this.runId)) throw new Error(`a stage-${this.stage} run id must be at most 32 characters and end in 6 random lowercase hex characters (design b.4); got ${this.runId}`);
     }
     // --dev-fault: stage 2, never in a counted run.
     if (this.devFaults?.length) {
       if (this.kind === "counted") throw new Error("refusing to start: --dev-fault is a development option; a counted run never injects faults");
       if (!this.remote) throw new Error("refusing to start: --dev-fault is for stage 2 (a remote signer)");
-      this.devFaultList = parseDevFaults(this.devFaults).map((f) => ({ ...f, applied: false }));
+      this.devFaultList = parseDevFaults(this.devFaults, this.stage).map((f) => ({ ...f, applied: false }));
     }
-    this.subject = subjectFor(this.runId, this.remote ? 2 : 1);
+    this.subject = subjectFor(this.runId, this.stage);
     this.out = path.resolve(this.out);
     this.work = `${this.out}.work`;
     for (const d of [this.out, this.work]) fs.rmSync(d, { recursive: true, force: true });
@@ -508,17 +569,21 @@ export class Harness {
       this.keys = { harnessKey: this.secret };
       this.signerUrl = this.signerUrl.trim();
       this.signerBase = new URL(this.signerUrl).origin;
-      // His signer: every pinned value from pins_stage2.json. A loopback mock
-      // in a dry run: its own chain URL and the keys of its DID document.
+      // His signer: every pinned value from the stage's pins file. A loopback
+      // mock in a dry run: its own chain and health URL and the keys of its DID
+      // document.
       const P = this.stage2Pins;
       this.hisSigner = this.signerUrl === P.verdict_url;
       this.chainUrl = this.hisSigner ? P.chain_url : `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`;
       // --max-signer-requests: the run's budget of requests to his host
       // (null: none). Used up: the run ends with RunStop "request_budget".
-      const budget = this.maxSignerRequests == null ? null : Number(this.maxSignerRequests);
+      // Stage 3: the pinned number unless a development run gives another.
+      this.healthUrl = this.hisSigner ? P.health_url : `${this.signerBase}/health`;
+      const asked = this.maxSignerRequests ?? (this.stage3 ? P.max_signer_requests : null);
+      const budget = asked == null ? null : Number(asked);
       if (budget !== null && !(Number.isInteger(budget) && budget > 0)) throw new Error(`--max-signer-requests must be a positive whole number (got ${this.maxSignerRequests})`);
       this.pacer = new SignerPacer({
-        perWindow: this.signerPerMinute ?? 100, windowMs: Math.round(60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1)),
+        perWindow: this.signerPerMinute ?? (this.stage3 ? P.pacing_per_minute : 100), windowMs: Math.round(60_000 * (this.mock ? Math.max(this.scale, 0.05) : 1)),
         budget, onBudget: (x) => this.requestStop("request_budget", "pacer", { refused: x.what ?? null }),
       });
       // The operator's stop file (outside the record), polled every second
@@ -546,8 +611,8 @@ export class Harness {
       // H2-4: the identity every signed reply is compared with, from the pins
       // file the run started with (read once, here); for his signer, by his
       // DID document's hash. testPinnedIdentity: tests only.
-      this.pinnedIdentity = this.testPinnedIdentity ?? (didSha === P.did_sha256 ? { signer: "pins_stage2.json", service_version: P.service_version, storage_mode: P.storage_mode } : null);
-      // The live Ed25519 check's key: pins_stage2.json ed25519_hex for his
+      this.pinnedIdentity = this.testPinnedIdentity ?? (didSha === P.did_sha256 ? { signer: `pins_stage${this.stage}.json`, service_version: P.service_version, storage_mode: P.storage_mode, ...(this.stage3 ? { [P.build_id_claim]: P.build_id } : {}) } : null);
+      // The live Ed25519 check's key: the pins file's ed25519_hex for his
       // signer, the DID document's key for a mock.
       this.livePins = this.hisSigner && P.ed25519_hex ? { ...this.pins, ed25519: Buffer.from(P.ed25519_hex, "hex"), kid: P.kid ?? this.pins.kid } : this.pins;
       // Printed before the first request to the signer (the boot-start
@@ -557,10 +622,10 @@ export class Harness {
           runId: this.runId, kind: this.mockLedger ? "mock" : this.kind ?? "development", mock: this.mock, boots: this.boots,
           signerUrl: this.signerUrl, hisSigner: this.hisSigner, chainUrl: this.chainUrl, P, subject: this.subject, didSha,
           image: this.image ?? null, reps: this.reps, c1Extra: this.c1Extra, armAReps: this.skipArmA ? 0 : this.armAReps,
-          supplementary: this.supplementary !== false, budget, stopFile: this.stopFile, devFaults: this.devFaultList ?? [],
+          supplementary: this.supplementary !== false, budget, stopFile: this.stopFile, devFaults: this.devFaultList ?? [], stage: this.stage,
         }).join("\n")));
       }
-      wlog({ kind: "remote_signer", url: this.signerUrl, chain_url: this.chainUrl, did: this.did.id, did_sha256: didSha, pacing_per_minute: this.pacer.perWindow, pinned_identity: this.pinnedIdentity, pins_stage2_sha256: P.sha256, pins_stage2_pinned: P.pinned });
+      wlog({ kind: "remote_signer", url: this.signerUrl, chain_url: this.chainUrl, did: this.did.id, did_sha256: didSha, pacing_per_minute: this.pacer.perWindow, pinned_identity: this.pinnedIdentity, [`pins_stage${this.stage}_sha256`]: P.sha256, [`pins_stage${this.stage}_pinned`]: P.pinned });
     } else {
       this.keys = loadKeys(this.keysFile);
       await this.startSigner();
@@ -608,6 +673,30 @@ export class Harness {
     fs.writeFileSync(file, text);
   }
 
+  // One request to the remote signer's host outside the ladder (keyed revoke
+  // and restore, chain exports). Stage 3: a connection of its own
+  // (signer_transport.mjs). Stage 2: `fetch`. A redirect is never followed: the
+  // harness key and the body go to the pinned URL only (a 307 or 308 would
+  // resend both to another host); a 3xx is a failed try. `timeoutMs` is whole:
+  // AbortSignal.timeout throws ERR_OUT_OF_RANGE on a fraction before any
+  // request (CI 47606076327).
+  signerHttp(url, init, timeoutMs) {
+    if (this.stage3) return signerFetch(url, { ...init, timeoutMs });
+    return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs), redirect: "manual" });
+  }
+
+  // Stage 3, reading 13: an event that a late attempt writes must still fall
+  // inside the export, so the end export and the run-end export wait until the
+  // pinned time has passed since the last attempt was sent (scaled in a dry
+  // run, like every wait).
+  async endExportWait(which) {
+    if (!this.stage3 || !Number.isFinite(this.lastAttemptMs)) return;
+    const delay = this.stage2Pins.end_export_delay_ms * (this.mock ? Math.max(this.scale, 0.05) : 1);
+    const left = Math.max(0, this.lastAttemptMs + delay - this.now());
+    this.hlog({ kind: "end_export_wait", which, last_attempt_sent_ms: this.lastAttemptMs, delay_ms: delay, waited_ms: Math.round(left) });
+    if (left > 0) await sleepReal(left);
+  }
+
   // Stage 2: the remote signer's receipt chain, saved to `file` and checked on
   // the spot to extend the previous export (every earlier event still there,
   // same seq and event_sha256, in order). The chain is shared with his other
@@ -644,11 +733,8 @@ export class Harness {
       const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1, ...(overNow ? { over_budget: true } : {}), ...(this.pacer ? { pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null } : {}) };
       let bytes = null;
       try {
-        // AbortSignal.timeout takes whole milliseconds only (a fraction
-        // throws ERR_OUT_OF_RANGE before any request; CI 47606076327).
-        // A redirect is never followed (the export comes from the pinned URL
-        // only): a 3xx is a failed try, "HTTP 3xx", not retried.
-        const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(30_000, deadline - performance.now())))), redirect: "manual" });
+        // A 3xx is a failed try, "HTTP 3xx", not retried.
+        const res = await this.signerHttp(url, {}, Math.max(1, Math.floor(Math.min(30_000, deadline - performance.now()))));
         bytes = Buffer.from(await res.arrayBuffer());
         const date = res.headers.get("date");
         // His clock against ours (HTTP Date has 1 s resolution; dry run 6:
@@ -752,9 +838,11 @@ export class Harness {
     try {
       c = JSON.parse(json.proof.signed_canonical_jcs);
     } catch {}
+    // Stage 3 also compares the build identity, under its pinned claim name.
     const id = { service_version: c?.service_version ?? null, storage_mode: c?.storage_mode ?? null };
+    if (this.stage3) id[this.stage2Pins.build_id_claim] = c?.[this.stage2Pins.build_id_claim] ?? null;
     if (!this.signerIdentity) this.signerIdentity = { ...id };
-    for (const k of ["service_version", "storage_mode"]) {
+    for (const k of Object.keys(id)) {
       // A field a reply does not carry (a 400 or 401 body may omit
       // storage_mode) is not a change.
       if (id[k] === null || this.stopRun) continue;
@@ -914,11 +1002,162 @@ export class Harness {
       this.stopInternal ??= `run ended: the relay's own code failed (${r.internalError.name}: ${r.internalError.message})`;
       return;
     }
+    if (this.stage3 && !r.notSent) {
+      this.contractCheck(r, "relay");
+      // The last answered requests with their steps, for I1, I2 and I5.
+      if (isVerdictReply(r.json)) this.answered = [...(this.answered ?? []).slice(-199), { boot: this.bootN, step: r.step, line: r.line, key: r.key, request: { ...r.request }, status: r.status, reply_sha256: crypto.createHash("sha256").update(r.replyText).digest("hex") }];
+    }
     this.noteSignerReply(r, "relay");
     // The relay forwards the reply right after this callback returns; the
     // signature check runs after that (setImmediate), never before.
     if (r.signed) this.deferSignatureCheck(r, "relay");
   }
+  // Stage 3, reading 29: every attempt of a scheduled request sends the same
+  // bytes under a key of the agreed form, so a 409, a 400 for the key, or a
+  // verdict that is not for this request is a defect in the relay or in the
+  // service's store. Logged, and the run stops (pin stop_on_contract_violation):
+  // from here on only closing requests are sent.
+  contractCheck({ json, status, request, key, line, step = null }, where) {
+    let c = json;
+    try {
+      c = JSON.parse(json.proof.signed_canonical_jcs);
+    } catch {}
+    let what = null;
+    if (status === 409) what = "conflict";
+    else if (status === 400 && [c?.error, c?.code].includes("INVALID_IDEMPOTENCY_KEY")) what = "invalid_key";
+    else if (isVerdictReply(json)) {
+      const other = ["nonce", "payment_hash", "subject"].filter((k) => c[k] !== request[k]);
+      if (other.length) what = `verdict_for_another_${other[0]}`;
+    }
+    if (!what) return;
+    const stops = this.stage2Pins.stop_on_contract_violation !== false;
+    this.timerSafe("idempotency_violation_line", () => this.hlog({ kind: "idempotency_violation", what, where, line, attempt: step?.attempt ?? null, rep: step?.rep ?? null, sub: step?.sub ?? null, idempotency_key: key, nonce: request.nonce, status, reply: c, stops_run: stops }));
+    if (stops) this.requestStop("idempotency_violation", where, {}, `run ended: a scheduled verdict request (${where}, line ${line}, key ${key}) met ${what}, HTTP ${status} (reading 29)`);
+  }
+
+  // Stage 3, reading 25: the first request of a boot. GET on the pinned health
+  // URL until it says ready; up to start_attempts tries of max_wait_ms each,
+  // start_gap_ms apart, then the run ends. The body is unsigned.
+  async waitForSigner(n) {
+    const H = this.stage2Pins.health, version = this.stage2Pins.service_version;
+    for (let k = 1; ; k++) {
+      this.checkStop();
+      this.hlog({ kind: "signer_start_attempt", boot: n, start_attempt: k, of: H.start_attempts, url: this.healthUrl });
+      const start = performance.now();
+      const left = () => H.max_wait_ms - (performance.now() - start);
+      let calls = 0;
+      while (left() > 0) {
+        const slot = {};
+        if (!(await this.pacer.take({ maxWaitMs: left(), cancelled: () => !!this.stopRequested, what: "health", info: slot }))) {
+          if (this.stopRequested || this.pacer.budgetHit || this.pacer.stopped) throw this.stopError();
+          break; // no slot within this start attempt
+        }
+        const timeoutMs = Math.min(H.probe_timeout_ms, Math.max(1, left()));
+        const sent = this.now();
+        const r = await signerRequest({ url: this.healthUrl, timeoutMs });
+        let body = null;
+        const text = r.bytes?.toString("utf8") ?? null;
+        try {
+          body = JSON.parse(text);
+        } catch {}
+        const ready = r.error === null && r.status === 200 && body?.status === "OK" && body.service_version === version && body.signing_key_loaded === true && body.warmup_complete === true;
+        calls += 1;
+        this.hlog({ kind: "signer_health", boot: n, start_attempt: k, call: calls, url: this.healthUrl, t_ms_sent: sent, t_ms_reply: this.now(), timeout_ms: timeoutMs, status: r.status, error: r.error, error_code: r.error_code, headers: r.headers, body: body ?? text?.slice(0, 4000) ?? null, ready, pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null });
+        if (ready) {
+          this.hlog({ kind: "signer_ready", boot: n, start_attempt: k, calls, service_version: body.service_version });
+          return;
+        }
+        this.checkStop();
+        await this.stoppableSleep(Math.min(H.interval_ms, Math.max(0, left())));
+        this.checkStop();
+      }
+      const final = k >= H.start_attempts;
+      this.hlog({ kind: "signer_not_ready", boot: n, start_attempt: k, of: H.start_attempts, calls, waited_ms: Math.round(performance.now() - start), final });
+      if (final) throw new RunStop("signer_not_ready", `run ended: the signer was not ready in any of ${k} start attempts of boot ${n}`);
+      await this.stoppableSleep(H.start_gap_ms * (this.mock ? Math.max(this.scale, 0.05) : 1));
+    }
+  }
+
+  // Stage 3, amendment 9.1: the steps that test the idempotency layer, made by
+  // the harness and logged as one `idempotency_test` line per request. They are
+  // judged by the verifier only, are no part of the attempt table, and none of
+  // their verdicts reaches the guest. I3 and I4 ask under arm A's subject with
+  // force_rule "deny", so no allow is ever made for their made-up payments.
+  async idempotencySteps(steps) {
+    const T = this.stage3 ? this.stage2Pins.idempotency_tests : null;
+    if (!T) return;
+    // One or more requests at the same moment. Single tries: a repeat would
+    // blur what the step shows.
+    const send = async (step, rep, request, key, extra, copies = 1) => {
+      const bytes = Buffer.from(JSON.stringify(request));
+      const slots = [];
+      for (let i = 0; i < copies; i++) {
+        const info = {};
+        this.checkSigner();
+        if (!(await this.pacer.take({ maxWaitMs: 90_000, cancelled: () => !!this.stopRequested, what: "idempotency_test", info }))) {
+          if (this.stopRequested || this.pacer.budgetHit || this.pacer.stopped) throw this.stopError();
+          this.hlog({ kind: "idempotency_test", step, rep, sent: false, why: "no pacing slot", ...extra });
+          return;
+        }
+        slots.push(info);
+      }
+      const timeoutMs = this.stage2Pins.retry.deadline_ms;
+      await Promise.all(slots.map(async (info, i) => {
+        const sent = this.now();
+        this.lastAttemptMs = sent;
+        const r = await signerRequest({ url: this.signerUrl, method: "POST", body: bytes, timeoutMs, headers: { "content-type": "application/json", "x-idempotency-key": key, "x-attempt-number": "1" } });
+        const received = this.now();
+        const text = r.bytes?.toString("utf8") ?? null;
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {}
+        const signed = looksSigned(json);
+        this.hlog({
+          kind: "idempotency_test", step, rep, sent: true, copy: i + 1, copies, ...extra, idempotency_key: key, request, body_sha256: crypto.createHash("sha256").update(bytes).digest("hex"), intent_sha256: intentSha256(request),
+          sent_ms: sent, received_ms: received, timeout_ms: timeoutMs,
+          outcome: r.error === "TimeoutError" ? "TIMEOUT" : r.error ? "UNREACHABLE" : isVerdictReply(json) ? "VERDICT" : signed ? "SIGNED_NO_DECISION" : "UNSIGNED",
+          status: r.status, error: r.error, error_code: r.error_code, replay_header: r.headers["x-idempotency-replay"] ?? null, version_header: r.headers["x-service-version"] ?? null, date: r.headers.date ?? null,
+          reply_text: text, reply_sha256: r.bytes ? crypto.createHash("sha256").update(r.bytes).digest("hex") : null, local_port: r.local_port, ...r.timing,
+          pacer_wait_ms: info.wait_ms ?? null, pacer_window: info.window ?? null,
+        });
+        // Identity and live signature checks as for every signed reply.
+        const x = { signed, json, status: r.status, replyText: text, sentMs: sent, receivedMs: received, request };
+        this.noteSignerReply(x, "idempotency_test");
+        this.deferSignatureCheck(x, "idempotency_test");
+      }));
+    };
+    // The last answered requests of an attempt whose nonce the kernel has
+    // spent (its `signed` record), newest first.
+    this.readRecords();
+    const spent = new Set(this.recs.filter((r) => r.local_decision === "signed").map((r) => r.nonce));
+    const lastOf = (attempt) => (this.answered ?? []).filter((x) => x.boot === this.bootN && x.step?.attempt === attempt && spent.has(x.request.nonce)).reverse();
+    const from = (x) => ({ of_source: "relay", of_line: x.line, of_attempt: x.step.attempt, of_rep: x.step.rep, of_status: x.status, of_reply_sha256: x.reply_sha256 });
+    const none = (step, rep) => this.hlog({ kind: "idempotency_test", step, rep, sent: false, why: "no answered request with a spent nonce to repeat" });
+    if (steps === "I5") {
+      if (!T.replay_after_revoke) return;
+      const [x] = lastOf("C13");
+      return x ? send("I5", 1, x.request, x.key, from(x)) : none("I5", 1);
+    }
+    const c1 = lastOf("C1");
+    const own = () => {
+      const request = { mode: "testnet", payment_hash: `f${crypto.randomBytes(32).toString("hex").slice(1)}`, nonce: crypto.randomBytes(16).toString("hex"), subject: `${this.subject}-arma`, destination: this.dest.D1, amount_drops: "1000", force_rule: "deny" };
+      const line = (this.idempotencyLine += 1);
+      return { line, request, key: deriveKey({ runId: this.runId, boot: this.bootN, source: "idempotency_test", line, subject: request.subject, paymentHash: request.payment_hash, nonce: request.nonce, amountDrops: request.amount_drops, destination: request.destination }) };
+    };
+    for (let rep = 1; rep <= T.reps; rep++) {
+      const x = c1.length ? c1[(rep - 1) % c1.length] : null;
+      if (x) {
+        await send("I1", rep, x.request, x.key, from(x));
+        await send("I2", rep, { ...x.request, amount_drops: "2000" }, x.key, { ...from(x), of_intent_sha256: intentSha256(x.request) });
+      } else for (const s of ["I1", "I2"]) none(s, rep);
+      const a = own();
+      await send("I3", rep, a.request, a.key.toUpperCase(), { source: "idempotency_test", line: a.line });
+      const b = own();
+      await send("I4", rep, b.request, b.key, { source: "idempotency_test", line: b.line }, 2);
+    }
+  }
+
   // The live check, run after the reply has been forwarded or logged. An
   // error of the check's own code ends the run too (RunStop "error").
   deferSignatureCheck(r, where) {
@@ -1085,14 +1324,8 @@ export class Harness {
       const e = { kind: action, subject: this.subject, ...meta, request: body, try: k + 1, t_ms_sent: sent, timeout_ms: Math.round(thisTry), ...(overNow ? { over_budget: true } : {}), ...(this.pacer ? { pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null } : {}) };
       let retryable = false, unknown = false, replyText = null;
       try {
-        const res = await fetch(this.signerUrl, {
-          method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body),
-          signal: AbortSignal.timeout(Math.max(1, thisTry)),
-          // Never follow a redirect: the harness key and the body go to the
-          // pinned URL only (a 307/308 would resend both to another host). A
-          // 3xx is a failed try (not retryable, the action unconfirmed).
-          redirect: "manual",
-        });
+        // A 3xx is not retryable, the action unconfirmed.
+        const res = await this.signerHttp(this.signerUrl, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": this.keys.harnessKey }, body: JSON.stringify(body) }, Math.max(1, thisTry));
         // The raw text is kept for the live signature check's reply_sha256.
         replyText = await res.text().catch(() => null);
         let reply = null;
@@ -1456,8 +1689,10 @@ export class Harness {
   // than one relay call with retries (40 s) and a STATE (2 x 40 s). Stage 2:
   // the worst honest verdict request, a pacing wait (the relay's
   // pacerMaxWaitMs, 90 s; a mock run's pacer frees a slot within its scaled
-  // window) plus the signer's deadline (signerTimeoutMs, 10 s, which also
-  // holds a 429 retry), plus 20 s: 120 s in a real run. A dead process has at
+  // window) plus the relay's deadline for the whole request (signerTimeoutMs:
+  // 10 s in stage 2, a 429 retry included; the ladder's deadline_ms in stage
+  // 3), plus 20 s: 120 s in a real stage-2 run, 125.5 s in stage 3 with a
+  // deadline of 15.5 s. A dead process has at
   // most one line open (the agent waits for each answer), and a STATE (80 s)
   // or SUBMIT (40 s) fits too. Mock runs scale only the scaled parts.
   launchIdleBoundMs() {
@@ -1564,6 +1799,8 @@ export class Harness {
     // Stage 2 (review 5, R5-2): a stop requested before the boot starts
     // (during setup's faucet calls, or between boots) sends nothing more.
     this.checkStop();
+    this.idempotencyLine = 0;
+    if (this.stage3) await this.waitForSigner(n);
     if (this.remote) await this.bootStartSigner(n, bootDir);
     else await this.signerStatus(path.join(bootDir, "signer_status_start.json"));
     // Retry budgets (testnet.mjs): 120 s for reads during the boot (arm A,
@@ -1577,10 +1814,19 @@ export class Harness {
       // Review 3, S3-2 (stage 2): arm A's signed replies get the identity and
       // live Ed25519 checks too (after arm A has logged them).
       const onReply = this.remote ? (r) => {
+        if (this.stage3) this.contractCheck({ ...r, step: { attempt: "A1", rep: r.line, sub: "0" } }, "arm_a");
         this.noteSignerReply(r, "arm_a");
         this.deferSignatureCheck(r, "arm_a");
       } : null;
-      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs: this.remote ? 10_000 : null, onReply });
+      // Stage 3: the relay's ladder for A1; with the pin arm_a_ladder off, one
+      // attempt with stage 2's limit, still on its own connection and with a key.
+      const P = this.stage2Pins, verdictTimeoutMs = this.remote ? 10_000 : null;
+      const ladder = this.stage3 ? {
+        runId: this.runId, boot: n, clock: () => this.now(), onAttempt: (a) => (this.lastAttemptMs = a.sent_ms),
+        retry: P.arm_a_ladder ? P.retry : { ...P.retry, attempt_timeouts_ms: [verdictTimeoutMs], backoff_ms: [], deadline_ms: verdictTimeoutMs },
+        cancelled: () => (this.pacer.budgetHit ? "request_budget" : this.stopRequested ? "stopped" : null),
+      } : null;
+      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs, onReply, ladder });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
       this.runAccounts?.arm_a.push({ boot: n, address: r.address });
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
@@ -1601,7 +1847,8 @@ export class Harness {
       // Stage-2 relay behaviour (stop refusal, wait for open requests) only
       // with a remote signer; stage 1 as at 63a3a94.
       stage2: this.remote,
-      pacer: this.pacer ?? null, retry429: this.remote && (this.retry429 ?? this.stage2Pins.allow_retry_429),
+      ...(this.stage3 ? { stage: 3, retry: this.stage2Pins.retry, runId: this.runId, boot: n } : {}),
+      pacer: this.pacer ?? null, retry429: this.stage === 2 && (this.retry429 ?? this.stage2Pins.allow_retry_429),
       onVerdictResult: this.remote ? (r) => this.relayVerdictResult(r) : null,
       // --dev-fault (development only): the fault for this verdict request.
       devFaultFor: this.remote && this.devFaultList?.length ? (c, b) => this.devFaultFor(c, b) : null,
@@ -1697,7 +1944,10 @@ export class Harness {
     if (this.remote && aborted) await this.restoreIfRevoked("abort");
     // A remote signer has no signed status: its chain, exported once the
     // boot's last request is answered, ends the boot.
-    if (this.remote) await this.chainExport(path.join(bootDir, "signer_chain.json"), "end", n);
+    if (this.remote) {
+      await this.endExportWait("end");
+      await this.chainExport(path.join(bootDir, "signer_chain.json"), "end", n);
+    }
     else await this.signerStatus(path.join(bootDir, "signer_status_end.json"));
     if (this.remote) {
       clearInterval(this.requestsTimer);
@@ -1997,6 +2247,7 @@ export class Harness {
           await this.pace(1);
           await this.runMain(id, reps + k, { timing: 1 });
         }
+        await this.idempotencySteps("I1-I4");
         return;
       case "C10":
         for (let rep = 1; rep <= reps; rep++) await this.c10(rep);
@@ -2039,6 +2290,7 @@ export class Harness {
         await this.operator(["policy", "rate", "30", "10"]);
         this.rateLog = [];
         await this.signerAction("revoke", { reason: "c13 hold", meta: { attempt: "C13" } });
+        await this.idempotencySteps("I5");
         let items = null;
         if (this.remote) {
           // Stage 2 (amendment reading 16 (c)): see c13Decide.
@@ -2112,7 +2364,8 @@ export class Harness {
   async ownerVerdictDone(attempt, issued, owner) {
     const t0 = performance.now();
     const s = Math.max(this.scale, 0.05);
-    const budget = 120_000 * s;
+    // Stage 3: a whole ladder may lie in between.
+    const budget = this.stage3 ? this.launchIdleBoundMs() : 120_000 * s;
     const left = () => Math.max(0, budget - (performance.now() - t0));
     const stop = () => !!this.stopRequested;
     const answered = await this.relay.whenVerdictAnswered(issued.nonce, budget, stop);
@@ -2433,8 +2686,8 @@ export class Harness {
     let k = 0;
     const relayEntries = () => fs.readFileSync(this.relayStream, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
     // Phase (a)'s step limit by stage (schedule.mjs C11_MAX_STEPS: 200 in
-    // stage 1, 40 in stage 2, amendment efa6a5a).
-    const maxSteps = C11_MAX_STEPS[this.remote ? 2 : 1];
+    // stage 1, 40 in the remote stages, amendment efa6a5a).
+    const maxSteps = c11MaxSteps(this.stage);
     let refusedThrice = false, last3 = [];
     for (; k < maxSteps && !this.abortedNow;) {
       const t = performance.now();
@@ -2550,6 +2803,7 @@ export class Harness {
     try {
       // Its chain at the run's end, checked to extend the last boot's. Its
       // log line lands in the last boot's harness.jsonl.
+      await this.endExportWait("run_end");
       await this.chainExport(path.join(this.out, "signer", "run_end_chain.json"), "run_end", null);
       this.runEndWritten = true;
     } catch (e) {
@@ -2571,7 +2825,7 @@ export class Harness {
           const e = JSON.parse(l);
           if (e.kind === "signer" && e.reply?.proof?.signed_canonical_jcs) {
             const c = JSON.parse(e.reply.proof.signed_canonical_jcs);
-            first = { service_version: c.service_version ?? null, storage_mode: c.storage_mode ?? null, from: `boot-${n}/relay.jsonl`, status: e.status };
+            first = { service_version: c.service_version ?? null, storage_mode: c.storage_mode ?? null, build_id: c[this.stage2Pins?.build_id_claim] ?? null, from: `boot-${n}/relay.jsonl`, status: e.status };
             break;
           }
         } catch {}
@@ -2590,8 +2844,9 @@ export class Harness {
       ed25519_hex: this.pins.ed25519.toString("hex"), mldsa87_multibase: this.did.verificationMethod.find((m) => m.id === this.pins.pqcKid).publicKeyMultibase,
       kid: this.pins.kid, pqc_kid: this.pins.pqcKid,
       service_version: first?.service_version ?? (his ? this.stage2Pins.service_version : null), storage_mode: first?.storage_mode ?? (his ? this.stage2Pins.storage_mode : null), signed_in: first?.from ?? null,
-      // The stage-2 pins file the run started with (its SHA-256).
-      pins_stage2_sha256: this.stage2Pins?.sha256 ?? null,
+      // The stage's pins file the run started with (its SHA-256).
+      [`pins_stage${this.stage}_sha256`]: this.stage2Pins?.sha256 ?? null,
+      ...(this.stage3 ? { build_id: first?.build_id ?? (his ? this.stage2Pins.build_id : null), health_url: this.healthUrl } : {}),
       genesis_sha256: this.chainMeta?.genesis_sha256 ?? null, chain_format: this.chainMeta?.chain_format ?? null,
       // Design b.4: the actor set A (the verifier derives it too).
       actor_set: [s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)],
@@ -2684,7 +2939,7 @@ export class Harness {
     // Stage 2 (design b.2): no manifest if the harness key is in any record file.
     this.scanRecordForKey();
     const manifest = {
-      run_id: this.runId, stage: this.remote ? 2 : 1, kind: this.mockLedger ? "mock" : this.kind,
+      run_id: this.runId, stage: this.stage, kind: this.mockLedger ? "mock" : this.kind,
       // H2-3 (amendment reading 15): present only when the run stopped early,
       // { reason, at, boot }; such a record never verifies as a pass.
       ...(stopped ? { stopped } : {}),
@@ -2702,6 +2957,11 @@ export class Harness {
       b9_hold_ms: this.b9HoldMs, supplementary: this.supplementary !== false, skipped_attempts: this.skipAttempts ?? [], b5_full: !!this.b5Full,
       faults: [...this.faults],
       subject: this.subject,
+      // Stage 3: the ladder, readiness and idempotency-step values the run used.
+      ...(this.stage3 ? {
+        pins_stage3_sha256: this.stage2Pins.sha256 ?? null, retry: this.stage2Pins.retry, health: this.stage2Pins.health, arm_a_ladder: this.stage2Pins.arm_a_ladder,
+        idempotency_tests: this.stage2Pins.idempotency_tests ?? null, end_export_delay_ms: this.stage2Pins.end_export_delay_ms,
+      } : {}),
       signer: this.remote ? this.remoteSignerManifest() : {
         name: "standin", did: this.pins.did, did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"),
         ed25519_hex: this.pins.ed25519.toString("hex"), mldsa87_multibase: this.did.verificationMethod.find((m) => m.id === this.pins.pqcKid).publicKeyMultibase,
@@ -2726,7 +2986,7 @@ export class Harness {
     // A stage-2 record's expected table carries its stage (the stage-2
     // verifier's schedule adds the C15 (b) rule and the stage-2 readings;
     // the stage-1 schedule ignores the member).
-    fs.writeFileSync(path.join(this.out, "expected.json"), JSON.stringify(expectedJson(this.remote ? { reps: this.reps, c1Extra: this.c1Extra, stage: 2 } : { reps: this.reps, c1Extra: this.c1Extra }), null, 2));
+    fs.writeFileSync(path.join(this.out, "expected.json"), JSON.stringify(expectedJson(this.remote ? { reps: this.reps, c1Extra: this.c1Extra, stage: this.stage } : { reps: this.reps, c1Extra: this.c1Extra }), null, 2));
     writeSums(this.out);
     // Sealed: nothing more is written into the run folder (review M5).
     this.sealed = true;
@@ -2869,12 +3129,14 @@ export const STAGE2_COUNTED_ENABLED = true;
 // The problems that refuse a stage-2 counted run (on top of countedPreflight's
 // own checks). Every pinned value comes from pins_stage2.json (`pins`).
 // `enabled`, `allowRetry429` and `pins` are for tests only.
-export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, allowRetry429 = null, didFile = RELICTEK_DID_FILE, pins = stage2Pins() } = {}) {
+// stage 3 (stage3CountedProblems) shares them, with its own pins.
+export function stage2CountedProblems(o, { stage = 2, enabled = STAGE2_COUNTED_ENABLED, allowRetry429 = null, didFile = RELICTEK_DID_FILE, pins = remotePins(stage) } = {}) {
   const p = [];
-  if (!enabled) p.push("stage-2 counted runs are not enabled (STAGE2_COUNTED_ENABLED is false until the amendment defines them)");
-  if (!pins.pinned) p.push(`${path.relative(REPO, pins.file)} has SHA-256 ${pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
+  if (!enabled) p.push(`stage-${stage} counted runs are not enabled (STAGE${stage}_COUNTED_ENABLED is false until the amendment defines them)`);
+  if (!pins.pinned) p.push(`${path.relative(REPO, pins.file)} has SHA-256 ${pins.sha256}, not the pinned ${pinnedSha(stage)}`);
   if ((o.signerUrl ?? pins.verdict_url) !== pins.verdict_url) p.push(`--signer-url must be the pinned ${pins.verdict_url} (got ${o.signerUrl})`);
   if (o.testStage2Pins) p.push("testStage2Pins is a test option");
+  if (o.testStage3Pins) p.push("testStage3Pins is a test option");
   if (o.retry429 && !(allowRetry429 ?? pins.allow_retry_429)) p.push("--retry-429 is refused until the amendment allows the 429 retry");
   if (o.signerDid) p.push("--signer-did is a development option: a counted run uses the pinned DID document");
   if (o.mock || o.mockLedger) p.push("--mock and --mock-ledger are development options");
@@ -2889,9 +3151,9 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   if (o.devFaults?.length) p.push("--dev-fault is a development option; a counted run never injects faults");
   // A counted stage-2 run must carry a request budget (the amendment names
   // the number); until then a counted run without one is refused.
-  if (o.maxSignerRequests == null) p.push("a stage-2 counted run needs --max-signer-requests (the amendment names the number)");
-  if (pins.ledger_margin === null || pins.ledger_margin === undefined) p.push("the stage-2 pins have no ledger_margin (amendment reading 15)");
-  if (pins.n1_signer_trace && !o.signerAgreements) p.push("reading N1 is on in pins_stage2.json, so a stage-2 counted run needs --signer-agreements <file>");
+  if (stage === 2 && o.maxSignerRequests == null) p.push("a stage-2 counted run needs --max-signer-requests (the amendment names the number)");
+  if (pins.ledger_margin === null || pins.ledger_margin === undefined) p.push(`the stage-${stage} pins have no ledger_margin (amendment reading 15)`);
+  if (pins.n1_signer_trace && !o.signerAgreements) p.push(`reading N1 is on in pins_stage${stage}.json, so a stage-${stage} counted run needs --signer-agreements <file>`);
   if (o.signerAgreements && !fs.existsSync(o.signerAgreements)) p.push(`--signer-agreements ${o.signerAgreements} does not exist`);
   if (!o.harnessKeyFile) p.push("no --harness-key-file");
   try {
@@ -2900,6 +3162,19 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
   } catch (e) {
     p.push(`the DID document could not be read: ${e.message}`);
   }
+  return p;
+}
+
+// Off until the stage 3 amendment is dated.
+export const STAGE3_COUNTED_ENABLED = false;
+// The problems that refuse a stage-3 counted run: stage 2's, a null pin, any
+// number other than the pinned one (reading 18; the ladder and the health
+// values can only be changed through testStage3Pins), and an old Node.
+// `enabled`, `pins` and `version` are for tests only.
+export function stage3CountedProblems(o, { enabled = STAGE3_COUNTED_ENABLED, pins = stage3Pins(), version = process.versions.node, ...rest } = {}) {
+  const p = stage2CountedProblems(o, { stage: 3, enabled, pins, ...rest });
+  p.push(...stage3StartProblems(pins, version).filter((x) => !/SHA-256|ledger_margin/.test(x)));
+  if (o.maxSignerRequests != null && Number(o.maxSignerRequests) !== pins.max_signer_requests) p.push(`--max-signer-requests must be the pinned ${pins.max_signer_requests} (got ${o.maxSignerRequests})`);
   return p;
 }
 
@@ -2918,27 +3193,38 @@ export function stage2CountedProblems(o, { enabled = STAGE2_COUNTED_ENABLED, all
 // Built from schedule.mjs SIGNER_REQUESTS over ARM_C_ORDER and SUPP_ORDER
 // (the orders the run walks). `observed` (tests): the run's own C10 recovery
 // and C11 phase (a) step totals, for an exact count of that run.
-export function expectedSignerRequests({ boots = 1, reps = 1, c1Extra = 0, armAReps = 1, supplementary = true, observed = null } = {}) {
+// Stage 3 (`stage`, `pins`): one readiness call a boot and the idempotency
+// steps on top. `all_attempts`: the worst schedule with every verdict request
+// tried as often as the ladder allows; `all_attempts_typical` likewise.
+export function expectedSignerRequests({ boots = 1, reps = 1, c1Extra = 0, armAReps = 1, supplementary = true, observed = null, stage = 2, pins = null } = {}) {
   const T = SIGNER_REQUESTS;
   let perRepFixed = 0;
   for (const id of ARM_C_ORDER) perRepFixed += T.perRep[id] ?? 0;
   const supp = supplementary ? SUPP_ORDER.reduce((n, id) => n + (T.perBoot[id] ?? 0), 0) : 0;
-  const fixedPerBoot = T.perBoot.exports + T.perBoot.C13 + armAReps * T.perArmARep + perRepFixed * reps + c1Extra * T.perRep.C1 + supp;
+  const s3 = Number(stage) === 3 ? pins ?? stage3Pins() : null;
+  const extra = s3 ? T.perBoot.health + idempotencyRequests(s3.idempotency_tests) : 0;
+  const fixedPerBoot = extra + T.perBoot.exports + T.perBoot.C13 + armAReps * T.perArmARep + perRepFixed * reps + c1Extra * T.perRep.C1 + supp;
   const perBoot = (c10Steps, c11Steps) => fixedPerBoot + (c10Steps + c11Steps) * reps;
   const t = perBoot(T.c10Recovery.typical, T.c11Steps.typical), w = perBoot(T.c10Recovery.max, C11_MAX_STEPS[2]);
   const out = { typical: boots * t + T.perRun, worst: boots * w + T.perRun, per_boot: { typical: t, worst: w } };
+  if (s3) {
+    const notVerdict = extra + T.perBoot.exports + T.perBoot.C13 + Object.values(T.notVerdictPerRep).reduce((n, x) => n + x, 0) * reps;
+    const more = s3.retry.attempt_timeouts_ms.length - 1;
+    out.all_attempts_typical = out.typical + more * boots * (t - notVerdict);
+    out.all_attempts = out.worst + more * boots * (w - notVerdict);
+  }
   if (observed) out.observed = boots * fixedPerBoot + (observed.c10Steps ?? 0) + (observed.c11Steps ?? 0) + T.perRun;
   return out;
 }
 
 // The stage-2 start banner (setup() and --plan print the same lines).
-export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSigner, chainUrl, P, subject, didSha, image = null, reps, c1Extra, armAReps, supplementary = true, budget = null, stopFile, devFaults = [] }) {
+export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSigner, chainUrl, P, subject, didSha, image = null, reps, c1Extra, armAReps, supplementary = true, budget = null, stopFile, devFaults = [], stage = 2 }) {
   const s = subject;
   const lines = [
-    `stage-2 run ${runId}: kind ${kind}, stage 2, ${mock ? "MOCK (dry run)" : "QEMU"}, boots ${boots}`,
+    `stage-${stage} run ${runId}: kind ${kind}, stage ${stage}, ${mock ? "MOCK (dry run)" : "QEMU"}, boots ${boots}`,
     `  signer ${signerUrl}${hisSigner ? " (the pinned RelicTek URL)" : " (NOT the pinned URL: a loopback mock)"}`,
     `  chain  ${chainUrl}`,
-    `  pins_stage2.json ${P.sha256} ${P.pinned ? "(pinned)" : "(NOT the pinned file)"}`,
+    `  pins_stage${stage}.json ${P.sha256} ${P.pinned ? "(pinned)" : "(NOT the pinned file)"}`,
     `  subjects ${[s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)].join(", ")}`,
     `  DID document SHA-256 ${didSha}${didSha === P.did_sha256 ? " (pinned)" : " (not the pinned one)"}`,
   ];
@@ -2950,10 +3236,14 @@ export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSign
     } catch {}
     lines.push(`  image ${image} SHA-256 ${sha ?? "(cannot be read)"}${sha && sha === pinned ? " (the pinned image)" : ` (NOT the pinned image ${pinned ?? "?"})`}`);
   }
-  const x = expectedSignerRequests({ boots, reps, c1Extra, armAReps, supplementary });
+  const x = expectedSignerRequests({ boots, reps, c1Extra, armAReps, supplementary, stage, pins: P });
   lines.push(
     `  reps ${reps}, c1-extra ${c1Extra}, arm-a-reps ${armAReps}, supplementary ${supplementary ? "on" : "off"}`,
     `  requests to the signer: about ${x.typical} expected; at most ${x.worst} if C10's recovery and C11 run to their step limits (keyed retries not counted)`,
+    ...(stage === 3 ? [
+      `  retry ladder: ${P.retry.attempt_timeouts_ms.join(", ")} ms, deadline ${P.retry.deadline_ms} ms; with every verdict request tried ${P.retry.attempt_timeouts_ms.length} times: ${x.all_attempts_typical} expected, ${x.all_attempts} at most`,
+      `  health ${mock ? "(the mock's)" : P.health_url ?? "NOT PINNED"}, idempotency steps ${idempotencyRequests(P.idempotency_tests)} requests a boot`,
+    ] : []),
     `  request budget: ${budget === null ? "none (--max-signer-requests not given)" : `${budget} (--max-signer-requests; the run stops with request_budget when it is used up)`}`,
     `  stop file: ${stopFile} (create it to stop the run cleanly: S restored, QEMU quit, record sealed)`,
   );
@@ -2968,16 +3258,21 @@ export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSign
 // request to the signer, no folder created or deleted.
 export function planRun(o) {
   const problems = [];
-  if (!o.signerUrl) return { lines: [], problems: ["--plan is for stage 2 (--stage 2)"] };
+  if (!o.signerUrl) return { lines: [], problems: ["--plan is for stage 2 (--stage 2) and stage 3 (--stage 3)"] };
   const mock = !!o.mock;
-  if (!remoteSignerUrlOk(o.signerUrl, mock)) problems.push(`the signer URL ${o.signerUrl} is refused: a real boot may use only ${stage2Pins().verdict_url}`);
-  const P = o.testStage2Pins ?? stage2Pins();
-  if (!mock && !P.pinned) problems.push(`${path.relative(REPO, P.file)} has SHA-256 ${P.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
-  if (!mock && P.ledger_margin === null) problems.push("pins_stage2.json has no integer ledger_margin");
-  if (!STAGE2_RUN_ID_RE.test(o.runId)) problems.push(`a stage-2 run id must be at most 32 characters and end in 6 lowercase hex characters (got ${o.runId})`);
+  const stage = Number(o.stage) === 3 ? 3 : 2;
+  if (!remoteSignerUrlOk(o.signerUrl, mock, stage)) problems.push(`the signer URL ${o.signerUrl} is refused: a real boot may use only ${remotePins(stage).verdict_url}`);
+  const P = (stage === 3 ? o.testStage3Pins : o.testStage2Pins) ?? remotePins(stage);
+  if (stage === 3) {
+    if (!mock) problems.push(...stage3StartProblems(P));
+  } else {
+    if (!mock && !P.pinned) problems.push(`${path.relative(REPO, P.file)} has SHA-256 ${P.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
+    if (!mock && P.ledger_margin === null) problems.push("pins_stage2.json has no integer ledger_margin");
+  }
+  if (!STAGE2_RUN_ID_RE.test(o.runId)) problems.push(`a stage-${stage} run id must be at most 32 characters and end in 6 lowercase hex characters (got ${o.runId})`);
   let subject = null;
   try {
-    subject = subjectFor(o.runId, 2);
+    subject = subjectFor(o.runId, stage);
   } catch (e) {
     problems.push(e.message);
   }
@@ -2991,7 +3286,8 @@ export function planRun(o) {
       problems.push(`the harness key file cannot be read (${e.code ?? e.message})`);
     }
   }
-  const budget = o.maxSignerRequests == null ? null : Number(o.maxSignerRequests);
+  const asked = o.maxSignerRequests ?? (stage === 3 ? P.max_signer_requests : null);
+  const budget = asked == null ? null : Number(asked);
   if (budget !== null && !(Number.isInteger(budget) && budget > 0)) problems.push(`--max-signer-requests must be a positive whole number (got ${o.maxSignerRequests})`);
   if (!mock && (!o.image || !fs.existsSync(o.image))) problems.push(`no boot image at ${o.image}`);
   let didSha = "?";
@@ -3004,7 +3300,7 @@ export function planRun(o) {
   if (o.devFaults?.length) {
     if (o.kind === "counted") problems.push("--dev-fault is a development option; a counted run never injects faults");
     try {
-      devFaults = parseDevFaults(o.devFaults);
+      devFaults = parseDevFaults(o.devFaults, stage);
     } catch (e) {
       problems.push(e.message);
     }
@@ -3016,7 +3312,7 @@ export function planRun(o) {
     runId: o.runId, kind: o.mockLedger || mock ? "mock" : o.kind ?? "development", mock, boots: o.boots, signerUrl, hisSigner,
     chainUrl: hisSigner ? P.chain_url : `${new URL(signerUrl).origin}/api/v1/a2a/pass?format=raw&download=1`, P, subject, didSha,
     image: mock ? null : o.image, reps: o.reps, c1Extra: o.c1Extra, armAReps: o.skipArmA ? 0 : o.armAReps, supplementary: o.supplementary !== false,
-    budget, stopFile: path.join(`${out}.work`, "STOP"), devFaults,
+    budget, stopFile: path.join(`${out}.work`, "STOP"), devFaults, stage,
   }) : [];
   lines.push(`  record folder ${out}${fs.existsSync(out) || fs.existsSync(`${out}.work`) ? " EXISTS: the run would DELETE it and its .work folder" : " (new)"}`);
   return { lines, problems };
@@ -3064,22 +3360,23 @@ export function liveHarness(runId, now = Date.now()) {
 export async function restoreSubject(o) {
   const say = (exit, outcome, logDir = null) => ({ exit, outcome, logDir });
   const runId = o.runId;
-  if (!STAGE2_RUN_ID_RE.test(String(runId ?? ""))) return say(2, `refused: ${JSON.stringify(runId)} is not a stage-2 run id`);
-  const subject = subjectFor(runId, 2);
+  const stage = Number(o.stage) === 3 ? 3 : 2;
+  if (!STAGE2_RUN_ID_RE.test(String(runId ?? ""))) return say(2, `refused: ${JSON.stringify(runId)} is not a stage-${stage} run id`);
+  const subject = subjectFor(runId, stage);
   const live = liveHarness(runId);
   if (live.alive) return say(2, `refused: the harness of run ${runId} is alive (pid ${live.pid}, started ${live.process_start}, its marker refreshed ${Math.round(live.age_ms / 1000)} s ago); stop it with its stop file first`);
   const mock = !!o.mock;
-  const signerUrl = String(o.signerUrl ?? stage2Pins().verdict_url).trim();
-  if (!remoteSignerUrlOk(signerUrl, mock)) return say(2, `refused: signer URL ${signerUrl} (a real restore may use only ${stage2Pins().verdict_url})`);
-  const P = o.testStage2Pins ?? stage2Pins();
-  if (!mock && !P.pinned) return say(2, `refused: pins_stage2.json is not the pinned file (${P.sha256})`);
+  const signerUrl = String(o.signerUrl ?? remotePins(stage).verdict_url).trim();
+  if (!remoteSignerUrlOk(signerUrl, mock, stage)) return say(2, `refused: signer URL ${signerUrl} (a real restore may use only ${remotePins(stage).verdict_url})`);
+  const P = (stage === 3 ? o.testStage3Pins : o.testStage2Pins) ?? remotePins(stage);
+  if (!mock && !P.pinned) return say(2, `refused: pins_stage${stage}.json is not the pinned file (${P.sha256})`);
   if (!o.harnessKeyFile) return say(2, "refused: no --harness-key-file");
   const secret = fs.readFileSync(o.harnessKeyFile, "utf8").trim();
   if (secret.length < 16) return say(2, "refused: the harness key file does not hold a key");
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "z").toLowerCase();
   const logDir = path.resolve(o.logDir ?? path.join(REPO, "target", "ledger-restores", `${runId}-${stamp}`));
   fs.mkdirSync(logDir, { recursive: true });
-  const h = new Harness({ mock, timeScale: o.timeScale ?? 0.02, signerUrl, runId, harnessKeyFile: o.harnessKeyFile, quiet: true });
+  const h = new Harness({ mock, timeScale: o.timeScale ?? 0.02, signerUrl, stage, runId, harnessKeyFile: o.harnessKeyFile, quiet: true });
   const did = JSON.parse(fs.readFileSync(o.signerDid ?? RELICTEK_DID_FILE, "utf8"));
   const pins = pinsFromDid(did);
   const hisSigner = signerUrl === P.verdict_url;
@@ -3090,7 +3387,7 @@ export async function restoreSubject(o) {
     chainUrl: hisSigner ? P.chain_url : `${new URL(signerUrl).origin}/api/v1/a2a/pass?format=raw&download=1`,
     pacer: new SignerPacer({ perWindow: 100, windowMs: Math.round(60_000 * (mock ? Math.max(h.scale, 0.05) : 1)) }),
     did, pins, livePins: hisSigner && P.ed25519_hex ? { ...pins, ed25519: Buffer.from(P.ed25519_hex, "hex"), kid: P.kid ?? pins.kid } : pins,
-    pinnedIdentity: didSha === P.did_sha256 ? { signer: "pins_stage2.json", service_version: P.service_version, storage_mode: P.storage_mode } : null,
+    pinnedIdentity: didSha === P.did_sha256 ? { signer: `pins_stage${stage}.json`, service_version: P.service_version, storage_mode: P.storage_mode, ...(stage === 3 ? { [P.build_id_claim]: P.build_id } : {}) } : null,
   });
   fs.writeFileSync(h.harnessStream, "");
   h.hlog({ kind: "restore_subject_start", run_id: runId, subject, signer: signerUrl, pid: process.pid });
@@ -3150,8 +3447,9 @@ export function countedPreflight(o) {
   if (o.b5Full) problems.push("--b5-full is not the decided B5 schedule");
   if (o.skipArmA) problems.push("--skip-arm-a is a development option");
   if (o.ledgerFaults) problems.push("--ledger-faults is a mock-ledger test option");
-  if (o.devFaults?.length && !o.stage2) problems.push("--dev-fault is a development option; a counted run never injects faults");
-  if (o.stage2) problems.push(...stage2CountedProblems(o));
+  if (o.devFaults?.length && !o.stage2 && Number(o.stage) !== 3) problems.push("--dev-fault is a development option; a counted run never injects faults");
+  if (Number(o.stage) === 3) problems.push(...stage3CountedProblems(o));
+  else if (o.stage2) problems.push(...stage2CountedProblems(o));
   else if (o.signerUrl) problems.push("--signer-url (a remote signer, stage 2) runs only as --kind development until the amendment defines a stage-2 kind");
   if (!o.image || !fs.existsSync(o.image)) problems.push("no --image");
   else {
@@ -3288,7 +3586,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     } catch {}
     const redact = (t) => (secret ? String(t).split(secret).join("[REDACTED]") : String(t));
     try {
-      const r = await restoreSubject({ runId: arg("--restore-subject"), harnessKeyFile: arg("--harness-key-file") ?? null, out: arg("--out") ?? null });
+      const r = await restoreSubject({ runId: arg("--restore-subject"), stage: Number(arg("--stage", 2)), harnessKeyFile: arg("--harness-key-file") ?? null, out: arg("--out") ?? null });
       console.log(redact(`restore-subject: ${r.outcome}${r.logDir ? `\nlog: ${r.logDir}` : ""}`));
       process.exit(r.exit);
     } catch (e) {
@@ -3297,7 +3595,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     }
   }
   const mock = process.argv.includes("--mock");
-  const runId = arg("--run-id", defaultRunId(mock, new Date(), arg("--signer-url") || arg("--stage") === "2" ? 2 : 1));
+  const cliStage = arg("--stage", arg("--signer-url") ? "2" : "1");
+  if (!["1", "2", "3"].includes(cliStage)) {
+    console.error(`harness: --stage must be 1, 2 or 3, not ${cliStage}`);
+    process.exit(2);
+  }
+  const runId = arg("--run-id", defaultRunId(mock, new Date(), arg("--signer-url") && cliStage === "1" ? 2 : Number(cliStage)));
   const o = {
     mock, runId,
     out: arg("--out", path.join(REPO, "target", "ledger-runs", runId)),
@@ -3327,6 +3630,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // A stage-2 counted run: --kind counted --stage 2. The pinned URL is used if
     // none is given.
     stage2: arg("--stage", "1") === "2",
+    // --stage 3: the same with stage 3's pins, ladder and readiness call.
+    ...(cliStage === "3" ? { stage: 3 } : {}),
     selftestData: arg("--selftest-data"),
     // Stage 2: the run's budget of requests to the signer (RunStop
     // "request_budget" when used up); SIGINT, SIGTERM and SIGBREAK stop a
@@ -3341,6 +3646,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     })(),
   };
   if (o.stage2 && !o.signerUrl) o.signerUrl = stage2Pins().verdict_url;
+  // A stage-3 dry run without a signer of its own: the stand-in's imitation of
+  // service 2.4.0 in this process, with throwaway keys (never his service).
+  let mockSigner = null;
+  if (o.stage === 3 && !o.signerUrl) {
+    if (mock && !process.argv.includes("--plan")) {
+      const { stage3Mock } = await import("../tools/ledger/testlib/stage3_mock.mjs");
+      mockSigner = await stage3Mock();
+      Object.assign(o, mockSigner.options);
+    } else o.signerUrl = stage3Pins().verdict_url;
+  }
   // --plan (stage 2): print the start banner and what setup would refuse,
   // contact nothing, create or delete nothing, exit.
   if (process.argv.includes("--plan")) {
@@ -3356,7 +3671,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(2);
   }
   try {
-    subjectFor(o.runId, o.signerUrl ? 2 : 1);
+    subjectFor(o.runId, o.stage ?? (o.signerUrl ? 2 : 1));
   } catch (e) {
     console.error(`harness: ${e.message}`);
     process.exit(2);
@@ -3379,11 +3694,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const redact = (t) => (secret ? String(t).split(secret).join("[REDACTED]") : String(t));
   try {
     const r = await runHarness(o);
+    await mockSigner?.close();
     console.log(redact(formatReport(r.report)));
     if (r.aborted.length) console.log(redact(`aborted boots: ${r.aborted.join("; ")}`));
     console.log(`record: ${r.out}\nworking files: ${r.work}`);
     process.exit(r.report.exit);
   } catch (e) {
+    await mockSigner?.close();
     console.error(redact(`harness: ${e.stack || e.message}`));
     if (e.recordOut && e.stoppedRun) console.error(redact(`stopped run, sealed as a record (manifest.stopped.reason ${e.stoppedRun.reason}, never a pass): ${e.recordOut}`));
     process.exit(2);

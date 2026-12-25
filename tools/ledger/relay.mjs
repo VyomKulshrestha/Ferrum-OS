@@ -732,7 +732,7 @@ export class Relay {
     try {
       r = await runLadder({
         url: this.signerUrl, bodyBytes: Buffer.from(JSON.stringify(body)), key, retry: this.retry, pacer: this.pacer, pacerMaxWaitMs: this.pacerMaxWaitMs, clock: this.clock,
-        cancelled: () => (this.stopped ? NOT_SENT_REASONS.stopped : this.signerSilent ? NOT_SENT_REASONS.silent : this.pacer?.budgetHit ? NOT_SENT_REASONS.budget : null),
+        cancelled: () => (this.stopped || this.pacer?.stopped ? NOT_SENT_REASONS.stopped : this.signerSilent ? NOT_SENT_REASONS.silent : this.pacer?.budgetHit ? NOT_SENT_REASONS.budget : null),
         onFirstSend: (sentMs) => {
           // As in stage 2: no step has two verdict requests open at once; if
           // it happens, the record shows it.
@@ -787,7 +787,7 @@ export class Relay {
       this.callBack(conn, body, internal.reached, () => this.onVerdictResult?.({ internalError: internal }));
       return this.send(conn, "ERR UNREACHABLE 0");
     }
-    this.callBack(conn, body, true, () => this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: r.sent_ms, receivedMs: r.received_ms, replyText: r.text, request: body, key, line }));
+    this.callBack(conn, body, true, () => this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: r.sent_ms, receivedMs: r.received_ms, replyText: r.text, request: body, key, line, step }));
     return this.answerVerdict(conn, r);
   }
 

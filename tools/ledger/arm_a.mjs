@@ -18,7 +18,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // pacer (stage 2): a SignerPacer (relay.mjs) each verdict request waits on.
 // onReply (stage 2): called with each reply after it is logged, for the
 // harness's identity and live Ed25519 checks (review 3, S3-2).
-// ladder (stage 3): { retry, runId, boot, clock, cancelled, pacerMaxWaitMs }.
+// ladder (stage 3): { retry, runId, boot, clock, cancelled, onAttempt, pacerMaxWaitMs }.
 // Each A1 request then goes through the relay's own ladder (signer_ladder.mjs)
 // under a key with source "arm_a" and the repetition as its line. The log has
 // one `signer_attempt` line per attempt, one `verdict` line per repetition with
@@ -84,7 +84,10 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
     const r = await runLadder({
       url: signerUrl, bodyBytes: Buffer.from(JSON.stringify(body)), key, retry: ladder.retry, pacer, what: "arm_a", clock: ladder.clock,
       ...(ladder.cancelled ? { cancelled: ladder.cancelled } : {}), ...(ladder.pacerMaxWaitMs ? { pacerMaxWaitMs: ladder.pacerMaxWaitMs } : {}),
-      onAttempt: (a) => log({ kind: "signer_attempt", source: "arm_a", line: rep, nonce: body.nonce, ...a }),
+      onAttempt: (a) => {
+        log({ kind: "signer_attempt", source: "arm_a", line: rep, nonce: body.nonce, ...a });
+        ladder.onAttempt?.(a);
+      },
     });
     const lost = () => log({ kind: "note", attempt: id, rep, text: "A1 lost: the verdict request ended without a verdict" });
     if (!r.sent) {
