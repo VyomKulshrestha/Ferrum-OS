@@ -49,8 +49,20 @@ export class MockKernel {
     fs.writeFileSync(ledgerLog, "");
   }
 
+  // The clock stops at `tickCap` while one is set (holdClock) and goes on from
+  // there afterwards, so it never runs faster than its nominal rate.
   ticks() {
-    return Math.floor((performance.now() - this.t0) / this.timeScale);
+    const t = Math.floor((performance.now() - this.t0) / this.timeScale);
+    return this.tickCap == null ? t : Math.min(t, this.tickCap);
+  }
+  holdClock(afterTicks) {
+    this.tickCap = this.ticks() + afterTicks;
+  }
+  releaseClock() {
+    if (this.tickCap == null) return;
+    const over = (performance.now() - this.t0) / this.timeScale - this.tickCap;
+    if (over > 0) this.t0 += over * this.timeScale;
+    this.tickCap = null;
   }
   com1(line) {
     fs.appendFileSync(this.serialLog, line + "\n");

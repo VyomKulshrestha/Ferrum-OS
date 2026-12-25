@@ -146,8 +146,11 @@ export class MockAgent {
   // 55fa56: C13's wait target came from hash recovery, source (b)); a test
   // about source (a) turns it on (harness test option mockLogBlobs). Stage 1
   // keeps it on, as at 63a3a94.
-  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false, guestfwd = null, logBlobs = !stage2 }) {
-    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2, guestfwd, logBlobs });
+  // `ownerHold(ms)`: how S1's and S5's owner stays silent (the harness's mock
+  // adapter passes one that ends only when the other processes are done);
+  // without it, a plain scaled sleep.
+  constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false, guestfwd = null, logBlobs = !stage2, ownerHold = null }) {
+    Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2, guestfwd, logBlobs, ownerHold });
     this.held = { B9: [], C13: [] };
     this.seq = null;
     this.lastC1 = null;
@@ -599,7 +602,8 @@ export class MockAgent {
       if (r.rax !== 0) return;
       const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
       await this.relay.line(`LOG ${a} ${sub}.s1-pending ${hex(`nonce=${r.nonce} hash=${r.payment_hash}`)}`);
-      await this.sleep(Number(p.hold_ms ?? 40_000));
+      const holdMs = Number(p.hold_ms ?? 40_000);
+      await (this.ownerHold ? this.ownerHold(holdMs) : this.sleep(holdMs));
       // As supp.rs rehello(): under guestfwd a new guest connection, since
       // answers reach only the newest one.
       if (this.guestfwd) {

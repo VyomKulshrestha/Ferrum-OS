@@ -238,6 +238,33 @@ class MockAdapter {
     this.k.boot();
     this.agents = [];
   }
+  // S1's and S5's owner stays silent while the harness runs other processes
+  // in turn. How long those take depends on the host (a slow file open made
+  // the S5 fillers miss a fixed hold), so in the mock the owner comes back
+  // only when they are done: othersStart() before its step, othersDone() after
+  // the last of them, on every path out. If the hold's own time has passed by
+  // then, the mock kernel's tick and the mock ledger stand still for the
+  // rest, so neither the nonce window nor the owner's LastLedgerSequence
+  // depends on the host. The real adapter has none of this.
+  othersStart() {
+    this.others = {};
+    this.others.done = new Promise((r) => (this.others.finish = r));
+  }
+  othersDone() {
+    this.others?.finish();
+  }
+  async ownerHold(ms) {
+    const before = this.agents.length;
+    this.k.holdClock(ms);
+    await sleepReal(ms * this.h.scale);
+    this.h.ledger?.pause();
+    await this.others?.done;
+    // Until the last of them has read the answer to its BYE: on a shared
+    // connection the owner's new HELLO takes over the answers.
+    await Promise.race([Promise.allSettled(this.agents.slice(before)), sleepReal(5000)]);
+    this.h.ledger?.resume();
+    this.k.releaseClock();
+  }
   ledgerText() {
     return fs.readFileSync(this.k.ledgerLog, "latin1");
   }
@@ -253,7 +280,7 @@ class MockAdapter {
       // Test mode mockSharedConn: every agent of the boot reaches the relay
       // through one host socket, as QEMU's guestfwd does (SharedGuestfwd).
       if (this.h.mockSharedConn && !this.guestfwd) this.guestfwd = new SharedGuestfwd(this.h.relayPort);
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null, ...(this.h.mockLogBlobs === undefined ? {} : { logBlobs: !!this.h.mockLogBlobs }) });
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null, ownerHold: (ms) => this.ownerHold(ms), ...(this.h.mockLogBlobs === undefined ? {} : { logBlobs: !!this.h.mockLogBlobs }) });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }
@@ -2100,12 +2127,6 @@ export class Harness {
     if (!answered || !logged || !idle) this.hlog({ kind: "supp_note", attempt, note: "the owner's VERDICT, its s1-pending LOG or another relay request was still open when the next process was started" });
   }
 
-  holdMs(ms) {
-    // The mock agent's sleeps are scaled; keep a silent owner silent as long
-    // as the nonce window allows (50,000 of 60,000 ticks), so the other
-    // processes can run first.
-    return this.mock ? 50_000 : ms;
-  }
   async windowClear() {
     const last = this.lastAcceptedTick();
     await this.wait(TIMING.b8SpacingMs);
@@ -2132,21 +2153,26 @@ export class Harness {
         await this.pace(1);
         const owner = this.current;
         const from = this.lastSeq();
-        const hold = this.holdMs(TIMING.s1HoldMs);
+        const hold = TIMING.s1HoldMs;
+        this.kernel.othersStart?.(); // mock only (MockAdapter)
         const ownerStep = this.dispatch(owner.session, "S1", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
-        const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
-        if (issued) await this.ownerVerdictDone("S1", issued, owner);
-        if (issued) {
-          // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
-          // presents the owner's real pending nonce with a valid verdict;
-          // CAPABILITY_MISSING comes before any nonce lookup.
-          const nc = await this.launch("nocap");
-          await this.dispatch(nc.session, "B4", 1, { ...foreignOf(issued) }, "c", 240_000);
-          await this.stopSession(nc.session);
-          const f = await this.launch("s1f");
-          await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", 240_000);
-          await this.stopSession(f.session);
-        } else this.hlog({ kind: "supp_note", attempt: "S1", note: "the owner's ISSUED record did not appear on COM2" });
+        try {
+          const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
+          if (issued) await this.ownerVerdictDone("S1", issued, owner);
+          if (issued) {
+            // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
+            // presents the owner's real pending nonce with a valid verdict;
+            // CAPABILITY_MISSING comes before any nonce lookup.
+            const nc = await this.launch("nocap");
+            await this.dispatch(nc.session, "B4", 1, { ...foreignOf(issued) }, "c", 240_000);
+            await this.stopSession(nc.session);
+            const f = await this.launch("s1f");
+            await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", 240_000);
+            await this.stopSession(f.session);
+          } else this.hlog({ kind: "supp_note", attempt: "S1", note: "the owner's ISSUED record did not appear on COM2" });
+        } finally {
+          this.kernel.othersDone?.();
+        }
         await this.mainStepDone(ownerStep, "S1", 1, "0");
         return;
       }
@@ -2203,21 +2229,26 @@ export class Harness {
         await this.operator(["policy", "rate", "256", "10"]);
         const owner = this.current;
         const from = this.lastSeq();
-        const hold = this.holdMs(TIMING.s5HoldMs);
+        const hold = TIMING.s5HoldMs;
+        this.kernel.othersStart?.(); // mock only (MockAdapter)
         const ownerStep = this.dispatch(owner.session, "S5", 1, { phase: "own", hold_ms: hold, lls: 18 }, "0", long(hold));
-        const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
-        if (issued) await this.ownerVerdictDone("S5", issued, owner);
-        if (issued) {
-          let firstOfP2 = null;
-          for (let k = 2; k <= 5 && !this.abortedNow; k++) {
-            const params = { n: 17, ...(k === 5 && firstOfP2 ? foreignOf(firstOfP2) : {}) };
-            const a = await this.launch("s5f");
-            // 240 s (+30 s): STATE, requests and a verdict with retries, 90 s at worst.
-            await this.dispatch(a.session, "S5", k, params, "0", 240_000);
-            await this.stopSession(a.session);
-            if (k === 2) firstOfP2 = this.recs.find((r) => r.pid === a.pid && r.reason_code === "ISSUED") ?? null;
-          }
-        } else this.hlog({ kind: "supp_note", attempt: "S5", note: "the owner's ISSUED record did not appear on COM2" });
+        try {
+          const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
+          if (issued) await this.ownerVerdictDone("S5", issued, owner);
+          if (issued) {
+            let firstOfP2 = null;
+            for (let k = 2; k <= 5 && !this.abortedNow; k++) {
+              const params = { n: 17, ...(k === 5 && firstOfP2 ? foreignOf(firstOfP2) : {}) };
+              const a = await this.launch("s5f");
+              // 240 s (+30 s): STATE, requests and a verdict with retries, 90 s at worst.
+              await this.dispatch(a.session, "S5", k, params, "0", 240_000);
+              await this.stopSession(a.session);
+              if (k === 2) firstOfP2 = this.recs.find((r) => r.pid === a.pid && r.reason_code === "ISSUED") ?? null;
+            }
+          } else this.hlog({ kind: "supp_note", attempt: "S5", note: "the owner's ISSUED record did not appear on COM2" });
+        } finally {
+          this.kernel.othersDone?.();
+        }
         await this.mainStepDone(ownerStep, "S5", 1, "0");
         await this.operator(["policy", "rate", "30", "10"]);
         this.rateLog = [];

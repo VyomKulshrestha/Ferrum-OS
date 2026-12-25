@@ -31,7 +31,16 @@ export class MockLedger {
   start() {
     this.timer = setInterval(() => this.close(), this.closeMs);
   }
+  // No ledger closes until resume(); requests are answered as usual.
+  pause() {
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+  resume() {
+    if (!this.timer && !this.stopped) this.start();
+  }
   stop() {
+    this.stopped = true;
     clearInterval(this.timer);
     return new Promise((r) => (this.server ? this.server.close(() => r()) : r()));
   }
