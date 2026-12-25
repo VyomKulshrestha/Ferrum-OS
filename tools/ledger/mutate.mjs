@@ -3,15 +3,21 @@
 // `node --test tools/ledger/test/`, restores the file, and reports whether
 // the tests noticed (killed) or not (survived). m1 to m16 are the
 // independent review's mutations, mapped to the current code; m17 onwards
-// cover checks added in this round.
+// cover checks added in this round, m39 onwards the checks of stage 3.
 //
 //   node tools/ledger/mutate.mjs [m1,m2,...]
-// Run from the repository root. Each mutation runs the whole test suite.
+// Run from the repository root. Each mutation up to m38 runs the whole test
+// suite, each later one the test file named with it.
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 
 const V = "tools/ledger/verify_offline.mjs";
 const A = "tools/ledger/attempts_eval.mjs";
+const S3 = "tools/ledger/stage3.mjs";
+const CHECKS3 = ["tools/ledger/test/stage3_checks.test.mjs"];
+const SELECTION3 = ["tools/ledger/test/stage3_selection.test.mjs"];
+// [id, name, file, from, to, tests]; tests: the test files to run, the whole
+// suite if absent.
 export const MUTATIONS = [
   ["m1", "check 8: signed verdict subject = run subject", V, 'if (r.local_decision === "signed" && v.subject !== subjectOfPid(r.pid)) fail(8', "if (false) fail(8"],
   ["m2", "check 9: verdict decision must be allow", V, 'if (v.decision !== "allow") fail(9', "if (false) fail(9"],
@@ -51,12 +57,110 @@ export const MUTATIONS = [
   ["m36", "B5 (b): the kernel's audit line for each gated call", A, "if (!has(`[AUDIT] PermissionDenied: gated syscall ${n}", "if (false && !has(`[AUDIT] PermissionDenied: gated syscall ${n}"],
   ["m37", "B4: the kernel's audit line for the refused Exec", A, "if (!has(`[AUDIT] PermissionDenied: ring3 exec denied", "if (false && !has(`[AUDIT] PermissionDenied: ring3 exec denied"],
   ["m38", "check 11: a signed record must be for the attempt's 1,000 drops to D1, fee 12", A, "if (tx && (BigInt(tx.amount) !== 1000n", "if (false && (BigInt(tx.amount) !== 1000n"],
+  // ---- stage 3 (m39 on): one for each check of stage3.mjs, and the places that
+  // carry its readings. Their tests need no dry run made by the mutated code, so
+  // each runs one test file and not the whole suite.
+  ["m39", "Node version of the record", S3, "return ok ? [] : [`stage 3: the record", "return true ? [] : [`stage 3: the record", CHECKS3],
+  ["m40", "the manifest names the retry ladder", S3, "if (manifest?.retry === undefined) out.push(", "if (false) out.push(", CHECKS3],
+  ["m41", "no override of a pinned block", S3, "if (manifest?.[k] !== undefined && !same(manifest[k], pins[k] ?? null)) out.push(", "if (false) out.push(", CHECKS3],
+  ["m42", "the pins file the run was made with", S3, "if (manifest?.pins_stage3_sha256 !== pinsSha) out.push(", "if (false) out.push(", CHECKS3],
+  ["m43", "reading 24: the number names a VERDICT line", S3, "if (!l) fail(", "if (!l) void (", CHECKS3],
+  ["m44", "reading 24: the body is what the VERDICT line asked for", S3, "if (differs.length) fail(", "if (false) fail(", CHECKS3],
+  ["m45", "reading 24: arm A's number is its repetition", S3, "} else if (r.line !== e.rep) fail(", "} else if (false) fail(", CHECKS3],
+  ["m46", "reading 24: a key on every line", S3, "if (x.e.idempotency_key === undefined || x.e.idempotency_key === null) fail(", "if (false) fail(", CHECKS3],
+  ["m47", "reading 24: the key is the computed one", S3, "else if (key !== null && x.e.idempotency_key !== key) fail(", "else if (false) fail(", CHECKS3],
+  ["m48", "reading 24: the source of a line", S3, "if (x.e.source !== undefined && x.e.source !== r.source) fail(", "if (false) fail(", CHECKS3],
+  ["m49", "reading 24: the nonce of an attempt line", S3, "if (x !== r && x.e.nonce !== q.nonce) fail(", "if (false) fail(", CHECKS3],
+  ["m50", "reading 24: two requests with one key", S3, "if (byKey.has(e.idempotency_key)) fail(", "if (false) fail(", CHECKS3],
+  ["m51", "reading 24: attempt lines without a request", S3, "    fail(`${o.list[0].where}: ", "    void (`${o.list[0].where}: ", CHECKS3],
+  ["m52", "reading 24: a request has attempt lines", S3, "if (!A.length) return fail(", "if (!A.length) return void (", CHECKS3],
+  ["m53", "reading 24: attempts numbered without a gap", S3, "if (A.some((a, i) => a.n !== i + 1)) fail(", "if (false) fail(", CHECKS3],
+  ["m54", "reading 24: the number of attempts", S3, "if (e.attempts !== A.length) fail(", "if (false) fail(", CHECKS3],
+  ["m55", "reading 24: at most the pinned attempts", S3, "if (A.length > limits.length) fail(", "if (false) fail(", CHECKS3],
+  ["m56", "reading 24: one body on all attempts", S3, "if (shas.size > 1) fail(", "if (false) fail(", CHECKS3],
+  ["m57", "reading 24: body_sha256 is that of the logged request", S3, "else if (!bodyShas(r.request).includes(A[0].body_sha256)) fail(", "else if (false) fail(", CHECKS3],
+  ["m58", "reading 24: the request's send time is attempt 1's", S3, "if (first === null || sentAt(e) === null || Math.abs(sentAt(e) - first) > 1) fail(", "if (false) fail(", CHECKS3],
+  ["m59", "reading 24: the time limit of an attempt", S3, "if (!(Math.abs(a.timeout_ms - want) <= 2)) fail(", "if (false) fail(", CHECKS3],
+  ["m60", "reading 24: nothing sent after a reply that ends the ladder", S3, "if (i < A.length - 1 && !again) fail(", "if (false) fail(", CHECKS3],
+  ["m61", "reading 24: answered_on_attempt", S3, "if ((e.answered_on_attempt ?? null) !== by) fail(", "if (false) fail(", CHECKS3],
+  ["m62", "reading 25: the number of start attempts", S3, "if (starts.length > health.start_attempts) fail(", "if (false) fail(", CHECKS3],
+  ["m63", "reading 25: the gap between start attempts", S3, "if (!(gap >= startGapMs - 2)) fail(", "if (false) fail(", CHECKS3],
+  ["m64", "reading 25: the pinned health URL", S3, "if (other) fail(", "if (false) fail(", CHECKS3],
+  ["m65", "reading 25: a boot with requests has signer_ready", S3, "      fail(`${b.dir}: no signer_ready line", "      void (`${b.dir}: no signer_ready line", CHECKS3],
+  ["m66", "reading 25: a start attempt before signer_ready", S3, "if (!starts.length) fail(", "if (false) fail(", CHECKS3],
+  ["m67", "reading 25: a health line before signer_ready", S3, "if (!health1) fail(", "if (!health1) void (", CHECKS3],
+  ["m68", "reading 25: the health reply says ready", S3, "else if (!isReadyReply(health1, serviceVersion)) fail(", "else if (false) fail(", CHECKS3],
+  ["m69", "reading 25: the version on signer_ready", S3, "if (ready.service_version !== serviceVersion) fail(", "if (false) fail(", CHECKS3],
+  ["m70", "reading 25: signer_ready has a time", S3, "if (t === null) fail(`${b.dir}: the signer_ready", "if (false) fail(`${b.dir}: the signer_ready", CHECKS3],
+  ["m71", "reading 25: no request before signer_ready", S3, "if (early.length) fail(", "if (false) fail(", CHECKS3],
+  ["m72", "reading 25: a request without a send time", S3, "if (untimed.length) fail(", "if (false) fail(", CHECKS3],
+  ["m73", "reading 13: an export has a send time", S3, "if (t === null) return fail(`${where}: a chain export", "if (t === null) return void (`${where}: a chain export", CHECKS3],
+  ["m74", "reading 13: the end and run-end exports wait", S3, "if (after && !(t >= after.t + delayMs - 2)) fail(", "if (false) fail(", CHECKS3],
+  ["m75", "reading 26: one verdict per key", S3, "for (const [key, t] of texts) if (t.size > 1) fail(", "for (const [key, t] of texts) if (false) fail(", CHECKS3],
+  ["m76", "reading 26: an event named under one key only", S3, "for (const [seq, s] of seqs) if (s.size > 1) fail(", "for (const [seq, s] of seqs) if (false) fail(", CHECKS3],
+  ["m77", "reading 26: events per nonce", S3, "if (c && evs.length > c.length) fail(", "if (false) fail(", CHECKS3],
+  ["m78", "reading 26: a nonce on several lines outside S1 is noted", S3, "if (list.length > 1 && !list.some(inS1)) notes.push(", "if (false) notes.push(", CHECKS3],
+  ["m79", "reading 27: an attempt's outcome and error", S3, "      if (wrong) fail(`${x.where}: ${wrong}`);", "      if (false) fail(`${x.where}: ${wrong}`);", CHECKS3],
+  ["m80", "reading 27: the reasons for a cut", S3, "if (cut !== null && !LADDER_CUTS.includes(cut)) fail(", "if (false) fail(", CHECKS3],
+  ["m81", "reading 27: an internal error is named in both lines", S3, "if ((cut === \"internal_error\") !== (A.at(-1)?.outcome === \"INTERNAL_ERROR\")) fail(", "if (false) fail(", CHECKS3],
+  ["m82", "reading 27: no cut on an answered request", S3, "      if (cut !== null) fail(", "      if (false) fail(", CHECKS3],
+  ["m83", "reading 27: no missing_verdict for an answered request", S3, "if (r.missing.length) fail(", "if (false) fail(", CHECKS3],
+  ["m84", "reading 27: one missing_verdict per request without a verdict", S3, "if (r.missing.length !== 1) fail(", "if (false) fail(", CHECKS3],
+  ["m85", "reading 27: the fields of a missing_verdict", S3, "if (m[k] !== want) wrong.push(", "if (false) wrong.push(", CHECKS3],
+  ["m86", "reading 27: a missing_verdict carries no signature", S3, "if (\"signature\" in m || \"proof\" in m) wrong.push(", "if (false) wrong.push(", CHECKS3],
+  ["m87", "reading 27: the reason code", S3, "if (m.reason_code !== reason) wrong.push(", "if (false) wrong.push(", CHECKS3],
+  ["m88", "reading 27: the outcomes of the attempts", S3, "if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push(", "if (false) wrong.push(", CHECKS3],
+  ["m89", "reading 27: a missing_verdict without a request", S3, "for (const x of strayMissing) fail(", "for (const x of []) fail(", CHECKS3],
+  ["m90", "reading 28: a hash without a text", S3, "if (e.reply_sha256) fail(", "if (false) fail(", CHECKS3],
+  ["m91", "reading 28: the hash of a reply text", S3, "  else fail(`${where}: reply_sha256 is not", "  else void (`${where}: reply_sha256 is not", CHECKS3],
+  ["m92", "reading 28: the request's reply is its last attempt's", S3, "if ((object(j) || object(reply)) && !same(j, reply)) fail(", "if (false) fail(", CHECKS3],
+  ["m93", "reading 28: the request's status is its last attempt's", S3, "if ((r.e.status ?? 0) !== (last.status ?? 0)) fail(", "if (false) fail(", CHECKS3],
+  ["m94", "reading 28: signed replies under one key are the same bytes", S3, "if (x.e.reply_text !== a.e.reply_text || x.e.status !== a.e.status) fail(", "if (false) fail(", CHECKS3],
+  ["m95", "reading 29: a 409 or a 400 for the key", S3, "const texts = v ? [", "const texts = false ? [", CHECKS3],
+  ["m96", "reading 29: a verdict for another request", S3, "if (c[k] !== r.request[k]) texts.push(", "if (false) texts.push(", CHECKS3],
+  ["m97", "reading 29: the harness's violation line", S3, "if (found && stopOn && !boots.some(", "if (false && !boots.some(", CHECKS3],
+  ["m98", "reading 29: nothing scheduled after a violation", S3, "if (later.length) out.push(", "if (false) out.push(", CHECKS3],
+  ["m99", "reading 30: a revoke or restore has a send time", S3, "if (sentAt(e) === null) errors.push(`reading 30", "if (false) errors.push(`reading 30", CHECKS3],
+  ["m100", "reading 30: no revoke or restore inside a ladder", S3, "if (c) errors.push(`reading 30", "if (false) errors.push(`reading 30", CHECKS3],
+  ["m101", "9.1: the body hash of a step", S3, "if (!bodyShas(e.request ?? {}).includes(e.body_sha256)) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m102", "9.1: the intent digest of a step", S3, "if (e.intent_sha256 !== bodyShas(e.request ?? {})[1]) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m103", "9.1: the outcome of a step", S3, "    if (wrong) s.bad.push(wrong);", "    if (false) s.bad.push(wrong);", CHECKS3],
+  ["m104", "9.1: a step is a single try", S3, "if (timeoutMs !== null && e.timeout_ms !== timeoutMs) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m105", "9.1: no event a step may not leave", S3, "if (n > max) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m106", "9.1: a replay names an answered request", S3, "      s.bad.push(`it repeats key", "      void (`it repeats key", CHECKS3],
+  ["m107", "9.1: a replay follows the verdict it repeats", S3, "if (!(sentAt(x.e) > (receivedAt(o.e) ?? Infinity))) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m108", "9.1: a replay is byte-identical", S3, "if (p.signed) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m109", "9.1: I3 and I4 under arm A's subject", S3, "if (q.subject !== `${subject}-arma`) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m110", "9.1: I3 and I4 with a new nonce", S3, "if (usedNonces.has(q.nonce)) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m111", "9.1: I3 and I4 forced to deny", S3, "if (q.force_rule !== \"deny\") s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m112", "9.1: a step the table does not have", S3, "if (!Object.hasOwn(steps, String(x.e.step))) errors.push(", "if (false) errors.push(", CHECKS3],
+  ["m113", "9.1: a step that never ran is lost", S3, "s.gone.push(n ? `not sent", "void (n ? `not sent", CHECKS3],
+  ["m114", "9.1: a repetition too many", S3, "if (rep > wanted && !(id === \"I5\" && !replayAfterRevoke && rep === 1)) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m115", "9.1: a request too many", S3, "if (list.length > spec.requests) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m116", "9.1: a request too few", S3, "else if (list.length < spec.requests) s.gone.push(", "else if (false) s.gone.push(", CHECKS3],
+  ["m117", "9.1: I1 sends the body it repeats", S3, "if (!same(e.request, o.r.request) || e.body_sha256 !== o.a.body_sha256) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m118", "9.1: I2 changes the amount only", S3, "if (!same(e.request, { ...o.r.request, amount_drops: \"2000\" })) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m119", "9.1: no verdict for I2", S3, "if (p.verdict) return s.bad.push(`HTTP ${p.status} with a signed verdict for another", "if (false) return s.bad.push(`HTTP ${p.status} with a signed verdict for another", CHECKS3],
+  ["m120", "9.1: I3's key in upper case", S3, "if (key !== null && e.idempotency_key !== key.toUpperCase()) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m121", "9.1: no verdict for I3", S3, "if (p.verdict) return s.bad.push(`HTTP ${p.status} with a signed verdict under", "if (false) return s.bad.push(`HTTP ${p.status} with a signed verdict under", CHECKS3],
+  ["m122", "9.1: I4's key", S3, "if (key !== null && y.e.idempotency_key !== key) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m123", "9.1: I4's two requests are equal", S3, "if (c.idempotency_key !== d.idempotency_key || c.body_sha256 !== d.body_sha256) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m124", "9.1: I4's two requests at the same moment", S3, "if (!(sentAt(c) < until(d) && sentAt(d) < until(c))) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m125", "9.1: I4's two verdicts are equal", S3, "if (signed.length === 2 && (c.reply_text !== d.reply_text || c.status !== d.status)) return s.bad.push(", "if (false) return s.bad.push(", CHECKS3],
+  ["m126", "9.1: I5 follows C13's revoke", S3, "if (!crossed) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m127", "9.1: I5's signed 423 names an event of its own", S3, "if (claimsOf(j)?.a2a_pass_seq === claimsOf(parse(o.a.reply_text))?.a2a_pass_seq) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m128", "reading 32: a signature without a verdict is listed", S3, "if (!cited) signedWithout.push(", "if (false) signedWithout.push(", CHECKS3],
+  ["m129", "7.1: a stopped run gives no comparison number", S3, "number: stopped ? null : {", "number: false ? null : {", CHECKS3],
+  ["m130", "stage 3: the build identity", "tools/ledger/stage2.mjs", "else if (b[sp.build_id_claim] !== sp.build_id) fail(0", "else if (false) fail(0", CHECKS3],
+  ["m131", "stage 3: one signed reply for two keys", "tools/ledger/stage2.mjs", "if (have.jcs === jcs && three && have.it.entry.idempotency_key !== it.entry.idempotency_key) {", "if (false) {", CHECKS3],
+  ["m132", "stage 3: the readings' errors reach the report", V, "for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);", "void s3.errors;", SELECTION3],
+  ["m133", "a lost idempotency step makes the record lost", V, "|| R.stage3?.idempotency_tests.lost.length ? 5", "? 5", SELECTION3],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {
   const only = process.argv[2] ? new Set(process.argv[2].split(",")) : null;
   const rows = [];
-  for (const [id, name, file, from, to] of MUTATIONS) {
+  for (const [id, name, file, from, to, tests = ["tools/ledger/test/"]] of MUTATIONS) {
     if (only && !only.has(id)) continue;
     const orig = fs.readFileSync(file, "utf8");
     if (!orig.includes(from)) {
@@ -64,14 +168,14 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledge
       console.log(rows.at(-1));
       continue;
     }
-    fs.writeFileSync(file, orig.replace(from, to));
+    fs.writeFileSync(file, orig.replace(from, () => to));
     // Verifier-only mutations re-verify the dry runs of the last test run;
     // harness and mock mutations run the harness again.
-    const reuse = /verify_offline|attempts_eval|chain|envelope/.test(file);
+    const reuse = /verify_offline|attempts_eval|chain|envelope|stage[23]\.mjs/.test(file);
     const env = { ...process.env, LEDGER_TEST_REUSE_RUNS: reuse ? "1" : "0" };
     let out = "";
     try {
-      out = execFileSync(process.execPath, ["--test", "tools/ledger/test/"], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: 3_600_000 });
+      out = execFileSync(process.execPath, ["--test", ...tests], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: 3_600_000 });
     } catch (e) {
       out = (e.stdout || "") + (e.stderr || "");
     } finally {
