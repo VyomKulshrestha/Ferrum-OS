@@ -158,7 +158,7 @@ test("--restore-subject: restores a revoked S once; refuses when S is not revoke
   const runId = "dev-restore-d5e6f7";
   const subject = `ferrum-s2-${runId}-agent`;
   const out = path.join(tmp, "restore-run");
-  const opts = { runId, harnessKeyFile: keyFile, signerUrl: url, signerDid: didFile, mock: true, timeScale: 0.02, out, logDir: path.join(tmp, "restore-log-1") };
+  const opts = { runId, stage: 2, harnessKeyFile: keyFile, signerUrl: url, signerDid: didFile, mock: true, timeScale: 0.02, out, logDir: path.join(tmp, "restore-log-1") };
   // S revoked by a keyed revoke (as a killed run would leave it).
   const rv = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": keys.harnessKey }, body: JSON.stringify({ action: "revoke", subject }) });
   assert.equal(rv.status, 200);

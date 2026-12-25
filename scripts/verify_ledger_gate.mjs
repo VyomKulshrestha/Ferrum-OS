@@ -255,11 +255,24 @@ export function stage3StartProblems(P, version = process.versions.node) {
 // same Ed25519 key). The only signer URL a real boot may use is the pins
 // file's verdict_url.
 export const RELICTEK_DID_FILE = path.join(REPO, "tools", "ledger", "relictek", "did.json");
-// A remote signer's URL: RelicTek's, or a loopback mock in a dry run (--mock).
+// A remote signer's URL: RelicTek's for a real boot, and only a loopback mock's
+// in a dry run (--mock). A dry run skips what refuses a real one (null pins, the
+// pins file's hash, the Node version) and paces a scaled window, so it must
+// never reach his host (stage 3 review, A1).
 export function remoteSignerUrlOk(url, mock, stage = 2) {
-  if (url === remotePins(stage).verdict_url) return true;
-  return !!mock && /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/sir\/verdict$/.test(url);
+  if (mock) return /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/sir\/verdict$/.test(url);
+  return url === remotePins(stage).verdict_url;
 }
+// The chain and health addresses that go with a signer's URL: the pinned ones
+// for his, else the mock's own. `problem` names one a dry run may not use.
+export function signerAddresses(signerUrl, P, mock) {
+  const base = new URL(signerUrl).origin, hisSigner = signerUrl === P.verdict_url;
+  const chainUrl = hisSigner ? P.chain_url : `${base}/api/v1/a2a/pass?format=raw&download=1`;
+  const healthUrl = hisSigner ? P.health_url : `${base}/health`;
+  const other = mock ? [["chain", chainUrl], ["health", healthUrl]].find(([, u]) => u && !/^http:\/\/127\.0\.0\.1:\d+\//.test(u)) : null;
+  return { base, hisSigner, chainUrl, healthUrl, problem: other ? `the ${other[0]} URL ${other[1]} is not on loopback, and a mock run (--mock) uses loopback only` : null };
+}
+const urlRule = (mock, stage) => (mock ? "a mock run (--mock) may use only a signer on http://127.0.0.1" : `a real boot may use only ${remotePins(stage).verdict_url}`);
 
 // Each stage has its own subjects, ferrum-s<stage>-<run id>-agent, so no run
 // touches a subject of another stage.
@@ -489,10 +502,13 @@ export class Harness {
   // ---- setup ------------------------------------------------------------------
   async setup() {
     if (this.remote) {
-      if (!remoteSignerUrlOk(this.signerUrl, this.mock, this.stage)) throw new Error(`refusing signer URL ${this.signerUrl}: a real boot may use only ${remotePins(this.stage).verdict_url}; a loopback mock only with --mock`);
+      if (!remoteSignerUrlOk(this.signerUrl, this.mock, this.stage)) throw new Error(`refusing signer URL ${this.signerUrl}: ${urlRule(this.mock, this.stage)}`);
       // The stage's pins file must be the pinned one for any non-mock run.
       // `stage2Pins` holds the pins of the remote stage in use, 2 or 3.
       this.stage2Pins = (this.stage3 ? this.testStage3Pins : this.testStage2Pins) ?? remotePins(this.stage);
+      this.signerUrl = this.signerUrl.trim();
+      const at = signerAddresses(this.signerUrl, this.stage2Pins, this.mock);
+      if (at.problem) throw new Error(`refusing to start: ${at.problem}`);
       if (this.stage3 && !this.mock) {
         const p = stage3StartProblems(this.stage2Pins);
         if (p.length) throw new Error(`refusing to start: ${p.join("; ")}`);
@@ -567,18 +583,14 @@ export class Harness {
       // No stand-in: the remote signer's URL; every request to it is paced
       // (his limit is 120 per 60 s; ours stays at or under 100).
       this.keys = { harnessKey: this.secret };
-      this.signerUrl = this.signerUrl.trim();
-      this.signerBase = new URL(this.signerUrl).origin;
       // His signer: every pinned value from the stage's pins file. A loopback
       // mock in a dry run: its own chain and health URL and the keys of its DID
       // document.
       const P = this.stage2Pins;
-      this.hisSigner = this.signerUrl === P.verdict_url;
-      this.chainUrl = this.hisSigner ? P.chain_url : `${this.signerBase}/api/v1/a2a/pass?format=raw&download=1`;
+      ({ base: this.signerBase, hisSigner: this.hisSigner, chainUrl: this.chainUrl, healthUrl: this.healthUrl } = signerAddresses(this.signerUrl, P, this.mock));
       // --max-signer-requests: the run's budget of requests to his host
       // (null: none). Used up: the run ends with RunStop "request_budget".
       // Stage 3: the pinned number unless a development run gives another.
-      this.healthUrl = this.hisSigner ? P.health_url : `${this.signerBase}/health`;
       const asked = this.maxSignerRequests ?? (this.stage3 ? P.max_signer_requests : null);
       const budget = asked == null ? null : Number(asked);
       if (budget !== null && !(Number.isInteger(budget) && budget > 0)) throw new Error(`--max-signer-requests must be a positive whole number (got ${this.maxSignerRequests})`);
@@ -796,9 +808,9 @@ export class Harness {
   }
 
   // Stage 2: S's last revoke or restore event in an export, or null.
-  lastRevocationEvent(events) {
+  lastRevocationEvent(events, subject = this.subject) {
     let last = null;
-    for (const ev of events ?? []) if (ev.actor === this.subject && /^SLOQ_(CASCADE_REVOCATION_ISSUED|SUBJECT_RESTORED)$/.test(ev.event_type)) last = ev;
+    for (const ev of events ?? []) if (ev.actor === subject && /^SLOQ_(CASCADE_REVOCATION_ISSUED|SUBJECT_RESTORED)$/.test(ev.event_type)) last = ev;
     return last;
   }
 
@@ -3268,8 +3280,11 @@ export function planRun(o) {
   if (!o.signerUrl) return { lines: [], problems: ["--plan is for stage 2 (--stage 2) and stage 3 (--stage 3)"] };
   const mock = !!o.mock;
   const stage = Number(o.stage) === 3 ? 3 : 2;
-  if (!remoteSignerUrlOk(o.signerUrl, mock, stage)) problems.push(`the signer URL ${o.signerUrl} is refused: a real boot may use only ${remotePins(stage).verdict_url}`);
+  if (!remoteSignerUrlOk(o.signerUrl, mock, stage)) problems.push(`the signer URL ${o.signerUrl} is refused: ${urlRule(mock, stage)}`);
   const P = (stage === 3 ? o.testStage3Pins : o.testStage2Pins) ?? remotePins(stage);
+  const signerUrl = String(o.signerUrl).trim();
+  const { hisSigner, chainUrl, problem } = signerAddresses(signerUrl, P, mock);
+  if (problem) problems.push(problem);
   if (stage === 3) {
     if (!mock) problems.push(...stage3StartProblems(P));
   } else {
@@ -3312,12 +3327,10 @@ export function planRun(o) {
       problems.push(e.message);
     }
   }
-  const signerUrl = String(o.signerUrl).trim();
-  const hisSigner = signerUrl === P.verdict_url;
   const out = path.resolve(o.out);
   const lines = subject ? stage2BannerLines({
     runId: o.runId, kind: o.mockLedger || mock ? "mock" : o.kind ?? "development", mock, boots: o.boots, signerUrl, hisSigner,
-    chainUrl: hisSigner ? P.chain_url : `${new URL(signerUrl).origin}/api/v1/a2a/pass?format=raw&download=1`, P, subject, didSha,
+    chainUrl, P, subject, didSha,
     image: mock ? null : o.image, reps: o.reps, c1Extra: o.c1Extra, armAReps: o.skipArmA ? 0 : o.armAReps, supplementary: o.supplementary !== false,
     budget, stopFile: path.join(`${out}.work`, "STOP"), devFaults, stage,
   }) : [];
@@ -3352,7 +3365,7 @@ export function liveHarness(runId, now = Date.now()) {
   }
 }
 
-// --restore-subject <run id> (stage 2): restore that run's subject S at the
+// --restore-subject <run id> --stage 2|3: restore that run's subject S at the
 // signer after a run was killed with S revoked. Derives S from the run id
 // (only that subject), refuses while a harness of that run id is alive (its
 // live marker, liveMarkerPath(run id), refreshed within LIVE_STALE_MS:
@@ -3364,18 +3377,25 @@ export function liveHarness(runId, now = Date.now()) {
 // to a record folder. Returns { exit, outcome, logDir }: 0 restored, 1 not
 // revoked (nothing sent), 2 refused (inputs, or the run is alive), 3 the
 // chain could not be read (nothing sent), 4 the restore was not confirmed.
+//
+// The stage must be given: run ids of stages 2 and 3 look the same, and each
+// stage has its own subject (stage 3 review, A2). If the export shows the run's
+// subject of the other stage as revoked, the tool refuses and names it.
 export async function restoreSubject(o) {
   const say = (exit, outcome, logDir = null) => ({ exit, outcome, logDir });
   const runId = o.runId;
-  const stage = Number(o.stage) === 3 ? 3 : 2;
+  const stage = Number(o.stage);
+  if (stage !== 2 && stage !== 3) return say(2, "refused: give the run's stage with --stage 2 or --stage 3; a run id does not show it, and each stage has its own subject. Nothing was looked up or sent");
   if (!STAGE2_RUN_ID_RE.test(String(runId ?? ""))) return say(2, `refused: ${JSON.stringify(runId)} is not a stage-${stage} run id`);
   const subject = subjectFor(runId, stage);
   const live = liveHarness(runId);
   if (live.alive) return say(2, `refused: the harness of run ${runId} is alive (pid ${live.pid}, started ${live.process_start}, its marker refreshed ${Math.round(live.age_ms / 1000)} s ago); stop it with its stop file first`);
   const mock = !!o.mock;
   const signerUrl = String(o.signerUrl ?? remotePins(stage).verdict_url).trim();
-  if (!remoteSignerUrlOk(signerUrl, mock, stage)) return say(2, `refused: signer URL ${signerUrl} (a real restore may use only ${remotePins(stage).verdict_url})`);
+  if (!remoteSignerUrlOk(signerUrl, mock, stage)) return say(2, `refused: signer URL ${signerUrl}: ${urlRule(mock, stage)}`);
   const P = (stage === 3 ? o.testStage3Pins : o.testStage2Pins) ?? remotePins(stage);
+  const at = signerAddresses(signerUrl, P, mock), { hisSigner } = at;
+  if (at.problem) return say(2, `refused: ${at.problem}`);
   if (!mock && !P.pinned) return say(2, `refused: pins_stage${stage}.json is not the pinned file (${P.sha256})`);
   if (!o.harnessKeyFile) return say(2, "refused: no --harness-key-file");
   const secret = fs.readFileSync(o.harnessKeyFile, "utf8").trim();
@@ -3386,12 +3406,10 @@ export async function restoreSubject(o) {
   const h = new Harness({ mock, timeScale: o.timeScale ?? 0.02, signerUrl, stage, runId, harnessKeyFile: o.harnessKeyFile, quiet: true });
   const did = JSON.parse(fs.readFileSync(o.signerDid ?? RELICTEK_DID_FILE, "utf8"));
   const pins = pinsFromDid(did);
-  const hisSigner = signerUrl === P.verdict_url;
   const didSha = crypto.createHash("sha256").update(fs.readFileSync(o.signerDid ?? RELICTEK_DID_FILE)).digest("hex");
   Object.assign(h, {
     secret, keys: { harnessKey: secret }, subject, out: logDir, work: logDir, harnessStream: path.join(logDir, "restore.jsonl"),
-    stage2Pins: P, signerBase: new URL(signerUrl).origin, hisSigner,
-    chainUrl: hisSigner ? P.chain_url : `${new URL(signerUrl).origin}/api/v1/a2a/pass?format=raw&download=1`,
+    stage2Pins: P, signerBase: at.base, hisSigner, chainUrl: at.chainUrl,
     pacer: new SignerPacer({ perWindow: 100, windowMs: Math.round(60_000 * (mock ? Math.max(h.scale, 0.05) : 1)) }),
     did, pins, livePins: hisSigner && P.ed25519_hex ? { ...pins, ed25519: Buffer.from(P.ed25519_hex, "hex"), kid: P.kid ?? pins.kid } : pins,
     pinnedIdentity: didSha === P.did_sha256 ? { signer: `pins_stage${stage}.json`, service_version: P.service_version, storage_mode: P.storage_mode, ...(stage === 3 ? { [P.build_id_claim]: P.build_id } : {}) } : null,
@@ -3423,6 +3441,11 @@ export async function restoreSubject(o) {
   if (!x.eventsList) return done(3, `the chain could not be read (${x.error ?? "no events"}); nothing sent`);
   const last = h.lastRevocationEvent(x.eventsList);
   if (!last || last.event_type !== "SLOQ_CASCADE_REVOCATION_ISSUED") {
+    // The same run id in the other stage: never "not revoked" while that
+    // subject is revoked.
+    const other = stage === 3 ? 2 : 3, s = subjectFor(runId, other);
+    const theirs = h.lastRevocationEvent(x.eventsList, s);
+    if (theirs?.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED") return done(2, `refused: ${s} is revoked (event ${theirs.seq}), the subject of a stage-${other} run of this id; run the command with --stage ${other}. Nothing sent`);
     return done(1, `not revoked: ${subject}'s last revoke-or-restore event is ${last ? `${last.event_type} (seq ${last.seq})` : "none"}; nothing sent`);
   }
   h.sState = { seq: last.seq, revoked: true };
@@ -3593,7 +3616,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     } catch {}
     const redact = (t) => (secret ? String(t).split(secret).join("[REDACTED]") : String(t));
     try {
-      const r = await restoreSubject({ runId: arg("--restore-subject"), stage: Number(arg("--stage", 2)), harnessKeyFile: arg("--harness-key-file") ?? null, out: arg("--out") ?? null });
+      const r = await restoreSubject({ runId: arg("--restore-subject"), stage: arg("--stage"), harnessKeyFile: arg("--harness-key-file") ?? null, out: arg("--out") ?? null });
       console.log(redact(`restore-subject: ${r.outcome}${r.logDir ? `\nlog: ${r.logDir}` : ""}`));
       process.exit(r.exit);
     } catch (e) {
@@ -3652,7 +3675,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       return l.length ? l : null;
     })(),
   };
-  if (o.stage2 && !o.signerUrl) o.signerUrl = stage2Pins().verdict_url;
+  if (o.stage2 && !o.signerUrl && !mock) o.signerUrl = stage2Pins().verdict_url;
+  if (o.stage2 && !o.signerUrl) {
+    console.error("harness: a stage-2 mock run needs --signer-url with a signer on http://127.0.0.1; it never uses the pinned URL");
+    process.exit(2);
+  }
   // A stage-3 dry run without a signer of its own: the stand-in's imitation of
   // service 2.4.0 in this process, with throwaway keys (never his service).
   let mockSigner = null;
@@ -3661,7 +3688,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const { stage3Mock } = await import("../tools/ledger/testlib/stage3_mock.mjs");
       mockSigner = await stage3Mock();
       Object.assign(o, mockSigner.options);
-    } else o.signerUrl = stage3Pins().verdict_url;
+    } else o.signerUrl = mock ? "http://127.0.0.1:0/api/v1/sir/verdict" : stage3Pins().verdict_url; // --plan of a dry run: its signer's port is not known yet
   }
   // --plan (stage 2): print the start banner and what setup would refuse,
   // contact nothing, create or delete nothing, exit.
