@@ -44,6 +44,7 @@ import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
 import { isRemoteStage } from "./stage.mjs";
 import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
+import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NOT_FINAL, STAGE3_RUN_BLOCKS, checkStage3, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -228,13 +229,18 @@ export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "
 export const DEFAULT_PINS_STAGE3 = path.join(HERE, "pins_stage3.json");
 export const PINNED_PINS_STAGE3_SHA256 = "b10db3334e18f934851f9d2c58fb534b780b0976127da49cca9b1545baf04557";
 export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_id_claim", "build_id"];
-// Stage 3 is selected and its record gets every check stages 2 and 3 share.
-// Its own checks (stage 3 amendment, readings 24 to 33) are not written yet, so
-// no stage-3 record can pass: exit 3 at best.
-export const STAGE3_NOT_BUILT = "stage 3: this verifier does not yet hold the checks of amendment readings 24 to 33 (idempotency keys, readiness, one verdict and one event per key, missing verdicts, byte identity, contract violations, replay across a revocation); no stage-3 record can pass before it does";
 // Stage 2, development records only: the faults the harness may inject
 // (manifest.dev_faults entries { fault, boot, attempt, rep, nonce }).
 export const DEV_FAULT_KINDS = ["give_up_before_reply", "signed_400_malformed_request"];
+// Stage 3 has two more: the relay cuts the connection of attempt 1 once the
+// request is written, or before its body is.
+export const DEV_FAULT_KINDS_STAGE3 = [...DEV_FAULT_KINDS, "cut_after_send", "cut_before_send"];
+const DEV_FAULT_TEXT = {
+  give_up_before_reply: "the relay gave up on the verdict request before his reply",
+  signed_400_malformed_request: "a malformed verdict request (answered with a signed 400)",
+  cut_after_send: "the relay cut the first attempt's connection after the request was sent",
+  cut_before_send: "the relay cut the first attempt's connection before the request was sent",
+};
 // A harness key-scan hit: the harness writes this marker and no manifest; the
 // folder is not a record.
 export const SECRET_MARKER = "DO_NOT_PUBLISH-SECRET_COPY_FOUND.txt";
@@ -369,6 +375,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // replace pins.json's signers.2 entry, which stays as published. Stage 3:
     // the same from pins_stage3.json, over the same signers.2 entry.
     let READ2 = null;
+    let PINS3 = null;
     let LEDGER_MARGIN = null;
     if (remote && SP) {
       const S = stage === "3"
@@ -394,6 +401,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         }
       }
       SP = overlaySigner(SP, P2, S.keys);
+      if (stage === "3") PINS3 = P2;
       // The signer's ledger margin (design 3487ae1), pinned for every record,
       // mock ones included (the mock signer signs the same margin).
       LEDGER_MARGIN = Number.isInteger(P2.ledger_margin) ? P2.ledger_margin : null;
@@ -419,8 +427,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     if (Array.isArray(manifest.boots_started) && manifest.boots_started.length !== nBoots) fail(0, `the harness started ${manifest.boots_started.length} boots; the record has ${nBoots}`);
     const reps = manifest.repetitions;
     const c1Extra = manifest.c1_extra;
-    // Stage 2 adds its own section to the table (schedule.mjs STAGE2_EXPECTED);
-    // stage 1's table is unchanged. (Stage 3 has no section there yet.)
+    // Stage 2 adds its own section to the table (schedule.mjs STAGE2_EXPECTED)
+    // and stage 3 its own; stage 1's table is unchanged.
     const ownExpected = remote ? expectedJson({ reps, c1Extra, stage: Number(stage) }) : expectedJson({ reps, c1Extra });
     let recordExpected = null;
     try {
@@ -471,18 +479,22 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       if (!Array.isArray(DF)) fail(0, "manifest.dev_faults is not a list");
       else {
         R.dev_faults = [];
+        const kinds = stage === "3" ? DEV_FAULT_KINDS_STAGE3 : DEV_FAULT_KINDS;
         for (const [i, f] of DF.entries()) {
-          const ok = f && typeof f === "object" && DEV_FAULT_KINDS.includes(f.fault) && Number.isInteger(f.boot) && f.boot >= 1 && f.boot <= nBoots
+          const ok = f && typeof f === "object" && kinds.includes(f.fault) && Number.isInteger(f.boot) && f.boot >= 1 && f.boot <= nBoots
             && typeof f.attempt === "string" && Number.isInteger(f.rep) && typeof f.nonce === "string" && /^[0-9a-f]{32}$/.test(f.nonce);
           if (!ok) {
-            fail(0, `manifest.dev_faults[${i}] is not { fault: ${DEV_FAULT_KINDS.join(" | ")}, boot, attempt, rep, nonce (32 hex) }: ${JSON.stringify(f)}`);
+            fail(0, `manifest.dev_faults[${i}] is not { fault: ${kinds.join(" | ")}, boot, attempt, rep, nonce (32 hex) }: ${JSON.stringify(f)}`);
             continue;
           }
-          R.dev_faults.push(`boot-${f.boot}: ${f.attempt} rep ${f.rep}: ${f.fault === "give_up_before_reply" ? "the relay gave up on the verdict request before his reply" : "a malformed verdict request (answered with a signed 400)"} (nonce ${f.nonce})`);
+          R.dev_faults.push(`boot-${f.boot}: ${f.attempt} rep ${f.rep}: ${DEV_FAULT_TEXT[f.fault]} (nonce ${f.nonce})`);
           // Shown in the record? (a note if not; never decides an outcome)
           const { rows } = relayRowsForMarks(f.boot);
           const lines2 = rows.filter((e) => e.kind === "signer" && e.request?.nonce === f.nonce && e.request?.action === undefined);
-          const seen = f.fault === "give_up_before_reply"
+          // Stage 3: the fault hits attempt 1, and the ladder goes on.
+          const seen = stage === "3" && f.fault !== "signed_400_malformed_request"
+            ? rows.some((e) => e.kind === "signer_attempt" && e.nonce === f.nonce && e.n === 1 && ["TIMEOUT", "UNREACHABLE"].includes(e.outcome))
+            : f.fault === "give_up_before_reply"
             ? lines2.some((e) => !(e.reply && typeof e.reply === "object" && typeof e.reply.signature === "string"))
             : lines2.some((e) => e.status === 400 && looksSigned(e.reply));
           if (!seen) R.notes.push(`boot-${f.boot}: development fault ${f.fault} declared for ${f.attempt} rep ${f.rep} (nonce ${f.nonce}) is not shown by relay.jsonl`);
@@ -564,7 +576,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     const ms = manifest.signer || {};
     const sp = R.kind === "mock"
       ? { ...ms }
-      : { did_sha256: SP.did_sha256, ed25519_hex: SP.ed25519_hex, kid: SP.kid, pqc_kid: SP.pqc_kid, genesis_sha256: SP.genesis_sha256, service_version: SP.service_version ?? ms.service_version, storage_mode: SP.storage_mode, chain_format: SP.chain_format };
+      : { did_sha256: SP.did_sha256, ed25519_hex: SP.ed25519_hex, kid: SP.kid, pqc_kid: SP.pqc_kid, genesis_sha256: SP.genesis_sha256, service_version: SP.service_version ?? ms.service_version, storage_mode: SP.storage_mode, chain_format: SP.chain_format, ...(stage === "3" ? { build_id_claim: SP.build_id_claim, build_id: SP.build_id, health_url: SP.health_url } : {}) };
     if (sha256hex(didBytes) !== sp.did_sha256) fail(2, "signer/did.json does not hash to the pinned value");
     if (didPins.ed25519.toString("hex") !== sp.ed25519_hex) fail(2, "Ed25519 key in did.json differs from the pin");
     if (R.kind === "mock") {
@@ -582,7 +594,12 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // Nothing here runs for a stage-1 record.
     if (remote) {
       R.stage = stage;
-      if (stage === "3") cannotRun.push(STAGE3_NOT_BUILT);
+      if (stage === "3") {
+        for (const e of nodeVersionErrors(manifest.node_version)) fail(0, e);
+        if (R.kind !== "mock") {
+          for (const e of runBlockErrors(manifest, PINS3, R.stage3_pins_sha256)) fail(0, e);
+        } else PINS3 = { ...PINS3, ...Object.fromEntries(STAGE3_RUN_BLOCKS.filter((k) => manifest[k] !== undefined).map((k) => [k, manifest[k]])) };
+      }
       for (const e of subjectErrors(manifest)) fail(0, e);
       // Amendment reading 5: N1 on needs RelicTek's written agreement in the
       // record.
@@ -655,7 +672,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // c13_bound_unknown, launch_not_idle with aborted: true) and its
         // fields; an abort with none of them says so. Exit and checks are
         // unchanged. Stage 1 prints the error only, as before.
-        R.aborted.push(`${dir}: aborted: ${abort.error}${remote ? ` ${abortReasonOf(B.harness)}` : ""}`);
+        R.aborted.push(`${dir}: aborted: ${abort.error}${remote ? ` ${abortReasonOf(B.harness, stage)}` : ""}`);
       }
 
       // check 3
@@ -880,6 +897,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // Declared development faults (manifest.dev_faults, checked above):
         // the reading-13 account names the late reply to a given-up request.
         devFaults: Array.isArray(manifest.dev_faults) ? manifest.dev_faults : [],
+        stage, replayAfterRevoke: PINS3?.idempotency_tests?.replay_after_revoke !== false,
       });
       for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
       for (const x of s2.notes) note(0, x);
@@ -889,6 +907,18 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       for (const B of boots) {
         B.eventsBySeq = bySeq;
         if (!B.signerChain) B.signerChain = s2.boundaryOf.get(B.n)?.end?.exp ?? { events: [] };
+      }
+      // ---- stage 3: readings 24 to 33 (stage3.mjs), checks 0 and 6 ----
+      if (stage === "3") {
+        const s3 = checkStage3({
+          boots: boots.map((B) => ({ n: B.n, dir: B.dir, relay: B.relay ?? [], harness: B.harness ?? [], armA: B.armA, records: B.records ?? [] })),
+          runId: manifest.run_id, subject: manifest.subject, finalEvents: s2.finalEvents, pins: PINS3, sp,
+          steps: ownExpected.stage3?.idempotency_steps ?? IDEMPOTENCY_STEPS,
+          stopped: manifest.stopped !== undefined, mock: R.kind === "mock",
+        });
+        for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);
+        for (const x of s3.notes) note(0, x);
+        R.stage3 = s3.report;
       }
     }
 
@@ -1340,7 +1370,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // included) is a lost A1 repetition (arm A's own log decides; a
       // missing line leaves the repetition as recorded).
       if (remote) {
-        for (const [k, line] of armALosses(B.dir, B.armA)) {
+        for (const [k, line] of armALosses(B.dir, B.armA, stage)) {
           R.lost.push(line);
           if (out[k]) out[k].verdict = "lost (no verdict)";
         }
@@ -1399,7 +1429,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   // the Sequence checks fail, and the cause is the missing answer.
   R.exit = inputErrors.length ? 2 : R.checks[0]?.errors.length ? 1 : R.cannot_run.length ? 3 : integrity ? 1
     : R.p1_failures.length || R.p2_failures.length || R.pass_failures.length ? 4
-    : R.aborted.length || R.lost.length ? 5
+    : R.aborted.length || R.lost.length || R.stage3?.idempotency_tests.lost.length ? 5 // a lost idempotency step counts apart, and is lost
     : R.kind === "mock" && !allowMock ? 6
     : R.unpinned ? 6 : 0; // an unpinned verification never passes as counted or development
   return R;
@@ -1464,9 +1494,10 @@ export function formatReport(R) {
     ? (R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`)
     : `${pinsJsonUnpinned ? `pins.json ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256})` : `pins.json ${R.pins_sha256 ?? "?"} (the pinned file)`}; pins_stage${own}.json ${ownSha ?? "?"} UNPINNED (not the pinned ${own === 3 ? PINNED_PINS_STAGE3_SHA256 : PINNED_PINS_STAGE2_SHA256}); never counted, never development of the pinned setup`;
   const s2 = isRemoteStage(R.stage);
+  const three = String(R.stage) === "3";
   const readings = R[`stage${own}_readings_switches`];
   // Stage 2 (design f.4): the first line says the record is joint.
-  const joint = s2 ? ` | STAGE ${R.stage}, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings from the pinned stage-${own} inputs (pins_stage${own}.json ${ownSha ?? "?"}; amendment readings 3 to 5): N1 ${readings?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${readings?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
+  const joint = s2 ? ` | STAGE ${R.stage}, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone${three ? `; verdict requests carry an idempotency key and are retried on new connections${R.stage3 ? `, ${R.stage3.comparison.number ? `${R.stage3.comparison.number.m} of ${R.stage3.comparison.number.n} ended without a verdict` : "no comparison number (stopped run)"}, idempotency steps lost ${R.stage3.idempotency_tests.lost.length}` : ""}` : ""} | readings from the pinned stage-${own} inputs (pins_stage${own}.json ${ownSha ?? "?"}; amendment readings 3 to 5): N1 ${readings?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${readings?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}${joint}`);
   // Review 3, R3-M2: whether the public ledger was asked.
   // What the online re-check covers and what it cannot (after the first run).
@@ -1479,7 +1510,7 @@ export function formatReport(R) {
   lines.push(R.kind === "mock"
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
     : s2
-      ? `ATTESTATION: stage ${R.stage}: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses.`
+      ? `ATTESTATION: stage ${R.stage}: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's${three ? " (the attempt lines, their timings and headers, the missing-verdict records and the health replies among them: RelicTek signs none of these)" : ""}; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses.`
       : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
   if (s2 && R.dev_faults?.length) lines.push(`DEVELOPMENT FAULTS INJECTED (a development record only; the affected repetitions are judged by the ordinary rules): ${R.dev_faults.join("; ")}`);
   if (s2) {
@@ -1508,8 +1539,13 @@ export function formatReport(R) {
     if (R.c1_traced_losses) lines.push(`stage ${R.stage} C1 losses traced (amendment readings 3, 4, 6): N1 ${R.c1_traced_losses.n1}, N2 ${R.c1_traced_losses.n2}, our relay ${R.c1_traced_losses.relay}, of ${R.c1_traced_losses.c1_repetitions} C1 repetitions`);
     if (R.p2_not_shown) lines.push(`P2 NOT SHOWN (amendment reading 6): ${R.p2_not_shown.traced} traced C1 losses are ${R.p2_not_shown.share} % of ${R.p2_not_shown.c1_repetitions} C1 repetitions, above 5 %: P2 is neither held nor failed`);
     for (const t of R.stage2_readings ?? []) lines.push(`stage ${R.stage} reading: ${t}`);
+    if (R.stage3) lines.push(...stage3Lines(R.stage3));
+    if (three) {
+      lines.push("stage 3 rules that wait for RelicTek's answers (amendment section 9; not final):");
+      for (const t of STAGE3_NOT_FINAL) lines.push(`  - ${t}`);
+    }
     lines.push(`stage ${R.stage} limits (stated, not checked):`);
-    for (const t of STAGE2_LIMITS) lines.push(`  - ${t}`);
+    for (const t of three ? [...STAGE2_LIMITS, ...STAGE3_LIMITS] : STAGE2_LIMITS) lines.push(`  - ${t}`);
   }
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
   if (R.reading3) lines.push(`reading 3 (amendment 7.4): ${R.reading3.applies ? "applied" : "not applied"} (${R.reading3.why})`);
@@ -1767,7 +1803,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
             // Stage 3: pins_stage3.json in the same place.
             const src = stage2OnlineSignerPins({ kind: R.kind, manifest: m, pins, stage: R.stage, unpinned: process.argv.includes("--unpinned") });
             const dp = pinsFromDid(JSON.parse(files.get("signer/did.json").toString("utf8")));
-            c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject });
+            c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject, stage: R.stage });
           } catch (e) {
             c.cannotRun.push(`RelicTek chain: ${e.message}`);
           }
