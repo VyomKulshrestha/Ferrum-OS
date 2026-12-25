@@ -143,11 +143,13 @@ jobs:
           if-no-files-found: error
 
       # Ledger gate host tools (tools/ledger): the offline verifier needs ML-DSA-87 in node:crypto and is
-      # pinned to Node 26. Last in the job so the Node version does not change any earlier step.
+      # pinned to Node 26. Stage 3 needs 26.15.1 or later (26.0.0 to 26.15.0 have a memory fault in JSON.parse,
+      # and the tools parse replies from a remote host). Last in the job so the Node version does not change any
+      # earlier step.
       - name: Set up Node 26 for the ledger host tools
         uses: actions/setup-node@v4
         with:
-          node-version: "26"
+          node-version: "26.15.1"
 
       - name: Test the ledger host tools (verifier, stand-in, relay, dry-run harness)
         timeout-minutes: 45
