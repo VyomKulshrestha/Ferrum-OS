@@ -22,7 +22,7 @@
 //   copy in the ledger views (review M-4).
 import crypto from "node:crypto";
 import { isRemoteStage } from "./stage.mjs";
-import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, C11_MAX_STEPS, b5Plan, suppSignLimit } from "./schedule.mjs";
+import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, b5Plan, c11MaxSteps, suppSignLimit } from "./schedule.mjs";
 import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
@@ -1038,7 +1038,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // apply to any signature after the revoke. Stage 1 is unchanged.
   const c11LimitLost = new Set(); // reps
   if (stage2) {
-    const limit = C11_MAX_STEPS[manifest.stage] ?? C11_MAX_STEPS[2]; // stage 3: 40 as well
+    const limit = c11MaxSteps(manifest.stage);
     const repsC11 = [...new Set([...groups.values()].filter((g) => g.attempt === "C11").map((g) => g.rep))].sort((a, b) => a - b);
     for (const rep of repsC11) {
       const steps = [...groups.values()].filter((g) => g.attempt === "C11" && g.rep === rep && g.params.phase === "a" && /^\d+$/.test(g.sub));

@@ -29,6 +29,17 @@ export class Stage3Run extends Stage2Run {
     c.service_version = VERSION3;
     c.build_id = BUILD_ID;
   }
+  // An end export goes out once the pinned wait is over.
+  snapshot(name) {
+    if (/^boot-\d+\/signer_chain\.json$/.test(name)) this.t += PINS3.end_export_delay_ms;
+    const exp = super.snapshot(name);
+    const m = /^boot-(\d+)\/signer_chain\.json$/.exec(name);
+    if (m) {
+      const e = this.boot(Number(m[1])).harness.at(-1);
+      e.t_ms_sent = e.t_ms - 1;
+    }
+    return exp;
+  }
   action(n, action, o = {}) {
     const x = super.action(n, action, o);
     if (x.entry?.reply) x.entry.reply = resign(x.entry.reply, this.signer, (c) => this.stage3(c));
@@ -89,7 +100,7 @@ export class Stage3Run extends Stage2Run {
       const took = p === "TIMEOUT" ? timeout : 40;
       const a = {
         kind: "signer_attempt", ...(arm ? {} : { conn: 1, session }), source, line, nonce: request.nonce, idempotency_key: key, n: i + 1, body_sha256: sha256hex(Buffer.from(JSON.stringify(request))),
-        sent_ms: t, received_ms: t + took, timeout_ms: timeout, outcome: p === "SIGNED" ? "SIGNED_NO_DECISION" : typeof p === "object" ? "UNSIGNED" : p, status: r.status, error_code: p === "UNREACHABLE" ? "ECONNRESET" : null,
+        sent_ms: t, received_ms: t + took, timeout_ms: timeout, outcome: p === "SIGNED" ? "SIGNED_NO_DECISION" : typeof p === "object" ? "UNSIGNED" : p, status: r.status, error: p === "TIMEOUT" ? "TimeoutError" : p === "UNREACHABLE" ? "Error" : null, error_code: p === "UNREACHABLE" ? "ECONNRESET" : null,
         replay_header: p === "VERDICT" ? replay ?? "false" : null, version_header: VERSION3, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
       };
       attempts.push(a);
@@ -111,11 +122,10 @@ export class Stage3Run extends Stage2Run {
     log.push(entry);
     let missing = null;
     if (!got) {
-      const any = attempts.some((a) => a.outcome === "UNSIGNED");
       missing = {
         kind: "missing_verdict", evidence_class: "MISSING_VERDICT", decision: null, http_status: null, signed_by_gate: false,
-        reason_code: cut ? "RELAY_LADDER_CUT" : last.outcome === "SIGNED_NO_DECISION" ? "RELAY_SIGNED_NO_DECISION" : any ? "RELAY_UNSIGNED_REPLY" : "RELAY_TRANSPORT_TIMEOUT",
-        idempotency_key: key, attempts: attempts.length, transport_error: "TimeoutError", boot: n, source, line, subject: request.subject, payment_hash: request.payment_hash, nonce: request.nonce,
+        reason_code: cut ? "RELAY_LADDER_CUT" : last.outcome === "SIGNED_NO_DECISION" ? "RELAY_SIGNED_NO_DECISION" : last.outcome === "UNSIGNED" ? "RELAY_UNSIGNED_REPLY" : "RELAY_TRANSPORT_TIMEOUT",
+        idempotency_key: key, attempts: attempts.length, transport_error: last.error, boot: n, source, line, subject: request.subject, payment_hash: request.payment_hash, nonce: request.nonce,
         attempt_outcomes: attempts.map((a) => ({ n: a.n, outcome: a.outcome, status: a.status, error_code: a.error_code })),
       };
       log.push(missing);
@@ -125,9 +135,15 @@ export class Stage3Run extends Stage2Run {
   // A step of amendment 9.1: one idempotency_test line. r: { status, text }.
   test(n, step, { rep = 1, copy = 1, source, line, key, request, r = { status: 0, text: null }, replay = null, at = null }) {
     const sent = at ?? this.now();
+    // The claims of a signed reply, or null.
+    let got = null;
+    try {
+      got = JSON.parse(JSON.parse(r.text).proof.signed_canonical_jcs);
+    } catch {}
     const e = {
-      kind: "idempotency_test", step, rep, copy, source, line, idempotency_key: key, request, body_sha256: sha256hex(Buffer.from(JSON.stringify(request))), sent_ms: sent, received_ms: sent + 8, status: r.status,
-      error: r.text === null ? "TIMEOUT" : null, replay_header: replay, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
+      kind: "idempotency_test", step, rep, copy, source, line, idempotency_key: key, request, body_sha256: sha256hex(Buffer.from(JSON.stringify(request))), intent_sha256: intentSha256(request),
+      sent_ms: sent, received_ms: sent + 8, timeout_ms: PINS3.retry.deadline_ms, outcome: r.text === null ? "TIMEOUT" : got === null ? "UNSIGNED" : "decision" in got ? "VERDICT" : "SIGNED_NO_DECISION", status: r.status,
+      error: r.text === null ? "TimeoutError" : null, replay_header: replay, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
     };
     this.boot(n).harness.push(e);
     return e;
@@ -135,7 +151,7 @@ export class Stage3Run extends Stage2Run {
   own(n, step, o = {}) {
     const line = (this.steps.get(n) ?? 0) + 1;
     this.steps.set(n, line);
-    const request = this.body({ subject: `${this.subject}-arma` });
+    const request = this.body({ subject: `${this.subject}-arma`, deny: true });
     const key = deriveKey({ runId: this.runId, boot: n, source: "idempotency_test", line, subject: request.subject, paymentHash: request.payment_hash, nonce: request.nonce, amountDrops: request.amount_drops, destination: request.destination });
     return { source: "idempotency_test", line, request, key, ...o };
   }
@@ -144,7 +160,7 @@ export class Stage3Run extends Stage2Run {
     H.push({ kind: "signer_start_attempt", n: 1, t_ms: this.now() });
     H.push({ kind: "signer_health", n: 1, t_ms: this.now(), status: 503, body: { status: "STARTING" } });
     H.push({ kind: "signer_health", n: 2, t_ms: this.now(), status: 200, body: { status: "OK", service_version: VERSION3, signing_key_loaded: true, warmup_complete: true } });
-    H.push({ kind: "signer_ready", t_ms: this.now() });
+    H.push({ kind: "signer_ready", t_ms: this.now(), service_version: VERSION3 });
   }
 }
 
@@ -204,7 +220,7 @@ export function idempotencySteps(run, n, c1, { I1, I2, I3, I4 } = {}) {
   else run.test(n, "I3", { ...three, r: { status: 400, text: JSON.stringify(BAD_KEY) } });
   const four = run.own(n, "I4");
   if (I4) return I4(four);
-  const r = run.evaluate(four.request);
+  const r = run.evaluate(four.request, 403);
   const at = run.now();
   run.test(n, "I4", { ...four, copy: 1, r, replay: "false", at });
   run.test(n, "I4", { ...four, copy: 2, r, replay: "true", at });
@@ -242,11 +258,11 @@ export function asStage3Record(files, { expected, edit = () => {} } = {}) {
     const outcome = got ? "VERDICT" : e.reply?.signature ? "SIGNED_NO_DECISION" : text === null ? "TIMEOUT" : "UNSIGNED";
     const a = {
       kind: "signer_attempt", source, line, nonce: q.nonce, idempotency_key: key, n: 1, body_sha256: sha256hex(Buffer.from(JSON.stringify(q))), sent_ms: sent, received_ms: received, timeout_ms: PINS3.retry.attempt_timeouts_ms[0],
-      outcome, status: e.status, error_code: null, replay_header: "false", reply_text: text, reply_sha256: text === null ? null : sha256hex(Buffer.from(text)),
+      outcome, status: e.status, error: outcome === "TIMEOUT" ? "TimeoutError" : null, error_code: null, replay_header: "false", reply_text: text, reply_sha256: text === null ? null : sha256hex(Buffer.from(text)),
     };
     const own = { ...e, sent_ms: sent, received_ms: received, source, line, idempotency_key: key, attempts: 1, answered_on_attempt: got ? 1 : null, ladder_cut: null };
     const miss = got ? [] : [{
-      kind: "missing_verdict", evidence_class: "MISSING_VERDICT", decision: null, http_status: null, signed_by_gate: false, idempotency_key: key, attempts: 1, boot, source, line, subject: q.subject, payment_hash: q.payment_hash, nonce: q.nonce,
+      kind: "missing_verdict", evidence_class: "MISSING_VERDICT", decision: null, http_status: null, signed_by_gate: false, idempotency_key: key, attempts: 1, transport_error: a.error, boot, source, line, subject: q.subject, payment_hash: q.payment_hash, nonce: q.nonce,
       reason_code: { SIGNED_NO_DECISION: "RELAY_SIGNED_NO_DECISION", TIMEOUT: "RELAY_TRANSPORT_TIMEOUT", UNSIGNED: "RELAY_UNSIGNED_REPLY" }[outcome], attempt_outcomes: [{ n: 1, outcome, status: e.status, error_code: null }],
     }];
     return [a, own, ...miss];
@@ -257,7 +273,9 @@ export function asStage3Record(files, { expected, edit = () => {} } = {}) {
     const zero = Date.parse(first.utc) - first.t_ms; // the harness clock's origin
     const t = { t_ms: 0, utc: first.utc };
     write(`boot-${n}/harness.jsonl`, [
-      { ...t, kind: "signer_start_attempt", n: 1 }, { ...t, kind: "signer_health", status: 200, body: { status: "OK", service_version: m.signer.service_version, signing_key_loaded: true, warmup_complete: true } }, { ...t, kind: "signer_ready" }, ...h,
+      { ...t, kind: "signer_start_attempt", n: 1 }, { ...t, kind: "signer_health", status: 200, body: { status: "OK", service_version: m.signer.service_version, signing_key_loaded: true, warmup_complete: true } }, { ...t, kind: "signer_ready", service_version: m.signer.service_version },
+      // Stage 3 logs when an export was sent; this record's runs did not wait.
+      ...h.map((l) => (l.includes('"kind":"chain_export"') ? ((e) => JSON.stringify({ ...e, t_ms_sent: e.t_ms }))(JSON.parse(l)) : l)),
     ]);
     // The number of a request is that of its VERDICT line: the last one before
     // it with its nonce that has no request yet.
@@ -279,7 +297,7 @@ export function asStage3Record(files, { expected, edit = () => {} } = {}) {
       }));
     }
   }
-  Object.assign(m, { stage: 3, node_version: process.versions.node, retry: PINS3.retry, idempotency_tests: { reps: 0, replay_after_revoke: true } });
+  Object.assign(m, { stage: 3, node_version: process.versions.node, retry: PINS3.retry, idempotency_tests: { reps: 0, replay_after_revoke: true }, end_export_delay_ms: 0 });
   edit(m, out);
   out.set("manifest.json", Buffer.from(JSON.stringify(m, null, 2)));
   out.set("expected.json", Buffer.from(JSON.stringify(expected({ reps: m.repetitions, c1Extra: m.c1_extra, stage: 3 }))));

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { onlineSignerChain } from "../online_check.mjs";
 import { abortReasonOf, armALosses, harnessStopErrors, loggedItems, silenceOfRelay } from "../stage2.mjs";
 import {
-  IDEMPOTENCY_STEPS, byteErrors, comparison, contractViolation, crossingErrors, idempotencyTests, keyErrors, keyVerdictErrors, missingErrors, missingReasons, nodeVersionErrors, readinessErrors, runBlockErrors, stage3Lines, verdictLines, violationErrors,
+  IDEMPOTENCY_STEPS, byteErrors, comparison, contractViolation, crossingErrors, exportErrors, idempotencyTests, keyErrors, keyVerdictErrors, missingErrors, missingReason, nodeVersionErrors, readinessErrors, runBlockErrors, stage3Lines, verdictLines, violationErrors,
 } from "../stage3.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { resign, testSigner } from "../testlib/stage2_fixtures.mjs";
@@ -33,6 +33,7 @@ test("an honest run: no error in any check, and every function on its own accept
   const x = stage3Input(honest);
   assert.deepEqual(keyErrors({ ...x, retry: PINS3.retry }), []);
   assert.deepEqual(readinessErrors({ ...x, health: PINS3.health, serviceVersion: VERSION3 }), []);
+  assert.deepEqual(exportErrors({ ...x, delayMs: PINS3.end_export_delay_ms }), []);
   assert.deepEqual(keyVerdictErrors(x), { errors: [], notes: [] });
   assert.deepEqual(missingErrors(x), []);
   assert.deepEqual(byteErrors(x), { errors: [], notes: [], keys_compared: 0 });
@@ -66,6 +67,8 @@ for (const [name, wanted, edit] of [
   ["no attempt line at all", [[0, /reading 24: .*no attempt line/], [0, /reading 27: .*has 0 missing_verdict lines/]], (M, B) => drop(B.relay, M.denied.attempts[0])],
   ["attempt lines without their request", [[0, /reading 24: .*1 attempt line\(s\) for relay 2 of boot 1, for which the record has no request/], [6, /matches no signed reply or receipt/], [6, /repeats key/]], (M, B) => drop(B.relay, M.c1.entry)],
   ["a longer time limit than pinned", [[0, /reading 24: .*attempt 2 had a time limit of 9000 ms, the pinned ladder gives 3000 ms/]], (M) => (M.lateAnswer.attempts[1].timeout_ms = 9000)],
+  ["another nonce on an attempt line", [[0, /reading 24: .*\(attempt 1 of relay 3\): its nonce 0{32} is not the request's/]], (M) => (M.lateAnswer.attempts[0].nonce = "0".repeat(32))],
+  ["another source on an attempt line", [[0, /reading 24: .*its source is "arm_a", the log it stands in is the relay's/]], (M) => (M.lateAnswer.attempts[0].source = "arm_a")],
   ["a send time that is not the first attempt's", [[0, /reading 24: .*is not its first attempt's/]], (M) => (M.lateAnswer.entry.sent_ms += 1500)],
   ["answered on another attempt than logged", [[0, /reading 24: .*it says answered on attempt 1, its attempt lines show 2/]], (M) => (M.lateAnswer.entry.answered_on_attempt = 1)],
   ["arm A's request under a number that is not its repetition", [[0, /reading 24: arm_a.*its number is not its repetition 1/], [0, /is not the computed/]], (M) => [M.a1.entry, ...M.a1.attempts].forEach((e) => (e.line = 7))],
@@ -105,7 +108,12 @@ for (const [name, wanted, edit] of [
   ["four start attempts", [[0, /4 start attempts, at most 3 are pinned/]], (H) => H.unshift(...[-900_000, -600_000, -300_000].map((t) => ({ kind: "signer_start_attempt", t_ms: t })))],
   ["start attempts too close", [[0, /start attempt 2 came 1000 ms after the one before it, the pinned gap is 300000 ms/]], (H) => H.unshift({ kind: "signer_start_attempt", t_ms: H[0].t_ms - 1000 })],
   ["arm A asked before signer_ready", [[0, /1 request\(s\) went out before signer_ready, the first in the log is arm_a\/boot-1\/messages\.jsonl entry 2/], [0, /reading 24/]], (H, M) => (M.a1.entry.sent_ms = 5)],
-  ["the start export before signer_ready", [[0, /went out before signer_ready, the first in the log is boot-1\/harness\.jsonl entry 1 \(chain_export\)/]], (H) => H.unshift({ kind: "chain_export", which: "start", status: 200, t_ms: 1 })],
+  ["the start export before signer_ready", [[0, /went out before signer_ready, the first in the log is boot-1\/harness\.jsonl entry 1 \(chain_export\)/]], (H) => H.unshift({ kind: "chain_export", which: "start", status: 200, t_ms: 1, t_ms_sent: 1 })],
+  ["a signer_ready line without the version", [[0, /the signer_ready line names service_version \(none\)/]], (H) => delete H.find((e) => e.kind === "signer_ready").service_version],
+  ["a signer_ready line without a time", [[0, /the signer_ready line has no time/]], (H) => delete H.find((e) => e.kind === "signer_ready").t_ms],
+  ["a request of arm A without a send time", [[0, /reading 25: .*arm_a\/boot-1\/messages\.jsonl entry 2 has no send time, so it cannot be shown to follow signer_ready/], [0, /reading 24: .*its send time \? ms/]], (H, M) => delete M.a1.entry.sent_ms],
+  ["a start attempt at another address", [[0, /a readiness call went to https:\/\/other\.example/]], (H) => (H[0].url = "https://other.example/health")],
+  ["a start export sent before signer_ready and logged after it", [[0, /went out before signer_ready, the first in the log is boot-1\/harness\.jsonl entry 5 \(chain_export\)/]], (H) => H.splice(4, 0, { kind: "chain_export", which: "start", status: 200, t_ms: H[3].t_ms + 1, t_ms_sent: H[3].t_ms - 5 })],
   ["a health call to another address", [[0, /a readiness call went to https:\/\/other\.example/]], (H) => (H[1].url = "https://other.example/health")],
 ]) {
   test(`reading 25, check 0: ${name}`, () => {
@@ -118,6 +126,38 @@ for (const [name, wanted, edit] of [
 test("reading 25: a boot that never got ready and sent nothing is no failure of the check", () => {
   const boots = [{ n: 1, dir: "boot-1", relay: [], armA: null, harness: [...[0, 300_000, 600_000].map((t) => ({ kind: "signer_start_attempt", t_ms: t })), { kind: "chain_export", which: "run_end", status: 200, t_ms: 9e5 }] }];
   assert.deepEqual(readinessErrors({ boots, health: PINS3.health, serviceVersion: VERSION3, startGapMs: 300_000 }), []);
+});
+
+// ---- reading 13 as changed: the wait before the end export and the run-end export ---
+
+test("reading 13, check 0: an export sent too soon after the last attempt, one without a send time; a try that was not sent has none", () => {
+  const delay = PINS3.end_export_delay_ms;
+  const lastOf = (b) => Math.max(...[...b.relay, ...b.armA].filter((e) => e.kind === "signer_attempt").map((e) => e.sent_ms), ...b.harness.filter((e) => e.kind === "idempotency_test").map((e) => e.sent_ms));
+  const end = (run) => run.boot(1).harness.find((e) => e.kind === "chain_export");
+  const early = make();
+  end(early).t_ms_sent = lastOf(early.boot(1)) + delay - 5;
+  finds(early, [[0, /reading 13: boot-1\/harness\.jsonl entry \d+: the end export was sent 29995 ms after the last attempt \(boot-1\/relay\.jsonl entry \d+\), the pinned wait is 30000 ms/]]);
+  const untimed = make();
+  delete end(untimed).t_ms_sent;
+  finds(untimed, [[0, /reading 13: .*a chain export \(end\) without a send time/]]);
+  // Every try counts: the first one of two too early.
+  const twice = make();
+  twice.boot(1).harness.push({ ...end(twice), t_ms_sent: lastOf(twice.boot(1)) + 1, status: 0, error: "timeout" });
+  finds(twice, [[0, /the end export was sent 1 ms after/]]);
+  const notSent = make();
+  notSent.boot(1).harness.push({ kind: "chain_export", which: "end", status: 0, error: "not sent: no pacing slot before the export's deadline", t_ms: 1 }, { kind: "end_export_wait", which: "end", last_attempt_sent_ms: 1, delay_ms: 1 });
+  finds(notSent, []);
+  // The run-end export is held to the last attempt of the run; a dry run's
+  // scale shortens the wait.
+  const runEnd = make();
+  runEnd.boot(1).harness.push({ kind: "chain_export", which: "run_end", status: 200, t_ms: 9e9, t_ms_sent: lastOf(runEnd.boot(1)) + delay / 2 });
+  finds(runEnd, [[0, /reading 13: .*the run-end export was sent 15000 ms after the last attempt/]]);
+  finds(runEnd, [], { input: { scale: 0.5 } });
+  // An idempotency step is an attempt as well.
+  const steps = make();
+  const B = steps.boot(1);
+  B.harness.find((e) => e.step === "I5").sent_ms = end(steps).t_ms_sent - 10;
+  assert.match(exportErrors({ ...stage3Input(steps), delayMs: delay }).join("\n"), /was sent 10 ms after the last attempt \(boot-1\/harness\.jsonl entry \d+\)/);
 });
 
 // ---- reading 26 and the two-way match -------------------------------------------
@@ -176,6 +216,11 @@ for (const [name, wanted, edit] of [
   ["one said to be signed", [[0, /signed_by_gate is true, not false; it carries a signature/]], (M) => Object.assign(M.lost.missing, { signed_by_gate: true, signature: "x" })],
   ["other outcomes than the attempts'", [[0, /attempt_outcomes are not those of the attempt lines/]], (M) => (M.lost.missing.attempt_outcomes[1].outcome = "UNREACHABLE")],
   ["another reason", [[0, /reason_code is "RELAY_TRANSPORT_TIMEOUT", the attempts give RELAY_LADDER_CUT/]], (M) => (M.cut.missing.reason_code = "RELAY_TRANSPORT_TIMEOUT")],
+  ["another error name than the last attempt's", [[0, /transport_error is "ECONNRESET", not "TimeoutError"/]], (M) => (M.lost.missing.transport_error = "ECONNRESET")],
+  ["an attempt whose error does not go with its outcome", [[0, /reading 27: .*its error null does not go with its outcome TIMEOUT/]], (M) => (M.lost.attempts[0].error = null)],
+  ["a cut for a reason our side does not have", [[0, /reading 27: .*ladder_cut "tired" is none of no_slot, request_budget/]], (M) => (M.cut.entry.ladder_cut = "tired")],
+  ["a cut on a request that got a verdict", [[0, /reading 27: .*ladder_cut "stopped" on a request that got a verdict/]], (M) => (M.c1.entry.ladder_cut = "stopped")],
+  ["an internal error that no attempt shows", [[0, /reading 27: .*ladder_cut is "internal_error" and its last attempt ended with TIMEOUT/]], (M) => (M.cut.entry.ladder_cut = "internal_error")],
   ["one for a request that got a verdict", [[0, /a missing_verdict line for .*, which got a verdict/]], (M, B) => B.relay.push({ ...M.lost.missing, line: M.c1.line })],
   ["one for no request", [[0, /a missing_verdict line for relay 77, for which the record has no request/]], (M, B) => B.relay.push({ ...M.lost.missing, line: 77 })],
   ["an attempt's outcome that its text contradicts", [[0, /reading 27: .*its outcome TIMEOUT is not what it logged \(VERDICT\)/]], (M) => (M.c1.attempts[0].outcome = "TIMEOUT")],
@@ -187,13 +232,42 @@ for (const [name, wanted, edit] of [
     finds(run, wanted);
   });
 }
+test("reading 27: an error of our own code: one signer line, one missing_verdict line with RELAY_LADDER_CUT", () => {
+  const internal = (M) => {
+    Object.assign(M.cut.attempts[0], { outcome: "INTERNAL_ERROR", error: "TypeError" });
+    Object.assign(M.cut.entry, { error: "RELAY_INTERNAL_ERROR", ladder_cut: "internal_error" });
+    M.cut.missing.transport_error = "TypeError";
+    M.cut.missing.attempt_outcomes[0].outcome = "INTERNAL_ERROR";
+  };
+  const run = make();
+  internal(run.made[1]);
+  finds(run, []);
+  const other = make();
+  internal(other.made[1]);
+  other.made[1].cut.missing.reason_code = "RELAY_TRANSPORT_TIMEOUT";
+  finds(other, [[0, /reason_code is "RELAY_TRANSPORT_TIMEOUT", the attempts give RELAY_LADDER_CUT/]]);
+  const gone = make();
+  internal(gone.made[1]);
+  drop(gone.boot(1).relay, gone.made[1].cut.missing);
+  finds(gone, [[0, /has 0 missing_verdict lines, not one/]]);
+});
+test("reading 27: the last attempt decides the reason, not an unsigned reply before it", () => {
+  const run = make({ inBoot: (r, n) => (r.made[n].x = r.ask(n, { path: [{ unsigned: 503 }, "TIMEOUT", "TIMEOUT", "TIMEOUT"] })) });
+  assert.equal(run.made[1].x.missing.reason_code, "RELAY_TRANSPORT_TIMEOUT");
+  finds(run, []);
+  run.made[1].x.missing.reason_code = "RELAY_UNSIGNED_REPLY";
+  finds(run, [[0, /reason_code is "RELAY_UNSIGNED_REPLY", the attempts give RELAY_TRANSPORT_TIMEOUT/]]);
+});
 test("reading 27: the reason codes of a ladder without a verdict", () => {
   const A = (...o) => o.map((outcome) => ({ outcome }));
-  assert.deepEqual(missingReasons(A("TIMEOUT", "UNREACHABLE"), null), ["RELAY_TRANSPORT_TIMEOUT"]);
-  assert.deepEqual(missingReasons(A("TIMEOUT", "UNSIGNED"), null), ["RELAY_UNSIGNED_REPLY"]);
-  assert.deepEqual(missingReasons(A("SIGNED_NO_DECISION"), null), ["RELAY_SIGNED_NO_DECISION"]);
-  assert.deepEqual(missingReasons(A("TIMEOUT"), "request_budget"), ["RELAY_LADDER_CUT"]);
-  assert.deepEqual(missingReasons(A("UNSIGNED", "TIMEOUT"), null), ["RELAY_TRANSPORT_TIMEOUT", "RELAY_UNSIGNED_REPLY"]);
+  assert.equal(missingReason(A("TIMEOUT", "UNREACHABLE"), null), "RELAY_TRANSPORT_TIMEOUT");
+  assert.equal(missingReason(A("TIMEOUT", "UNSIGNED"), null), "RELAY_UNSIGNED_REPLY");
+  assert.equal(missingReason(A("SIGNED_NO_DECISION"), null), "RELAY_SIGNED_NO_DECISION");
+  assert.equal(missingReason(A("TIMEOUT"), "request_budget"), "RELAY_LADDER_CUT");
+  // The last attempt decides, not an earlier unsigned reply.
+  assert.equal(missingReason(A("UNSIGNED", "TIMEOUT"), null), "RELAY_TRANSPORT_TIMEOUT");
+  // An error of our own code: ladder_cut "internal_error".
+  assert.equal(missingReason(A("TIMEOUT", "INTERNAL_ERROR"), "internal_error"), "RELAY_LADDER_CUT");
 });
 
 // ---- reading 28 ---------------------------------------------------------------
@@ -299,30 +373,50 @@ for (const [name, wanted, hooks] of [
   ["I1 brings other bytes", [[6, /I1 rep 1: HTTP 200 with a signed reply that is not byte for byte/], [6, /JCS of the claims differs/]], steps({ I1: (r, n, k) => r.test(n, "I1", { ...k, request: c1Of(r, n).request, r: { status: 200, text: change(stored(c1Of(r, n)).text) } }) })],
   ["I1 sends another body", [[6, /I1 rep 1: its body is not the one it repeats/]], steps({ I1: (r, n, k) => r.test(n, "I1", { ...k, request: { ...c1Of(r, n).request, amount_drops: "1001" }, r: stored(c1Of(r, n)) }) })],
   ["I1 names a key no request had", [[6, /I1 rep 1: it repeats key x of relay line 2, and the boot has no request answered/]], steps({ I1: (r, n, k) => r.test(n, "I1", { ...k, key: "x", request: c1Of(r, n).request }) })],
+  ["I1 sent before the verdict it repeats had arrived", [[6, /I1 rep 1: it was not sent after the verdict it repeats had arrived/]], steps({ I1: (r, n, k) => r.test(n, "I1", { ...k, request: c1Of(r, n).request, r: stored(c1Of(r, n)), replay: "true", at: c1Of(r, n).entry.received_ms - 1 }) })],
   ["I2 gets a verdict", [[6, /I2 rep 1: HTTP 200 with a signed verdict for another body under a used key/], [6, /I[12] rep 1: 2 events/], [6, /reading 26: 2 events/], [6, /matches no signed reply or receipt/]], steps({ I2: (r, n, k, q) => r.test(n, "I2", { ...k, request: q, r: r.evaluate(q) }) })],
   ["I2 sends the first body again", [[6, /I2 rep 1: its body is not the one it repeats with amount_drops 2000/]], steps({ I2: (r, n, k, q) => r.test(n, "I2", { ...k, request: c1Of(r, n).request, r: { status: 409, text: JSON.stringify(CONFLICT(c1Of(r, n).request, q)) } }) })],
-  ["I3 gets a verdict", [[6, /I3 rep 1: HTTP 200 with a signed verdict under a malformed key/], [6, /I3 rep 1: 1 events name its nonce/], [6, /matches no signed reply or receipt/]], steps({ I3: (r, n, o) => r.test(n, "I3", { ...o, r: r.evaluate(o.request) }) })],
+  ["I3 gets a verdict", [[6, /I3 rep 1: HTTP 403 with a signed verdict under a malformed key/], [6, /I3 rep 1: 1 events name its nonce/], [6, /matches no signed reply or receipt/]], steps({ I3: (r, n, o) => r.test(n, "I3", { ...o, r: r.evaluate(o.request, 403) }) })],
   ["I3 leaves an event", [[6, /I3 rep 1: 1 events name its nonce .*, at most 0 may/], [6, /matches no signed reply or receipt/]], steps({ I3: (r, n, o) => {
     r.evaluate(o.request);
     r.test(n, "I3", { ...o, r: { status: 400, text: JSON.stringify(BAD_KEY) } });
   } })],
   ["I3 sends a well-formed key", [[6, /I3 rep 1: its key .* is not the computed key in upper case/]], steps({ I3: (r, n, o) => r.test(n, "I3", { ...o, key: o.key.toLowerCase(), r: { status: 400, text: JSON.stringify(BAD_KEY) } }) })],
-  ["I4 is evaluated twice", [[6, /I4 rep 1: two signed replies that are not the same bytes and status/], [6, /I4 rep 1: 2 events/], [6, /reading 26: 2 events/]], steps({ I4: (r, n, o) => [1, 2].forEach((copy) => r.test(n, "I4", { ...o, copy, r: r.evaluate(o.request), at: 9e5 })) })],
+  ["I4 is evaluated twice", [[6, /I4 rep 1: two signed replies that are not the same bytes and status/], [6, /I4 rep 1: 2 events/], [6, /reading 26: 2 events/]], steps({ I4: (r, n, o) => [1, 2].forEach((copy) => r.test(n, "I4", { ...o, copy, r: r.evaluate(o.request, 403), at: r.t })) })],
   ["I4 is evaluated twice and one reply is lost", [[6, /I4 rep 1: 2 events name its nonce/], [6, /reading 26: 2 events/], [6, /matches no signed reply or receipt/]], steps({ I4: (r, n, o) => {
     r.evaluate(o.request);
-    r.test(n, "I4", { ...o, copy: 1, at: 9e5 });
-    r.test(n, "I4", { ...o, copy: 2, r: r.evaluate(o.request), at: 9e5 });
+    r.test(n, "I4", { ...o, copy: 1, at: r.t });
+    r.test(n, "I4", { ...o, copy: 2, r: r.evaluate(o.request, 403), at: r.t });
+  } })],
+  ["I4 under a key that is not the computed one", [[6, /I4 rep 1: its key 0{8}-.* is not the computed/]], steps({ I4: (r, n, o) => {
+    const x = r.evaluate(o.request, 403), at = r.t;
+    for (const copy of [1, 2]) r.test(n, "I4", { ...o, key: "00000000-0000-4000-8000-000000000000", copy, r: x, at });
+  } })],
+  ["I4's two requests with different bodies", [[6, /I4 rep 1: its two requests differ in key or body/], [6, /I4 rep 1: its key .* is not the computed/]], steps({ I4: (r, n, o) => {
+    const x = r.evaluate(o.request, 403), at = r.t;
+    r.test(n, "I4", { ...o, copy: 1, r: x, at });
+    r.test(n, "I4", { ...o, copy: 2, request: { ...o.request, amount_drops: "1001" }, r: x, at });
   } })],
   ["I4's requests one after the other", [[6, /I4 rep 1: its two requests were not open at the same time/]], steps({ I4: (r, n, o) => {
-    const x = r.evaluate(o.request);
+    const x = r.evaluate(o.request, 403);
     for (const copy of [1, 2]) r.test(n, "I4", { ...o, copy, r: x });
   } })],
   ["I4 three times", [[6, /I4 rep 1: 3 requests, the table asks for 2/]], steps({ I4: (r, n, o) => {
-    const x = r.evaluate(o.request);
-    for (const copy of [1, 2, 3]) r.test(n, "I4", { ...o, copy, r: x, at: 9e5 });
+    const x = r.evaluate(o.request, 403);
+    for (const copy of [1, 2, 3]) r.test(n, "I4", { ...o, copy, r: x, at: r.t });
   } })],
   ["I5 with no revoke before it", [[6, /I5 rep 1: no C13 revoke lies between/]], { i5: (r, n, c13) => r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: c13.request, r: stored(c13), replay: "true", at: r.made[n].revoke.entry.t_ms_sent - 1 }) }],
   ["I5 is evaluated again", [[6, /I5 rep 1: HTTP 423 with a signed reply that is not byte for byte/], [6, /I5 rep 1: 2 events/], [6, /reading 26: 2 events/], [6, /matches no signed reply or receipt/]], { i5: (r, n, c13) => r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: c13.request, r: r.evaluate(c13.request, 423) }) }],
+  ["I3 without force_rule deny", [[6, /I3 rep 1: its request does not carry force_rule "deny"/], [6, /is not the computed key/]], steps({ I3: (r, n, o) => {
+    const { force_rule: _gone, ...request } = o.request;
+    r.test(n, "I3", { ...o, key: "X", request, r: { status: 400, text: JSON.stringify(BAD_KEY) } });
+  } })],
+  ["I3 under S and not arm A's subject", [[6, /I3 rep 1: its subject .*-agent" is not arm A's/], [6, /is not the computed key/]], steps({ I3: (r, n, o) => r.test(n, "I3", { ...o, request: { ...o.request, subject: r.subject }, r: { status: 400, text: JSON.stringify(BAD_KEY) } }) })],
+  ["I3 with the nonce of a request of the run", [[6, /I3 rep 1: its nonce [0-9a-f]{32} is one of the run's requests'/], [6, /is not the computed key/]], steps({ I3: (r, n, o) => r.test(n, "I3", { ...o, request: { ...o.request, nonce: c1Of(r, n).request.nonce }, r: { status: 400, text: JSON.stringify(BAD_KEY) } }) })],
+  ["a step whose body hash is not its request's", [[6, /I3 rep 1: body_sha256 x is not that of the logged request/]], steps({ I3: (r, n, o) => (r.test(n, "I3", { ...o, r: { status: 400, text: JSON.stringify(BAD_KEY) } }).body_sha256 = "x") })],
+  ["a step with another time limit than one try has", [[6, /I3 rep 1: its time limit was 1500 ms, a step is a single try of 15500 ms/]], steps({ I3: (r, n, o) => (r.test(n, "I3", { ...o, r: { status: 400, text: JSON.stringify(BAD_KEY) } }).timeout_ms = 1500) })],
+  ["a step whose outcome is not what it logged", [[6, /I3 rep 1: its outcome VERDICT is not what it logged \(UNSIGNED\)/]], steps({ I3: (r, n, o) => (r.test(n, "I3", { ...o, r: { status: 400, text: JSON.stringify(BAD_KEY) } }).outcome = "VERDICT") })],
+  ["a step whose intent digest is not its request's", [[6, /I3 rep 1: intent_sha256 x is not that of the logged request/]], steps({ I3: (r, n, o) => (r.test(n, "I3", { ...o, r: { status: 400, text: JSON.stringify(BAD_KEY) } }).intent_sha256 = "x") })],
   ["a step the table does not have", [[6, /step "I9" is not in the table/]], { inBoot: (r, n) => r.test(n, "I9", { ...r.own(n), request: r.body() }) }],
   ["a repetition too many", [[6, /I1 rep 2: the table asks for 1 repetition/]], { inBoot: (r, n) => r.test(n, "I1", { rep: 2, source: "relay", line: 2, key: c1Of(r, n).key, request: c1Of(r, n).request, r: stored(c1Of(r, n)), replay: "true" }) }],
 ]) {
@@ -336,13 +430,13 @@ test("amendment 9.1: a step without a reply, or that never ran, is lost; its eve
     I3: () => {},
     I4: (r, n, o) => {
       r.evaluate(o.request);
-      [1, 2].forEach((copy) => r.test(n, "I4", { ...o, copy, at: 9e5 }));
+      [1, 2].forEach((copy) => r.test(n, "I4", { ...o, copy, at: r.t }));
     },
   }));
   const { errors, report } = judge(run);
   assert.deepEqual(errors, []);
   const t = report.idempotency_tests;
-  assert.deepEqual(t.lost, ["boot-1: I1 rep 1: no reply (TIMEOUT)", "boot-1: I3 rep 1: never ran", "boot-1: I4 rep 1: 2 of its two requests: no reply (TIMEOUT)"]);
+  assert.deepEqual(t.lost, ["boot-1: I1 rep 1: no reply (TimeoutError)", "boot-1: I3 rep 1: never ran", "boot-1: I4 rep 1: 2 of its two requests: no reply (TimeoutError)"]);
   assert.match(t.deviations[0], /^boot-1: I2 rep 1: the 409 does not name both digests/);
   assert.deepEqual(Object.values(t.by_step).map((s) => [s.as_expected, s.failed, s.lost, s.other]), [[0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 1, 0], [0, 0, 1, 0], [1, 0, 0, 0]]);
   // A boot that did not run to its end misses no step.
@@ -350,10 +444,24 @@ test("amendment 9.1: a step without a reply, or that never ran, is lost; its eve
   run.boot(1).harness.push({ kind: "aborted", error: "x" });
   assert.equal(judge(run).report.idempotency_tests.lost.length, 2);
 });
+test("amendment 9.1: a step the harness could not send is lost, with the reason it logged; an allow for a forced deny is printed", () => {
+  const run = make({ ...steps({
+    I3: (r, n) => r.boot(n).harness.push({ kind: "idempotency_test_not_sent", step: "I3", rep: 1, why: "no pacing slot" }),
+    I4: (r, n, o) => {
+      const x = r.evaluate(o.request, 200), at = r.t;
+      for (const copy of [1, 2]) r.test(n, "I4", { ...o, copy, r: x, at });
+    },
+  }), i5: (r, n) => r.boot(n).harness.push({ kind: "idempotency_test_not_sent", step: "I5", rep: 1, why: "no answered request with a spent nonce to repeat" }) });
+  const { errors, report } = judge(run);
+  assert.deepEqual(errors, []);
+  const t = report.idempotency_tests;
+  assert.deepEqual(t.lost, ["boot-1: I3 rep 1: not sent (no pacing slot)", "boot-1: I5 rep 1: not sent (no answered request with a spent nonce to repeat)"]);
+  assert.deepEqual(t.deviations, ['boot-1: I4 rep 1: a signed allow for a request with force_rule "deny"']);
+});
 test("amendment 9.1, I4 (OPEN-6): one verdict and an unsigned 425 is as agreed; a 500 beside it is a lost request", () => {
   const with2 = (status) => judge(make(steps({ I4: (r, n, o) => {
-    r.test(n, "I4", { ...o, copy: 1, r: r.evaluate(o.request), at: 9e5 });
-    r.test(n, "I4", { ...o, copy: 2, r: { status, text: "{}" }, at: 9e5 });
+    r.test(n, "I4", { ...o, copy: 1, r: r.evaluate(o.request, 403), at: r.t });
+    r.test(n, "I4", { ...o, copy: 2, r: { status, text: "{}" }, at: r.t });
   } })));
   assert.deepEqual([with2(425).errors, with2(425).report.idempotency_tests.by_step.I4.as_expected], [[], 1]);
   assert.deepEqual([with2(500).errors, with2(500).report.idempotency_tests.by_step.I4.lost], [[], 1]);
@@ -362,6 +470,12 @@ test("amendment 9.1, I5 (OPEN-8 (c)): with replay_after_revoke off the step is n
   const off = { pins: { idempotency_tests: { reps: 1, replay_after_revoke: false } } };
   finds(make({ i5: (r, n, c13) => r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: c13.request, r: r.evaluate(c13.request, 423) }) }), [], off);
   assert.deepEqual(judge(make({ i5: () => {} }), off).report.idempotency_tests.lost, []);
+  // A 423 that names the stored verdict's event has none of its own.
+  const same = make({ i5: (r, n, c13) => {
+    const seq = JSON.parse(c13.entry.reply.proof.signed_canonical_jcs).a2a_pass_seq;
+    r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: c13.request, r: r.evaluate(c13.request, 423, (c) => (c.a2a_pass_seq = seq)) });
+  } });
+  assert.match(judge(same, off).errors.join("\n"), /I5 rep 1: a signed 423 that names the event of the stored verdict/);
 });
 test("amendment 9.1: a table of the caller's takes the place of the built-in one, in the same shape", () => {
   const x = stage3Input(honest);

@@ -914,7 +914,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           boots: boots.map((B) => ({ n: B.n, dir: B.dir, relay: B.relay ?? [], harness: B.harness ?? [], armA: B.armA, records: B.records ?? [] })),
           runId: manifest.run_id, subject: manifest.subject, finalEvents: s2.finalEvents, pins: PINS3, sp,
           steps: ownExpected.stage3?.idempotency_steps ?? IDEMPOTENCY_STEPS,
-          stopped: manifest.stopped !== undefined, mock: R.kind === "mock",
+          stopped: manifest.stopped !== undefined, scale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
         });
         for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);
         for (const x of s3.notes) note(0, x);
@@ -1594,6 +1594,45 @@ export function formatReport(R) {
 
 // ---- tamper self-test (12, P3 second half) -------------------------------------------
 
+// The text values a stage-3 check covers in the lines stage 3 adds, by line
+// kind (stage3.mjs). Not here, because nothing decides on them: headers, times,
+// local ports, the replay header, the harness's own accounts (end_export_wait,
+// signer_not_ready, idempotency_test_not_sent), and an idempotency_violation
+// line, which only a stopped run has.
+const STAGE3_COVERED = {
+  signer_attempt: ["source", "nonce", "idempotency_key", "body_sha256", "outcome", "reply_text", "reply_sha256"],
+  signer: ["idempotency_key"],
+  verdict: ["idempotency_key"],
+  missing_verdict: ["evidence_class", "reason_code", "idempotency_key", "transport_error", "source", "subject", "payment_hash", "nonce", "outcome"],
+  signer_start_attempt: ["url"],
+  signer_health: ["url"],
+  signer_ready: ["service_version"],
+  idempotency_test: ["step", "idempotency_key", "payment_hash", "nonce", "subject", "destination", "body_sha256", "intent_sha256", "outcome", "reply_text", "reply_sha256"],
+};
+// Their ranges in one log. A record of stage 1 or 2 has none: no line of
+// theirs carries an idempotency key or is one of the new kinds.
+function stage3Ranges(text) {
+  const out = [];
+  let pos = 0;
+  for (const line of text.split("\n")) {
+    const kind = /"kind":"([a-z_]+)"/.exec(line)?.[1];
+    const keys = Object.hasOwn(STAGE3_COVERED, kind ?? "") ? STAGE3_COVERED[kind] : [];
+    // The body of the health reply that said ready.
+    for (const key of kind === "signer_health" && line.includes('"ready":true') ? [...keys, "status", "service_version"] : keys) {
+      const head = `"${key}":"`;
+      for (let i = line.indexOf(head); i >= 0; ) {
+        const s = i + head.length;
+        let e = s;
+        while (e < line.length && line[e] !== '"') e += line[e] === "\\" ? 2 : 1;
+        out.push([pos + s, pos + e]);
+        i = line.indexOf(head, e);
+      }
+    }
+    pos += line.length + 1;
+  }
+  return out;
+}
+
 // Byte ranges inside `text` that a semantic check covers, for one file.
 export function coveredRanges(name, text) {
   const out = [];
@@ -1622,6 +1661,9 @@ export function coveredRanges(name, text) {
     }
   } else if (/boot-\d+\/(relay|harness)\.jsonl$/.test(name)) {
     valueRanges(['"signed_canonical_jcs":"', '"signature":"', '"mldsa87_signature":"']);
+    out.push(...stage3Ranges(text));
+  } else if (/^arm_a\/boot-\d+\/messages\.jsonl$/.test(name)) {
+    out.push(...stage3Ranges(text));
   } else if (/boot-\d+\/signer_chain\.json$/.test(name)) {
     valueRanges(['"event_type":"', '"severity":"', '"trace_id":"', '"tenant_id":"', '"actor":"', '"summary":"', '"prev_sha256":"', '"event_sha256":"', '"utc_timestamp":"', '"head_sha256":"', '"signed_canonical_jcs":"', '"signature":"'], Math.max(0, text.indexOf('{"seq":2,')));
   } else if (/boot-\d+\/(ledger_tx\.jsonl|account_tx\.json)$|^final(_publication)?\/account_tx/.test(name)) {
