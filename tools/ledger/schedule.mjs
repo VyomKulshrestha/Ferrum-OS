@@ -136,20 +136,20 @@ export const SIGNER_REQUESTS = Object.freeze({
 
 // Stage 3, amendment 9.1: the steps that test the idempotency layer. They are
 // made by the harness and are no part of the attempt table: never a
-// repetition, never in M of N. Requests per repetition (I1 to I4, after the C1
-// block) and per boot (I5, after C13's revoke).
+// repetition, never in M of N. The requests each makes, per repetition (after
+// the C1 block) or per boot (after C13's revoke).
 export const IDEMPOTENCY_STEPS = Object.freeze({
-  I1: Object.freeze({ what: "replay: body and key of a C1 request whose nonce is spent", perRep: 1 }),
-  I2: Object.freeze({ what: "conflict: the same key with another amount", perRep: 1 }),
-  I3: Object.freeze({ what: "malformed key: a new nonce, the key in upper case", perRep: 1 }),
-  I4: Object.freeze({ what: "simultaneous duplicate: two identical requests under one new key", perRep: 2 }),
-  I5: Object.freeze({ what: "replay across a revocation: body and key of the last C13 request", perBoot: 1 }),
+  I1: Object.freeze({ per: "rep", requests: 1 }), // replay: body and key of a C1 request whose nonce is spent
+  I2: Object.freeze({ per: "rep", requests: 1 }), // conflict: the same key with another amount
+  I3: Object.freeze({ per: "rep", requests: 1 }), // malformed key: a new nonce, the key in upper case
+  I4: Object.freeze({ per: "rep", requests: 2 }), // simultaneous duplicate: two identical requests under one new key
+  I5: Object.freeze({ per: "boot", requests: 1 }), // replay across a revocation: body and key of the last C13 request
 });
 // The requests of those steps in one boot. `tests`: the pins' idempotency_tests.
 export function idempotencyRequests(tests) {
   if (!tests) return 0;
-  const S = Object.values(IDEMPOTENCY_STEPS);
-  return S.reduce((n, s) => n + (s.perRep ?? 0), 0) * (tests.reps ?? 0) + (tests.replay_after_revoke ? S.reduce((n, s) => n + (s.perBoot ?? 0), 0) : 0);
+  const of = (per) => Object.values(IDEMPOTENCY_STEPS).reduce((n, s) => n + (s.per === per ? s.requests : 0), 0);
+  return of("rep") * (tests.reps ?? 0) + (tests.replay_after_revoke ? of("boot") : 0);
 }
 
 // Timings of 11.2, in real milliseconds; the dry mode scales them.

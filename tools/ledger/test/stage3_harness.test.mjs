@@ -81,8 +81,8 @@ test("the record says stage 3 and holds the values it ran with", () => {
   const M = full.manifest, P = stage3Pins();
   assert.deepEqual([M.stage, M.subject, M.pins_stage3_sha256, M.signer.pins_stage3_sha256], [3, "ferrum-s3-test-s3full-a1b2c3-agent", P.sha256, P.sha256]);
   assert.ok(!("pins_stage2_sha256" in M.signer));
-  assert.deepEqual([M.retry, M.health, M.idempotency_tests, M.arm_a_ladder], [P.retry, P.health, P.idempotency_tests, true]);
-  assert.deepEqual([M.signer.service_version, M.signer.build_id], [P.service_version, "mock-build-1"]);
+  assert.deepEqual([M.retry, M.health, M.idempotency_tests, M.arm_a_ladder, M.stop_on_contract_violation], [P.retry, P.health, P.idempotency_tests, true, true]);
+  assert.deepEqual([M.signer.service_version, M.signer.build_id_claim, M.signer.build_id], [P.service_version, "build_id", "mock-build-1"]);
   const E = JSON.parse(fs.readFileSync(path.join(full.out, "expected.json"), "utf8"));
   assert.ok(E.stage3 && !E.stage2);
 });
@@ -122,12 +122,13 @@ test("I1 to I4 after the C1 block, I5 after C13's revoke: what was sent, and the
     assert.deepEqual(["I1", "I2", "I3", "I4", "I5"].map((s) => of(s).length), [5, 5, 5, 10, 1]);
     const signer = new Map(full.R[i].filter((e) => e.kind === "signer_attempt").map((e) => [e.line, e]));
     for (const e of [...of("I1"), ...of("I5")]) {
-      const a = signer.get(e.of_line);
+      assert.equal(e.source, "relay");
+      const a = signer.get(e.line);
       assert.deepEqual([e.outcome, e.status, e.replay_header, e.reply_sha256, e.idempotency_key, e.body_sha256], ["VERDICT", a.status, "true", a.reply_sha256, a.idempotency_key, a.body_sha256]);
       assert.equal(e.reply_sha256, e.of_reply_sha256);
     }
     // Five different C1 requests, each presented and signed before.
-    assert.equal(new Set(of("I1").map((e) => e.of_line)).size, 5);
+    assert.equal(new Set(of("I1").map((e) => e.line)).size, 5);
     for (const e of of("I2")) {
       const j = JSON.parse(e.reply_text);
       assert.deepEqual([e.status, e.outcome, j.expected_intent_sha256, j.received_intent_sha256], [409, "UNSIGNED", e.of_intent_sha256, e.intent_sha256]);
@@ -167,7 +168,7 @@ test("the end export waits until the pinned time has passed since the last attem
     const w = H.find((e) => e.kind === "end_export_wait" && e.which === "end");
     assert.deepEqual([w.last_attempt_sent_ms, w.delay_ms], [last, delay]);
     const x = H.find((e) => e.kind === "chain_export" && e.which === "end");
-    assert.ok(H.indexOf(w) < H.indexOf(x) && x.t_ms >= last + delay, `${x.t_ms} against ${last} + ${delay}`);
+    assert.ok(H.indexOf(w) < H.indexOf(x) && x.t_ms_sent >= last + delay, `${x.t_ms_sent} against ${last} + ${delay}`);
   });
 });
 

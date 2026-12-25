@@ -145,14 +145,15 @@ test("the line number counts VERDICT lines over all connections, malformed and d
   assert.equal(await c2.line("VERDICT too few"), "ERR MALFORMED"); // 2
   assert.equal(await c2.line(`VERDICT a|b ${q[1].hash} ${q[1].nonce} 1000 ${dest} -`), "ERR MALFORMED"); // 3, a field no key can hold
   await c1.line("VERDICTX 1"); // not a VERDICT line
+  assert.equal(await c1.line("VERDICT \u00e9"), "ERR MALFORMED"); // 4, logged in hex
   x.relay.setMode("drop_verdicts");
-  assert.equal((await ask(c2, q[1])).line, "ERR UNREACHABLE 0"); // 4
+  assert.equal((await ask(c2, q[1])).line, "ERR UNREACHABLE 0"); // 5
   x.relay.setMode("normal");
-  await ask(c2, q[1], "1000"); // 5
-  await ask(c1, { ...q[2], amount: "01000" }); // 6: a signed 400 here
-  assert.deepEqual(x.of("signer").map((e) => [e.line, e.idempotency_key]), [[1, keyOf(1, q[0])], [5, keyOf(5, q[1])], [6, keyOf(6, q[2], "01000")]]);
+  await ask(c2, q[1], "1000"); // 6
+  await ask(c1, { ...q[2], amount: "01000" }); // 7: a signed 400 here
+  assert.deepEqual(x.of("signer").map((e) => [e.line, e.idempotency_key]), [[1, keyOf(1, q[0])], [6, keyOf(6, q[1])], [7, keyOf(7, q[2], "01000")]]);
   // The number is the position among the logged "VERDICT " lines.
-  const lines = x.of("in").filter((e) => e.line.startsWith("VERDICT "));
+  const lines = x.of("in").map((e) => (e.encoding === "hex" ? { line: Buffer.from(e.line, "hex").toString("latin1") } : e)).filter((e) => e.line.startsWith("VERDICT "));
   for (const e of x.of("signer")) assert.equal(lines[e.line - 1].line.split(" ")[3], e.request.nonce);
   assert.equal(x.of("signer_dropped").length, 1);
 });

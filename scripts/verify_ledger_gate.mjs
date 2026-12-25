@@ -730,7 +730,7 @@ export class Harness {
         this.hlog({ kind: "chain_export", which, boot, file: null, url, try: k + 1, status: 0, error: "not sent: no pacing slot before the export's deadline" });
         return { which, events: null };
       }
-      const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1, ...(overNow ? { over_budget: true } : {}), ...(this.pacer ? { pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null } : {}) };
+      const e = { kind: "chain_export", which, boot, file: save ? path.relative(this.out, file).split(path.sep).join("/") : null, url, try: k + 1, ...(this.stage3 ? { t_ms_sent: this.now() } : {}), ...(overNow ? { over_budget: true } : {}), ...(this.pacer ? { pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null } : {}) };
       let bytes = null;
       try {
         // A 3xx is a failed try, "HTTP 3xx", not retried.
@@ -1096,7 +1096,7 @@ export class Harness {
         this.checkSigner();
         if (!(await this.pacer.take({ maxWaitMs: 90_000, cancelled: () => !!this.stopRequested, what: "idempotency_test", info }))) {
           if (this.stopRequested || this.pacer.budgetHit || this.pacer.stopped) throw this.stopError();
-          this.hlog({ kind: "idempotency_test", step, rep, sent: false, why: "no pacing slot", ...extra });
+          this.hlog({ kind: "idempotency_test_not_sent", step, rep, why: "no pacing slot", ...extra });
           return;
         }
         slots.push(info);
@@ -1114,7 +1114,7 @@ export class Harness {
         } catch {}
         const signed = looksSigned(json);
         this.hlog({
-          kind: "idempotency_test", step, rep, sent: true, copy: i + 1, copies, ...extra, idempotency_key: key, request, body_sha256: crypto.createHash("sha256").update(bytes).digest("hex"), intent_sha256: intentSha256(request),
+          kind: "idempotency_test", step, rep, copy: i + 1, copies, ...extra, idempotency_key: key, request, body_sha256: crypto.createHash("sha256").update(bytes).digest("hex"), intent_sha256: intentSha256(request),
           sent_ms: sent, received_ms: received, timeout_ms: timeoutMs,
           outcome: r.error === "TimeoutError" ? "TIMEOUT" : r.error ? "UNREACHABLE" : isVerdictReply(json) ? "VERDICT" : signed ? "SIGNED_NO_DECISION" : "UNSIGNED",
           status: r.status, error: r.error, error_code: r.error_code, replay_header: r.headers["x-idempotency-replay"] ?? null, version_header: r.headers["x-service-version"] ?? null, date: r.headers.date ?? null,
@@ -1132,8 +1132,9 @@ export class Harness {
     this.readRecords();
     const spent = new Set(this.recs.filter((r) => r.local_decision === "signed").map((r) => r.nonce));
     const lastOf = (attempt) => (this.answered ?? []).filter((x) => x.boot === this.bootN && x.step?.attempt === attempt && spent.has(x.request.nonce)).reverse();
-    const from = (x) => ({ of_source: "relay", of_line: x.line, of_attempt: x.step.attempt, of_rep: x.step.rep, of_status: x.status, of_reply_sha256: x.reply_sha256 });
-    const none = (step, rep) => this.hlog({ kind: "idempotency_test", step, rep, sent: false, why: "no answered request with a spent nonce to repeat" });
+    // I1, I2 and I5 name the request whose key they repeat.
+    const from = (x) => ({ source: "relay", line: x.line, of_attempt: x.step.attempt, of_rep: x.step.rep, of_status: x.status, of_reply_sha256: x.reply_sha256 });
+    const none = (step, rep) => this.hlog({ kind: "idempotency_test_not_sent", step, rep, why: "no answered request with a spent nonce to repeat" });
     if (steps === "I5") {
       if (!T.replay_after_revoke) return;
       const [x] = lastOf("C13");
@@ -2852,7 +2853,7 @@ export class Harness {
       service_version: first?.service_version ?? (his ? this.stage2Pins.service_version : null), storage_mode: first?.storage_mode ?? (his ? this.stage2Pins.storage_mode : null), signed_in: first?.from ?? null,
       // The stage's pins file the run started with (its SHA-256).
       [`pins_stage${this.stage}_sha256`]: this.stage2Pins?.sha256 ?? null,
-      ...(this.stage3 ? { build_id: first?.build_id ?? (his ? this.stage2Pins.build_id : null), health_url: this.healthUrl } : {}),
+      ...(this.stage3 ? { build_id_claim: this.stage2Pins.build_id_claim, build_id: first?.build_id ?? (his ? this.stage2Pins.build_id : null), health_url: this.healthUrl } : {}),
       genesis_sha256: this.chainMeta?.genesis_sha256 ?? null, chain_format: this.chainMeta?.chain_format ?? null,
       // Design b.4: the actor set A (the verifier derives it too).
       actor_set: [s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)],
@@ -2966,7 +2967,7 @@ export class Harness {
       // Stage 3: the ladder, readiness and idempotency-step values the run used.
       ...(this.stage3 ? {
         pins_stage3_sha256: this.stage2Pins.sha256 ?? null, retry: this.stage2Pins.retry, health: this.stage2Pins.health, arm_a_ladder: this.stage2Pins.arm_a_ladder,
-        idempotency_tests: this.stage2Pins.idempotency_tests ?? null, end_export_delay_ms: this.stage2Pins.end_export_delay_ms,
+        idempotency_tests: this.stage2Pins.idempotency_tests ?? null, stop_on_contract_violation: this.stage2Pins.stop_on_contract_violation, end_export_delay_ms: this.stage2Pins.end_export_delay_ms,
       } : {}),
       signer: this.remote ? this.remoteSignerManifest() : {
         name: "standin", did: this.pins.did, did_sha256: crypto.createHash("sha256").update(fs.readFileSync(path.join(this.out, "signer", "did.json"))).digest("hex"),

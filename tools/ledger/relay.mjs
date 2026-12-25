@@ -189,8 +189,9 @@ export class Relay {
     Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport });
     this.stage3 = String(stage) === "3";
     if (this.stage3) this.signerTimeoutMs = retry.deadline_ms;
-    // Lines beginning with "VERDICT " so far, malformed ones included, in the
-    // order of their `in` lines: the `line` of a request's key.
+    // Lines beginning with "VERDICT " so far, malformed ones and those logged
+    // in hex included, in the order of their `in` lines: the `line` of a
+    // request's key.
     this.verdictLines = 0;
     this.mode = "normal";
     this.kernelAccount = null;
@@ -354,7 +355,7 @@ export class Relay {
     const printable = bytes.every((b) => b >= 0x20 && b <= 0x7e);
     const line = bytes.toString("latin1");
     this.record({ kind: "in", conn: conn.id, line: printable ? line : bytes.toString("hex"), ...(printable ? {} : { encoding: "hex" }) });
-    const verdictLine = printable && line.startsWith("VERDICT ") ? ++this.verdictLines : null;
+    const verdictLine = line.startsWith("VERDICT ") ? ++this.verdictLines : null;
     if (!printable || line.length === 0) return this.send(conn, "ERR MALFORMED");
     const parts = line.split(" ");
     if (parts.some((p) => p === "")) return this.send(conn, "ERR MALFORMED");
