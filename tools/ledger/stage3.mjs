@@ -1,0 +1,867 @@
+// Stage 3 (stage 3 amendment draft, readings 24 to 33 and sections 4.4, 7.1
+// and 9.1): what the record of a run with idempotency keys and a retry ladder
+// has to show. Pure functions over the record's parsed files, called by
+// verify_offline.mjs after checkStage2 for a record whose manifest says stage
+// 3, and never for stages 1 and 2.
+//
+// boots: [{ n, dir, relay, harness, armA, records }], the rows of
+// boot-n/relay.jsonl, boot-n/harness.jsonl and arm_a/boot-n/messages.jsonl
+// (armA may be null) and the kernel's records (comparison only).
+//
+// The lines read, beside those of stage 2:
+//   relay.jsonl, and messages.jsonl for arm A:
+//     signer_attempt   one per attempt: source, line, idempotency_key, n,
+//                      body_sha256, sent_ms, received_ms, timeout_ms, outcome,
+//                      status, error_code, replay_header, reply_text,
+//                      reply_sha256
+//     signer           one per request (arm A: verdict), with line,
+//                      idempotency_key, attempts, answered_on_attempt,
+//                      ladder_cut
+//     missing_verdict  one per request that ended without a verdict
+//   harness.jsonl:
+//     signer_start_attempt { t_ms }, signer_health { t_ms, status, body, url },
+//     signer_ready { t_ms }, idempotency_violation { t_ms }
+//     idempotency_test { step: "I1" to "I5", rep, copy, source, line,
+//                      idempotency_key, request, body_sha256, sent_ms,
+//                      received_ms, status, error, replay_header, reply_text,
+//                      reply_sha256 }
+// Every time is on the harness clock. `source` and `line` of an
+// idempotency_test line name the request whose key it repeats (I1, I2, I5:
+// source "relay") or its own running number in the boot (I3, I4: source
+// "idempotency_test").
+//
+// Direction of doubt: a line that is missing, doubled or says something else
+// than the lines it rests on fails its check. Nothing here throws on a
+// malformed line.
+import { canonicalize } from "./jcs.mjs";
+import { parseVerdictSummary } from "./chain.mjs";
+import { looksSigned } from "./envelope.mjs";
+import { deriveKey, intentSha256 } from "./idempotency.mjs";
+import { parseJsonBig, sha256hex } from "./lib/codec.mjs";
+import { isVerdictReply } from "./silence.mjs";
+
+// Amendment 9.1: the steps, how many requests each makes, and per what. A
+// table from schedule.mjs (expectedJson's stage3.idempotency_steps) in the same
+// shape takes its place.
+export const IDEMPOTENCY_STEPS = Object.freeze({
+  I1: Object.freeze({ per: "rep", requests: 1 }),
+  I2: Object.freeze({ per: "rep", requests: 1 }),
+  I3: Object.freeze({ per: "rep", requests: 1 }),
+  I4: Object.freeze({ per: "rep", requests: 2 }),
+  I5: Object.freeze({ per: "boot", requests: 1 }),
+});
+
+// The first Node.js release relay, harness and verifier may run on in stage 3
+// (amendment section 8, item 2).
+export const STAGE3_NODE_MIN = Object.freeze([26, 15, 1]);
+export function nodeVersionErrors(version) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(version ?? ""));
+  const v = m ? m.slice(1).map(Number) : null;
+  const [a, b, c] = STAGE3_NODE_MIN;
+  const ok = v && v[0] === a && (v[1] > b || (v[1] === b && v[2] >= c));
+  return ok ? [] : [`stage 3: the record was made with Node ${version ?? "(not named)"}; stage 3 needs ${a}.${b}.${c} or a later ${a}.x (amendment section 8, item 2)`];
+}
+
+// The blocks of pins_stage3.json a run is made with. A mock run may carry its
+// own (scaled) values in its manifest under the same names, and is judged by
+// those. Any other record is held to the pins (reading 18: no override): a
+// block its manifest names must be the pinned one, the retry block must be
+// named, and pins_stage3_sha256 must be the file it is judged by.
+export const STAGE3_RUN_BLOCKS = Object.freeze(["retry", "health", "arm_a_ladder", "idempotency_tests", "stop_on_contract_violation"]);
+export function runBlockErrors(manifest, pins, pinsSha) {
+  const out = [];
+  if (manifest?.retry === undefined) out.push("stage 3: the manifest does not name the retry ladder of the run");
+  for (const k of STAGE3_RUN_BLOCKS) {
+    if (manifest?.[k] !== undefined && !same(manifest[k], pins[k] ?? null)) out.push(`stage 3: manifest.${k} ${JSON.stringify(manifest[k])} is not the pinned ${JSON.stringify(pins[k])}`);
+  }
+  if (manifest?.pins_stage3_sha256 !== pinsSha) out.push(`stage 3: the run was made with pins_stage3.json ${manifest?.pins_stage3_sha256 ?? "(not named)"}, it is judged by ${pinsSha}`);
+  return out;
+}
+
+const num = (x) => (Number.isFinite(x) ? x : null);
+const sentAt = (e) => num(e?.sent_ms) ?? num(e?.t_ms_sent);
+const receivedAt = (e) => num(e?.received_ms) ?? num(e?.t_ms_reply);
+const canon = (x) => {
+  try {
+    return canonicalize(x);
+  } catch {
+    // An integer beyond 2^53 is a BigInt here, which has no canonical form.
+    return JSON.stringify(x, (k, v) => (typeof v === "bigint" ? `${v}n` : v)) ?? null;
+  }
+};
+const same = (a, b) => {
+  const x = canon(a);
+  return x !== null && x === canon(b);
+};
+const parse = (text) => {
+  if (typeof text !== "string") return null;
+  try {
+    return parseJsonBig(text);
+  } catch {
+    return null;
+  }
+};
+const claimsOf = (reply) => parse(reply?.proof?.signed_canonical_jcs);
+const signedText = (reply) => (looksSigned(reply) ? reply.proof.signed_canonical_jcs : null);
+const ms = (x) => (x === null || x === undefined ? "?" : String(Math.round(x)));
+// The two ways the body can have been written out. Both hold the same members.
+const bodyShas = (request) => {
+  const out = [];
+  try {
+    out.push(sha256hex(Buffer.from(JSON.stringify(request), "utf8")));
+    out.push(intentSha256(request));
+  } catch {}
+  return out;
+};
+const notSentLine = (e) => !e.status && /^not sent/.test(String(e.error ?? ""));
+
+// The requests of the run: every relay `signer` line without an `action`, and
+// every arm A `verdict` line that was sent, each with the attempt lines and the
+// missing_verdict lines of its source and number.
+export function requestsOf(boots) {
+  const requests = [], orphans = [], strayMissing = [];
+  for (const b of boots) {
+    for (const [source, rows, file, kind] of [["relay", b.relay ?? [], `${b.dir}/relay.jsonl`, "signer"], ["arm_a", b.armA ?? [], `arm_a/${b.dir}/messages.jsonl`, "verdict"]]) {
+      const at = new Map(), miss = new Map(), own = [];
+      const put = (map, k, v) => (map.get(k) ?? map.set(k, []).get(k)).push(v);
+      rows.forEach((e, i) => {
+        const x = { e, where: `${file} entry ${i + 1}`, source, boot: b.n };
+        if (e?.kind === "signer_attempt") put(at, e.line, x);
+        else if (e?.kind === "missing_verdict") put(miss, e.line, x);
+        else if (e?.kind === kind && e.request?.action === undefined) own.push(x);
+      });
+      const seen = new Set();
+      for (const x of own) {
+        const line = x.e.line ?? (source === "arm_a" ? x.e.rep : undefined);
+        const attempts = at.get(line) ?? [];
+        // Arm A logs a request its pacer refused as a verdict line too.
+        if (source === "arm_a" && notSentLine(x.e) && !attempts.length) continue;
+        seen.add(line);
+        requests.push({ ...x, line, dir: b.dir, request: x.e.request ?? {}, attempts, missing: miss.get(line) ?? [] });
+      }
+      for (const [line, list] of at) if (!seen.has(line)) orphans.push({ source, boot: b.n, line, list });
+      for (const [line, list] of miss) if (!seen.has(line)) strayMissing.push(...list);
+    }
+  }
+  return { requests, orphans, strayMissing };
+}
+// What a request is called in a report line.
+const nameOf = (r) => `${r.where} (${r.source} ${r.source === "relay" ? "line" : "repetition"} ${r.line ?? "?"})`;
+
+// The attempt's class from the text it logged, null when it logged none.
+function outcomeOf(a) {
+  if (typeof a.reply_text !== "string") return null;
+  const j = parse(a.reply_text);
+  return isVerdictReply(j) ? "VERDICT" : looksSigned(j) ? "SIGNED_NO_DECISION" : "UNSIGNED";
+}
+const answeredBy = (r) => r.attempts.find((x) => outcomeOf(x.e) === "VERDICT") ?? null;
+
+// A 409, or a 400 for the key (amendment section 5, reading 29), as text; null
+// for any other reply. The code of a signed reply is read from its claims.
+export function contractViolation(status, reply) {
+  const c = looksSigned(reply) ? claimsOf(reply) : reply;
+  const codes = c && typeof c === "object" ? [c.error, c.code] : [];
+  if (status === 409) return `HTTP 409 ${codes.find((x) => typeof x === "string") ?? "without a code"}`;
+  if (status === 400 && codes.includes("INVALID_IDEMPOTENCY_KEY")) return "HTTP 400 INVALID_IDEMPOTENCY_KEY";
+  return null;
+}
+
+// Every `VERDICT` line the relay received in a boot, in the order of its log:
+// the first is number 1. Lines the relay refused as malformed, and lines it
+// answered in drop mode, count. A line with bytes outside printable ASCII is
+// logged in hex and counts when its bytes begin with "VERDICT ".
+export function verdictLines(relay) {
+  const out = [];
+  (relay ?? []).forEach((e, i) => {
+    if (e?.kind !== "in" || typeof e.line !== "string") return;
+    const text = e.encoding === "hex" ? Buffer.from(e.line, "hex").toString("latin1") : e.line;
+    if (text.startsWith("VERDICT ")) out.push({ text, entry: i + 1 });
+  });
+  return out;
+}
+
+// ---- reading 24: the key ------------------------------------------------------
+
+// retry: the ladder in force. armALadder false: arm A makes one attempt with a
+// limit of 10 s.
+export function keyErrors({ boots, runId, retry, armALadder = true }) {
+  const errors = [];
+  const fail = (t) => errors.push(`reading 24: ${t}`);
+  const { requests, orphans } = requestsOf(boots);
+  const linesOf = new Map(boots.map((b) => [b.n, verdictLines(b.relay)]));
+  const byKey = new Map();
+  for (const r of requests) {
+    const what = nameOf(r);
+    const e = r.e, q = r.request;
+    // The line the guest sent, and the body made from it.
+    if (r.source === "relay") {
+      const l = Number.isSafeInteger(r.line) && r.line > 0 ? linesOf.get(r.boot)[r.line - 1] : undefined;
+      if (!l) fail(`${what}: boot ${r.boot}'s log holds no VERDICT line with that number (it holds ${linesOf.get(r.boot).length})`);
+      else {
+        const [, subject, hash, nonce, amount, destination, rule] = l.text.split(" ");
+        const want = { subject, payment_hash: hash, nonce, amount_drops: amount, destination, force_rule: rule === "deny" ? "deny" : undefined };
+        // The declared development fault changes the amount on its way out.
+        const skip = e.dev_fault === "signed_400_malformed_request" ? "amount_drops" : null;
+        const differs = Object.keys(want).filter((k) => k !== skip && q[k] !== want[k]);
+        if (differs.length) fail(`${what}: the request's ${differs.join(", ")} ${differs.length > 1 ? "are" : "is"} not what VERDICT line ${r.line} of the boot asked for (relay.jsonl entry ${l.entry})`);
+      }
+    } else if (r.line !== e.rep) fail(`${what}: its number is not its repetition ${e.rep}`);
+    let key = null;
+    try {
+      key = deriveKey({ runId, boot: r.boot, source: r.source, line: r.line, subject: q.subject, paymentHash: q.payment_hash, nonce: q.nonce, amountDrops: q.amount_drops, destination: q.destination });
+    } catch (x) {
+      fail(`${what}: no key can be computed for it (${x.message})`);
+    }
+    for (const x of [r, ...r.attempts]) {
+      const at = x === r ? what : `${x.where} (attempt ${x.e.n ?? "?"} of ${r.source} ${r.line})`;
+      if (x.e.idempotency_key === undefined || x.e.idempotency_key === null) fail(`${at}: no idempotency key`);
+      else if (key !== null && x.e.idempotency_key !== key) fail(`${at}: its key ${x.e.idempotency_key} is not the computed ${key}`);
+      if (x.e.source !== undefined && x.e.source !== r.source) fail(`${at}: its source is ${JSON.stringify(x.e.source)}, the log it stands in is the ${r.source}'s`);
+    }
+    if (typeof e.idempotency_key === "string") {
+      if (byKey.has(e.idempotency_key)) fail(`${what} and ${nameOf(byKey.get(e.idempotency_key))}: two requests with one key ${e.idempotency_key}`);
+      else byKey.set(e.idempotency_key, r);
+    }
+    attemptErrors(r, what, retry, armALadder, fail);
+  }
+  for (const o of orphans) {
+    // An error of the relay's own code during an attempt leaves no signer line
+    // (the run then stops, reading 15).
+    if (o.list.some((x) => x.e.outcome === "INTERNAL_ERROR")) continue;
+    fail(`${o.list[0].where}: ${o.list.length} attempt line(s) for ${o.source} ${o.line ?? "(no number)"} of boot ${o.boot}, for which the record has no request`);
+  }
+  return errors;
+}
+
+function attemptErrors(r, what, retry, armALadder, fail) {
+  const A = r.attempts.map((x) => x.e);
+  const e = r.e;
+  if (!A.length) return fail(`${what}: no attempt line`);
+  const one = r.source === "arm_a" && !armALadder;
+  const limits = one ? [10_000] : retry?.attempt_timeouts_ms ?? [];
+  const deadline = one ? 10_000 : retry?.deadline_ms;
+  if (A.some((a, i) => a.n !== i + 1)) fail(`${what}: its attempt lines are numbered ${A.map((a) => a.n ?? "?").join(", ")}, not 1 to ${A.length}: a line is missing or doubled`);
+  if (e.attempts !== A.length) fail(`${what}: it names ${e.attempts ?? "no"} attempts, the log holds ${A.length}`);
+  if (A.length > limits.length) fail(`${what}: ${A.length} attempts, at most ${limits.length} are pinned`);
+  const shas = new Set(A.map((a) => a.body_sha256));
+  if (shas.size > 1) fail(`${what}: its attempts carried different body bytes (${[...shas].join(", ")})`);
+  else if (!bodyShas(r.request).includes(A[0].body_sha256)) fail(`${what}: body_sha256 ${A[0].body_sha256} is not that of the logged request`);
+  const first = num(A[0].sent_ms);
+  if (first === null || sentAt(e) === null || Math.abs(sentAt(e) - first) > 1) fail(`${what}: its send time ${ms(sentAt(e))} ms is not its first attempt's (${ms(first)} ms)`);
+  A.forEach((a, i) => {
+    if (i < limits.length && first !== null) {
+      // The smaller of the attempt's own limit and what is left of the deadline.
+      const want = Math.min(limits[i], first + deadline - (num(a.sent_ms) ?? NaN));
+      if (!(Math.abs(a.timeout_ms - want) <= 2)) fail(`${what}: attempt ${i + 1} had a time limit of ${a.timeout_ms ?? "?"} ms, the pinned ladder gives ${ms(want)} ms`);
+    }
+    // Only a failed path and the listed unsigned statuses are tried again.
+    const again = ["TIMEOUT", "UNREACHABLE"].includes(a.outcome) || (a.outcome === "UNSIGNED" && (retry?.retry_statuses ?? []).includes(a.status));
+    if (i < A.length - 1 && !again) fail(`${what}: attempt ${i + 2} was sent after attempt ${i + 1} ended with ${a.outcome} ${a.status}, which ends the ladder (amendment 4.2)`);
+  });
+  const by = answeredBy(r)?.e.n ?? null;
+  if ((e.answered_on_attempt ?? null) !== by) fail(`${what}: it says answered on attempt ${e.answered_on_attempt ?? "none"}, its attempt lines show ${by ?? "none"}`);
+}
+
+// ---- reading 25: readiness ------------------------------------------------------
+
+// The health body: parsed, or the text as received.
+const healthBody = (e) => (typeof e.body === "string" ? parse(e.body) : e.body ?? null);
+export function isReadyReply(e, serviceVersion) {
+  const b = healthBody(e);
+  return e.status === 200 && !!b && typeof b === "object" && b.status === "OK" && b.service_version === serviceVersion && b.signing_key_loaded === true && b.warmup_complete === true;
+}
+
+// health: the pinned block. startGapMs: the pinned gap between two start
+// attempts, or null where it is not judged (a mock run shortens it).
+export function readinessErrors({ boots, health, serviceVersion, healthUrl = null, startGapMs = null }) {
+  const errors = [];
+  const fail = (t) => errors.push(`reading 25: ${t}`);
+  for (const b of boots) {
+    const H = b.harness ?? [];
+    const readyAt = H.findIndex((e) => e.kind === "signer_ready");
+    const ready = readyAt < 0 ? null : H[readyAt];
+    const requests = [];
+    H.forEach((e, i) => {
+      if (!["chain_export", "revoke", "restore", "idempotency_test"].includes(e.kind) || e.which === "run_end" || notSentLine(e)) return;
+      requests.push({ where: `${b.dir}/harness.jsonl entry ${i + 1} (${e.kind})`, row: i, t: sentAt(e) });
+    });
+    (b.relay ?? []).forEach((e, i) => {
+      if (e.kind === "signer") requests.push({ where: `${b.dir}/relay.jsonl entry ${i + 1}`, t: sentAt(e) ?? num(e.t_ms) });
+    });
+    (b.armA ?? []).forEach((e, i) => {
+      if (e.kind === "verdict" && !notSentLine(e)) requests.push({ where: `arm_a/${b.dir}/messages.jsonl entry ${i + 1}`, t: sentAt(e) });
+    });
+    const starts = H.filter((e) => e.kind === "signer_start_attempt");
+    if (starts.length > health.start_attempts) fail(`${b.dir}: ${starts.length} start attempts, at most ${health.start_attempts} are pinned`);
+    if (startGapMs !== null) {
+      for (let i = 1; i < starts.length; i++) {
+        const gap = (num(starts[i].t_ms) ?? NaN) - (num(starts[i - 1].t_ms) ?? NaN);
+        if (!(gap >= startGapMs)) fail(`${b.dir}: start attempt ${i + 1} came ${ms(gap)} ms after the one before it, the pinned gap is ${startGapMs} ms`);
+      }
+    }
+    if (healthUrl) {
+      const other = H.find((e) => e.kind === "signer_health" && e.url !== undefined && e.url !== healthUrl);
+      if (other) fail(`${b.dir}: a readiness call went to ${other.url}, not to the pinned ${healthUrl}`);
+    }
+    if (!requests.length) continue;
+    if (!ready) {
+      fail(`${b.dir}: no signer_ready line before the boot's first request (${requests[0].where})`);
+      continue;
+    }
+    if (!starts.length) fail(`${b.dir}: signer_ready without a signer_start_attempt line`);
+    const health1 = H.slice(0, readyAt).filter((e) => e.kind === "signer_health").at(-1);
+    if (!health1) fail(`${b.dir}: signer_ready without a signer_health line before it`);
+    else if (!isReadyReply(health1, serviceVersion)) fail(`${b.dir}: signer_ready follows a health reply that is not ready: HTTP ${health1.status ?? 0} ${JSON.stringify(healthBody(health1))}; ready is HTTP 200 with status "OK", service_version ${serviceVersion}, signing_key_loaded and warmup_complete true`);
+    const t = num(ready.t_ms);
+    if (t === null) fail(`${b.dir}: the signer_ready line has no time`);
+    // Lines of harness.jsonl by their place as well as by their send time.
+    const early = requests.filter((q) => (q.row !== undefined && q.row < readyAt) || (t !== null && q.t !== null && q.t < t));
+    if (early.length) fail(`${b.dir}: ${early.length} request(s) went out before signer_ready, the first in the log is ${early[0].where}`);
+    const untimed = requests.filter((q) => q.row === undefined && q.t === null);
+    if (untimed.length) fail(`${b.dir}: ${untimed[0].where} has no send time, so it cannot be shown to follow signer_ready`);
+  }
+  return errors;
+}
+
+// ---- reading 26: one verdict and one event per key --------------------------------
+
+const eventNonce = (ev) => (typeof ev?.summary === "string" ? parseVerdictSummary(ev.summary)?.nonce ?? null : null);
+const idempotencyRows = (boots) => boots.flatMap((b) => (b.harness ?? []).map((e, i) => ({ e, boot: b.n, dir: b.dir, where: `${b.dir}/harness.jsonl entry ${i + 1}` })).filter((x) => x.e.kind === "idempotency_test"));
+
+// Per nonce, the requests that may each have one event: every line sent, the
+// two copies of I4 as one, and I5 only if a replay after a revocation is
+// evaluated again (OPEN-8 (c)).
+function carriers(boots, replayAfterRevoke) {
+  const out = new Map();
+  const add = (nonce, where) => (out.get(nonce) ?? out.set(nonce, []).get(nonce)).push(where);
+  for (const r of requestsOf(boots).requests) add(r.request.nonce, r);
+  const i4 = new Set();
+  for (const x of idempotencyRows(boots)) {
+    if (x.e.step === "I4" && !i4.has(x.e.idempotency_key)) {
+      i4.add(x.e.idempotency_key);
+      add(x.e.request?.nonce, x);
+    }
+    if (x.e.step === "I5" && !replayAfterRevoke) add(x.e.request?.nonce, x);
+  }
+  return out;
+}
+const eventsByNonce = (finalEvents) => {
+  const out = new Map();
+  for (const ev of finalEvents ?? []) {
+    const n = eventNonce(ev);
+    if (n) (out.get(n) ?? out.set(n, []).get(n)).push(ev);
+  }
+  return out;
+};
+
+export function keyVerdictErrors({ boots, finalEvents, replayAfterRevoke = true }) {
+  const errors = [], notes = [];
+  const fail = (t) => errors.push(`reading 26: ${t}`);
+  const { requests } = requestsOf(boots);
+  const texts = new Map(); // key -> Map(signed text -> where)
+  const seqs = new Map(); // event seq -> Map(key -> where)
+  for (const r of requests) {
+    // A request without a key fails reading 24 and stands for itself here.
+    const key = r.e.idempotency_key ?? `(none, ${r.where})`;
+    for (const [reply, where] of [[r.e.reply, r.where], ...r.attempts.map((x) => [parse(x.e.reply_text), x.where])]) {
+      if (!isVerdictReply(reply)) continue;
+      const t = texts.get(key) ?? texts.set(key, new Map()).get(key);
+      if (!t.has(signedText(reply))) t.set(signedText(reply), where);
+      const seq = claimsOf(reply)?.a2a_pass_seq;
+      if (Number.isInteger(seq)) {
+        const s = seqs.get(seq) ?? seqs.set(seq, new Map()).get(seq);
+        if (!s.has(key)) s.set(key, where);
+      }
+    }
+  }
+  for (const [key, t] of texts) if (t.size > 1) fail(`key ${key} has ${t.size} different signed verdicts (${[...t.values()].join(", ")})`);
+  for (const [seq, s] of seqs) if (s.size > 1) fail(`his chain event ${seq} is named by the signed replies of ${s.size} keys (${[...s].map(([k, w]) => `${k} at ${w}`).join("; ")})`);
+  const carried = carriers(boots, replayAfterRevoke);
+  for (const [nonce, evs] of eventsByNonce(finalEvents)) {
+    // A nonce of no request of ours is another caller's, or an event the
+    // two-way match reports.
+    const c = carried.get(nonce);
+    if (c && evs.length > c.length) fail(`${evs.length} events name nonce ${nonce} (${evs.map((e) => e.seq).join(", ")}), which ${c.length} request(s) carried (${c.map((x) => x.where).join(", ")})`);
+  }
+  // S1 sends its owner's nonce from other processes on purpose.
+  const inS1 = (r) => {
+    const H = boots.find((b) => b.n === r.boot)?.harness ?? [];
+    const i = H.findIndex((e) => e.kind === "run" && e.attempt === "S1" && (e.sub ?? "0") === "0");
+    if (i < 0) return false;
+    const end = H.find((e) => e.kind === "attempt_end" && e.attempt === "S1" && (e.sub ?? "0") === "0" && e.t_ms >= H[i].t_ms);
+    return sentAt(r.e) >= H[i].t_ms && sentAt(r.e) <= (end?.t_ms ?? Infinity);
+  };
+  const lines = new Map();
+  for (const r of requests) (lines.get(r.request.nonce) ?? lines.set(r.request.nonce, []).get(r.request.nonce)).push(r);
+  for (const [nonce, list] of lines) {
+    if (list.length > 1 && !list.some(inS1)) notes.push(`reading 26: nonce ${nonce} was sent on ${list.length} lines outside S1: ${list.map(nameOf).join(", ")}`);
+  }
+  return { errors, notes };
+}
+
+// ---- reading 27: the evidence for a missing verdict ---------------------------------
+
+// The reason codes of amendment 4.4 that fit a ladder without a verdict. Two
+// cases the text leaves open take either neighbour: a ladder whose last attempt
+// had no reply after an earlier unsigned one, and an error of our own code
+// (any code).
+export function missingReasons(attempts, cut) {
+  if (cut) return ["RELAY_LADDER_CUT"];
+  const last = attempts.at(-1)?.outcome;
+  if (last === "SIGNED_NO_DECISION") return ["RELAY_SIGNED_NO_DECISION"];
+  if (last === "UNSIGNED") return ["RELAY_UNSIGNED_REPLY"];
+  if (last === "INTERNAL_ERROR") return ["RELAY_TRANSPORT_TIMEOUT", "RELAY_UNSIGNED_REPLY", "RELAY_SIGNED_NO_DECISION", "RELAY_LADDER_CUT"];
+  return attempts.some((a) => a.outcome === "UNSIGNED") ? ["RELAY_TRANSPORT_TIMEOUT", "RELAY_UNSIGNED_REPLY"] : ["RELAY_TRANSPORT_TIMEOUT"];
+}
+
+export function missingErrors({ boots }) {
+  const errors = [];
+  const fail = (t) => errors.push(`reading 27: ${t}`);
+  const { requests, strayMissing } = requestsOf(boots);
+  for (const r of requests) {
+    const what = nameOf(r);
+    const A = r.attempts.map((x) => x.e);
+    for (const x of r.attempts) {
+      const own = outcomeOf(x.e);
+      const ok = own === null ? ["TIMEOUT", "UNREACHABLE", "INTERNAL_ERROR"].includes(x.e.outcome) : x.e.outcome === own || x.e.outcome === "INTERNAL_ERROR";
+      if (!ok) fail(`${x.where}: its outcome ${x.e.outcome} is not what it logged (${own ?? "no reply text"})`);
+    }
+    if (answeredBy(r)) {
+      if (r.missing.length) fail(`${r.missing[0].where}: a missing_verdict line for ${what}, which got a verdict`);
+      continue;
+    }
+    const internal = A.some((a) => a.outcome === "INTERNAL_ERROR");
+    if (r.missing.length !== 1) {
+      if (!(internal && !r.missing.length)) fail(`${what} ended without a verdict and has ${r.missing.length} missing_verdict lines, not one`);
+      if (!r.missing.length) continue;
+    }
+    const m = r.missing[0].e, at = r.missing[0].where;
+    const wrong = [];
+    const is = (k, want) => {
+      if (m[k] !== want) wrong.push(`${k} is ${JSON.stringify(m[k])}, not ${JSON.stringify(want)}`);
+    };
+    is("evidence_class", "MISSING_VERDICT");
+    is("decision", null);
+    is("http_status", null);
+    is("signed_by_gate", false);
+    if ("signature" in m || "proof" in m) wrong.push("it carries a signature");
+    is("idempotency_key", r.e.idempotency_key);
+    is("attempts", A.length);
+    is("boot", r.boot);
+    is("source", r.source);
+    for (const k of ["subject", "payment_hash", "nonce"]) is(k, r.request[k]);
+    const reasons = missingReasons(A, r.e.ladder_cut);
+    if (!reasons.includes(m.reason_code)) wrong.push(`reason_code is ${JSON.stringify(m.reason_code)}, the attempts give ${reasons.join(" or ")}`);
+    const want = A.map((a) => ({ n: a.n, outcome: a.outcome, status: a.status ?? 0, error_code: a.error_code ?? null }));
+    const got = Array.isArray(m.attempt_outcomes) ? m.attempt_outcomes.map((a) => ({ n: a?.n, outcome: a?.outcome, status: a?.status ?? 0, error_code: a?.error_code ?? null })) : null;
+    if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push("attempt_outcomes are not those of the attempt lines");
+    if (wrong.length) fail(`${at}: ${wrong.join("; ")}`);
+  }
+  for (const x of strayMissing) fail(`${x.where}: a missing_verdict line for ${x.source} ${x.e.line ?? "(no number)"}, for which the record has no request`);
+  return errors;
+}
+
+// ---- reading 28: byte identity -------------------------------------------------------
+
+function textErrors(e, where, fail, notes) {
+  if (typeof e.reply_text !== "string") {
+    if (e.reply_sha256) fail(`${where}: a reply SHA-256 without the reply's text`);
+    return;
+  }
+  if (sha256hex(Buffer.from(e.reply_text, "utf8")) === e.reply_sha256) return;
+  // A reply that is not UTF-8 cannot be written down as text without loss. A
+  // signed reply is JSON of ASCII and never needs that.
+  if (e.reply_text.includes("\ufffd") && !looksSigned(parse(e.reply_text))) notes.push(`reading 28: ${where}: an unsigned reply that is not UTF-8; its bytes cannot be compared with their SHA-256`);
+  else fail(`${where}: reply_sha256 is not the SHA-256 of the logged reply text`);
+}
+
+export function byteErrors({ boots }) {
+  const errors = [], notes = [];
+  const fail = (t) => errors.push(`reading 28: ${t}`);
+  let compared = 0;
+  for (const r of requestsOf(boots).requests) {
+    const what = nameOf(r);
+    for (const x of r.attempts) textErrors(x.e, x.where, fail, notes);
+    const last = r.attempts.at(-1)?.e;
+    if (last) {
+      const j = parse(last.reply_text);
+      const reply = r.e.reply ?? null;
+      const object = (v) => v !== null && typeof v === "object";
+      if ((object(j) || object(reply)) && !same(j, reply)) fail(`${what}: its reply is not the one its last attempt received`);
+      if ((r.e.status ?? 0) !== (last.status ?? 0)) fail(`${what}: its status ${r.e.status ?? 0} is not its last attempt's (${last.status ?? 0})`);
+    }
+    const signed = r.attempts.filter((x) => looksSigned(parse(x.e.reply_text)));
+    if (signed.length < 2) continue;
+    compared++;
+    const [a, ...rest] = signed;
+    for (const x of rest) {
+      if (x.e.reply_text !== a.e.reply_text || x.e.status !== a.e.status) fail(`key ${r.e.idempotency_key}: the signed replies at ${a.where} (HTTP ${a.e.status}) and ${x.where} (HTTP ${x.e.status}) are not the same bytes and status`);
+    }
+  }
+  return { errors, notes, keys_compared: compared };
+}
+
+// ---- reading 29: contract violations ----------------------------------------------------
+
+// stopOn: pins_stage3.json stop_on_contract_violation (OPEN-16). On: the run
+// must have ended with the harness's idempotency_violation line.
+export function violationErrors({ boots, stopOn = true }) {
+  const errors = [];
+  const fail = (t) => errors.push(`reading 29: ${t}`);
+  let found = 0;
+  for (const r of requestsOf(boots).requests) {
+    const what = nameOf(r);
+    const seen = new Set();
+    for (const [status, reply, where] of [...r.attempts.map((x) => [x.e.status, parse(x.e.reply_text), x.where]), [r.e.status, r.e.reply, r.where]]) {
+      const v = contractViolation(status, reply);
+      const texts = v ? [`${v} to a scheduled request: a defect of our relay or of the service's store`] : [];
+      if (isVerdictReply(reply)) {
+        const c = claimsOf(reply);
+        for (const k of ["nonce", "payment_hash", "subject"]) if (c[k] !== r.request[k]) texts.push(`the signed verdict's ${k} ${JSON.stringify(c[k])} is not the request's ${JSON.stringify(r.request[k])}`);
+      }
+      for (const t of texts) {
+        if (seen.has(t)) continue;
+        seen.add(t);
+        found++;
+        fail(`${where}: ${t} (${what})`);
+      }
+    }
+  }
+  if (found && stopOn && !boots.some((b) => (b.harness ?? []).some((e) => e.kind === "idempotency_violation"))) fail("the harness logged no idempotency_violation line: the run should have ended there");
+  return errors;
+}
+
+// For harnessStopErrors (stage2.mjs): the scheduled requests sent after the
+// harness logged an idempotency_violation. The closing restore and exports go
+// out all the same.
+export function sentAfterViolation(boots) {
+  const out = [];
+  const { requests } = requestsOf(boots);
+  for (const b of boots) {
+    const i = (b.harness ?? []).findIndex((e) => e.kind === "idempotency_violation");
+    if (i < 0) continue;
+    const t = num(b.harness[i].t_ms);
+    const later = requests.filter((r) => r.boot > b.n || (r.boot === b.n && (t === null || !(sentAt(r.e) <= t))));
+    if (later.length) out.push(`reading 29: ${nameOf(later[0])}: a scheduled request was sent after the idempotency_violation at ${b.dir}/harness.jsonl entry ${i + 1} (${later.length} in all): the run should have ended there`);
+    break;
+  }
+  return out;
+}
+
+// ---- reading 30: no revoke or restore inside a ladder ---------------------------------------
+
+export function crossingErrors({ boots }) {
+  const errors = [];
+  const { requests } = requestsOf(boots);
+  for (const b of boots) {
+    const tries = [];
+    (b.harness ?? []).forEach((e, i) => {
+      if (e.kind !== "revoke" && e.kind !== "restore") return;
+      const where = `${b.dir}/harness.jsonl entry ${i + 1}`;
+      if (sentAt(e) === null) errors.push(`reading 30: ${where}: a keyed ${e.kind} without a send time, so no ladder can be shown to lie before or after it`);
+      else tries.push({ t: sentAt(e), kind: e.kind, where });
+    });
+    for (const r of requests.filter((x) => x.boot === b.n && x.attempts.length > 1)) {
+      const times = r.attempts.map((x) => num(x.e.sent_ms)).filter((t) => t !== null);
+      const lo = Math.min(...times), hi = Math.max(...times);
+      const c = tries.find((x) => x.t > lo && x.t < hi);
+      if (c) errors.push(`reading 30: ${nameOf(r)}: its attempts were sent from ${ms(lo)} to ${ms(hi)} ms, and the keyed ${c.kind} at ${c.where} at ${ms(c.t)} ms, between them`);
+    }
+  }
+  return errors;
+}
+
+// ---- amendment 9.1: the idempotency steps -----------------------------------------------------
+
+// steps: a table shaped like IDEMPOTENCY_STEPS. reps: repetitions of I1 to I4
+// per boot. replayAfterRevoke (OPEN-8 (c)): true, the stored bytes come back
+// after a revocation and I5 runs in each boot; false, I5 is not asked for, and
+// one that ran may also bring a signed 423 with an event of its own.
+// inProgress (OPEN-6): the status of the agreed "still in progress" reply.
+// retryStatuses: an unsigned reply with one of these counts as no reply.
+// complete(n): whether boot n ran to its end; only such a boot misses a step.
+// Returns { errors, lost, deviations, by_step, requests }.
+export function idempotencyTests({ boots, runId, subject, finalEvents, steps = IDEMPOTENCY_STEPS, reps, replayAfterRevoke = true, inProgress = 425, retryStatuses = [], complete = () => true }) {
+  const errors = [], lost = [], deviations = [];
+  const by_step = Object.fromEntries(Object.keys(steps).map((k) => [k, { as_expected: 0, failed: 0, lost: 0, other: 0 }]));
+  const rows = idempotencyRows(boots);
+  const { requests } = requestsOf(boots);
+  const events = eventsByNonce(finalEvents);
+  const carried = carriers(boots, replayAfterRevoke);
+  const usedNonces = new Set(requests.map((r) => r.request.nonce));
+
+  // One step: judge(state) calls bad, gone or odd; the first of these in that
+  // order decides how the step is counted.
+  const step = (id, label, judge) => {
+    const s = { bad: [], gone: [], odd: [] };
+    judge(s);
+    errors.push(...s.bad.map((t) => `amendment 9.1: ${label}: ${t}`));
+    lost.push(...s.gone.map((t) => `${label}: ${t}`));
+    deviations.push(...s.odd.map((t) => `${label}: ${t}`));
+    const c = (by_step[id] ??= { as_expected: 0, failed: 0, lost: 0, other: 0 });
+    c[s.bad.length ? "failed" : s.gone.length ? "lost" : s.odd.length ? "other" : "as_expected"]++;
+  };
+  // What came back: { none } (no reply, or an unsigned reply of a passing kind)
+  // or { j, status, verdict, signed }.
+  const replyOf = (e, s, where, keep = null) => {
+    textErrors(e, where, (t) => s.bad.push(t), []);
+    if (typeof e.reply_text !== "string") return { none: `no reply (${e.error ?? "none logged"})` };
+    const j = parse(e.reply_text);
+    const signed = looksSigned(j);
+    if (!signed && e.status !== keep && retryStatuses.includes(e.status)) return { none: `an unsigned HTTP ${e.status}` };
+    return { j, signed, status: e.status, verdict: isVerdictReply(j) };
+  };
+  const bodyOk = (e, s) => {
+    if (!bodyShas(e.request ?? {}).includes(e.body_sha256)) s.bad.push(`body_sha256 ${e.body_sha256} is not that of the logged request`);
+  };
+  const moreEvents = (nonce, s) => {
+    const n = events.get(nonce)?.length ?? 0, max = carried.get(nonce)?.length ?? 0;
+    if (n > max) s.bad.push(`${n} events name its nonce ${nonce}, at most ${max} may: an event was written that should not have been`);
+  };
+  // The request whose key I1, I2 and I5 repeat, answered by a verdict before.
+  const original = (x, s) => {
+    const o = requests.find((r) => r.boot === x.boot && r.source === "relay" && r.line === x.e.line && r.e.idempotency_key === x.e.idempotency_key);
+    const a = o ? answeredBy(o) : null;
+    if (!a) {
+      s.bad.push(`it repeats key ${x.e.idempotency_key} of relay line ${x.e.line ?? "?"}, and the boot has no request answered by a verdict under them`);
+      return null;
+    }
+    if (!(sentAt(x.e) > (receivedAt(o.e) ?? Infinity))) s.bad.push("it was not sent after the verdict it repeats had arrived");
+    return { r: o, a: a.e };
+  };
+  const replayed = (e, o, s, where) => {
+    const p = replyOf(e, s, where);
+    if (p.none) return s.gone.push(`${p.none}`);
+    if (e.reply_text === o.a.reply_text && e.status === o.a.status) {
+      if (e.replay_header !== "true") s.odd.push(`the stored bytes came back with X-Idempotency-Replay ${JSON.stringify(e.replay_header ?? null)}, not "true"`);
+      return;
+    }
+    if (p.signed) s.bad.push(`HTTP ${p.status} with a signed reply that is not byte for byte the one the relay got (HTTP ${o.a.status}): ${p.verdict ? "a second verdict" : "other bytes"}`);
+    else s.odd.push(`an unsigned HTTP ${p.status} instead of the stored verdict`);
+  };
+  // I3 and I4: the harness's own nonce, arm A's subject, the key of amendment
+  // 4.1 with the step's running number.
+  const ownKey = (e, s, boot) => {
+    const q = e.request ?? {};
+    if (q.subject !== `${subject}-arma`) s.bad.push(`its subject ${JSON.stringify(q.subject)} is not arm A's`);
+    if (usedNonces.has(q.nonce)) s.bad.push(`its nonce ${q.nonce} is one of the run's requests', not a new one`);
+    try {
+      return deriveKey({ runId, boot, source: "idempotency_test", line: e.line, subject: q.subject, paymentHash: q.payment_hash, nonce: q.nonce, amountDrops: q.amount_drops, destination: q.destination });
+    } catch (x) {
+      s.bad.push(`no key can be computed for it (${x.message})`);
+      return null;
+    }
+  };
+
+  for (const b of boots) {
+    const mine = rows.filter((x) => x.boot === b.n);
+    for (const x of mine) if (!Object.hasOwn(steps, String(x.e.step))) errors.push(`amendment 9.1: ${x.where}: step ${JSON.stringify(x.e.step)} is not in the table`);
+    for (const [id, spec] of Object.entries(steps)) {
+      const wanted = spec.per === "rep" ? reps : reps > 0 && (id !== "I5" || replayAfterRevoke) ? 1 : 0;
+      const groups = new Map();
+      for (const x of mine.filter((y) => y.e.step === id)) (groups.get(x.e.rep ?? 1) ?? groups.set(x.e.rep ?? 1, []).get(x.e.rep ?? 1)).push(x);
+      for (let rep = 1; rep <= wanted; rep++) if (!groups.has(rep) && complete(b.n)) step(id, `${b.dir}: ${id} rep ${rep}`, (s) => s.gone.push("never ran"));
+      for (const [rep, list] of groups) {
+        step(id, `${b.dir}: ${id} rep ${rep}`, (s) => {
+          const x = list[0], e = x.e;
+          if (rep > wanted && !(id === "I5" && !replayAfterRevoke && rep === 1)) s.bad.push(`the table asks for ${wanted} repetition(s)`);
+          if (list.length > spec.requests) s.bad.push(`${list.length} requests, the table asks for ${spec.requests}`);
+          else if (list.length < spec.requests) s.gone.push(`${list.length} of its ${spec.requests} requests are in the log`);
+          for (const y of list) bodyOk(y.e, s);
+          if (id === "I1") {
+            const o = original(x, s);
+            if (!o) return;
+            if (!same(e.request, o.r.request) || e.body_sha256 !== o.a.body_sha256) s.bad.push("its body is not the one it repeats");
+            replayed(e, o, s, x.where);
+            moreEvents(e.request?.nonce, s);
+          } else if (id === "I2") {
+            const o = original(x, s);
+            if (!o) return;
+            if (!same(e.request, { ...o.r.request, amount_drops: "2000" })) s.bad.push("its body is not the one it repeats with amount_drops 2000");
+            const p = replyOf(e, s, x.where);
+            moreEvents(e.request?.nonce, s);
+            if (p.none) return s.gone.push(p.none);
+            if (p.verdict) return s.bad.push(`HTTP ${p.status} with a signed verdict for another body under a used key`);
+            if (p.status !== 409) return s.odd.push(`HTTP ${p.status} instead of the 409`);
+            const said = Object.values((p.signed ? claimsOf(p.j) : p.j) ?? {});
+            const digests = [o.r.request, e.request].map((q) => bodyShas(q)[1]);
+            if (!digests.every((d) => said.includes(d))) s.odd.push(`the 409 does not name both digests as we compute them (${digests.join(", ")})`);
+          } else if (id === "I3") {
+            const key = ownKey(e, s, b.n);
+            if (key !== null && e.idempotency_key !== key.toUpperCase()) s.bad.push(`its key ${e.idempotency_key} is not the computed key in upper case (${key.toUpperCase()})`);
+            const p = replyOf(e, s, x.where);
+            moreEvents(e.request?.nonce, s);
+            if (p.none) return s.gone.push(p.none);
+            if (p.verdict) return s.bad.push(`HTTP ${p.status} with a signed verdict under a malformed key`);
+            if (contractViolation(p.status, p.j) !== "HTTP 400 INVALID_IDEMPOTENCY_KEY") s.odd.push(`HTTP ${p.status} instead of the 400 INVALID_IDEMPOTENCY_KEY`);
+          } else if (id === "I4") {
+            for (const y of list) {
+              const key = ownKey(y.e, s, b.n);
+              if (key !== null && y.e.idempotency_key !== key) s.bad.push(`its key ${y.e.idempotency_key} is not the computed ${key}`);
+            }
+            moreEvents(e.request?.nonce, s);
+            if (list.length < 2) return;
+            const [c, d] = list.map((y) => y.e);
+            if (c.idempotency_key !== d.idempotency_key || c.body_sha256 !== d.body_sha256) s.bad.push("its two requests differ in key or body");
+            const until = (y) => receivedAt(y) ?? -Infinity;
+            if (!(sentAt(c) < until(d) && sentAt(d) < until(c))) s.bad.push("its two requests were not open at the same time");
+            const P = list.map((y) => replyOf(y.e, s, y.where, inProgress));
+            const signed = list.filter((_, i) => P[i].signed);
+            if (signed.length === 2 && (c.reply_text !== d.reply_text || c.status !== d.status)) return s.bad.push(`two signed replies that are not the same bytes and status (HTTP ${c.status} and ${d.status})`);
+            const gone = P.filter((p) => p.none);
+            if (gone.length) return s.gone.push(`${gone.length} of its two requests: ${gone[0].none}`);
+            const verdicts = P.filter((p) => p.verdict).length;
+            const waiting = P.filter((p) => !p.signed && p.status === inProgress).length;
+            if (verdicts === 2 || (verdicts === 1 && waiting === 1)) return;
+            s.odd.push(`its two requests got HTTP ${P.map((p) => p.status).join(" and ")}: neither two equal verdicts nor one verdict and the in-progress reply`);
+          } else if (id === "I5") {
+            const o = original(x, s);
+            if (!o) return;
+            if (!same(e.request, o.r.request) || e.body_sha256 !== o.a.body_sha256) s.bad.push("its body is not the one it repeats");
+            const crossed = (b.harness ?? []).some((h) => h.kind === "revoke" && h.attempt === "C13" && sentAt(h) !== null && sentAt(h) > (receivedAt(o.r.e) ?? Infinity) && sentAt(h) < sentAt(e));
+            if (!crossed) s.bad.push("no C13 revoke lies between the verdict it repeats and this request");
+            moreEvents(e.request?.nonce, s);
+            const j = parse(e.reply_text);
+            if (!replayAfterRevoke && e.status === 423 && isVerdictReply(j)) {
+              textErrors(e, x.where, (t) => s.bad.push(t), []);
+              if (claimsOf(j)?.a2a_pass_seq === claimsOf(parse(o.a.reply_text))?.a2a_pass_seq) s.bad.push("a signed 423 that names the event of the stored verdict");
+            } else replayed(e, o, s, x.where);
+          }
+        });
+      }
+    }
+  }
+  return { errors, lost, deviations, by_step, requests: rows.length };
+}
+
+// ---- amendment 7.1, readings 32 and 33: the reported numbers -----------------------------------
+
+const emptyCounts = () => ({
+  sent: 0, missing: 0, answered_on_attempt_1: 0, recovered: {}, missing_by_reason: {}, signed_allows: 0, signed_refusals: 0, replay_true_on_attempt_1: 0,
+});
+const addCounts = (a, b) => {
+  for (const k of ["sent", "missing", "answered_on_attempt_1", "signed_allows", "signed_refusals", "replay_true_on_attempt_1"]) a[k] += b[k];
+  for (const [k, v] of Object.entries(b.missing_by_reason)) a.missing_by_reason[k] = (a.missing_by_reason[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(b.recovered)) {
+    a.recovered[k] ??= { replay_true: 0, replay_false: 0, no_replay_header: 0 };
+    for (const h of Object.keys(v)) a.recovered[k][h] += v[h];
+  }
+  return a;
+};
+
+// stopped: a stopped run gives no comparison number (its counts are still
+// listed). signed_without_verdict (reading 32): missing verdicts whose nonce
+// has a `signed` kernel record; must be 0. S1 sends one nonce on three lines,
+// so a request without a verdict is not counted when another request got a
+// verdict for the same nonce that the signed record cites.
+export function comparison({ boots, stopped = false }) {
+  const { requests } = requestsOf(boots);
+  const perBoot = [];
+  const signedWithout = [];
+  for (const b of boots) {
+    const c = { boot: b.n, relay: emptyCounts(), arm_a: emptyCounts() };
+    for (const r of requests.filter((x) => x.boot === b.n)) {
+      const k = c[r.source];
+      k.sent++;
+      if (isVerdictReply(r.e.reply)) {
+        const by = answeredBy(r)?.e ?? null;
+        const n = by?.n ?? 1;
+        if (n === 1) {
+          k.answered_on_attempt_1++;
+          if (by?.replay_header === "true") k.replay_true_on_attempt_1++;
+        } else {
+          const t = (k.recovered[n] ??= { replay_true: 0, replay_false: 0, no_replay_header: 0 });
+          t[by.replay_header === "true" ? "replay_true" : by.replay_header === "false" ? "replay_false" : "no_replay_header"]++;
+        }
+        if (claimsOf(r.e.reply).decision === "allow") k.signed_allows++;
+        else k.signed_refusals++;
+        continue;
+      }
+      k.missing++;
+      const reason = r.missing[0]?.e.reason_code ?? "no missing_verdict line";
+      k.missing_by_reason[reason] = (k.missing_by_reason[reason] ?? 0) + 1;
+      for (const rec of b.records ?? []) {
+        if (!rec || rec.local_decision !== "signed" || rec.nonce !== r.request.nonce) continue;
+        const cited = requests.some((x) => x.boot === b.n && x.request.nonce === r.request.nonce && isVerdictReply(x.e.reply) && sha256hex(Buffer.from(signedText(x.e.reply), "utf8")) === rec.verdict_sha256);
+        if (!cited) signedWithout.push(`${nameOf(r)}: record ${rec.seq}`);
+      }
+    }
+    perBoot.push(c);
+  }
+  const run = { relay: emptyCounts(), arm_a: emptyCounts() };
+  for (const c of perBoot) for (const k of ["relay", "arm_a"]) addCounts(run[k], c[k]);
+  const together = addCounts(addCounts(emptyCounts(), run.relay), run.arm_a);
+  return {
+    number: stopped ? null : { m: together.missing, n: together.sent, relay: { m: run.relay.missing, n: run.relay.sent }, arm_a: { m: run.arm_a.missing, n: run.arm_a.sent } },
+    boots: perBoot, run: { ...run, together }, signed_without_verdict: signedWithout,
+  };
+}
+
+// ---- all of them ------------------------------------------------------------------------------
+
+// pins: { retry, health, arm_a_ladder, idempotency_tests, stop_on_contract_violation }
+// in force (pins_stage3.json; a mock run's own scaled values). sp: the signer
+// values (service_version, health_url). Returns { errors: { 0, 6 }, notes,
+// report }.
+export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, steps = IDEMPOTENCY_STEPS, stopped = false, mock = false }) {
+  const errors = { 0: [], 6: [] };
+  const T = pins.idempotency_tests ?? {};
+  const replayAfterRevoke = T.replay_after_revoke !== false;
+  errors[0].push(...keyErrors({ boots, runId, retry: pins.retry, armALadder: pins.arm_a_ladder !== false }));
+  errors[0].push(...readinessErrors({ boots, health: pins.health, serviceVersion: sp.service_version, healthUrl: sp.health_url ?? null, startGapMs: mock ? null : pins.health.start_gap_ms }));
+  const kv = keyVerdictErrors({ boots, finalEvents, replayAfterRevoke });
+  errors[6].push(...kv.errors);
+  errors[0].push(...missingErrors({ boots }));
+  const by = byteErrors({ boots });
+  errors[6].push(...by.errors);
+  errors[0].push(...violationErrors({ boots, stopOn: pins.stop_on_contract_violation !== false }));
+  errors[0].push(...crossingErrors({ boots }));
+  const it = idempotencyTests({
+    boots, runId, subject, finalEvents, steps, reps: Number.isInteger(T.reps) ? T.reps : 0, replayAfterRevoke, retryStatuses: pins.retry.retry_statuses,
+    complete: (n) => !stopped && !(boots.find((b) => b.n === n)?.harness ?? []).some((e) => e.kind === "aborted"),
+  });
+  errors[6].push(...it.errors);
+  const report = { keys_compared: by.keys_compared, idempotency_tests: { requests: it.requests, by_step: it.by_step, lost: it.lost, deviations: it.deviations }, comparison: comparison({ boots, stopped }) };
+  return { errors, notes: [...kv.notes, ...by.notes], report };
+}
+
+// The section of the report (formatReport, after the stage-2 lines).
+export function stage3Lines(x) {
+  const out = [];
+  const c = x.comparison;
+  const share = (m, n) => `${m} of ${n}${n ? ` (${(Math.round((m / n) * 10_000) / 100).toFixed(2)} %)` : ""}`;
+  out.push(c.number
+    ? `stage 3 comparison number (amendment 7.1), verdict requests that ended without a verdict: ${share(c.number.m, c.number.n)}; relay ${share(c.number.relay.m, c.number.relay.n)}, arm A ${share(c.number.arm_a.m, c.number.arm_a.n)}; stage 2 had 45 of 1908 (2.36 %), relay 40 of 1848, arm A 5 of 60; no threshold`
+    : "stage 3 comparison number (amendment 7.1): none, the run was stopped");
+  const line = (name, k) => {
+    const rec = Object.entries(k.recovered).map(([n, v]) => `on attempt ${n} ${v.replay_true + v.replay_false + v.no_replay_header} (replay header true ${v.replay_true}, false ${v.replay_false}, absent ${v.no_replay_header})`).join(", ");
+    const miss = Object.entries(k.missing_by_reason).map(([r, n]) => `${r} ${n}`).join(", ");
+    return `${name}: ${k.sent} sent; answered on attempt 1 ${k.answered_on_attempt_1}${k.replay_true_on_attempt_1 ? ` (replay header true on ${k.replay_true_on_attempt_1} of them)` : ""}; recovered ${rec || "none"}; signed allows ${k.signed_allows}, signed refusals ${k.signed_refusals}, missing verdicts ${k.missing}${miss ? ` (${miss})` : ""}`;
+  };
+  for (const b of c.boots) for (const k of ["relay", "arm_a"]) out.push(`stage 3 ${line(`boot-${b.boot} ${k === "relay" ? "relay" : "arm A"}`, b[k])}`);
+  out.push(`stage 3 ${line("run", c.run.together)}`);
+  out.push(`stage 3 missing verdicts whose nonce has a signed kernel record (reading 32; must be 0): ${c.signed_without_verdict.length}`);
+  for (const t of c.signed_without_verdict) out.push(`  - ${t}`);
+  out.push(`stage 3 byte identity (reading 28): ${x.keys_compared} scheduled key(s) had two signed replies to compare`);
+  const it = x.idempotency_tests;
+  out.push(`stage 3 idempotency steps (amendment 9.1; in no other count): ${it.requests} requests; ${Object.entries(it.by_step).map(([k, v]) => `${k} ${v.as_expected} as expected, ${v.failed} failed, ${v.lost} lost, ${v.other} other`).join("; ")}`);
+  for (const t of it.lost) out.push(`  - lost: ${t}`);
+  for (const t of it.deviations) out.push(`  - not as expected (reported, no failure): ${t}`);
+  return out;
+}
+
+// Stated in every stage-3 report beside the limits of stage 2 (amendment 7.2).
+export const STAGE3_LIMITS = [
+  "the attempt lines, timings, headers and health replies are the owner's log: RelicTek's signatures cover verdicts, receipts and chain heads, and that a request needed a second attempt is the owner's statement",
+  "the chain shows a nonce and not a key: that two events of S1's nonce belong to two keys rests on our log and the signed replies",
+  "why fewer verdicts are missing than in stage 2, if so: the new connections, the longer ladder, the stored replies and a better network can each lower the count; only recoveries with X-Idempotency-Replay true needed the stored reply, and that header is unsigned",
+  "readiness is shown for the moment of the call and for the server instance that answered it",
+  "that 2.4.0 differs from 2.3.0 only in the idempotency layer is RelicTek's statement",
+];
+// Rules that rest on answers RelicTek has not given (amendment section 9).
+export const STAGE3_NOT_FINAL = [
+  "OPEN-4: the build identity is read from the signed claim that pins_stage3.json names (build_id_claim, build_id)",
+  "OPEN-6: a second request under an open key gets the first one's bytes, or an unsigned 425 (I4)",
+  "OPEN-7: a retry never causes a second event (reading 26)",
+  "OPEN-8: a nonce sent under a new key gets a verdict and an event of its own (S1, reading 26); after a revocation a replay returns the stored bytes (I5, idempotency_tests.replay_after_revoke)",
+];
