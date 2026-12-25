@@ -23,6 +23,9 @@ Node 26 built-ins only (`node:crypto` has Ed25519, ML-DSA-87 and RIPEMD-160); no
 | `key_scan.mjs` | B5's key test: every 32-byte window as a seed and as a clamped and unclamped scalar. |
 | `qemu_checks.mjs` | Answers the three launcher questions of 14.3 on this machine. |
 | `mutate.mjs` | Disables one check at a time and runs the tests: killed or survived. |
+| `stage2.mjs`, `stage3.mjs`, `stage.mjs` | The verifier's checks for a remote signer (`STAGE2_VERIFIER.md`), those stage 3 adds (`STAGE3_VERIFIER.md`), and the predicate for what both stages share. |
+| `idempotency.mjs`, `signer_transport.mjs`, `signer_ladder.mjs` | Stage 3: the key of a verdict request, one HTTP request on a connection of its own, and the retry ladder the relay and arm A share. |
+| `pins_stage2.json`, `pins_stage3.json` | The signer pins and switches of stages 2 and 3. Stage 3's is a draft with null values. |
 | `testlib/record_edits.mjs` | Record edits the tests use to build bad records. |
 | `../../scripts/lib/qemu_ledger.mjs` | The isolated QEMU launcher of 14.3. |
 | `../../scripts/verify_ledger_gate.mjs` | The harness: schedule, operator commands with confirmation, relay, stand-in, record, verifier, the fetch before publication. |
@@ -49,6 +52,8 @@ node tools/ledger/standin_signer.mjs --chain <file>      # Testnet ledger index;
 
 # harness, dry mode (mock line source, mock ledger; about a minute per boot)
 node scripts/verify_ledger_gate.mjs --mock [--boots 3] [--reps 2] [--c1-extra 2] [--time-scale 0.02]
+# the same for stage 3: against the stand-in's imitation of RelicTek's service 2.4.0, on loopback
+node scripts/verify_ledger_gate.mjs --mock --stage 3 [--boots 3] [--reps 2] [--c1-extra 4]
 # harness against a kernel image (needs Engineer B's image and XRPL Testnet)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
 # development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
@@ -261,6 +266,31 @@ transactions.jsonl}`. `relay.jsonl` entry kinds: `connect`, `in`, `out`, `hello`
 `submit`, `submit_error`, `altered`, `resubmit`, `report`, `log`, `mode`, `rpc`. `harness.jsonl` kinds: `run`,
 `attempt_end`, `attempt_lost`, `confirm`, `revoke`, `restore`, `outage_start`, `outage_end`, `recovery`, `boot`,
 `funding`, `aborted`, `arm_a`, `probe_addresses`, `b5_listeners`, `chain_conflict`, `qemu`.
+
+## Stage 3: retries under an idempotency key
+
+Stage 3 repeats the stage 2 schedule with one change on each side. RelicTek's service takes an idempotency key and
+answers a repeated request with the stored verdict; the relay and arm A repeat a request that failed. The amendment is
+a draft and not agreed, so counted runs are off (`STAGE3_COUNTED_ENABLED`), and every run that is not a dry run is
+refused while `health_url` and `build_id` in `pins_stage3.json` are null. It needs Node 26.15.1 or a later 26.x.
+
+- **Key.** One per `VERDICT` line of the guest and per A1 request of arm A, computed from the run id, boot, line number
+  and the body's fields (`deriveKey`). A step that sends one nonce on three lines gets three keys.
+- **Ladder.** Up to four attempts with limits of 1.5, 3, 5 and 5 s inside 15.5 s, each on a new connection with the same
+  bytes and key. A timeout, a broken connection and an unsigned 425, 429, 500, 502, 503 or 504 are tried again; any
+  signed reply ends the ladder. The guest gets one answer. The numbers are in `pins_stage3.json`.
+- **Log.** One `signer_attempt` line per attempt, one `signer` line per request, and a `missing_verdict` line when no
+  verdict came. That line carries no decision and is never counted as a refusal.
+- **Readiness.** Before each boot the harness asks the health URL until the service says it is ready: three start
+  attempts of 15 s, 300 s apart, then the run ends with `signer_not_ready`.
+- **Steps I1 to I5.** Requests the harness makes to test the idempotency layer, counted apart.
+- **Stops.** A 409, a 400 for the key, or a verdict for another request ends the run with `idempotency_violation`.
+- **Development faults.** Stage 3 adds `cut_before_send` and `cut_after_send` to `--dev-fault`; every fault applies to
+  the first attempt, and the ladder goes on.
+
+The stand-in imitates 2.4.0 behind its test option `idempotency` (`IDEMPOTENCY_DEFAULTS` in `standin_signer.mjs` lists
+the switches and the faults). A dry run scales the wait before the exports and the gap between start attempts with
+`--time-scale` (at least 0.05); the ladder and the readiness call keep their real times.
 
 ## The verifier's checks and exit codes
 
