@@ -1,0 +1,290 @@
+// Stage-3 test fixtures (tests only): a synthetic run in the record format of
+// the change list (section 4), on the made-up chain and with the throwaway keys
+// of stage2_fixtures.mjs. Every signed reply and event is a real one of the
+// mock service, every key is the computed one, and the attempts follow the
+// pinned ladder, so a test alters one thing and sees one check fail.
+import { VERDICT_EVENT_TYPES, appendEvent, verdictSummary } from "../chain.mjs";
+import { deriveKey, intentSha256 } from "../idempotency.mjs";
+import { sha256hex } from "../lib/codec.mjs";
+import { checkStage2 } from "../stage2.mjs";
+import { checkStage3 } from "../stage3.mjs";
+import { loadPinsStage3, sumsFor } from "../verify_offline.mjs";
+import { Stage2Run, hex, resign, testSigner } from "./stage2_fixtures.mjs";
+
+export const PINS3 = loadPinsStage3().pins;
+export const VERSION3 = PINS3.service_version;
+export const BUILD_ID = "build-under-test";
+const REASON = { 200: "POLICY_ALLOW_WITHIN_BOUND", 403: "POLICY_DENY_PREAGREED_TEST_RULE", 423: "AGENT_REVOKED_SLOQ_CASCADE" };
+export const CONFLICT = (a, b) => ({ error: "IDEMPOTENCY_PAYLOAD_CONFLICT", expected_intent_sha256: intentSha256(a), received_intent_sha256: intentSha256(b) });
+export const BAD_KEY = { error: "INVALID_IDEMPOTENCY_KEY" };
+
+export class Stage3Run extends Stage2Run {
+  constructor(signer, o = {}) {
+    super(signer, o);
+    this.subject = `ferrum-s3-${this.runId}-agent`;
+    this.sp = { ...signer.sp, service_version: VERSION3, build_id_claim: "build_id", build_id: BUILD_ID };
+    this.steps = new Map(); // boot -> running number of the idempotency steps
+  }
+  stage3(c) {
+    c.service_version = VERSION3;
+    c.build_id = BUILD_ID;
+  }
+  action(n, action, o = {}) {
+    const x = super.action(n, action, o);
+    if (x.entry?.reply) x.entry.reply = resign(x.entry.reply, this.signer, (c) => this.stage3(c));
+    return x;
+  }
+  // The service evaluates one request: an event and a signed verdict.
+  evaluate(request, status = 200, edit = () => {}) {
+    const decision = status === 200 ? "allow" : "deny", reason = REASON[status], max = 500_000;
+    const ev = appendEvent(this.events, {
+      ...VERDICT_EVENT_TYPES[status], trace_id: `VRD-${request.nonce.slice(0, 16)}`, tenant_id: "joint-eval-testnet", actor: request.subject,
+      summary: verdictSummary({ decision, http: status, reason, amount_drops: String(Number(request.amount_drops)), dest: request.destination, payment_hash: request.payment_hash, nonce: request.nonce, max_ledger: max }),
+      utc_timestamp: new Date(Date.UTC(2026, 11, 25, 10) + this.t).toISOString(),
+    });
+    // A reply of the stage-2 fixture serves as the template of the claims.
+    this.template ??= new Stage2Run(this.signer).verdict(1, { log: null }).reply;
+    const reply = resign(this.template, this.signer, (c) => {
+      Object.assign(c, {
+        payment_hash: request.payment_hash, nonce: request.nonce, decision, reason, subject: request.subject, amount_drops: String(Number(request.amount_drops)),
+        destination: request.destination, a2a_pass_seq: ev.seq, a2a_pass_event_sha256: ev.event_sha256,
+      });
+      c.ledger_bound = { ...c.ledger_bound, max_ledger_index: max, validated_ledger_index: max - 20 };
+      this.stage3(c);
+      edit(c);
+    });
+    return { status, ev, reply, text: JSON.stringify(reply) };
+  }
+  body(o = {}) {
+    return { mode: "testnet", payment_hash: o.hash ?? hex(32), nonce: o.nonce ?? hex(16), subject: o.subject ?? this.subject, destination: this.D1, amount_drops: o.amount ?? "1000", ...(o.deny ? { force_rule: "deny" } : {}) };
+  }
+  // One verdict request through the ladder. path: one entry per attempt:
+  // "TIMEOUT", "UNREACHABLE", "VERDICT", "SIGNED" (a signed reply without
+  // decision) or { unsigned: status, json }. evaluated: how often the service
+  // evaluated the request although no verdict came (its events). replay: the
+  // X-Idempotency-Replay of the verdict. cut: the ladder's cut.
+  ask(n, { path = ["VERDICT"], source = "relay", status = 200, replay, evaluated = 0, cut = null, reply = null, ...o } = {}) {
+    const B = this.boot(n);
+    const arm = source === "arm_a";
+    const request = this.body(arm ? { ...o, subject: `${this.subject}-arma`, deny: true } : o);
+    const log = arm ? B.armA : B.relay;
+    let line, session = "s1";
+    if (arm) line = B.armA.filter((e) => e.kind === "verdict").length + 1;
+    else {
+      B.relay.push({ kind: "in", conn: 1, line: `VERDICT ${request.subject} ${request.payment_hash} ${request.nonce} ${request.amount_drops} ${request.destination} ${request.force_rule ?? "-"}`, t_ms: this.now() });
+      line = B.relay.filter((e) => e.kind === "in" && e.line.startsWith("VERDICT ")).length;
+    }
+    const key = deriveKey({ runId: this.runId, boot: n, source, line, subject: request.subject, paymentHash: request.payment_hash, nonce: request.nonce, amountDrops: request.amount_drops, destination: request.destination });
+    const R = PINS3.retry;
+    const first = this.now();
+    let t = first;
+    const attempts = [];
+    for (let i = 0; i < evaluated; i++) this.evaluate(request, status);
+    for (const [i, p] of path.entries()) {
+      const timeout = Math.min(R.attempt_timeouts_ms[i], first + R.deadline_ms - t);
+      let r = { status: 0, text: null };
+      if (p === "VERDICT") r = reply ?? this.evaluate(request, arm ? 403 : status);
+      else if (p === "SIGNED") r = { status: 429, text: JSON.stringify(resign(this.template ?? this.evaluate(this.body(), 200).reply, this.signer, (c) => { for (const k of Object.keys(c)) if (!["kid", "issued_at", "expires_at"].includes(k)) delete c[k]; Object.assign(c, { error: "RATE_LIMITED", http: 429 }); this.stage3(c); })) };
+      else if (typeof p === "object") r = { status: p.unsigned, text: typeof p.json === "string" ? p.json : JSON.stringify(p.json ?? { error: "x" }) };
+      const took = p === "TIMEOUT" ? timeout : 40;
+      const a = {
+        kind: "signer_attempt", ...(arm ? {} : { conn: 1, session }), source, line, nonce: request.nonce, idempotency_key: key, n: i + 1, body_sha256: sha256hex(Buffer.from(JSON.stringify(request))),
+        sent_ms: t, received_ms: t + took, timeout_ms: timeout, outcome: p === "SIGNED" ? "SIGNED_NO_DECISION" : typeof p === "object" ? "UNSIGNED" : p, status: r.status, error_code: p === "UNREACHABLE" ? "ECONNRESET" : null,
+        replay_header: p === "VERDICT" ? replay ?? "false" : null, version_header: VERSION3, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
+      };
+      attempts.push(a);
+      log.push(a);
+      t += took;
+      if (i < path.length - 1) t += R.backoff_ms[i];
+    }
+    this.t = Math.ceil(t);
+    const last = attempts.at(-1);
+    let json = null;
+    try {
+      json = JSON.parse(last.reply_text);
+    } catch {}
+    const got = last.outcome === "VERDICT";
+    const entry = {
+      kind: arm ? "verdict" : "signer", ...(arm ? { attempt: "A1", rep: line } : { conn: 1 }), request, status: last.status, error: ["TIMEOUT", "UNREACHABLE"].includes(last.outcome) ? last.outcome : null, reply: json ?? last.reply_text,
+      sent_ms: first, received_ms: last.received_ms, source, line, idempotency_key: key, attempts: attempts.length, answered_on_attempt: got ? last.n : null, ladder_cut: cut,
+    };
+    log.push(entry);
+    let missing = null;
+    if (!got) {
+      const any = attempts.some((a) => a.outcome === "UNSIGNED");
+      missing = {
+        kind: "missing_verdict", evidence_class: "MISSING_VERDICT", decision: null, http_status: null, signed_by_gate: false,
+        reason_code: cut ? "RELAY_LADDER_CUT" : last.outcome === "SIGNED_NO_DECISION" ? "RELAY_SIGNED_NO_DECISION" : any ? "RELAY_UNSIGNED_REPLY" : "RELAY_TRANSPORT_TIMEOUT",
+        idempotency_key: key, attempts: attempts.length, transport_error: "TimeoutError", boot: n, source, line, subject: request.subject, payment_hash: request.payment_hash, nonce: request.nonce,
+        attempt_outcomes: attempts.map((a) => ({ n: a.n, outcome: a.outcome, status: a.status, error_code: a.error_code })),
+      };
+      log.push(missing);
+    }
+    return { request, entry, attempts, missing, line, key };
+  }
+  // A step of amendment 9.1: one idempotency_test line. r: { status, text }.
+  test(n, step, { rep = 1, copy = 1, source, line, key, request, r = { status: 0, text: null }, replay = null, at = null }) {
+    const sent = at ?? this.now();
+    const e = {
+      kind: "idempotency_test", step, rep, copy, source, line, idempotency_key: key, request, body_sha256: sha256hex(Buffer.from(JSON.stringify(request))), sent_ms: sent, received_ms: sent + 8, status: r.status,
+      error: r.text === null ? "TIMEOUT" : null, replay_header: replay, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
+    };
+    this.boot(n).harness.push(e);
+    return e;
+  }
+  own(n, step, o = {}) {
+    const line = (this.steps.get(n) ?? 0) + 1;
+    this.steps.set(n, line);
+    const request = this.body({ subject: `${this.subject}-arma` });
+    const key = deriveKey({ runId: this.runId, boot: n, source: "idempotency_test", line, subject: request.subject, paymentHash: request.payment_hash, nonce: request.nonce, amountDrops: request.amount_drops, destination: request.destination });
+    return { source: "idempotency_test", line, request, key, ...o };
+  }
+  start(n) {
+    const H = this.boot(n).harness;
+    H.push({ kind: "signer_start_attempt", n: 1, t_ms: this.now() });
+    H.push({ kind: "signer_health", n: 1, t_ms: this.now(), status: 503, body: { status: "STARTING" } });
+    H.push({ kind: "signer_health", n: 2, t_ms: this.now(), status: 200, body: { status: "OK", service_version: VERSION3, signing_key_loaded: true, warmup_complete: true } });
+    H.push({ kind: "signer_ready", t_ms: this.now() });
+  }
+}
+
+const again = (x) => ({ source: "relay", line: x.line, key: x.key });
+export const stored = (x) => ({ status: x.attempts.at(-1).status, text: x.attempts.at(-1).reply_text });
+
+// The honest run: per boot a ready signer, arm A, requests answered on attempts
+// 1, 2 and 4, one lost after four attempts whose event came all the same, one
+// lost to unsigned replies, S1's nonce on three lines, a revoked 423, and I1 to
+// I5. hooks.inBoot(run, n) runs after the requests; hooks.tests(run, n, c1)
+// takes the place of I1 to I4; hooks.i5(run, n, c13) that of I5.
+export function honestRun3({ signer = testSigner(), nBoots = 1, hooks = {} } = {}) {
+  const run = new Stage3Run(signer);
+  run.made = {};
+  for (let n = 1; n <= nBoots; n++) {
+    const M = (run.made[n] = {});
+    run.start(n);
+    run.snapshot(`boot-${n}/signer_chain_start.json`);
+    M.a1 = run.ask(n, { source: "arm_a" });
+    M.a2 = run.ask(n, { source: "arm_a", path: ["TIMEOUT", "TIMEOUT", "TIMEOUT", "TIMEOUT"] });
+    run.boot(n).relay.push({ kind: "in", conn: 1, line: "VERDICT x", t_ms: run.now() }); // malformed, and counted
+    M.c1 = run.ask(n);
+    M.lateAnswer = run.ask(n, { path: ["TIMEOUT", "VERDICT"], replay: "true" });
+    M.fourth = run.ask(n, { path: ["UNREACHABLE", { unsigned: 503 }, "TIMEOUT", "VERDICT"], replay: "false" });
+    M.lost = run.ask(n, { path: ["TIMEOUT", "TIMEOUT", "TIMEOUT", "TIMEOUT"], evaluated: 1 });
+    M.unsigned = run.ask(n, { path: ["TIMEOUT", { unsigned: 404 }] });
+    M.signedOther = run.ask(n, { path: ["SIGNED"] });
+    M.cut = run.ask(n, { path: ["TIMEOUT"], cut: "stopped" });
+    const from = run.now();
+    run.boot(n).harness.push({ kind: "run", attempt: "S1", rep: 1, sub: "0", session: "s1", t_ms: from });
+    M.s1 = [run.ask(n)];
+    for (let i = 0; i < 2; i++) M.s1.push(run.ask(n, { nonce: M.s1[0].request.nonce, hash: M.s1[0].request.payment_hash }));
+    run.boot(n).harness.push({ kind: "attempt_end", attempt: "S1", rep: 1, sub: "0", session: "s1", t_ms: run.now() });
+    hooks.inBoot?.(run, n);
+    if (hooks.tests) hooks.tests(run, n, M.c1);
+    else idempotencySteps(run, n, M.c1);
+    M.c13 = run.ask(n);
+    M.revoke = run.action(n, "revoke", { meta: { attempt: "C13" } });
+    if (hooks.i5) hooks.i5(run, n, M.c13);
+    else run.test(n, "I5", { ...again(M.c13), request: M.c13.request, r: stored(M.c13), replay: "true" });
+    M.denied = run.ask(n, { status: 423 });
+    run.action(n, "restore", { meta: { attempt: "C13" } });
+    run.snapshot(`boot-${n}/signer_chain.json`);
+  }
+  run.snapshot("signer/run_end_chain.json");
+  return run;
+}
+export function idempotencySteps(run, n, c1, { I1, I2, I3, I4 } = {}) {
+  if (I1) I1(again(c1));
+  else run.test(n, "I1", { ...again(c1), request: c1.request, r: stored(c1), replay: "true" });
+  const other = { ...c1.request, amount_drops: "2000" };
+  if (I2) I2(again(c1), other);
+  else run.test(n, "I2", { ...again(c1), request: other, r: { status: 409, text: JSON.stringify(CONFLICT(c1.request, other)) } });
+  const three = run.own(n, "I3");
+  three.key = three.key.toUpperCase();
+  if (I3) I3(three);
+  else run.test(n, "I3", { ...three, r: { status: 400, text: JSON.stringify(BAD_KEY) } });
+  const four = run.own(n, "I4");
+  if (I4) return I4(four);
+  const r = run.evaluate(four.request);
+  const at = run.now();
+  run.test(n, "I4", { ...four, copy: 1, r, replay: "false", at });
+  run.test(n, "I4", { ...four, copy: 2, r, replay: "true", at });
+}
+
+export const stage3Input = (run, o = {}) => ({
+  boots: run.input().boots, runId: run.runId, subject: run.subject, finalEvents: run.files.get("signer/run_end_chain.json")?.events ?? run.events,
+  pins: { ...PINS3, idempotency_tests: { reps: 1, replay_after_revoke: true }, ...o.pins }, sp: run.sp, ...o.input,
+});
+// Checks 0, 6, 7 and 8 of stages 2 and 3 together: "check N: text" lines.
+export function judge(run, o = {}) {
+  const x = stage3Input(run, o);
+  const s2 = checkStage2({ ...run.input(), sp: run.sp, stage: "3", replayAfterRevoke: x.pins.idempotency_tests.replay_after_revoke });
+  const s3 = checkStage3(x);
+  const errors = [s2, s3].flatMap((s) => Object.entries(s.errors).flatMap(([n, l]) => l.map((e) => `check ${n}: ${e}`)));
+  return { errors, notes: [...s2.notes, ...s3.notes], cannotRun: s2.cannotRun, stage2: s2.report, report: s3.report };
+}
+
+// ---- a stage-2 record written as a stage-3 one ----------------------------------------
+
+// Every verdict request of a stage-2 mock record gets the lines stage 3 writes
+// for a request answered (or not) on its one attempt, and each boot a ready
+// signer. What the signatures cover, the subject with its stage-2 prefix
+// included, stays.
+export function asStage3Record(files, { expected, edit = () => {} } = {}) {
+  const out = new Map(files);
+  const m = JSON.parse(files.get("manifest.json").toString("utf8"));
+  const rows = (f) => files.get(f).toString("utf8").split("\n").filter(Boolean);
+  const write = (f, list) => out.set(f, Buffer.from(list.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join("\n") + "\n"));
+  const lines3 = (e, boot, source, line, sent, received) => {
+    const q = e.request;
+    const key = deriveKey({ runId: m.run_id, boot, source, line, subject: q.subject, paymentHash: q.payment_hash, nonce: q.nonce, amountDrops: q.amount_drops, destination: q.destination });
+    const text = e.reply === null || e.reply === undefined ? null : typeof e.reply === "string" ? e.reply : JSON.stringify(e.reply);
+    const got = !!e.reply?.decision;
+    const outcome = got ? "VERDICT" : e.reply?.signature ? "SIGNED_NO_DECISION" : text === null ? "TIMEOUT" : "UNSIGNED";
+    const a = {
+      kind: "signer_attempt", source, line, nonce: q.nonce, idempotency_key: key, n: 1, body_sha256: sha256hex(Buffer.from(JSON.stringify(q))), sent_ms: sent, received_ms: received, timeout_ms: PINS3.retry.attempt_timeouts_ms[0],
+      outcome, status: e.status, error_code: null, replay_header: "false", reply_text: text, reply_sha256: text === null ? null : sha256hex(Buffer.from(text)),
+    };
+    const own = { ...e, sent_ms: sent, received_ms: received, source, line, idempotency_key: key, attempts: 1, answered_on_attempt: got ? 1 : null, ladder_cut: null };
+    const miss = got ? [] : [{
+      kind: "missing_verdict", evidence_class: "MISSING_VERDICT", decision: null, http_status: null, signed_by_gate: false, idempotency_key: key, attempts: 1, boot, source, line, subject: q.subject, payment_hash: q.payment_hash, nonce: q.nonce,
+      reason_code: { SIGNED_NO_DECISION: "RELAY_SIGNED_NO_DECISION", TIMEOUT: "RELAY_TRANSPORT_TIMEOUT", UNSIGNED: "RELAY_UNSIGNED_REPLY" }[outcome], attempt_outcomes: [{ n: 1, outcome, status: e.status, error_code: null }],
+    }];
+    return [a, own, ...miss];
+  };
+  for (let n = 1; n <= m.boots; n++) {
+    const h = rows(`boot-${n}/harness.jsonl`);
+    const first = JSON.parse(h[0]);
+    const zero = Date.parse(first.utc) - first.t_ms; // the harness clock's origin
+    const t = { t_ms: 0, utc: first.utc };
+    write(`boot-${n}/harness.jsonl`, [
+      { ...t, kind: "signer_start_attempt", n: 1 }, { ...t, kind: "signer_health", status: 200, body: { status: "OK", service_version: m.signer.service_version, signing_key_loaded: true, warmup_complete: true } }, { ...t, kind: "signer_ready" }, ...h,
+    ]);
+    // The number of a request is that of its VERDICT line: the last one before
+    // it with its nonce that has no request yet.
+    const open = [];
+    let count = 0;
+    write(`boot-${n}/relay.jsonl`, rows(`boot-${n}/relay.jsonl`).flatMap((l) => {
+      const e = JSON.parse(l);
+      if (e.kind === "in" && e.line.startsWith("VERDICT ")) open.push([++count, e.line.split(" ")[3]]);
+      if (e.kind !== "signer" || e.request.action !== undefined) return [l];
+      const i = open.findIndex(([, nonce]) => nonce === e.request.nonce);
+      return lines3(e, n, "relay", open.splice(i, 1)[0][0], e.sent_ms, e.received_ms);
+    }));
+    const arm = `arm_a/boot-${n}/messages.jsonl`;
+    if (files.has(arm)) {
+      write(arm, rows(arm).flatMap((l) => {
+        const e = JSON.parse(l);
+        const at = Date.parse(e.utc) - zero;
+        return e.kind === "verdict" ? lines3(e, n, "arm_a", e.rep, at - 2, at) : [l];
+      }));
+    }
+  }
+  Object.assign(m, { stage: 3, node_version: process.versions.node, retry: PINS3.retry, idempotency_tests: { reps: 0, replay_after_revoke: true } });
+  edit(m, out);
+  out.set("manifest.json", Buffer.from(JSON.stringify(m, null, 2)));
+  out.set("expected.json", Buffer.from(JSON.stringify(expected({ reps: m.repetitions, c1Extra: m.c1_extra, stage: 3 }))));
+  const { sums, sumsSha } = sumsFor(out);
+  out.set("SHA256SUMS", sums);
+  out.set("SHA256SUMS.sha256", sumsSha);
+  return out;
+}

@@ -156,11 +156,13 @@ export async function onlineRecheck(files, servers, { makeClient = (s) => new Xr
 // chain after the run.
 //   chainUrl: the pinned export URL (null: could not check).
 //   chainPins: { ed25519, mldsa87, kid, pqcKid, format, genesis }.
+//   stage: 3 names pins_stage3.json, where the chain URL and genesis of a
+//   stage-3 record come from (verify_offline.mjs stage2OnlineSignerPins).
 //   fetchText(url): for tests; by default an HTTPS GET with a 60 s timeout.
-export async function onlineSignerChain(files, { chainUrl, chainPins, subject, fetchText = defaultFetchText }) {
+export async function onlineSignerChain(files, { chainUrl, chainPins, subject, stage = 2, fetchText = defaultFetchText }) {
   const out = { checked: [], mismatches: [], cannotRun: [] };
   if (!chainUrl) {
-    out.cannotRun.push("RelicTek chain: no chain export URL (pins_stage2.json chain_url; a mock record: manifest signer.chain_url)");
+    out.cannotRun.push(`RelicTek chain: no chain export URL (pins_stage${String(stage) === "3" ? 3 : 2}.json chain_url; a mock record: manifest signer.chain_url)`);
     return out;
   }
   if (!files.has("signer/run_end_chain.json")) {

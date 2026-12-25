@@ -8,8 +8,8 @@
 //   LEDGER_RECORDS: folders of real records, separated like PATH, to compare
 //   as well.
 // - A record that says stage 3 is judged against pins_stage3.json laid over
-//   signers.2 of pins.json, gets every check stages 2 and 3 share, and cannot
-//   pass while the checks of readings 24 to 33 are missing.
+//   signers.2 of pins.json, and gets every check stages 2 and 3 share and the
+//   readings of stage 3 (stage3_checks.test.mjs tests those one by one).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -27,8 +27,9 @@ import { readingsErrors, stage2PinErrors, subjectErrors } from "../stage2.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 import { expectExit } from "../testlib/report_dump.mjs";
+import { asStage3Record } from "../testlib/stage3_fixtures.mjs";
 import {
-  DEFAULT_PINS_STAGE2, DEFAULT_PINS_STAGE3, PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256, STAGE3_NOT_BUILT,
+  DEFAULT_PINS_STAGE2, DEFAULT_PINS_STAGE3, PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256,
   formatReport, loadDir, loadPinsStage2, loadPinsStage3, stage2OnlineSignerPins, sumsFor, verifyRecord,
 } from "../verify_offline.mjs";
 
@@ -208,7 +209,7 @@ test("the run's subject and the agreement line follow the stage", () => {
   assert.match(readingsErrors({ N1: true }, new Map(), "3")[0], /^stage 3: .* stage-3 inputs/);
 });
 
-test("a record that says stage 3 gets the shared checks against pins_stage3.json, and cannot pass", () => {
+test("a stage-2 record that only says stage 3 gets the shared checks against pins_stage3.json, and fails for want of keys and readiness", () => {
   // The stage-2 mock record under stage 3's number and table. Its subject,
   // inside every signature, keeps the stage-2 prefix.
   const files = manifest(two, (m) => (m.stage = 3));
@@ -221,17 +222,19 @@ test("a record that says stage 3 gets the shared checks against pins_stage3.json
   assert.equal(R.stage3_pins_sha256, PINNED_PINS_STAGE3_SHA256);
   assert.ok(!("stage2_pins_sha256" in R));
   assert.deepEqual(R.stage3_readings_switches, { N1: false, N2: true });
-  assert.deepEqual(R.cannot_run, [STAGE3_NOT_BUILT]);
-  // Everything but the subject is as in the stage-2 record: no other check
-  // of the shared path is lost or added.
-  assert.deepEqual(R.checks[0].errors.filter((e) => !/^stage 3: subject /.test(e)), []);
-  assert.equal(R.checks[0].errors.length, 1);
+  assert.deepEqual(R.cannot_run, []);
+  // Everything but the subject and stage 3's own readings is as in the stage-2
+  // record: no other check of the shared path is lost or added.
+  const own = (e) => /^(reading (24|25|27): |stage 3: subject )/.test(e);
+  assert.deepEqual(R.checks[0].errors.filter((e) => !own(e)), []);
+  assert.ok(R.checks[0].errors.some((e) => /^reading 24: .*no idempotency key/.test(e)));
+  assert.ok(R.checks[0].errors.some((e) => /^reading 25: boot-1: no signer_ready line/.test(e)));
   for (let n = 1; n <= 12; n++) assert.deepEqual(R.checks[n].errors, [], `check ${n}`);
   assert.ok(R.stage2.slices.length === 1 && R.stage2.slices[0].ours > 0, "the exports were matched");
   assert.equal(R.exit, 1);
   const text = formatReport(R);
   assert.match(text.split("\n")[0], /STAGE 3, a joint record.*pins_stage3\.json/);
-  assert.match(text, /COULD NOT RUN: stage 3: this verifier does not yet hold the checks/);
+  assert.doesNotMatch(text, /COULD NOT RUN/);
   // Reading 3's scope is that of a remote stage.
   assert.match(reading3Scope(files, m).why, /^a stage-3 record/);
 
@@ -242,4 +245,49 @@ test("a record that says stage 3 gets the shared checks against pins_stage3.json
   assert.match(refused.input_errors[0], /the stage-3 pins file .* is not the pinned one/);
   const unpinned = formatReport(verifyRecord(files, { allowMock: true, stage3PinsFile: alt, unpinned: true })).split("\n")[0];
   assert.match(unpinned, /^KIND: UNPINNED .*pins_stage3\.json [0-9a-f]{64} UNPINNED/);
+});
+
+// The stage-2 mock record with the lines stage 3 adds: the readings run inside
+// verifyRecord on a record of a full mock run. Its subject, inside the
+// signatures, keeps the stage-2 prefix, which is the one error left.
+const errorsOf = (R) => Object.entries(R.checks).flatMap(([n, c]) => c.errors.map((e) => `check ${n}: ${e}`));
+const SUBJECT = /^check 0: stage 3: subject /;
+test("a record with the lines of stage 3: the stage-3 readings accept it, and the report states them", () => {
+  const R = verifyRecord(asStage3Record(two, { expected: expectedJson }), { allowMock: true });
+  assert.deepEqual(R.input_errors, []);
+  assert.deepEqual(R.cannot_run, []);
+  assert.deepEqual(errorsOf(R).filter((e) => !SUBJECT.test(e)), []);
+  assert.deepEqual([R.p1_failures, R.p2_failures, R.pass_failures, R.lost], [[], [], [], []]);
+  const n = R.stage3.comparison.number;
+  const sent = two.get("boot-1/relay.jsonl").toString("utf8").split("\n").filter((l) => l.includes('"kind":"signer"') && !l.includes('"action":')).length;
+  assert.deepEqual([n.m, n.relay.n, n.arm_a.n], [0, sent, 1]);
+  assert.ok(sent > 20, String(sent));
+  const text = formatReport(R);
+  assert.match(text.split("\n")[0], new RegExp(`STAGE 3, a joint record.*retried on new connections, 0 of ${sent + 1} ended without a verdict, idempotency steps lost 0`));
+  assert.match(text, /ATTESTATION: a mock record/);
+  assert.match(text, /stage 3 comparison number \(amendment 7\.1\)/);
+  assert.match(text, /not final\):\n {2}- OPEN-4/);
+  assert.match(text, /stage 3 limits \(stated, not checked\):/);
+  assert.match(text, /that 2\.4\.0 differs from 2\.3\.0 only in the idempotency layer is RelicTek's statement/);
+  // The other attestation, for a record that is no mock.
+  assert.match(formatReport({ ...R, kind: "development" }), /ATTESTATION: stage 3: .*RelicTek signs none of these/);
+});
+
+test("a record with the lines of stage 3: a wrong key, an old Node, a lost step and the new development faults are found inside verifyRecord", () => {
+  const rec = (fn) => asStage3Record(two, { expected: expectedJson, edit: fn });
+  const run = (f, o) => verifyRecord(f, { allowMock: true, ...o });
+  const old = run(rec((m) => (m.node_version = "26.13.0")));
+  assert.ok(errorsOf(old).some((e) => /^check 0: stage 3: the record was made with Node 26\.13\.0/.test(e)));
+  const key = run(rec((m, out) => out.set("boot-1/relay.jsonl", Buffer.from(out.get("boot-1/relay.jsonl").toString("utf8").replace(/"idempotency_key":"[0-9a-f-]{36}"/, '"idempotency_key":"00000000-0000-4000-8000-000000000000"')))));
+  assert.deepEqual(errorsOf(key).filter((e) => !SUBJECT.test(e)).map((e) => /^check 0: reading 24: .*is not the computed/.test(e)), [true]);
+  // A step the pins ask for that never ran is lost apart from the repetitions.
+  const steps = run(rec((m) => (m.idempotency_tests = { reps: 1, replay_after_revoke: true })));
+  assert.deepEqual(steps.lost, []);
+  assert.equal(steps.stage3.idempotency_tests.lost.length, 5);
+  // The two development faults stage 3 adds are known there and not in stage 2.
+  const faults = (m) => (m.dev_faults = [{ fault: "cut_after_send", boot: 1, attempt: "C1", rep: 1, nonce: "0".repeat(32) }]);
+  const three = run(rec(faults));
+  assert.ok(!errorsOf(three).some((e) => /dev_faults/.test(e)));
+  assert.match(three.dev_faults[0], /the relay cut the first attempt's connection after the request was sent/);
+  assert.ok(errorsOf(run(manifest(two, faults))).some((e) => /dev_faults\[0\] is not/.test(e)));
 });
