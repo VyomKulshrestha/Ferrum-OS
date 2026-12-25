@@ -338,7 +338,12 @@ for (const k of ["nonce", "payment_hash", "subject"]) {
 }
 test("a contract violation is read from the unsigned body, or from the claims of a signed one", () => {
   assert.equal(contractViolation(409, "x"), "HTTP 409 without a code");
-  assert.equal(contractViolation(400, { error: "MALFORMED" }), null);
+  // An unsigned 400 whatever its body (the specification gives none), unless the
+  // request was made malformed on purpose; a signed one only with the code.
+  for (const body of [{ error: "MALFORMED" }, null, "Bad Request"]) assert.equal(contractViolation(400, body), "an unsigned HTTP 400");
+  for (const body of [{ error: { code: "INVALID_IDEMPOTENCY_KEY" } }, { message: "INVALID_IDEMPOTENCY_KEY: x" }, "INVALID_IDEMPOTENCY_KEY"]) assert.equal(contractViolation(400, body), "HTTP 400 INVALID_IDEMPOTENCY_KEY");
+  assert.equal(contractViolation(400, { error: "MALFORMED" }, { malformed: true }), null);
+  assert.equal(contractViolation(400, { signature: "s", proof: { signed_canonical_jcs: '{"code":"MISSING_OR_INVALID_AMOUNT_DROPS"}' } }), null);
   assert.equal(contractViolation(200, BAD_KEY), null);
   assert.equal(contractViolation(400, { signature: "s", proof: { signed_canonical_jcs: JSON.stringify(BAD_KEY) } }), "HTTP 400 INVALID_IDEMPOTENCY_KEY");
 });

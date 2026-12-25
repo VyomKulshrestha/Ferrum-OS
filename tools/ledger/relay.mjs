@@ -187,9 +187,10 @@ export class Relay {
   // attempt, one `signer` line per request, and a `missing_verdict` line when
   // no verdict came. `transport`: tests only. A line that `log` cannot write
   // is kept and written before the next one; the relay then sends nothing more
-  // and calls onLogFailure(error).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null, stage = null, retry = null, runId = null, boot = null, transport = signerRequest, onLogFailure = null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport, onLogFailure });
+  // and calls onLogFailure(error). onLateReply(r): the reply of a request given
+  // up by the development fault, for the comparison of two replies under a key.
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null, stage = null, retry = null, runId = null, boot = null, transport = signerRequest, onLogFailure = null, onLateReply = null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport, onLogFailure, onLateReply });
     this.stage3 = String(stage) === "3";
     if (this.stage3) {
       this.signerTimeoutMs = retry.deadline_ms;
@@ -810,7 +811,7 @@ export class Relay {
       this.callBack(conn, body, internal.reached, () => this.onVerdictResult?.({ internalError: internal }));
       return this.send(conn, "ERR UNREACHABLE 0");
     }
-    this.callBack(conn, body, true, () => this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: r.sent_ms, receivedMs: r.received_ms, replyText: r.text, request: body, key, line, step }));
+    this.callBack(conn, body, true, () => this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: r.sent_ms, receivedMs: r.received_ms, replyText: r.text, request: body, key, line, step, ...mark() }));
     return this.answerVerdict(conn, r);
   }
 
@@ -822,7 +823,17 @@ export class Relay {
     const sentAt = this.clock();
     const late = (e) => this.record({ kind: "dev_fault_late_reply", conn: conn.id, nonce: body.nonce, fault: "give_up_before_reply", sent_ms: sentAt, received_ms: this.clock(), ...e });
     const job = this.transport(q).then(
-      (r) => late(r.error === null ? { settled: true, status: r.status } : { settled: false, status: null, reason: r.error === "TimeoutError" ? "TIMEOUT: no reply within the attempt's own limit" : `UNREACHABLE: ${r.error_code ?? r.error}` }),
+      (r) => {
+        if (r.error === null) {
+          const replyText = r.bytes.toString("utf8");
+          let json = null;
+          try {
+            json = JSON.parse(replyText);
+          } catch {}
+          this.callBack(conn, body, true, () => this.onLateReply?.({ signed: looksSigned(json), status: r.status, replyText, request: body, key: q.headers["x-idempotency-key"] }));
+        }
+        return late(r.error === null ? { settled: true, status: r.status } : { settled: false, status: null, reason: r.error === "TimeoutError" ? "TIMEOUT: no reply within the attempt's own limit" : `UNREACHABLE: ${r.error_code ?? r.error}` });
+      },
       (e) => late({ settled: false, status: null, reason: `UNREACHABLE: ${String(e?.message ?? e).slice(0, 200)}` }),
     ).catch(() => {}).finally(() => this.background.delete(job));
     this.background.add(job);

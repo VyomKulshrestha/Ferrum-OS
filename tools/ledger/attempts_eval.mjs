@@ -27,7 +27,7 @@ import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
 import { isVerdictReply } from "./silence.mjs";
-import { contractViolation } from "./stage3.mjs";
+import { MALFORMED_FAULT, contractViolation } from "./stage3.mjs";
 
 // Review 3, S3-3: whether one of his chain events names a nonce, as a whole
 // value in the place his service writes it. A verdict event's summary is
@@ -595,8 +595,9 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   };
   // Stage 3: a 409, or a 400 for the key, to any request with this nonce.
   const violationOf = (nonce) => {
-    const e = B.relay.find((x) => x.kind === "signer" && x.request?.action === undefined && x.request?.nonce === nonce && contractViolation(x.status, x.reply));
-    return e ? contractViolation(e.status, e.reply) : null;
+    const of = (x) => contractViolation(x.status, x.reply, { malformed: x.dev_fault === MALFORMED_FAULT });
+    const e = B.relay.find((x) => x.kind === "signer" && x.request?.action === undefined && x.request?.nonce === nonce && of(x));
+    return e ? of(e) : null;
   };
   // Why a C1 is not traced, for the P2 line; "" when there is nothing to say.
   const untracedText = (g) => {

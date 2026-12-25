@@ -224,3 +224,78 @@ for (const [name, where, text, o] of [
     assert.ok(fs.existsSync(path.join(x.out, "SHA256SUMS")));
   });
 }
+
+// ---- B3: the build identity ----------------------------------------------------------------------
+
+const harness = (name, pins = {}) => {
+  const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", stage: 3 });
+  h.harnessStream = path.join(tmp, `${name}.jsonl`);
+  h.stage2Pins = { ...stage3Pins(), ...pins };
+  return h;
+};
+const signedReply = (claims) => ({ signature: "s", proof: { signed_canonical_jcs: JSON.stringify(claims) } });
+
+test("B3: with build_id pinned, the first signed reply without it, or with another, stops the run; a verdict and a 401 alike", () => {
+  const P = stage3Pins();
+  const base = { service_version: P.service_version, storage_mode: P.storage_mode };
+  const verdict = { ...base, decision: "allow", ledger_bound: { margin: 20, validated_ledger_index: 1, max_ledger_index: 21 } };
+  for (const [i, [claims, stops]] of [[verdict, true], [{ ...verdict, build_id: "B2" }, true], [{ service_version: P.service_version, code: "UNAUTHORIZED" }, true], [{ ...verdict, build_id: "B1" }, false]].entries()) {
+    const h = harness(`b3-${i}`, { build_id: "B1" });
+    h.pinnedIdentity = { ...base, build_id: "B1" };
+    h.noteSignerReply({ signed: true, json: signedReply(claims), sentMs: 1, receivedMs: 2 }, "relay");
+    if (!stops) assert.doesNotThrow(() => h.checkSigner());
+    else {
+      assert.throws(() => h.checkSigner(), isStop("signer_changed"));
+      assert.deepEqual(rd(h.harnessStream).map((e) => [e.kind, e.field, e.pinned, e.now]), [["signer_changed", "build_id", "B1", claims.build_id ?? null]]);
+    }
+  }
+  // Not pinned (a dry run): a reply without it is no change.
+  const h = harness("b3-none");
+  h.noteSignerReply({ signed: true, json: signedReply(verdict), sentMs: 1, receivedMs: 2 }, "relay");
+  assert.doesNotThrow(() => h.checkSigner());
+});
+
+// ---- B4: the 400 ----------------------------------------------------------------------------------
+
+test("B4: an unsigned 400 to a scheduled request stops the run whatever its body, and the body is logged; the deliberate fault does not", () => {
+  const request = { nonce: "a", payment_hash: "b", subject: "c" };
+  for (const [i, body] of [{ error: "INVALID_IDEMPOTENCY_KEY" }, { error: { code: "INVALID_IDEMPOTENCY_KEY" } }, { message: "INVALID_IDEMPOTENCY_KEY" }, { error_code: "INVALID_IDEMPOTENCY_KEY" }, { error: "bad request" }, null].entries()) {
+    const text = body === null ? "<h1>400 Bad Request</h1>" : JSON.stringify(body);
+    const h = harness(`b4-${i}`);
+    h.contractCheck({ status: 400, json: body, replyText: text, request, key: "k", line: 1 }, "relay");
+    assert.equal(h.stopRequested?.reason, "idempotency_violation", text);
+    const [e] = rd(h.harnessStream);
+    assert.deepEqual([e.what, e.status, e.reply], [/INVALID_IDEMPOTENCY_KEY/.test(text) ? "invalid_key" : "unsigned_400", 400, body ?? text]);
+  }
+  const h = harness("b4-fault");
+  h.contractCheck({ status: 400, json: { error: "amount" }, replyText: '{"error":"amount"}', request, key: "k", line: 1, dev_fault: "signed_400_malformed_request" }, "relay");
+  h.contractCheck({ status: 400, json: signedReply({ code: "MISSING_OR_INVALID_AMOUNT_DROPS" }), replyText: "x", request, key: "l", line: 2 }, "relay");
+  assert.equal(h.stopRequested, undefined);
+});
+
+test("B4: in a run, an unsigned 400 without the code stops it at that request", { timeout: 300_000 }, async () => {
+  const x = await dryRun("plain400", { ...small("C1"), c1Extra: 4, mock: { refuse: () => ({ unsigned: 400, error: "nope" }) }, expected: isStop("idempotency_violation") });
+  assert.equal(x.manifest?.stopped?.reason, "idempotency_violation");
+  assert.deepEqual(x.H.filter((e) => e.kind === "idempotency_violation").map((e) => [e.what, e.reply.error]), [["unsigned_400", "nope"]]);
+  assert.equal(x.R.filter((e) => e.kind === "signer").length, 1);
+});
+
+// ---- reading 29: two signed replies under one key -----------------------------------------------------
+
+test("reading 29: two signed replies under one key that differ stop the run where the harness sees them: in I1 and I4, and for a given-up attempt's late reply", { timeout: 600_000 }, async () => {
+  const pins = { ...stage3Pins(), idempotency_tests: { reps: 1, replay_after_revoke: true } };
+  const i1 = await dryRun("two-i1", { ...small("C1"), testStage3Pins: pins, mock: { idempotency: { alter_replay: true } }, expected: isStop("idempotency_violation") });
+  const V = i1.H.filter((e) => e.kind === "idempotency_violation");
+  assert.deepEqual(V.map((e) => [e.what, e.where, e.attempt, e.status, e.first.where]), [["two_signed_replies", "idempotency_test", "I1", 200, "relay"]]);
+  assert.notEqual(V[0].reply_sha256, V[0].first.sha256);
+  assert.deepEqual(i1.H.filter((e) => e.kind === "idempotency_test").map((e) => e.step), ["I1"], "nothing after it");
+  // The late reply of attempt 1 against the replay attempt 2 got.
+  const late = await dryRun("two-late", { ...small("C2", "C1"), testStage3Pins: pins, devFaults: ["give_up_before_reply@C2:1"], mock: { idempotency: { alter_replay: true } }, expected: isStop("idempotency_violation") });
+  const L = late.H.filter((e) => e.kind === "idempotency_violation");
+  assert.equal(L[0].what, "two_signed_replies");
+  assert.deepEqual([L[0].where, L[0].first.where].sort(), ["dev_fault_late_reply", "relay"]);
+  // I4: the two copies evaluated apart.
+  const i4 = await dryRun("two-i4", { ...small("C1"), testStage3Pins: pins, mock: (h) => ({ idempotency: { in_flight: "evaluate_twice", process_late: (b) => (h()?.relay && String(b.subject).endsWith("-arma") ? 300 : null) } }), expected: isStop("idempotency_violation") });
+  assert.deepEqual(i4.H.filter((e) => e.kind === "idempotency_violation").map((e) => [e.what, e.attempt]), [["two_signed_replies", "I4"]]);
+  for (const x of [i1, late, i4]) assert.equal(x.manifest.stopped.reason, "idempotency_violation");
+});

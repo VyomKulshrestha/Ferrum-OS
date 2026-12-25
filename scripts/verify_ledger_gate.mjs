@@ -56,6 +56,7 @@ import { checkRetry } from "../tools/ledger/signer_ladder.mjs";
 import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
 import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
 import { isRemoteStage } from "../tools/ledger/stage.mjs";
+import { BAD_KEY_CODE, MALFORMED_FAULT, contractViolation } from "../tools/ledger/stage3.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
@@ -881,11 +882,15 @@ export class Harness {
     if (!this.signerIdentity) this.signerIdentity = { ...id };
     for (const k of Object.keys(id)) {
       // A field a reply does not carry (a 400 or 401 body may omit
-      // storage_mode) is not a change.
-      if (id[k] === null || this.stopRun) continue;
+      // storage_mode) is not a change. The pinned build identity of stage 3
+      // must be in every signed reply: the verifier's check 0 wants it there,
+      // so a run without it could never verify (host review, B3).
       const pinned = this.pinnedIdentity?.[k] ?? null;
+      const missing = id[k] === null && this.stage3 && k === this.stage2Pins.build_id_claim && pinned !== null;
+      if ((id[k] === null && !missing) || this.stopRun) continue;
       if (pinned !== null && id[k] !== pinned) {
-        this.stopRun = `run ended: the remote signer's signed ${k} ${id[k]} differs from the pinned ${pinned} (${where})`;
+        this.stopRun = missing ? `run ended: a signed reply of the remote signer carries no ${k}, pinned as ${pinned} (${where})`
+          : `run ended: the remote signer's signed ${k} ${id[k]} differs from the pinned ${pinned} (${where})`;
         this.hlog({ kind: "signer_changed", field: k, against: "pins", pinned, first: this.signerIdentity[k], now: id[k], where });
       } else if (this.signerIdentity[k] === null) this.signerIdentity[k] = id[k];
       else if (id[k] !== this.signerIdentity[k]) {
@@ -1050,26 +1055,42 @@ export class Harness {
     if (r.signed) this.deferSignatureCheck(r, "relay");
   }
   // Stage 3, reading 29: every attempt of a scheduled request sends the same
-  // bytes under a key of the agreed form, so a 409, a 400 for the key, or a
-  // verdict that is not for this request is a defect in the relay or in the
-  // service's store. Logged, and the run stops (pin stop_on_contract_violation):
-  // from here on only closing requests are sent.
-  contractCheck({ json, status, request, key, line, step = null }, where) {
-    let c = json;
+  // bytes under a key of the agreed form, so a 409, a 400 (contractViolation,
+  // the verifier's own rule), or a verdict that is not for this request is a
+  // defect in the relay or in the service's store. Logged with the body, and the
+  // run stops (pin stop_on_contract_violation): from here on only closing
+  // requests are sent.
+  contractCheck(r, where) {
+    const { json, status, request, replyText = null, dev_fault = null } = r;
+    const v = contractViolation(status, json ?? replyText, { malformed: dev_fault === MALFORMED_FAULT });
+    let what = v === null ? null : status === 409 ? "conflict" : v.includes(BAD_KEY_CODE) ? "invalid_key" : "unsigned_400";
+    if (isVerdictReply(json)) {
+      const c = JSON.parse(json.proof.signed_canonical_jcs);
+      const other = ["nonce", "payment_hash", "subject"].filter((k) => c[k] !== request[k]);
+      if (other.length) what ??= `verdict_for_another_${other[0]}`;
+    }
+    if (what) this.violation(what, r, where);
+    this.noteKeyReply(r, where);
+  }
+  violation(what, { json = null, status, request, key, line = null, step = null, replyText = null }, where, extra = {}) {
+    let c = json ?? replyText?.slice(0, 4000) ?? null;
     try {
       c = JSON.parse(json.proof.signed_canonical_jcs);
     } catch {}
-    let what = null;
-    if (status === 409) what = "conflict";
-    else if (status === 400 && [c?.error, c?.code].includes("INVALID_IDEMPOTENCY_KEY")) what = "invalid_key";
-    else if (isVerdictReply(json)) {
-      const other = ["nonce", "payment_hash", "subject"].filter((k) => c[k] !== request[k]);
-      if (other.length) what = `verdict_for_another_${other[0]}`;
-    }
-    if (!what) return;
     const stops = this.stage2Pins.stop_on_contract_violation !== false;
-    this.timerSafe("idempotency_violation_line", () => this.hlog({ kind: "idempotency_violation", what, where, line, attempt: step?.attempt ?? null, rep: step?.rep ?? null, sub: step?.sub ?? null, idempotency_key: key, nonce: request.nonce, status, reply: c, stops_run: stops }));
-    if (stops) this.requestStop("idempotency_violation", where, {}, `run ended: a scheduled verdict request (${where}, line ${line}, key ${key}) met ${what}, HTTP ${status} (reading 29)`);
+    this.timerSafe("idempotency_violation_line", () => this.hlog({ kind: "idempotency_violation", what, where, line, attempt: step?.attempt ?? null, rep: step?.rep ?? null, sub: step?.sub ?? null, idempotency_key: key, nonce: request.nonce, status, reply: c, ...extra, stops_run: stops }));
+    if (stops) this.requestStop("idempotency_violation", where, {}, `run ended: a verdict request (${where}, line ${line}, key ${key}) met ${what}, HTTP ${status} (reading 29)`);
+  }
+  // Reading 29: two signed replies under one key that are not the same bytes and
+  // status. A ladder ends with its first signed reply, so the harness can meet a
+  // second one only in the steps I1, I4 and I5, in a verdict given to I2, and in
+  // the late reply to an attempt given up by a development fault.
+  noteKeyReply(r, where) {
+    if (!r.signed || !r.key || typeof r.replyText !== "string") return;
+    const now = { status: r.status, sha256: crypto.createHash("sha256").update(r.replyText).digest("hex"), where };
+    const first = (this.keyReplies ??= new Map()).get(r.key);
+    if (!first) this.keyReplies.set(r.key, now);
+    else if (first.sha256 !== now.sha256 || first.status !== now.status) this.violation("two_signed_replies", r, where, { first, reply_sha256: now.sha256 });
   }
 
   // Stage 3, reading 25: the first request of a boot. GET on the pinned health
@@ -1162,6 +1183,8 @@ export class Harness {
         const x = { signed, json, status: r.status, replyText: text, sentMs: sent, receivedMs: received, request };
         this.noteSignerReply(x, "idempotency_test");
         this.deferSignatureCheck(x, "idempotency_test");
+        // I2 asks with another body: only a verdict is a second reply there.
+        if (step !== "I2" || isVerdictReply(json)) this.noteKeyReply({ ...x, key, line: extra.line ?? null, step: { attempt: step, rep, sub: String(i + 1) } }, "idempotency_test");
       }));
     };
     // The last answered requests of an attempt whose nonce the kernel has
@@ -1885,7 +1908,7 @@ export class Harness {
       // Stage-2 relay behaviour (stop refusal, wait for open requests) only
       // with a remote signer; stage 1 as at 63a3a94.
       stage2: this.remote,
-      ...(this.stage3 ? { stage: 3, retry: this.stage2Pins.retry, runId: this.runId, boot: n, onLogFailure: (e) => this.logWriteFailed(this.relayStream, e) } : {}),
+      ...(this.stage3 ? { stage: 3, retry: this.stage2Pins.retry, runId: this.runId, boot: n, onLogFailure: (e) => this.logWriteFailed(this.relayStream, e), onLateReply: (r) => this.noteKeyReply(r, "dev_fault_late_reply") } : {}),
       pacer: this.pacer ?? null, retry429: this.stage === 2 && (this.retry429 ?? this.stage2Pins.allow_retry_429),
       onVerdictResult: this.remote ? (r) => this.relayVerdictResult(r) : null,
       // --dev-fault (development only): the fault for this verdict request.

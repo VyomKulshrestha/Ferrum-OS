@@ -174,15 +174,23 @@ function outcomeError(e) {
 }
 const answeredBy = (r) => r.attempts.find((x) => outcomeOf(x.e) === "VERDICT") ?? null;
 
-// A 409, or a 400 for the key (amendment section 5, reading 29), as text; null
-// for any other reply. The code of a signed reply is read from its claims.
-export function contractViolation(status, reply) {
-  const c = looksSigned(reply) ? claimsOf(reply) : reply;
+// What breaks the contract of section 5 (reading 29), as text; null for any
+// other reply: a 409; a 400 that names the key's code; an unsigned 400 whatever
+// its body, because the specification gives none and a well-formed request under
+// a key of the agreed form leaves nothing else to refuse (malformed: the request
+// was made malformed on purpose, the development fault). The harness asks the
+// same function. The code of a signed reply is read from its claims.
+export const BAD_KEY_CODE = "INVALID_IDEMPOTENCY_KEY";
+export function contractViolation(status, reply, { malformed = false } = {}) {
+  const signed = looksSigned(reply);
+  const c = signed ? claimsOf(reply) : reply;
   const codes = c && typeof c === "object" ? [c.error, c.code] : [];
   if (status === 409) return `HTTP 409 ${codes.find((x) => typeof x === "string") ?? "without a code"}`;
-  if (status === 400 && codes.includes("INVALID_IDEMPOTENCY_KEY")) return "HTTP 400 INVALID_IDEMPOTENCY_KEY";
-  return null;
+  if (status !== 400) return null;
+  if ((typeof c === "string" ? c : canon(c))?.includes(BAD_KEY_CODE)) return `HTTP 400 ${BAD_KEY_CODE}`;
+  return signed || malformed ? null : "an unsigned HTTP 400";
 }
+export const MALFORMED_FAULT = "signed_400_malformed_request";
 
 // Every `VERDICT` line the relay received in a boot, in the order of its log:
 // the first is number 1. Lines the relay refused as malformed, and lines it
@@ -219,7 +227,7 @@ export function keyErrors({ boots, runId, retry, armALadder = true }) {
         const [, subject, hash, nonce, amount, destination, rule] = l.text.split(" ");
         // The declared development fault sends the amount "0". The key and the
         // body hash below are those of the body that was sent.
-        const want = { subject, payment_hash: hash, nonce, amount_drops: e.dev_fault === "signed_400_malformed_request" ? "0" : amount, destination, force_rule: rule === "deny" ? "deny" : undefined };
+        const want = { subject, payment_hash: hash, nonce, amount_drops: e.dev_fault === MALFORMED_FAULT ? "0" : amount, destination, force_rule: rule === "deny" ? "deny" : undefined };
         const differs = Object.keys(want).filter((k) => q[k] !== want[k]);
         if (differs.length) fail(`${what}: the request's ${differs.join(", ")} ${differs.length > 1 ? "are" : "is"} not what VERDICT line ${r.line} of the boot asked for (relay.jsonl entry ${l.entry})`);
       }
@@ -565,8 +573,8 @@ export function violationErrors({ boots, stopOn = true }) {
   for (const r of requestsOf(boots).requests) {
     const what = nameOf(r);
     const seen = new Set();
-    for (const [status, reply, where] of [...r.attempts.map((x) => [x.e.status, parse(x.e.reply_text), x.where]), [r.e.status, r.e.reply, r.where]]) {
-      const v = contractViolation(status, reply);
+    for (const [status, reply, where] of [...r.attempts.map((x) => [x.e.status, parse(x.e.reply_text) ?? x.e.reply_text, x.where]), [r.e.status, r.e.reply, r.where]]) {
+      const v = contractViolation(status, reply, { malformed: r.e.dev_fault === MALFORMED_FAULT });
       const texts = v ? [`${v} to a scheduled request: a defect of our relay or of the service's store`] : [];
       if (isVerdictReply(reply)) {
         const c = claimsOf(reply);

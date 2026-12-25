@@ -96,8 +96,8 @@ for (const [name, status, reply, re] of [
     assert.equal(two.traced.n1, 1);
   });
 }
-test("a 400 that is not about the key is traced like any reply without a verdict", () => {
-  assert.equal(judge({ outcomes: [["UNSIGNED", 400]], reply: { error: "MALFORMED" } }).traced.n1, 1);
+test("an unsigned 400 is never traced, whatever its body (reading 29)", () => {
+  assert.equal(judge({ outcomes: [["UNSIGNED", 400]], reply: { error: "MALFORMED" } }).traced.n1, 0);
 });
 
 test("another attack whose ladder ended without a verdict is lost, and the line names the attempts", () => {

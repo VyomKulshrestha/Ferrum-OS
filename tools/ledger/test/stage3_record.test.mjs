@@ -362,7 +362,8 @@ test("a second evaluation (two attempts at once, a lost store, a death between e
     { at: "I34", nth: 2, path: [{ late: 500 }] }, // I4's first copy
     // One more C1, which I1 and I2 repeat: the first one's late evaluation may
     // still be open when they run.
-  ], { ...small("C1", "C2", "C4"), c1Extra: 1, service: { in_flight: "evaluate_twice" } });
+    // Without the stop on two replies, so that the verifier sees the whole run.
+  ], { ...small("C1", "C2", "C4"), c1Extra: 1, testStage3Pins: quick({ stop_on_contract_violation: false }), service: { in_flight: "evaluate_twice" } });
   for (const nonce of x.hit.slice(0, 3)) {
     assert.equal(x.of(nonce).events.length, 2);
     assert.ok(x.R.checks[6].errors.some((e) => new RegExp(`reading 26: 2 events name nonce ${nonce} .*which 1 request`).test(e)), show(x.R));
@@ -373,8 +374,10 @@ test("a second evaluation (two attempts at once, a lost store, a death between e
 });
 
 test("a replay that differs in one byte fails byte identity where two replies exist, and only there", { timeout: 600_000 }, async () => {
-  const x = await dryRun("altered", [{ at: "C1|1|0", path: [LOSE] }], { ...small("C1", "C13"), service: { alter_replay: true } });
-  finds(x.R, [/^check 6: amendment 9\.1: boot-1: I[15] rep 1: HTTP 200 with a signed reply that is not byte for byte the one the relay got/, /^check 6: amendment 9\.1: boot-1: I4 rep 1: two signed replies that are not the same bytes/]);
+  const x = await dryRun("altered", [{ at: "C1|1|0", path: [LOSE] }], { ...small("C1", "C13"), testStage3Pins: quick({ stop_on_contract_violation: false }), service: { alter_replay: true } });
+  finds(x.R, [/^check 6: amendment 9\.1: boot-1: I[15] rep 1: HTTP 200 with a signed reply that is not byte for byte the one the relay got/, /^check 6: amendment 9\.1: boot-1: I4 rep 1: two signed replies that are not the same bytes/,
+    // The harness's own line, which this run was told not to stop on.
+    /^check 0: reading 29: .*a scheduled request was sent after the idempotency_violation/]);
   // Alone under its key, the altered replay is a verdict like any other: the
   // byte lies outside both signatures.
   assert.deepEqual([x.of(x.hit[0]).line.answered_on_attempt, x.R.stage3.keys_compared], [2, 0]);
