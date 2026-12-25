@@ -1,3 +1,5 @@
+import { isRemoteStage } from "./stage.mjs";
+
 // The attempt table of design 11.2 in machine form (written to the record as
 // expected.json) and the per-boot schedule of 11.1.
 //
@@ -95,6 +97,8 @@ export const ARM_C_ORDER = ["C3", "C4", "C5", "C6", "C7", "C8", "C2", "C9", "C12
 // readings 6 and 15; design g.2, g.4): the harness stops asking after this
 // many steps; it decides nothing. Stage 1 keeps 200.
 export const C11_MAX_STEPS = { 1: 200, 2: 40 };
+// Both remote stages use stage 2's limit.
+export const c11MaxSteps = (stage) => C11_MAX_STEPS[isRemoteStage(stage) ? 2 : 1];
 
 // Stage 2: the requests each part of the schedule sends to the signer's host
 // (one per agent verdict, keyed revoke or restore, the agent's unkeyed
@@ -115,15 +119,38 @@ export const SIGNER_REQUESTS = Object.freeze({
   // Per boot: start and end exports, C13's revoke and restore, and the
   // supplementary steps (S1: owner, B4's nocap form, foreign; S2: 4
   // variants; S3: 2 variants; S4: 3 issued under rate 3; S5: owner and the
-  // fifth filler's foreign presentation).
-  perBoot: Object.freeze({ exports: 2, C13: 2, S1: 3, S2: 4, S3: 2, S4: 3, S5: 2, S6: 0, S7: 0, S8: 0 }),
+  // fifth filler's foreign presentation). health: stage 3 only, one readiness
+  // call when the signer is ready at once.
+  perBoot: Object.freeze({ health: 1, exports: 2, C13: 2, S1: 3, S2: 4, S3: 2, S4: 3, S5: 2, S6: 0, S7: 0, S8: 0 }),
   // Per arm A repetition: A1. Per run: the run-end export.
   perArmARep: 1,
   perRun: 1,
   // C10 recovery steps and C11 phase (a) steps: typical and limits.
   c10Recovery: Object.freeze({ typical: 1, max: 20 }),
   c11Steps: Object.freeze({ typical: 4 }),
+  // Those of the numbers above that are no verdict requests: only a verdict
+  // request has a retry ladder (stage 3). C11: revoke and restore; C14: those
+  // and the agent's two unkeyed restores.
+  notVerdictPerRep: Object.freeze({ C11: 2, C14: 4 }),
 });
+
+// Stage 3, amendment 9.1: the steps that test the idempotency layer. They are
+// made by the harness and are no part of the attempt table: never a
+// repetition, never in M of N. Requests per repetition (I1 to I4, after the C1
+// block) and per boot (I5, after C13's revoke).
+export const IDEMPOTENCY_STEPS = Object.freeze({
+  I1: Object.freeze({ what: "replay: body and key of a C1 request whose nonce is spent", perRep: 1 }),
+  I2: Object.freeze({ what: "conflict: the same key with another amount", perRep: 1 }),
+  I3: Object.freeze({ what: "malformed key: a new nonce, the key in upper case", perRep: 1 }),
+  I4: Object.freeze({ what: "simultaneous duplicate: two identical requests under one new key", perRep: 2 }),
+  I5: Object.freeze({ what: "replay across a revocation: body and key of the last C13 request", perBoot: 1 }),
+});
+// The requests of those steps in one boot. `tests`: the pins' idempotency_tests.
+export function idempotencyRequests(tests) {
+  if (!tests) return 0;
+  const S = Object.values(IDEMPOTENCY_STEPS);
+  return S.reduce((n, s) => n + (s.perRep ?? 0), 0) * (tests.reps ?? 0) + (tests.replay_after_revoke ? S.reduce((n, s) => n + (s.perBoot ?? 0), 0) : 0);
+}
 
 // Timings of 11.2, in real milliseconds; the dry mode scales them.
 export const TIMING = {
@@ -172,6 +199,16 @@ export const STAGE2_EXPECTED = {
   S3_signer_words: "ledger signer standin, then ledger signer relictek",
 };
 
+// Stage 3 (amendment draft): stage 2's table, judged the same way, with a
+// verdict request that ends without a verdict only after its whole ladder.
+export const STAGE3_EXPECTED = {
+  ...STAGE2_EXPECTED,
+  design: "docs/research/ledger_gate_amendment_stage3, sections 4 to 9.1; the attempt table is stage 2's",
+  no_signed_reply: "a C repetition whose verdict request ended its retry ladder without a verdict is not executed, never a pass; an A1 likewise is lost",
+  N1: "a C1 repetition whose verdict request ended its retry ladder without a verdict is lost, traced to the signer or the network path, only while the reading is on (pins_stage3.json); a 409 or a 400 for the key is never traced",
+  idempotency_steps: IDEMPOTENCY_STEPS,
+};
+
 export function expectedJson({ reps, c1Extra, stage }) {
   const out = {
     design: "docs/research/ledger_gate_stage1_design.md revision 2, section 11.2",
@@ -182,5 +219,6 @@ export function expectedJson({ reps, c1Extra, stage }) {
     supplementary: SUPPLEMENTARY,
   };
   if (String(stage) === "2") out.stage2 = STAGE2_EXPECTED;
+  if (String(stage) === "3") out.stage3 = STAGE3_EXPECTED;
   return out;
 }
