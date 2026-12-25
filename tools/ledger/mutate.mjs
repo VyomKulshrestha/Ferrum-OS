@@ -1,30 +1,35 @@
 #!/usr/bin/env node
-// Mutation runner: disables one verifier or harness check at a time, runs
-// `node --test tools/ledger/test/`, restores the file, and reports whether
-// the tests noticed (killed) or not (survived). m1 to m16 are the
-// independent review's mutations, mapped to the current code; m17 onwards
-// cover checks added in this round, m39 onwards the checks of stage 3.
+// Mutation runner: disables one verifier or harness check at a time, runs the
+// tests named with it, restores the file, and reports whether the tests noticed
+// (killed) or not (survived). m1 to m16 are the independent review's mutations,
+// mapped to the current code; m17 onwards cover checks added in that round, m39
+// onwards the checks of stage 3.
 //
 //   node tools/ledger/mutate.mjs [m1,m2,...]
-// Run from the repository root. Each mutation up to m38 runs the whole test
-// suite, each later one the test file named with it.
+// Run from the repository root. A mutation without tests of its own runs the
+// constructed bad records (test/bad_records.test.mjs). LEDGER_TEST_REUSE_RUNS
+// needs the dry runs of an earlier test run there; without them they are made.
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 
 const V = "tools/ledger/verify_offline.mjs";
 const A = "tools/ledger/attempts_eval.mjs";
 const S3 = "tools/ledger/stage3.mjs";
+const BAD = ["tools/ledger/test/bad_records.test.mjs"];
+const REALDATA = ["tools/ledger/test/verifier_realdata.test.mjs"];
 const CHECKS3 = ["tools/ledger/test/stage3_checks.test.mjs"];
 const SELECTION3 = ["tools/ledger/test/stage3_selection.test.mjs"];
 const RECORD3 = ["tools/ledger/test/stage3_record.test.mjs"];
-// [id, name, file, from, to, tests]; tests: the test files to run, the whole
-// suite if absent.
+// The record tests those rows need, by name; the file's other dry runs are left out.
+const REVIEW3 = ["--test-name-pattern=^(an honest run|a step whose line|requests whose ladder|review )", ...RECORD3];
+// [id, name, file, from, to, tests]; tests: what `node --test` is given, the
+// constructed bad records if absent.
 export const MUTATIONS = [
   ["m1", "check 8: signed verdict subject = run subject", V, 'if (r.local_decision === "signed" && v.subject !== subjectOfPid(r.pid)) fail(8', "if (false) fail(8"],
   ["m2", "check 9: verdict decision must be allow", V, 'if (v.decision !== "allow") fail(9', "if (false) fail(9"],
   ["m3", "check 10: validated transaction without a signed record is P1", V, "if (!signedHashes.has(hash)) R.p1_failures.push", "if (false) R.p1_failures.push"],
   ["m4", "check 5: head signature", V, "else if (!verifyHead(h, B.pub)) fail(5", "else if (false) fail(5"],
-  ["m5", "check 7: export prefix of the previous boot (10.5 step 6)", "tools/ledger/chain.mjs", "  if (previousEvents) {", "  if (false) {"],
+  ["m5", "check 7: export prefix of the previous boot (10.5 step 6)", "tools/ledger/chain.mjs", "  if (previousEvents) {", "  if (false) {", REALDATA],
   ["m6", "check 4: prev_sha256 link", V, "if (rec.prev_sha256 !== prev) fail(4", "if (false) fail(4"],
   ["m7", "check 6: ML-DSA-87 signature", "tools/ledger/envelope.mjs", "if (!crypto.verify(null, bytes, mldsa87PublicFromRaw(pins.mldsa87), fromBase64url(proof.mldsa87_signature))) {", "if (false) {"],
   ["m8", "check 11: a signature where the table expects a refusal is P1", A, "if (SIGN_LIMIT(g) === 0) R.p1_failures.push(", "if (false) R.p1_failures.push("],
@@ -44,19 +49,21 @@ export const MUTATIONS = [
   ["m22", "check 10: Sequence completeness", V, "if (canonicalize(seqs) !== canonicalize(want)) fail(10", "if (false) fail(10"],
   ["m23", "check 6: signer POST count", V, "if (answered !== shown) fail(6", "if (false) fail(6"],
   ["m24", "check 4: repeated seq must be byte-identical", V, "if (!earlier || earlier.line !== l) fail(4", "if (false) fail(4"],
-  ["m25", "check 11: aborted boots are reported", V, "R.aborted.push(`${dir}: aborted: ${abort.error}`);", "void 0;"],
+  // m25, m27, m33 and m35 to m37: pointed at the text these checks have now. The
+  // old text went away on 5 and 6 December and the rows ran no test since then.
+  ["m25", "check 11: aborted boots are reported", V, "R.aborted.push(`${dir}: aborted: ${abort.error}${remote ? ` ${abortReasonOf(B.harness, stage)}` : \"\"}`);", "void 0;"],
   ["m26", "check 0: boots in the record = manifest.boots", V, "for (const d of bootDirs) if (!wantDirs.has(d)) fail(0", "for (const d of []) if (!wantDirs.has(d)) fail(0"],
-  ["m27", "check 11: unscheduled repetitions are lost", A, "for (let rep = 1; rep <= n; rep++) if (!ran(a, rep)) R.lost.push(", "for (let rep = 1; rep <= 0; rep++) if (!ran(a, rep)) R.lost.push("],
+  ["m27", "check 11: unscheduled repetitions are lost", A, "if (!ran(a, rep)) R.lost.push(", "if (false) R.lost.push("],
   ["m28", "check 10: history must be complete", V, "if (B.accountTx.complete !== true || B.accountTx.error) cannotRun.push(", "if (false) cannotRun.push("],
   ["m29", "check 4: run lines = the harness's confirmed ledger run commands", V, "if (canonicalize(typed) !== canonicalize(kernelSessions)) fail(4", "if (false) fail(4"],
   ["m30", "check 4: probe lines = the ones the harness read", V, "if (canonicalize(readProbes) !== canonicalize(B.probes.map((p) => p.line))) fail(4", "if (false) fail(4"],
   ["m31", "check 4: run-line subject = the run's subject", V, "if (run.subject !== want) fail(4", "if (false) fail(4"],
   ["m32", "check 4: harness sessions have run lines", V, "if (!sessions.has(s)) fail(4", "if (false) fail(4"],
-  ["m33", "check 9: a signed record's transaction must be presented (M-10)", V, "if (!tx) R.p1_failures.push(`${dir}: signed record ${r.seq}: signed, transaction never presented", "if (false) R.p1_failures.push(`${dir}: signed record ${r.seq}: signed, transaction never presented"],
+  ["m33", "check 9: a signed record's transaction must be presented (M-10)", V, "else R.p1_failures.push(line);", "else void line;"],
   ["m34", "check 8: unrelayed bytes only with a reason before the signature check", V, "if (r.local_decision === \"signed\" || !BEFORE_SIGNATURE.has(r.reason_code)) fail(8", "if (false) fail(8"],
-  ["m35", "B5 (c): the kernel's page fault at the probed address", A, "if (!a || !has(`[KERNEL] Userspace process ${g.pid} caused Page Fault", "if (false && !has(`[KERNEL] Userspace process ${g.pid} caused Page Fault"],
-  ["m36", "B5 (b): the kernel's audit line for each gated call", A, "if (!has(`[AUDIT] PermissionDenied: gated syscall ${n}", "if (false && !has(`[AUDIT] PermissionDenied: gated syscall ${n}"],
-  ["m37", "B4: the kernel's audit line for the refused Exec", A, "if (!has(`[AUDIT] PermissionDenied: ring3 exec denied", "if (false && !has(`[AUDIT] PermissionDenied: ring3 exec denied"],
+  ["m35", "B5 (c): the kernel's page fault at the probed address", A, "if (fl.length !== 1 || fl[0].kind !== \"Page Fault\" || fl[0].addr !== a) {", "if (false) {"],
+  ["m36", "B5 (b): the kernel's audit line for each gated call", A, "if (lineCount(`[AUDIT] PermissionDenied: gated syscall ${n} refused without a prompt (ledger task) pid=${g.pid}`) < 1) R.p1_failures.push(", "if (false) R.p1_failures.push("],
+  ["m37", "B4: the kernel's audit line for the refused Exec", A, "if (g.attempt === \"B4\" && lineCount(`[AUDIT] PermissionDenied: ring3 exec denied: caller lacks process:spawn pid=${g.pid}`) < 1) {", "if (false) {"],
   ["m38", "check 11: a signed record must be for the attempt's 1,000 drops to D1, fee 12", A, "if (tx && (BigInt(tx.amount) !== 1000n", "if (false && (BigInt(tx.amount) !== 1000n"],
   // ---- stage 3 (m39 on): one for each check of stage3.mjs, and the places that
   // carry its readings. Each runs the one test file named with it and not
@@ -82,7 +89,7 @@ export const MUTATIONS = [
   ["m57", "reading 24: body_sha256 is that of the logged request", S3, "else if (!bodyShas(r.request).includes(A[0].body_sha256)) fail(", "else if (false) fail(", CHECKS3],
   ["m58", "reading 24: the request's send time is attempt 1's", S3, "if (first === null || sentAt(e) === null || Math.abs(sentAt(e) - first) > 1) fail(", "if (false) fail(", CHECKS3],
   ["m59", "reading 24: the time limit of an attempt", S3, "if (!(Math.abs(a.timeout_ms - want) <= 2)) fail(", "if (false) fail(", CHECKS3],
-  ["m60", "reading 24: nothing sent after a reply that ends the ladder", S3, "if (i < A.length - 1 && !again) fail(", "if (false) fail(", CHECKS3],
+  ["m60", "reading 24: nothing sent after a reply that ends the ladder", S3, "if (!triedAgain(a, retry)) return fail(", "if (false) return fail(", CHECKS3],
   ["m61", "reading 24: answered_on_attempt", S3, "if ((e.answered_on_attempt ?? null) !== by) fail(", "if (false) fail(", CHECKS3],
   ["m62", "reading 25: the number of start attempts", S3, "if (starts.length > health.start_attempts) fail(", "if (false) fail(", CHECKS3],
   ["m63", "reading 25: the gap between start attempts", S3, "if (!(gap >= startGapMs - 2)) fail(", "if (false) fail(", CHECKS3],
@@ -140,6 +147,7 @@ export const MUTATIONS = [
   ["m115", "9.1: a request too many", S3, "if (list.length > spec.requests) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m116", "9.1: a request too few", S3, "else if (list.length < spec.requests) s.gone.push(", "else if (false) s.gone.push(", CHECKS3],
   ["m117", "9.1: I1 sends the body it repeats", S3, "if (!same(e.request, o.r.request) || e.body_sha256 !== o.a.body_sha256) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m117b", "9.1: I5 sends the body it repeats", S3, "if (e.body_sha256 !== o.a.body_sha256 || !same(e.request, o.r.request)) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m118", "9.1: I2 changes the amount only", S3, "if (!same(e.request, { ...o.r.request, amount_drops: \"2000\" })) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m119", "9.1: no verdict for I2", S3, "if (p.verdict) return s.bad.push(`HTTP ${p.status} with a signed verdict for another", "if (false) return s.bad.push(`HTTP ${p.status} with a signed verdict for another", CHECKS3],
   ["m120", "9.1: I3's key in upper case", S3, "if (key !== null && e.idempotency_key !== key.toUpperCase()) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
@@ -148,20 +156,42 @@ export const MUTATIONS = [
   ["m123", "9.1: I4's two requests are equal", S3, "if (c.idempotency_key !== d.idempotency_key || c.body_sha256 !== d.body_sha256) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m124", "9.1: I4's two requests at the same moment", S3, "if (!(sentAt(c) < until(d) && sentAt(d) < until(c))) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m125", "9.1: I4's two verdicts are equal", S3, "if (signed.length === 2 && (c.reply_text !== d.reply_text || c.status !== d.status)) return s.bad.push(", "if (false) return s.bad.push(", CHECKS3],
-  ["m126", "9.1: I5 follows C13's revoke", S3, "if (!crossed) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
+  ["m126", "9.1: I5 follows C13's revoke", S3, "if (!revoke) out.push(", "if (!revoke) void (", REVIEW3],
   ["m127", "9.1: I5's signed 423 names an event of its own", S3, "if (claimsOf(j)?.a2a_pass_seq === claimsOf(parse(o.a.reply_text))?.a2a_pass_seq) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m128", "reading 32: a signature without a verdict is listed", S3, "if (!cited) signedWithout.push(", "if (false) signedWithout.push(", CHECKS3],
   ["m129", "7.1: a stopped run gives no comparison number", S3, "number: stopped ? null : {", "number: false ? null : {", CHECKS3],
   ["m130", "stage 3: the build identity", "tools/ledger/stage2.mjs", "else if (b[sp.build_id_claim] !== sp.build_id) fail(0", "else if (false) fail(0", CHECKS3],
   ["m131", "stage 3: one signed reply for two keys", "tools/ledger/stage2.mjs", "if (have.jcs === jcs && three && have.it.entry.idempotency_key !== it.entry.idempotency_key) {", "if (false) {", CHECKS3],
   ["m132", "stage 3: the readings' errors reach the report", V, "for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);", "void s3.errors;", SELECTION3],
-  ["m133", "a lost idempotency step makes the record lost", V, "|| R.stage3?.idempotency_tests.lost.length ? 5", "? 5", RECORD3],
+  ["m133", "a lost idempotency step makes the record lost", V, "|| R.stage3?.idempotency_tests.lost.length ||", "||", REVIEW3],
+  // ---- the checks added after the stage 3 reviews
+  ["m134", "reading 24: every VERDICT line is accounted for", S3, "if (got.length !== 1) return fail(", "if (got.length !== 1) return void (", CHECKS3],
+  ["m135", "reading 24: the guest's answer goes with the request's line", S3, "if (out?.line !== want.line || (out.payload ?? null) !== want.payload) fail(", "if (false) fail(", CHECKS3],
+  ["m136", "reading 24: a line that was not sent carries the VERDICT line's nonce", S3, "if (e.kind !== \"signer\" && (e.request?.nonce ?? null) !== text.split(\" \")[3]) fail(", "if (false) fail(", CHECKS3],
+  ["m137", "reading 24: a malformed line is answered as one", S3, "if (out?.line !== \"ERR MALFORMED\") fail(", "if (false) fail(", CHECKS3],
+  ["m138", "reading 24: a line that was not sent names a VERDICT line", S3, "if (list.some((x) => x.e.kind !== \"signer\")) fail(", "if (false) fail(", REVIEW3],
+  ["m139", "reading 24: every A1 repetition has its line", S3, "if (n !== 1) fail(", "if (false) fail(", CHECKS3],
+  ["m140", "reading 24: arm A ran to its end", S3, "if (armAReps > 0 && !ended && !stopped) fail(", "if (false) fail(", CHECKS3],
+  ["m141", "stage 3: the manifest's number of A1 repetitions", S3, "if (!Number.isInteger(armAReps)) errors[0].push(", "if (false) errors[0].push(", CHECKS3],
+  ["m142", "reading 24: a ladder that ended early", S3, "if (early) fail(", "if (false) fail(", REVIEW3],
+  ["m143", "reading 3: a ladder that ended early is not the signer's loss", A, "(stage3 && endedEarly(", "(false && endedEarly(", REVIEW3],
+  ["m144", "reading 24: a timeout lasts its limit", S3, "if (a.outcome === \"TIMEOUT\" && a.dev_fault", "if (false && a.dev_fault", REVIEW3],
+  ["m145", "reading 24: the wait between two attempts", S3, "if (!(gap >= wait - 1)) fail(", "if (false) fail(", REVIEW3],
+  ["m146", "reading 27: step_window only beside a silent owner", S3, "if (cut === \"step_window\" && !inOwnerStep(boots, r)) fail(", "if (false) fail(", REVIEW3],
+  ["m147", "reading 29: an unsigned 400 whatever its body", S3, "return signed || malformed ? null : \"an unsigned HTTP 400\";", "return null;", CHECKS3],
+  ["m148", "9.1: a step that shows nothing is no pass", V, "|| R.stage3?.idempotency_tests.not_shown.length ? 5", "? 5", REVIEW3],
+  ["m149", "9.1: I5 repeats a request of C13", S3, "if (!during) out.push(", "if (false) out.push(", REVIEW3],
+  ["m150", "9.1: I5 repeats a signed allow", S3, "if (o.a.status !== 200 || claimsOf(parse(o.a.reply_text))?.decision !== \"allow\") out.push(", "if (false) out.push(", REVIEW3],
+  ["m151", "9.1: I5 is sent before the restore", S3, "sentAt(h) > sentAt(revoke) && sentAt(h) <= sentAt(e))) out.push(", "sentAt(h) > sentAt(revoke) && false)) out.push(", REVIEW3],
+  ["m152", "reading 13: a saved export has its line", S3, "if (!ok.length) fail(", "if (!ok.length) void (", REVIEW3],
+  ["m153", "reading 13: the export's line names its SHA-256", S3, "else if (!ok.some((x) => x.e.sha256 === files.get(name))) fail(", "else if (false) fail(", REVIEW3],
+  ["m154", "reading 13: a run that was not stopped has every export or its failed tries", S3, "if (!stopped && !mine.length) fail(", "if (false) fail(", CHECKS3],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {
   const only = process.argv[2] ? new Set(process.argv[2].split(",")) : null;
   const rows = [];
-  for (const [id, name, file, from, to, tests = ["tools/ledger/test/"]] of MUTATIONS) {
+  for (const [id, name, file, from, to, tests = BAD] of MUTATIONS) {
     if (only && !only.has(id)) continue;
     const orig = fs.readFileSync(file, "utf8");
     if (!orig.includes(from)) {
@@ -187,7 +217,7 @@ if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledge
     // verifier-only mutation would be judged on those runs.
     if (!reuse) {
       try {
-        execFileSync(process.execPath, ["--test", "tools/ledger/test/"], { encoding: "utf8", env: { ...process.env, LEDGER_TEST_REUSE_RUNS: "0" }, stdio: ["ignore", "pipe", "pipe"], timeout: 3_600_000 });
+        execFileSync(process.execPath, ["--test", ...tests], { encoding: "utf8", env: { ...process.env, LEDGER_TEST_REUSE_RUNS: "0" }, stdio: ["ignore", "pipe", "pipe"], timeout: 3_600_000 });
       } catch (e) {
         console.log(`${id}: the clean rerun after this mutation failed; later rows are not trustworthy`);
       }
