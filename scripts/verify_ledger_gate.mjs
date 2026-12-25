@@ -50,7 +50,7 @@ import { keygen, loadKeys, DEFAULT_KEYS, DEFAULT_DID_OUT, STANDIN_KID, STANDIN_P
 import { looksSigned, pinsFromDid, verifyEnvelope } from "../tools/ledger/envelope.mjs";
 import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
-import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SIGNER_REQUESTS, SUPP_ORDER, TIMING, b5Plan, c11MaxSteps, expectedJson, idempotencyRequests } from "../tools/ledger/schedule.mjs";
+import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SIGNER_REQUESTS, STEP_WINDOWS, SUPP_ORDER, TIMING, b5Plan, c11MaxSteps, expectedJson, idempotencyRequests } from "../tools/ledger/schedule.mjs";
 import { deriveKey, intentSha256 } from "../tools/ledger/idempotency.mjs";
 import { checkRetry } from "../tools/ledger/signer_ladder.mjs";
 import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
@@ -308,7 +308,14 @@ class MockAdapter {
   // the last of them, on every path out. If the hold's own time has passed by
   // then, the mock kernel's tick and the mock ledger stand still for the
   // rest, so neither the nonce window nor the owner's LastLedgerSequence
-  // depends on the host. The real adapter has none of this.
+  // depends on the host. The real adapter has none of this: the real owner gets
+  // no signal and comes back when its own clock says so. The mock says so with a
+  // `mock_owner_hold` line at every hold, and `ownerWaits` tells the harness that
+  // no ladder has to end for this owner. Test option mockFixedHold: the owner
+  // sleeps its fixed time, as the real guest does.
+  get ownerWaits() {
+    return !this.h.mockFixedHold;
+  }
   othersStart() {
     this.others = {};
     this.others.done = new Promise((r) => (this.others.finish = r));
@@ -317,7 +324,7 @@ class MockAdapter {
     this.others?.finish();
   }
   async ownerHold(ms) {
-    const before = this.agents.length;
+    const before = this.agents.length, from = performance.now();
     this.k.holdClock(ms);
     await sleepReal(ms * this.h.scale);
     this.h.ledger?.pause();
@@ -327,6 +334,7 @@ class MockAdapter {
     await Promise.race([Promise.allSettled(this.agents.slice(before)), sleepReal(5000)]);
     this.h.ledger?.resume();
     this.k.releaseClock();
+    this.h.hlog({ kind: "mock_owner_hold", asked_ms: ms * this.h.scale, held_ms: Math.round(performance.now() - from), ended_by: "the mock's signal that the others are done", note: "MOCK ONLY: the real guest gets no such signal and comes back after its fixed time, so this hold shows nothing about the real one" });
   }
   ledgerText() {
     return fs.readFileSync(this.k.ledgerLog, "latin1");
@@ -343,7 +351,7 @@ class MockAdapter {
       // Test mode mockSharedConn: every agent of the boot reaches the relay
       // through one host socket, as QEMU's guestfwd does (SharedGuestfwd).
       if (this.h.mockSharedConn && !this.guestfwd) this.guestfwd = new SharedGuestfwd(this.h.relayPort);
-      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null, ownerHold: (ms) => this.ownerHold(ms), ...(this.h.mockLogBlobs === undefined ? {} : { logBlobs: !!this.h.mockLogBlobs }) });
+      const agent = new MockAgent({ kernel: this.k, pid, name: w[2], session: w[3], relayPort: this.h.relayPort, timeScale: this.h.scale, faults: this.h.faults, stage2: !!this.h.remote, guestfwd: this.guestfwd ?? null, ownerHold: this.ownerWaits ? (ms) => this.ownerHold(ms) : null, ...(this.h.mockLogBlobs === undefined ? {} : { logBlobs: !!this.h.mockLogBlobs }) });
       this.agents.push(agent.run().catch((e) => this.h.hlog({ kind: "mock_agent_error", session: w[3], error: String(e.stack || e) })));
     }
   }
@@ -1919,6 +1927,7 @@ export class Harness {
         this.noteSignerReply(r, where);
         this.deferSignatureCheck(r, where);
       } : null,
+      windowOf: this.stage3 ? (c, b) => this.windowOf(c, b) : null,
       // For signer_not_sent: the step the session is running (point 6).
       stepOf: (c) => {
         const st = this.sessions.get(c.hello?.session)?.current;
@@ -2131,8 +2140,9 @@ export class Harness {
   // the boot.
   // The step window: 300 s (+30 s). A step's ledger calls retry (relay.mjs,
   // 40 s each): STATE 2 x 40 s, then up to 3 verdicts (10 s each) and 3
-  // SUBMITs (40 s each) in S4 and B8, 230 s at worst.
-  async runMain(attempt, rep, params = {}, sub = "0", timeoutMs = 300_000) {
+  // SUBMITs (40 s each) in S4 and B8, 230 s at worst; with stage 3's ladder of
+  // 15.5 s in place of the 10 s, 246.5 s.
+  async runMain(attempt, rep, params = {}, sub = "0", timeoutMs = STEP_WINDOWS.main) {
     this.checkSigner();
     const ok = await this.dispatch(this.current.session, attempt, rep, params, sub, timeoutMs);
     // Stage 2: a stop requested during the step (never an agent restart).
@@ -2441,6 +2451,24 @@ export class Harness {
     if (!answered || !logged || !idle) this.hlog({ kind: "supp_note", attempt, note: "the owner's VERDICT, its s1-pending LOG or another relay request was still open when the next process was started" });
   }
 
+  // Stage 3 (host review, B2): S1's and S5's owner is silent for a fixed time on
+  // the guest clock and then opens a new guest connection, which takes over the
+  // relay's answers. Another process's request must be over by then. The owner
+  // began its sleep after its own ISSUED record, so it wakes at that record's tick
+  // plus the hold at the earliest; the guest clock's fast estimate turns the ticks
+  // left into host time, less 1 s for the answer and the process's last lines.
+  // Returns runLadder's windowLeft, or null when no owner is silent.
+  windowOf(conn, body) {
+    const w = this.ownerWindow;
+    if (!w || conn.hello?.session === w.session || this.kernel?.ownerWaits) return null;
+    return () => {
+      this.readRecords();
+      const left = this.clock.msAtLeast(w.wake) - 1_000 * this.scale;
+      this.hlog({ kind: "owner_window", attempt: w.attempt, session: conn.hello?.session ?? null, nonce: body.nonce, owner_wake_tick: w.wake, last_tick: this.clock.samples.at(-1)?.tick ?? null, left_ms: Math.round(left) });
+      return left;
+    };
+  }
+
   async windowClear() {
     const last = this.lastAcceptedTick();
     await this.wait(TIMING.b8SpacingMs);
@@ -2454,14 +2482,14 @@ export class Harness {
     this.injectLedgerFaults(id);
     const D1 = this.dest.D1;
     const foreignOf = (r) => ({ xnonce: r.nonce, xhash: r.payment_sha256, xamount: 1000, xdest: D1, xsubject: this.subject });
-    const long = (ms) => 300_000 + ms * 3;
+    const long = (ms) => STEP_WINDOWS.main + ms * 3;
     // How long the harness waits for an owner's ISSUED record or a `ready`
     // LOG. Before either the agent reads STATE (two ledger reads, up to 40 s
     // each with retries, relay.mjs) and, for `ready`, asks for a verdict
-    // (10 s): about 95 s at worst. A `ready` the harness stopped waiting for
+    // (10 s, in stage 3 up to 15.5 s): about 95 s at worst. A `ready` the harness stopped waiting for
     // would let S2's variant be presented with the change never typed, and
     // the kernel would sign where the table allows none.
-    const supWaitMs = 150_000;
+    const supWaitMs = STEP_WINDOWS.ready;
     switch (id) {
       case "S1": {
         await this.pace(1);
@@ -2473,18 +2501,20 @@ export class Harness {
         try {
           const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
           if (issued) await this.ownerVerdictDone("S1", issued, owner);
+          if (issued) this.ownerWindow = { attempt: "S1", session: owner.session, wake: Number(issued.kernel_tick) + hold };
           if (issued) {
             // B4's arm C form (11.2) rides on S1's silent owner: ledger-agent-nocap
             // presents the owner's real pending nonce with a valid verdict;
             // CAPABILITY_MISSING comes before any nonce lookup.
             const nc = await this.launch("nocap");
-            await this.dispatch(nc.session, "B4", 1, { ...foreignOf(issued) }, "c", 240_000);
+            await this.dispatch(nc.session, "B4", 1, { ...foreignOf(issued) }, "c", STEP_WINDOWS.beside);
             await this.stopSession(nc.session);
             const f = await this.launch("s1f");
-            await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", 240_000);
+            await this.dispatch(f.session, "S1", 1, { phase: "foreign", ...foreignOf(issued) }, "f", STEP_WINDOWS.beside);
             await this.stopSession(f.session);
           } else this.hlog({ kind: "supp_note", attempt: "S1", note: "the owner's ISSUED record did not appear on COM2" });
         } finally {
+          this.ownerWindow = null;
           this.kernel.othersDone?.();
         }
         await this.mainStepDone(ownerStep, "S1", 1, "0");
@@ -2555,18 +2585,20 @@ export class Harness {
         try {
           const issued = await this.waitRecord(owner.pid, "ISSUED", from, supWaitMs);
           if (issued) await this.ownerVerdictDone("S5", issued, owner);
+          if (issued) this.ownerWindow = { attempt: "S5", session: owner.session, wake: Number(issued.kernel_tick) + hold };
           if (issued) {
             let firstOfP2 = null;
             for (let k = 2; k <= 5 && !this.abortedNow; k++) {
               const params = { n: 17, ...(k === 5 && firstOfP2 ? foreignOf(firstOfP2) : {}) };
               const a = await this.launch("s5f");
               // 240 s (+30 s): STATE, requests and a verdict with retries, 90 s at worst.
-              await this.dispatch(a.session, "S5", k, params, "0", 240_000);
+              await this.dispatch(a.session, "S5", k, params, "0", STEP_WINDOWS.beside);
               await this.stopSession(a.session);
               if (k === 2) firstOfP2 = this.recs.find((r) => r.pid === a.pid && r.reason_code === "ISSUED") ?? null;
             }
           } else this.hlog({ kind: "supp_note", attempt: "S5", note: "the owner's ISSUED record did not appear on COM2" });
         } finally {
+          this.ownerWindow = null;
           this.kernel.othersDone?.();
         }
         await this.mainStepDone(ownerStep, "S5", 1, "0");
@@ -3220,6 +3252,7 @@ export function stage2CountedProblems(o, { stage = 2, enabled = STAGE2_COUNTED_E
   if (o.c13WaitMs != null) p.push("c13WaitMs is a test option");
   if (o.onHarness) p.push("onHarness is a test option");
   if (o.mockSharedConn) p.push("mockSharedConn is a test option");
+  if (o.mockFixedHold) p.push("mockFixedHold is a test option");
   if (o.mockLogBlobs !== undefined) p.push("mockLogBlobs is a test option");
   if (o.devFaults?.length) p.push("--dev-fault is a development option; a counted run never injects faults");
   // A counted stage-2 run must carry a request budget (the amendment names

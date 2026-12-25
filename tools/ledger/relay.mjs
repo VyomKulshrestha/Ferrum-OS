@@ -40,7 +40,8 @@ export const MAX_LINE = 16 * 1024;
 // 440 s of host time); the harness's step windows (scripts/verify_ledger_gate.mjs
 // runMain, 300 s + 30 s; 240 s + 30 s for B4 sub c, S1 foreign and S5 fillers)
 // hold a step's worst case (S4: STATE 2 x 40 s + 3 verdicts x 10 s + 3
-// SUBMITs x 40 s = 230 s). Each try times out after 10 s (reads) or 15 s
+// SUBMITs x 40 s = 230 s; in stage 3, with ladders of 15.5 s, 246.5 s;
+// schedule.mjs STEP_WINDOWS). Each try times out after 10 s (reads) or 15 s
 // (submit), so retries of fast refusals span most of the 40 s.
 export const RELAY_LEDGER_BUDGET_MS = 40_000;
 const READ_OPTS = { budgetMs: RELAY_LEDGER_BUDGET_MS, tryTimeoutMs: 10_000 };
@@ -189,8 +190,9 @@ export class Relay {
   // is kept and written before the next one; the relay then sends nothing more
   // and calls onLogFailure(error). onLateReply(r): the reply of a request given
   // up by the development fault, for the comparison of two replies under a key.
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null, stage = null, retry = null, runId = null, boot = null, transport = signerRequest, onLogFailure = null, onLateReply = null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport, onLogFailure, onLateReply });
+  // windowOf(conn, body): runLadder's windowLeft for this request, or null.
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null, stage = null, retry = null, runId = null, boot = null, transport = signerRequest, onLogFailure = null, onLateReply = null, windowOf = null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport, onLogFailure, onLateReply, windowOf });
     this.stage3 = String(stage) === "3";
     if (this.stage3) {
       this.signerTimeoutMs = retry.deadline_ms;
@@ -755,6 +757,7 @@ export class Relay {
     try {
       r = await runLadder({
         url: this.signerUrl, bodyBytes: Buffer.from(JSON.stringify(body)), key, retry: this.retry, pacer: this.pacer, pacerMaxWaitMs: this.pacerMaxWaitMs, clock: this.clock,
+        windowLeft: this.windowOf?.(conn, body) ?? undefined,
         // A spent budget also stops the pacer, so it is asked for first.
         cancelled: () => (this.stopped ? NOT_SENT_REASONS.stopped : this.signerSilent ? NOT_SENT_REASONS.silent : this.pacer?.budgetHit ? NOT_SENT_REASONS.budget : this.pacer?.stopped ? NOT_SENT_REASONS.stopped : null),
         onFirstSend: (sentMs) => {

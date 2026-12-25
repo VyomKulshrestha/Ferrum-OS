@@ -1,7 +1,10 @@
 // Stage 3's tables, and the silent-signer rule on a log with attempt lines.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ATTEMPTS, C11_MAX_STEPS, STAGE2_EXPECTED, c11MaxSteps, expectedJson, idempotencyRequests } from "../schedule.mjs";
+import fs from "node:fs";
+import { FASTEST_TICKS_PER_MS } from "../guest_clock.mjs";
+import { RELAY_LEDGER_BUDGET_MS } from "../relay.mjs";
+import { ATTEMPTS, C11_MAX_STEPS, STAGE2_EXPECTED, STEP_WINDOWS, TIMING, c11MaxSteps, expectedJson, idempotencyRequests } from "../schedule.mjs";
 import { silenceDecision, silenceEntries } from "../silence.mjs";
 
 test("expected.json: stage 3 has a section of its own and stage 2's attempt table; stages 1 and 2 are as before", () => {
@@ -41,4 +44,23 @@ test("the silence rule counts requests: four attempt lines per failed request ch
   assert.deepEqual(b.window, a.window);
   assert.deepEqual([b.deciding.sent_ms, b.window.failures], [a.deciding.sent_ms, 13]);
   assert.equal(withAttempts[b.deciding.i].line, 14);
+});
+
+test("every fixed wait that holds a verdict holds a whole ladder at the pinned deadline", () => {
+  const D = JSON.parse(fs.readFileSync(new URL("../pins_stage3.json", import.meta.url), "utf8")).retry.deadline_ms;
+  assert.equal(D, 15_500);
+  const state = 2 * RELAY_LEDGER_BUDGET_MS, submit = RELAY_LEDGER_BUDGET_MS;
+  // [what, needed, held]: host ms, but guest ticks for the first and the last.
+  const waits = [
+    ["S2 and S3, ISSUED to presentation, of the kernel's 60,000 ticks", D * FASTEST_TICKS_PER_MS + TIMING.s2WaitMs + 1_000, 60_000],
+    ["S4: a state read, three verdicts, three submissions", state + 3 * D + 3 * submit, STEP_WINDOWS.main],
+    ["C15 and C11's other subjects: three verdicts and one submission", state + 3 * D + submit, STEP_WINDOWS.main],
+    ["C14: two unkeyed restores and a verdict", state + 3 * D, STEP_WINDOWS.main],
+    ["S1's foreign presentation, B4's arm C form, S5's fillers", state + D + submit, STEP_WINDOWS.beside],
+    ["an owner's ISSUED record or a `ready` LOG", state + D, STEP_WINDOWS.ready],
+    // userland/ledger-agent/src/relay.rs:22; 1.994 is the fastest 60 s window of any record.
+    ["the agent's own wait for an answer, a pacer slot of 90 s before the ladder", (90_000 + D) * 1.994, 300_000],
+  ];
+  for (const [what, needed, held] of waits) assert.ok(needed <= held, `${what}: ${needed} of ${held}`);
+  assert.deepEqual(waits.slice(0, 2).map(([, n]) => Math.round(n)), [50_608, 246_500]);
 });

@@ -11,7 +11,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Harness, RunStop, planRun, remoteSignerUrlOk, restoreSubject, runHarness, stage2Pins, stage3Pins, subjectFor } from "../../../scripts/verify_ledger_gate.mjs";
 import { Relay, isNetworkError } from "../relay.mjs";
-import { ATTEMPTS } from "../schedule.mjs";
+import { GuestClock } from "../guest_clock.mjs";
+import { ATTEMPTS, TIMING } from "../schedule.mjs";
+import { runLadder } from "../signer_ladder.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 import { stage3Mock } from "../testlib/stage3_mock.mjs";
 
@@ -298,4 +300,89 @@ test("reading 29: two signed replies under one key that differ stop the run wher
   const i4 = await dryRun("two-i4", { ...small("C1"), testStage3Pins: pins, mock: (h) => ({ idempotency: { in_flight: "evaluate_twice", process_late: (b) => (h()?.relay && String(b.subject).endsWith("-arma") ? 300 : null) } }), expected: isStop("idempotency_violation") });
   assert.deepEqual(i4.H.filter((e) => e.kind === "idempotency_violation").map((e) => [e.what, e.attempt]), [["two_signed_replies", "I4"]]);
   for (const x of [i1, late, i4]) assert.equal(x.manifest.stopped.reason, "idempotency_violation");
+});
+
+// ---- B2: S1's and S5's owner is silent for a fixed time --------------------------------------------
+
+// Whole boots of S1 and S5 only, at a scale at which the owner's 30,000 ticks
+// last 9 s of host time against the pinned ladder's real 15.35 s.
+const ownerRun = (name, o) => dryRun(name, {
+  ...small(), supplementary: true, timeScale: 0.3, mockSharedConn: true,
+  // The fifth filler's request in S5 is answered on attempt 4 only.
+  mock: (h) => ({ refuse: (b, c) => ((h()?.stepNow().steps ?? []).some((s) => s.attempt === "S5" && Number(s.rep) === 5) && c.attempt < 4 ? "hang" : false) }),
+  onHarness: (h) => {
+    const real = h.supp.bind(h);
+    h.supp = async (id) => (["S1", "S5"].includes(id) ? real(id) : undefined);
+  }, ...o,
+});
+const silence = (x, attempt) => {
+  const pend = x.R.find((e) => e.kind === "log" && e.attempt === attempt && /s1-pending/.test(e.label));
+  return { pend, back: x.R.find((e) => e.kind === "hello" && e.session === pend.session && e.t_ms > pend.t_ms) };
+};
+
+test("B2: the owner comes back after a fixed time, as the real guest does: the fifth filler's ladder ends before that, nothing is misrouted, only that step is lost", { timeout: 600_000 }, async () => {
+  const x = await ownerRun("s5fixed", { mockFixedHold: true });
+  assert.deepEqual(x.h.mockGuestfwd.map((g) => g.misrouted), [[]]);
+  const { pend, back } = silence(x, "S5");
+  assert.ok(back.t_ms - pend.t_ms > 8_900 && back.t_ms - pend.t_ms < 10_500, `the owner was silent ${back.t_ms - pend.t_ms} ms`);
+  assert.deepEqual(x.H.filter((e) => ["attempt_lost", "agent_restart", "no_bye", "aborted", "mock_agent_error"].includes(e.kind)), []);
+  const filler = x.R.filter((e) => e.kind === "signer" && e.sent_ms > pend.t_ms && e.sent_ms < back.t_ms);
+  assert.deepEqual(filler.map((e) => [e.ladder_cut, e.answered_on_attempt]), [["step_window", null]]);
+  assert.ok(filler[0].received_ms < back.t_ms - 200, `ended at ${filler[0].received_ms}, the owner came back at ${back.t_ms}`);
+  assert.equal(x.R.find((e) => e.kind === "missing_verdict").reason_code, "RELAY_LADDER_CUT");
+  assert.ok(x.H.some((e) => e.kind === "owner_window" && e.attempt === "S5" && e.nonce === filler[0].request.nonce));
+  assert.ok(!x.H.some((e) => e.kind === "mock_owner_hold"));
+  // The owner's payment was signed; the verifier finds no failure and loses the filler.
+  const signed = rd(path.join(x.out, "boot-1", "ledger_chain.jsonl")).filter((r) => r.local_decision === "signed");
+  assert.equal(signed.length, 2, "S1's and S5's owner");
+  const R = x.r.report;
+  assert.deepEqual(Object.values(R.checks).flatMap((c) => c.errors), []);
+  // The nonce it presents is the first of rep 2's, which is why the verifier names both.
+  const lost = R.lost.filter((l) => /^boot-1: S[15] /.test(l));
+  assert.deepEqual(lost.map((l) => l.slice(8, 16)), ["S5 rep 2", "S5 rep 5"]);
+  for (const l of lost) assert.match(l, /no reply after \d attempts? \(TIMEOUT.*, the ladder cut short on our side \(step_window\) from our relay: no verdict, not executed/);
+});
+
+test("B2: with the mock's signal the same ladder runs to attempt 4, and the harness log says that this shows nothing about the real guest", { timeout: 600_000 }, async () => {
+  const x = await ownerRun("s5signal", {});
+  const { pend, back } = silence(x, "S5");
+  assert.ok(back.t_ms - pend.t_ms > 11_000);
+  assert.deepEqual(x.R.filter((e) => e.kind === "signer" && e.sent_ms > pend.t_ms && e.sent_ms < back.t_ms).map((e) => [e.ladder_cut, e.answered_on_attempt]), [[null, 4]]);
+  const M = x.H.filter((e) => e.kind === "mock_owner_hold");
+  assert.equal(M.length, 2);
+  assert.ok(M[1].held_ms > M[1].asked_ms + 1_500 && /MOCK ONLY: the real guest gets no such signal/.test(M[1].note));
+  assert.ok(!x.H.some((e) => e.kind === "owner_window"));
+});
+
+// One ladder of nothing but timeouts, sent `after` ms after the owner's ISSUED
+// record on a guest clock of `rate` ticks per ms, on a clock of its own.
+async function windowed(after, rate, hold = TIMING.s5HoldMs) {
+  let now = 0;
+  const h = harness("window");
+  Object.assign(h, { scale: 1, clock: new GuestClock({ now: () => now }), readRecords: () => [], ownerWindow: { attempt: "S5", session: "s1", wake: 1_000 + hold } });
+  h.harnessStream = null;
+  for (let t = -300_000; t <= after; t += 500) h.clock.sample(1_000 + Math.round(t * rate) + 300_000, t);
+  h.ownerWindow.wake += 300_000;
+  now = after;
+  const r = await runLadder({
+    url: "x", bodyBytes: Buffer.from("{}"), key: "03fdc006-b1c1-499f-9826-f0a2c1494f21", retry: stage3Pins().retry, clock: () => now, sleep: async (t) => (now += t), windowLeft: h.windowOf({ hello: { session: "s2" } }, { nonce: "n" }),
+    transport: async (q) => {
+      now += q.timeoutMs;
+      return { status: 0, headers: {}, bytes: null, error: "TimeoutError" };
+    },
+  });
+  return { attempts: r.attempts.length, cut: r.cut, end: now, back: hold / rate };
+}
+test("B2: at the times and the guest clock of stage 2's boots, S5's filler gets two attempts (one where it came latest), S1's requests all four", async () => {
+  // Seconds after the owner's ISSUED record, and ticks per ms, from the record.
+  assert.deepEqual(await windowed(34_100, 0.668).then((x) => [x.attempts, x.cut]), [2, "step_window"]);
+  assert.deepEqual(await windowed(39_000, 0.674).then((x) => [x.attempts, x.cut]), [1, "step_window"]);
+  for (const at of [7_800, 13_600]) assert.deepEqual(await windowed(at, 0.664).then((x) => [x.attempts, x.cut]), [4, null]);
+});
+test("B2: whatever the guest clock's rate up to the fastest one assumed, only a first attempt can end after the owner is back", async () => {
+  for (let i = 0; i < 400; i++) {
+    const rate = 0.5 + Math.random() * 0.765, after = Math.random() * 40_000;
+    const x = await windowed(after, rate);
+    assert.ok(x.attempts === 1 || x.end <= x.back, `${after} ms at ${rate}: ${JSON.stringify(x)}`);
+  }
 });

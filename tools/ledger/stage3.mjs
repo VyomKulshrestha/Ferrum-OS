@@ -472,7 +472,20 @@ export function missingReason(attempts, cut) {
   return { SIGNED_NO_DECISION: "RELAY_SIGNED_NO_DECISION", UNSIGNED: "RELAY_UNSIGNED_REPLY" }[last] ?? "RELAY_TRANSPORT_TIMEOUT";
 }
 // What may end a ladder early on our side (signer_ladder.mjs ladderCut).
-export const LADDER_CUTS = Object.freeze(["no_slot", "request_budget", "stopped", "signer silent", "internal_error"]);
+export const LADDER_CUTS = Object.freeze(["no_slot", "request_budget", "stopped", "signer silent", "internal_error", "step_window"]);
+
+// The owner's silence in S1 and S5 (host review, B2): the harness ends the
+// ladder of another process's request there rather than let an answer arrive
+// once the owner is back. A cut with that reason stands only on a request sent
+// while such an owner step ran.
+function inOwnerStep(boots, r) {
+  const H = boots.find((b) => b.n === r.boot)?.harness ?? [];
+  return H.some((e) => {
+    if (e.kind !== "run" || !["S1", "S5"].includes(e.attempt) || e.params?.phase !== "own") return false;
+    const end = H.find((x) => x.kind === "attempt_end" && x.session === e.session && x.attempt === e.attempt && x.t_ms >= e.t_ms);
+    return sentAt(r.e) >= e.t_ms && sentAt(r.e) <= (end?.t_ms ?? Infinity);
+  });
+}
 
 export function missingErrors({ boots }) {
   const errors = [];
@@ -487,6 +500,7 @@ export function missingErrors({ boots }) {
     }
     const cut = r.e.ladder_cut ?? null;
     if (cut !== null && !LADDER_CUTS.includes(cut)) fail(`${what}: ladder_cut ${JSON.stringify(cut)} is none of ${LADDER_CUTS.join(", ")}`);
+    if (cut === "step_window" && !inOwnerStep(boots, r)) fail(`${what}: ladder_cut "step_window" on a request that was not sent while S1's or S5's owner was silent`);
     if ((cut === "internal_error") !== (A.at(-1)?.outcome === "INTERNAL_ERROR")) fail(`${what}: ladder_cut is ${JSON.stringify(cut)} and its last attempt ended with ${A.at(-1)?.outcome ?? "nothing"}: an error of our own code is named in both or in neither`);
     if (answeredBy(r)) {
       if (cut !== null) fail(`${what}: ladder_cut ${JSON.stringify(cut)} on a request that got a verdict`);

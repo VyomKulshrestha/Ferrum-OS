@@ -16,6 +16,9 @@ import { signerRequest } from "./signer_transport.mjs";
 export const CUT_NO_SLOT = "no_slot";
 export const CUT_BUDGET = "request_budget";
 export const CUT_STOPPED = "stopped";
+// Another attempt would have run past the owner's silence in S1 or S5
+// (`windowLeft` of runLadder).
+export const CUT_WINDOW = "step_window";
 
 // The wait after an unsigned 429 without a usable Retry-After.
 const DEFAULT_429_WAIT_MS = 1_000;
@@ -57,6 +60,10 @@ function retryAfterMs(headers) {
 // - onFirstSend(sentMs): called once, when attempt 1 has its slot and is about
 //   to go out. It may return { bodyBytes, key } to send instead (a development
 //   fault that changes the request is applied only to a request that is sent).
+// - windowLeft(): the ms within which an attempt sent now has to be over, or
+//   null for no such limit. It is asked before every attempt after the first:
+//   one whose whole time limit does not fit is not sent, and the ladder is cut.
+//   No time limit is shortened by it.
 //
 // Returns
 // { sent: false, not_sent: <reason>, pacer_wait_ms } when attempt 1 never went
@@ -75,7 +82,7 @@ function retryAfterMs(headers) {
 export async function runLadder({
   url, bodyBytes, key, retry, pacer = null, cancelled = () => null,
   clock = () => performance.now(), sleep = (t) => new Promise((r) => setTimeout(r, t)),
-  onAttempt = () => {}, transport = signerRequest, pacerMaxWaitMs = 90_000, what = "verdict", onFirstSend = null,
+  onAttempt = () => {}, transport = signerRequest, pacerMaxWaitMs = 90_000, what = "verdict", onFirstSend = null, windowLeft = () => null,
 }) {
   checkRetry(retry);
   let body, bodySha;
@@ -173,6 +180,15 @@ export async function runLadder({
     const until = clock() + Math.max(retry.backoff_ms[n - 1], asked);
     // No useful attempt fits after the wait: the ladder ends now.
     if (deadline - until < retry.min_attempt_ms) break;
+    // The next attempt, sent at `at`, would run past the step's window.
+    const pastWindow = (at) => {
+      const left = windowLeft();
+      return left !== null && at - clock() + Math.min(retry.attempt_timeouts_ms[n], deadline - at) > left;
+    };
+    if (pastWindow(until)) {
+      cut = CUT_WINDOW;
+      break;
+    }
     while ((cut = why()) === null && clock() < until) await sleep(Math.min(POLL_MS, until - clock()));
     if (cut) break;
     const room = deadline - clock() - retry.min_attempt_ms;
@@ -180,6 +196,7 @@ export async function runLadder({
     taken = await slot(room);
     // A slot granted too late for a useful attempt counts as none.
     if (!taken.reason && deadline - clock() < retry.min_attempt_ms) taken.reason = CUT_NO_SLOT;
+    if (!taken.reason && pastWindow(clock())) taken.reason = CUT_WINDOW;
     if (taken.reason) {
       cut = taken.reason;
       break;

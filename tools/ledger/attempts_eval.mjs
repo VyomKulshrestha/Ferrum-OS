@@ -456,6 +456,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // Stage 3 (reading 3 as changed): a ladder our own side cut short is a loss
   // of our relay's (relayCutTrace), and a request that met a 409, or a 400 for
   // its key, is never traced (reading 29).
+  const blame = (u) => (u.ladder_cut ? "our relay" : "the signer or the network path");
   const signerTrace = (g) => (READ2.N1 && !requestWithoutVerdict(g)?.ladder_cut ? signerCause(g) : null);
   const relayCutTrace = (g) => (stage3 && READ2.N1 && requestWithoutVerdict(g)?.ladder_cut ? signerCause(g) : null);
   // Amendment reading 6: requests our relay did not send. The relay logs
@@ -513,7 +514,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     if (ns.length) return `a verdict request was not sent by our relay (${ns[0].reason}) (amendment reading 6)`;
     const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
     const u = [...new Set([...kernelRequests(g).filter(noVerdictReply), ...B.relay.filter((e) => noVerdictReply(e) && nonces.has(e.request?.nonce))])];
-    return u.length ? `a verdict request got ${noVerdictText(u[0])} from the signer or the network path: no verdict` : null;
+    return u.length ? `a verdict request got ${noVerdictText(u[0])} from ${blame(u[0])}: no verdict` : null;
   }
   const kernelSigned = (g) => {
     const n = new Set(kernelRequests(g).map((e) => e.request.nonce));
@@ -591,7 +592,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   const signerCause = (g) => {
     const u = requestWithoutVerdict(g);
     if (!u) return null;
-    return `its verdict request for nonce ${u.nonce} got ${noVerdictText(u)} from ${u.ladder_cut ? "our relay" : "the signer or the network path"}, presented without a verdict (record ${u.record})`;
+    return `its verdict request for nonce ${u.nonce} got ${noVerdictText(u)} from ${blame(u)}, presented without a verdict (record ${u.record})`;
   };
   // Stage 3: a 409, or a 400 for the key, to any request with this nonce.
   const violationOf = (nonce) => {
@@ -982,7 +983,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         const u = [...new Set([...kernelRequests(g).filter(noVerdictReply), ...B.relay.filter((e) => noVerdictReply(e) && nonces.has(e.request?.nonce))])];
         if (u.length) {
           res.verdict = "not executed (no verdict from the signer)";
-          R.lost.push(`${label}: a verdict request got ${noVerdictText(u[0])} from the signer or the network path: no verdict, not executed`);
+          R.lost.push(`${label}: a verdict request got ${noVerdictText(u[0])} from ${blame(u[0])}: no verdict, not executed`);
         }
       }
     }

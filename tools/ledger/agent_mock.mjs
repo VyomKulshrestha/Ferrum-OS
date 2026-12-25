@@ -149,7 +149,7 @@ export class MockAgent {
   // `ownerHold(ms)`: how the agent stays silent while the harness does
   // something in between, other processes in S1 and S5, operator commands in S2
   // and S3 (the harness's mock adapter passes one that ends only when that is
-  // done); without it, a plain scaled sleep.
+  // done); without it, a plain scaled sleep, as the real agent's.
   constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false, guestfwd = null, logBlobs = !stage2, ownerHold = null }) {
     Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2, guestfwd, logBlobs, ownerHold });
     this.held = { B9: [], C13: [] };

@@ -152,6 +152,14 @@ export function idempotencyRequests(tests) {
   return of("rep") * (tests.reps ?? 0) + (tests.replay_after_revoke ? of("boot") : 0);
 }
 
+// How long the harness waits for a step to end, in host ms: a main agent's step,
+// a step of another process beside S1's or S5's silent owner, and an owner's
+// ISSUED record or an agent's `ready` LOG. Each must hold the state read before
+// a verdict (two ledger reads of up to 40 s), every verdict of the step at the
+// ladder's whole deadline and the submissions after it (stage3_schedule.test.mjs
+// adds them up for the pinned deadline).
+export const STEP_WINDOWS = Object.freeze({ main: 300_000, beside: 240_000, ready: 150_000 });
+
 // Timings of 11.2, in real milliseconds; the dry mode scales them.
 export const TIMING = {
   b8SpacingMs: 11_000,
@@ -171,7 +179,11 @@ export const TIMING = {
   // 30 s of guest time (about 44 s of host time at 0.68 ticks per ms, about
   // 13 ledgers): inside the owners' LastLedgerSequence of validated + 18, so
   // the owner's signed payment can still land (first real-Testnet boot: with
-  // 40 s and + 10 it always expired).
+  // 40 s and + 10 it always expired). Stage 3's longer ladder cannot be met by
+  // a longer hold: in stage 2's boots the owner's payment landed 0 to 3 ledgers
+  // before its bound, and the last filler ended 5.6 to 11.1 s before the owner
+  // came back, where a fourth attempt needs 14.6 s more. So the hold stays and
+  // the harness ends a ladder that would run past it (Harness.windowOf).
   s5HoldMs: 30_000,
   // S2/S3: the agent's sleep after `ready`, in guest ticks, while the harness
   // types the change. Slowest ready-to-confirmation measured in seven boots
@@ -179,7 +191,8 @@ export const TIMING = {
   // fastest 60 s guest window 1.265 ticks per host ms, so 30,000 ticks last at
   // least 23.7 s of host time (7x the slowest typing). ISSUED to presentation
   // is then at most 30,000 + a 10 s verdict (12,650 ticks at that rate) +
-  // about 1,000 = 43,650 of the 60,000-tick nonce window.
+  // about 1,000 = 43,650 of the 60,000-tick nonce window; with stage 3's
+  // ladder of 15.5 s (19,608 ticks) 50,608.
   s2WaitMs: 30_000,
   s8DurationMs: 15_000,
   c1ExtraTiming: 100,

@@ -12,6 +12,12 @@
 // kernel_tick). From these it estimates a LOW tick rate, and from that a low
 // estimate of the guest's current tick. A low estimate is the safe side for
 // every use here: the harness waits longer than needed, never shorter.
+// The fastest 60 s window the seven development boots behind TIMING.s2WaitMs
+// showed, in ticks per host ms. Stage 2's counted record has faster ones, up to
+// 1.994, while the guest catches up after B5's first repetition; from arm C on
+// no window of 3 s or more in it is faster than 0.727 (stage 3 review, B2).
+export const FASTEST_TICKS_PER_MS = 1.265;
+
 export class GuestClock {
   // nominalTicksPerMs: 1 for a real guest (1 tick = 1 ms), 1/scale for the
   // mock line source. margin: the measured rate is multiplied by it.
@@ -57,6 +63,17 @@ export class GuestClock {
     const nowTick = this.tickNowLow(t);
     if (nowTick === null) return tick / this.rateLow();
     return Math.max(0, (tick - nowTick) / this.rateLow());
+  }
+
+  // The other side: the host milliseconds the guest needs at the very least to
+  // reach `tick`, from the last record's exact tick and a HIGH rate: the higher
+  // of the last 60 s and 300 s divided by the margin, never below
+  // FASTEST_TICKS_PER_MS.
+  msAtLeast(tick, t = this.now()) {
+    const r = [this.rate(60_000), this.rate(300_000)].filter((x) => x !== null).map((x) => x / this.margin);
+    const rate = Math.max(FASTEST_TICKS_PER_MS * this.nominalTicksPerMs, ...r);
+    const last = this.samples.at(-1);
+    return Math.max(0, last ? (tick - last.tick) / rate - (t - last.t) : tick / rate);
   }
 
   // The slowest and fastest 60 s windows of summary(), with where they lie
