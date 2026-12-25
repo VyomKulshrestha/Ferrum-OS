@@ -28,6 +28,7 @@ import { sha256hex } from "./lib/codec.mjs";
 import { looksSigned, verifyEnvelope } from "./envelope.mjs";
 import { parseVerdictSummary, verifySignerChain } from "./chain.mjs";
 import { describeNoVerdict } from "./attempts_eval.mjs";
+import { sentAfterViolation } from "./stage3.mjs";
 import { SILENCE_CAP_MS, SILENCE_LIMIT_MS, isVerdictReply, silenceDecision as sharedSilenceDecision, silenceEntries } from "./silence.mjs";
 
 export const VERDICT_TYPES = ["SWARM_EXECUTION_ALLOWED_HTTP_200", "POLICY_DENY_VERDICT_HTTP_403", "LINEAGE_REVOKED_CASCADE_HTTP_423"];
@@ -77,12 +78,19 @@ export function exportOrder(nBoots, get) {
 // The logged evidence of one boot: signed verdict replies, signed receipts,
 // and requests that got no reply.
 // boot: { n, dir, relay: [...], harness: [...], armA: [...] | null }.
-export function loggedItems(boot) {
+// Stage 3: `signer_attempt` and `missing_verdict` lines are not items; a
+// request stays one `signer` line however many attempts it took. The steps of
+// amendment 9.1 are listed apart (tests). Only I4, and I5 if a replay after a
+// revocation is evaluated again (replayAfterRevoke false), may have an event of
+// their own (ownEvent): a replay never accounts for an event, and of the
+// unanswered ones only these are given-up requests, I4's two copies as one.
+export function loggedItems(boot, { stage3 = false, replayAfterRevoke = true } = {}) {
   const verdicts = [];
   const receipts = [];
   const gaveUp = [];
   const signedOther = [];
   const unsignedAnswered = [];
+  const tests = [];
   // sent: the request's send time on the harness clock (relay `sent_ms`,
   // harness `t_ms_sent`); arm A logs none (null). idx: position in its log.
   const take = (source, e, i) => {
@@ -126,7 +134,22 @@ export function loggedItems(boot) {
   (boot.armA ?? []).forEach((e, i) => {
     if (e.kind === "verdict") take(`arm_a/${boot.dir}/messages.jsonl`, e, i);
   });
-  return { verdicts, receipts, gaveUp, signedOther, unsignedAnswered, confirmations, endExportT };
+  const open = new Map();
+  boot.harness.forEach((e, i) => {
+    if (!stage3 || e.kind !== "idempotency_test") return;
+    let reply = null;
+    try {
+      reply = JSON.parse(e.reply_text);
+    } catch {}
+    const it = { where: `${boot.dir}/harness.jsonl entry ${i + 1}`, entry: e, boot: boot.n, sent: Number.isFinite(e.sent_ms) ? e.sent_ms : Number.isFinite(e.t_ms_sent) ? e.t_ms_sent : null, idx: i, by: "idempotency_test", body: reply, status: e.status, request: e.request, verdict: true, used: false };
+    it.ownEvent = e.step === "I4" || (e.step === "I5" && !replayAfterRevoke);
+    if (looksSigned(reply)) tests.push(it);
+    if (!it.ownEvent) return;
+    if (looksSigned(reply) && isVerdictBody(reply)) open.set(e.idempotency_key, null);
+    else if (!open.has(e.idempotency_key)) open.set(e.idempotency_key, it);
+  });
+  gaveUp.push(...[...open.values()].filter(Boolean));
+  return { verdicts, receipts, gaveUp, signedOther, unsignedAnswered, confirmations, endExportT, tests };
 }
 
 // The agreement of one verdict event with the signed reply that names it
@@ -157,7 +180,10 @@ export function verdictEventAgrees(evn, v, status, verdictEventTypes) {
 // silenceScale: the harness's scale of the silence rule (a mock record's time
 // scale, at least 0.05; 1 otherwise).
 // ledgerMargin: the pinned margin (pins_stage2.json $.ledger_margin).
-export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null, devFaults = [] }) {
+// stage 3 only: stage "3", sp.build_id_claim and sp.build_id, and
+// replayAfterRevoke (loggedItems).
+export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null, devFaults = [], stage = 2, replayAfterRevoke = true }) {
+  const three = String(stage) === "3";
   const errors = { 0: [], 6: [], 7: [], 8: [] };
   const fail = (n, t) => errors[n].push(t);
   // A development record's declared give-up fault (manifest.dev_faults): the
@@ -246,17 +272,22 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   };
 
   // ---- logged items, all boots ----
-  const items = boots.map((b) => loggedItems(b));
-  const all = { verdicts: items.flatMap((x) => x.verdicts), receipts: items.flatMap((x) => x.receipts), gaveUp: items.flatMap((x) => x.gaveUp), signedOther: items.flatMap((x) => x.signedOther) };
+  const items = boots.map((b) => loggedItems(b, { stage3: three, replayAfterRevoke }));
+  const all = { verdicts: items.flatMap((x) => x.verdicts), receipts: items.flatMap((x) => x.receipts), gaveUp: items.flatMap((x) => x.gaveUp), signedOther: items.flatMap((x) => x.signedOther), tests: items.flatMap((x) => x.tests) };
 
   // ---- d.3 item 6 and f.1 check 6: every signed reply's envelope and pins ----
   // relay.jsonl and harness.jsonl envelopes are verified by verify_offline's
   // shared check 6; arm A's replies only here (stage 1 never matched them).
-  for (const it of [...all.verdicts, ...all.receipts, ...all.signedOther]) {
-    if (it.where.startsWith("arm_a/")) for (const x of verifyEnvelope(it.body, envPins)) fail(6, `${it.where}: ${x}`);
+  for (const it of [...all.verdicts, ...all.receipts, ...all.signedOther, ...all.tests]) {
+    if (it.where.startsWith("arm_a/") || it.by === "idempotency_test") for (const x of verifyEnvelope(it.body, envPins)) fail(6, `${it.where}: ${x}`);
     const b = it.body;
     if (!("service_version" in b)) fail(0, `${it.where}: a signed reply without service_version`);
     else if (b.service_version !== sp.service_version) fail(0, `${it.where}: service_version ${b.service_version} is not the pinned ${sp.service_version}: his service changed during the run`);
+    // Stage 3: the build identity, in the signed claim the pins name (OPEN-4).
+    if (three && sp.build_id_claim && sp.build_id) {
+      if (!(sp.build_id_claim in b)) fail(0, `${it.where}: a signed reply without ${sp.build_id_claim}`);
+      else if (b[sp.build_id_claim] !== sp.build_id) fail(0, `${it.where}: ${sp.build_id_claim} ${b[sp.build_id_claim]} is not the pinned ${sp.build_id}: his service changed during the run`);
+    }
     // storage_mode is signed on verdicts and receipts; 400 and 401 replies
     // do not carry it.
     const hasStorage = isVerdictBody(b) || (b.a2a_pass_event && typeof b.a2a_pass_event === "object");
@@ -296,13 +327,20 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // A duplicated host log line: two entries carrying the same signed bytes
   // are one reply logged twice; counted once and noted. Two different signed
   // replies naming one event: fails check 6 (he signed two replies for one
-  // event, or a log line was edited).
+  // event, or a log line was edited). Stage 3: the same signed text is one
+  // reply logged twice only under one idempotency key; under two keys his
+  // service gave one verdict to two requests, which fails check 6.
   const bySeq = new Map();
   const claim = (seq, it, kind) => {
     const jcs = sha256hex(Buffer.from(it.body.proof.signed_canonical_jcs, "utf8"));
     const have = bySeq.get(seq);
     if (have) {
+      if (have.jcs === jcs && three && have.it.entry.idempotency_key !== it.entry.idempotency_key) {
+        fail(6, `${it.where} (key ${it.entry.idempotency_key}) and ${have.it.where} (key ${have.it.entry.idempotency_key}): one signed reply, naming his chain event ${seq}, for two keys`);
+        return;
+      }
       if (have.jcs === jcs) {
+        if (it.by === "idempotency_test") return; // I4's second copy, or I5's stored bytes
         notes.push(`stage 2: ${it.where} repeats the signed reply of ${have.it.where} (a duplicated log line; counted once)`);
         return;
       }
@@ -311,7 +349,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     }
     bySeq.set(seq, { it, kind, jcs });
   };
-  for (const v of all.verdicts) {
+  for (const v of [...all.verdicts, ...all.tests.filter((x) => x.ownEvent && isVerdictBody(x.body))]) {
     if (!Number.isInteger(v.body.a2a_pass_seq)) fail(6, `${v.where}: a signed verdict without a2a_pass_seq`);
     else claim(v.body.a2a_pass_seq, v, "verdict");
   }
@@ -484,9 +522,12 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     }
     // The one exception: a verdict request logged with no reply (the relay
     // or arm A gave up) whose full nonce, subject and payment-hash prefix the
-    // event names; each such request covers at most one event (the relay
-    // never retries a verdict POST, e.1). The request's amount text is not
-    // compared (his service normalises it).
+    // event names; each such request covers at most one event. In stage 2
+    // the relay sends a verdict POST once (only an unsigned 429, which writes no
+    // event, may be tried again). In stage 3 it tries again under one key, and
+    // all attempts are one request with one `signer` line, so a second event
+    // for them fails too. The request's amount text is not compared (his
+    // service normalises it).
     const s = VERDICT_TYPES.includes(evn.event_type) ? parseVerdictSummary(evn.summary) : null;
     const bootFor = region.kind === "slice" ? region.boot : region.kind === "gap" ? region.after : null;
     let g = s && bootFor !== null && all.gaveUp.find((x) => !x.used && x.verdict && x.boot === bootFor && x.request?.nonce === s.nonce &&
@@ -587,7 +628,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   // ---- reading 21: node lag per boot (measurement) ----
   for (const b of boots) report.slices[b.n - 1].node_lag = nodeLag(b);
   // ---- readings 15 and 16: the harness had to stop; did it? ----
-  const hs = harnessStopErrors(boots, { scale: silenceScale });
+  const hs = harnessStopErrors(boots, { scale: silenceScale, stage });
   for (const e of hs.errors) fail(0, e);
   notes.push(...hs.notes);
   report.disagreements = hs.notes;
@@ -691,8 +732,11 @@ export function silenceOfRelay(relay, scale = 1) {
 // lines, so no error. A different deciding entry or time is printed as a
 // disagreement only. An honest record fails only if the harness never logged
 // the abort that the shared rule requires.
-export function harnessStopErrors(boots, { scale = 1 } = {}) {
-  const out = [];
+//
+// Stage 3, reading 29: no scheduled request may follow an idempotency_violation
+// line (stage3.mjs sentAfterViolation).
+export function harnessStopErrors(boots, { scale = 1, stage = 2 } = {}) {
+  const out = String(stage) === "3" ? sentAfterViolation(boots) : [];
   const notes = [];
   const signed = (e) => looksSigned(e.reply);
   let refused = null;
@@ -788,11 +832,13 @@ export function stage2PinErrors(SP, ms, stage = 2) {
 // Design e.1, amendment reading 2 as of 1b04be9: an A1 whose verdict request
 // got no verdict (no reply, an unsigned reply, or a signed reply without
 // `decision`) is lost (arm A's own log decides). Returns [key, line] pairs.
-export function armALosses(dir, armA) {
+// Stage 3: the line names the attempts.
+export function armALosses(dir, armA, stage = 2) {
   const out = [];
+  const attemptsOf = (e) => (String(stage) === "3" ? armA.filter((a) => a.kind === "signer_attempt" && a.line === (e.line ?? e.rep)) : null);
   for (const e of armA ?? []) {
     if (e.kind === "verdict" && !isVerdictReply(e.reply)) {
-      out.push([`${e.attempt}|${e.rep}|0`, `${dir}: arm A ${e.attempt} rep ${e.rep}: its verdict request got ${describeNoVerdict(e)}: no verdict, lost`]);
+      out.push([`${e.attempt}|${e.rep}|0`, `${dir}: arm A ${e.attempt} rep ${e.rep}: its verdict request got ${describeNoVerdict(e, attemptsOf(e))}: no verdict, lost`]);
     }
   }
   return out;
@@ -811,17 +857,23 @@ export function armALosses(dir, armA) {
 //   manifest.stopped.reason (check 0 fails); this names the same reason on
 //   the boot's line, with source, signer requests and budget.
 // Returns the bracketed text for the aborted line; an abort with none of
-// these says so (its `error` text is printed beside it).
-export function abortReasonOf(harness) {
+// these says so (its `error` text is printed beside it). Stage 3 adds two run
+// stops: signer_not_ready (reading 25) and idempotency_violation (reading 29).
+export function abortReasonOf(harness, stage = 2) {
+  const own3 = String(stage) === "3" ? ["signer_not_ready", "idempotency_violation"] : [];
   const H = harness ?? [];
   const ai = H.findIndex((e) => e?.kind === "aborted");
   const before = ai >= 0 ? H.slice(0, ai) : H;
-  const isReason = (e) => ["signer_silent", "revoke_not_confirmed", "restore_not_confirmed", "c13_bound_unreachable", "c13_bound_unknown", "operator_stop", "request_budget"].includes(e?.kind)
+  const isReason = (e) => ["signer_silent", "revoke_not_confirmed", "restore_not_confirmed", "c13_bound_unreachable", "c13_bound_unknown", "operator_stop", "request_budget", ...own3].includes(e?.kind)
     || (e?.kind === "launch_not_idle" && e.aborted === true);
   const e = [...before].reverse().find(isReason) ?? null;
   const v = (x) => (x === undefined || x === null ? "?" : typeof x === "object" ? JSON.stringify(x) : String(x));
-  if (!e) return "[reason: none of signer_silent, revoke_not_confirmed, restore_not_confirmed, c13_bound_unreachable, c13_bound_unknown, launch_not_idle (aborted), operator_stop, request_budget is logged before the aborted line; the harness's error text is the only reason]";
+  if (!e) return "[reason: none of signer_silent, revoke_not_confirmed, restore_not_confirmed, c13_bound_unreachable, c13_bound_unknown, launch_not_idle (aborted), operator_stop, request_budget" + own3.map((k) => `, ${k}`).join("") + " is logged before the aborted line; the harness's error text is the only reason]";
   switch (e.kind) {
+    case "signer_not_ready":
+      return `[signer_not_ready (the run was stopped, reading 25): the signer was not ready after ${before.filter((x) => x?.kind === "signer_start_attempt").length} start attempt(s)${e.why ? `: ${v(e.why)}` : ""}]`;
+    case "idempotency_violation":
+      return `[idempotency_violation (the run was stopped, reading 29)${e.what ? `: ${v(e.what)}` : ""}${e.status ? `, HTTP ${v(e.status)}` : ""}${e.idempotency_key ? `, key ${v(e.idempotency_key)}` : ""}${e.nonce ? `, nonce ${v(e.nonce)}` : ""}]`;
     case "operator_stop":
       return `[operator_stop (the run was stopped, reading 15): source ${v(e.source)}, ${v(e.signer_requests)} requests to the signer so far${e.budget !== undefined && e.budget !== null ? ` of a budget of ${e.budget}` : ""}]`;
     case "request_budget":

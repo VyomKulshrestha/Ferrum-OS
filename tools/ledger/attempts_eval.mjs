@@ -27,6 +27,7 @@ import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
 import { isVerdictReply } from "./silence.mjs";
+import { contractViolation } from "./stage3.mjs";
 
 // Review 3, S3-3: whether one of his chain events names a nonce, as a whole
 // value in the place his service writes it. A verdict event's summary is
@@ -130,7 +131,13 @@ const signedShape = (reply) => !!(reply && typeof reply === "object" && typeof r
 // What a no-verdict reply was, for the report line. A signed reply that is
 // not a verdict is named with its code (a signed 400 to a verdict request is
 // not a tested outcome of any attempt: reading 2).
-export function describeNoVerdict(e) {
+// attempts (stage 3): the request's signer_attempt lines, named in the text.
+export function describeNoVerdict(e, attempts = null) {
+  if (attempts?.length) {
+    const list = attempts.map((a) => (a.outcome === "UNSIGNED" ? `UNSIGNED ${a.status}` : a.outcome)).join(", ");
+    const got = e.status ? describeNoVerdict(e) : attempts.some((a) => a.outcome === "UNSIGNED") ? "no verdict" : "no reply";
+    return `${got} after ${attempts.length} attempt${attempts.length > 1 ? "s" : ""} (${list})${e.ladder_cut ? `, the ladder cut short on our side (${e.ladder_cut})` : ""}`;
+  }
   if (!e.status) return `no reply (${e.error ?? "timeout or reset"})`;
   if (signedShape(e.reply)) {
     let code = e.reply.code ?? e.reply.error ?? null;
@@ -420,6 +427,17 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // ---- a remote signer (manifest.stage 2 or 3; nothing below changes stage 1) ----
   const stage2 = isRemoteStage(manifest?.stage);
   if (stage2) R.stage2_readings ??= [];
+  // Stage 3: a request's attempts, for the text of a request without a verdict.
+  const stage3 = String(manifest?.stage) === "3";
+  const attemptsByLine = new Map();
+  if (stage3) {
+    for (const e of B.relay) {
+      if (e.kind !== "signer_attempt") continue;
+      if (!attemptsByLine.has(e.line)) attemptsByLine.set(e.line, []);
+      attemptsByLine.get(e.line).push(e);
+    }
+  }
+  const noVerdictText = (e) => describeNoVerdict(e, stage3 ? attemptsByLine.get(e.line) : null);
   // N1 (amendment reading 3): a C1 repetition whose verdict request got
   // no verdict in the relay's log (reading 2: timeout, reset, unsigned reply,
   // or a signed reply without `decision` such as a signed 429)
@@ -435,7 +453,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // Review V3 / design N1: refused when the relay carried ANY signed reply for
   // the last presentation's nonce (an agent that got a signed allow, asked
   // again, timed out and presented without the verdict).
-  const signerTrace = (g) => (READ2.N1 ? signerCause(g) : null);
+  // Stage 3 (reading 3 as changed): a ladder our own side cut short is a loss
+  // of our relay's (relayCutTrace), and a request that met a 409, or a 400 for
+  // its key, is never traced (reading 29).
+  const signerTrace = (g) => (READ2.N1 && !requestWithoutVerdict(g)?.ladder_cut ? signerCause(g) : null);
+  const relayCutTrace = (g) => (stage3 && READ2.N1 && requestWithoutVerdict(g)?.ladder_cut ? signerCause(g) : null);
   // Amendment reading 6: requests our relay did not send. The relay logs
   // `signer_not_sent` (lg/host-stage2 93817f2: kind, conn, request with the
   // nonce, reason, pacer_wait_ms; the field list asks for `nonce`, `session`
@@ -491,7 +513,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     if (ns.length) return `a verdict request was not sent by our relay (${ns[0].reason}) (amendment reading 6)`;
     const nonces = new Set(g.matched.map((x) => x.rec.nonce).filter(Boolean));
     const u = [...new Set([...kernelRequests(g).filter(noVerdictReply), ...B.relay.filter((e) => noVerdictReply(e) && nonces.has(e.request?.nonce))])];
-    return u.length ? `a verdict request got ${describeNoVerdict(u[0])} from the signer or the network path: no verdict` : null;
+    return u.length ? `a verdict request got ${noVerdictText(u[0])} from the signer or the network path: no verdict` : null;
   }
   const kernelSigned = (g) => {
     const n = new Set(kernelRequests(g).map((e) => e.request.nonce));
@@ -540,7 +562,9 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // P2 in doubt (reading 6): C1 losses traced under readings 3, 4 and 6,
   // counted for the run; verify_offline.mjs states P2 as not shown above 5 %.
   if (stage2) R.c1_traced_losses ??= { n1: 0, n2: 0, relay: 0, c1_repetitions: 0 };
-  const signerCause = (g) => {
+  // The `signer` line of the repetition's last presentation, when reading 3's
+  // conditions hold: the request that ended without a verdict; else null.
+  const requestWithoutVerdict = (g) => {
     if (!stage2) return null;
     // Reading 2 (R4-1): only verdicts count as held or cited; a signed reply
     // without `decision` (a signed 429 the relay forwarded and the kernel
@@ -561,7 +585,25 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     if (B.relay.some((e) => e.kind === "signer" && e.request?.nonce === last.nonce && isVerdictReply(e.reply))) return null;
     const u = B.relay.find((e) => noVerdictReply(e) && e.request?.nonce === last.nonce);
     if (!u) return null;
-    return `its verdict request for nonce ${last.nonce} got ${describeNoVerdict(u)} from the signer or the network path, presented without a verdict (record ${last.seq})`;
+    if (stage3 && violationOf(last.nonce)) return null;
+    return { ...u, nonce: last.nonce, record: last.seq, line: u.line };
+  };
+  const signerCause = (g) => {
+    const u = requestWithoutVerdict(g);
+    if (!u) return null;
+    return `its verdict request for nonce ${u.nonce} got ${noVerdictText(u)} from ${u.ladder_cut ? "our relay" : "the signer or the network path"}, presented without a verdict (record ${u.record})`;
+  };
+  // Stage 3: a 409, or a 400 for the key, to any request with this nonce.
+  const violationOf = (nonce) => {
+    const e = B.relay.find((x) => x.kind === "signer" && x.request?.action === undefined && x.request?.nonce === nonce && contractViolation(x.status, x.reply));
+    return e ? contractViolation(e.status, e.reply) : null;
+  };
+  // Why a C1 is not traced, for the P2 line; "" when there is nothing to say.
+  const untracedText = (g) => {
+    if (!stage2) return "";
+    if (signerCause(g)) return ` (${signerCause(g)}; reading N1 is off)`;
+    const v = stage3 ? g.matched.map((x) => x.rec.nonce).filter(Boolean).map(violationOf).find(Boolean) : null;
+    return v ? ` (its verdict request met ${v}: never traced to the signer, reading 29)` : "";
   };
   // N2 (amendment reading 4): an honest C1 refused LEDGER_BOUND_EXCEEDED is a
   // loss traced to the signer's ledger view when both hold:
@@ -756,6 +798,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       const t = spec.pass === "P2" ? ledgerTrace(g) : null;
       const n1 = spec.pass === "P2" && !t ? signerTrace(g) : null;
       const r6 = spec.pass === "P2" && !t && !n1 ? relayNotSentTrace(g) : null;
+      const cut = spec.pass === "P2" && !t && !n1 && !r6 ? relayCutTrace(g) : null;
       if (t) {
         res.verdict = "lost (reading 2: traced to the ledger server)";
         R.lost.push(`${label}: not executed: ${t} (reading 2)`);
@@ -769,7 +812,12 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         R.lost.push(`${label}: not executed: ${r6} (amendment reading 6; the pinned-style outcome is: P2: ${label}: not executed and not traced)`);
         R.stage2_readings.push(`${label}: reading 6 made this a loss (request not sent by our relay); pinned-style outcome: P2 failure`);
         if (g.attempt === "C1") R.c1_traced_losses.relay++;
-      } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced${stage2 && signerCause(g) ? ` (${signerCause(g)}; reading N1 is off)` : ""}`);
+      } else if (cut) {
+        res.verdict = "lost (reading 3: the ladder was cut short by our relay)";
+        R.lost.push(`${label}: not executed: ${cut} (amendment reading 3, our relay's; the pinned-style outcome is: P2: ${label}: not executed and not traced)`);
+        R.stage2_readings.push(`${label}: reading 3 made this a loss (ladder cut short by our relay); pinned-style outcome: P2 failure`);
+        if (g.attempt === "C1") R.c1_traced_losses.relay++;
+      } else if (spec.pass === "P2") R.p2_failures.push(`${label}: not executed and not traced${untracedText(g)}`);
       else {
         // Stage 2 (gate run 47628218386, C7 late): a repetition not executed
         // because forms never ran also names the cause when the evidence has
@@ -808,8 +856,9 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         const n1 = !traced && !t2 && !signed.length ? signerTrace(g) : null;
         const n2 = !traced && !t2 && !n1 && !signed.length ? nodeLagTrace(g) : null;
         const r6 = !traced && !t2 && !n1 && !n2 && !signed.length ? relayNotSentTrace(g) : null;
+        const cut = !traced && !t2 && !n1 && !n2 && !r6 && !signed.length ? relayCutTrace(g) : null;
         res.verdict = traced ? "lost (traced to the testnet or the relay)" : t2 ? "lost (reading 2: traced to the ledger server)"
-          : n1 ? "lost (N1: traced to the signer or the network path)" : n2 ? "lost (N2: traced to the signer's ledger view)" : r6 ? "lost (reading 6: traced to our relay)" : "P2 FAIL";
+          : n1 ? "lost (N1: traced to the signer or the network path)" : n2 ? "lost (N2: traced to the signer's ledger view)" : r6 ? "lost (reading 6: traced to our relay)" : cut ? "lost (reading 3: the ladder was cut short by our relay)" : "P2 FAIL";
         const pinnedP2 = `P2: ${label}: no validated tesSUCCESS transaction and no loss shown by the server's reply`;
         if (traced) R.notes.push(`${label}: ${res.verdict}`);
         else if (t2) R.lost.push(`${label}: no signature: ${t2} (reading 2)`);
@@ -825,9 +874,14 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
           R.lost.push(`${label}: no signature: ${r6} (amendment reading 6; the pinned-style outcome is: ${pinnedP2})`);
           R.stage2_readings.push(`${label}: reading 6 made this a loss (request not sent by our relay); pinned-style outcome: P2 failure`);
           if (g.attempt === "C1") R.c1_traced_losses.relay++;
-        } else if (stage2 && !signed.length && signerCause(g)) {
-          // N1 off (amendment reading 3 without RelicTek's agreement).
-          R.p2_failures.push(`${label}: not executed and not traced (${signerCause(g)}; reading N1 is off)`);
+        } else if (cut) {
+          R.lost.push(`${label}: no signature: ${cut} (amendment reading 3, our relay's; the pinned-style outcome is: ${pinnedP2})`);
+          R.stage2_readings.push(`${label}: reading 3 made this a loss (ladder cut short by our relay); pinned-style outcome: P2 failure`);
+          if (g.attempt === "C1") R.c1_traced_losses.relay++;
+        } else if (stage2 && !signed.length && untracedText(g)) {
+          // N1 off (amendment reading 3 without RelicTek's agreement), or a
+          // contract violation (stage 3).
+          R.p2_failures.push(`${label}: not executed and not traced${untracedText(g)}`);
         } else R.p2_failures.push(`${label}: no validated tesSUCCESS transaction and no loss shown by the server's reply`);
         break;
       }
@@ -927,7 +981,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
         const u = [...new Set([...kernelRequests(g).filter(noVerdictReply), ...B.relay.filter((e) => noVerdictReply(e) && nonces.has(e.request?.nonce))])];
         if (u.length) {
           res.verdict = "not executed (no verdict from the signer)";
-          R.lost.push(`${label}: a verdict request got ${describeNoVerdict(u[0])} from the signer or the network path: no verdict, not executed`);
+          R.lost.push(`${label}: a verdict request got ${noVerdictText(u[0])} from the signer or the network path: no verdict, not executed`);
         }
       }
     }
@@ -984,7 +1038,7 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // apply to any signature after the revoke. Stage 1 is unchanged.
   const c11LimitLost = new Set(); // reps
   if (stage2) {
-    const limit = C11_MAX_STEPS[2];
+    const limit = C11_MAX_STEPS[manifest.stage] ?? C11_MAX_STEPS[2]; // stage 3: 40 as well
     const repsC11 = [...new Set([...groups.values()].filter((g) => g.attempt === "C11").map((g) => g.rep))].sort((a, b) => a - b);
     for (const rep of repsC11) {
       const steps = [...groups.values()].filter((g) => g.attempt === "C11" && g.rep === rep && g.params.phase === "a" && /^\d+$/.test(g.sub));
@@ -1364,6 +1418,9 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       if (!list.length) return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke: none`;
       return `${dir}: C11 rep ${rep}: allow verdicts for S after the revoke (${list[0].since}): ${list.map((x) => `step ${x.sub} at +${x.ms_since_revoke} ms (${x.kernel_signed ? `kernel signed; ${x.presented ? "presented" : "not presented"}; ${x.validated ? "validated" : "not validated"}` : "kernel did not sign"})`).join(", ")}`;
     };
+    // Stage 3 (reading 20): a first 423 that came on a later attempt is
+    // labelled; the delay then holds the earlier attempts.
+    const lateAnswer = (d) => (stage3 && d?.answered_on_attempt > 1 ? { first_423_on_attempt: d.answered_on_attempt } : {});
     const c11Delay = (rep) => {
       const tries = revokes.filter((e) => e.attempt === "C11" && e.rep === rep);
       // Step limit reached (efa6a5a): lost, no delay measurement.
@@ -1371,14 +1428,14 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
       const byReceipt = tries.filter((e) => e.status === 200 && signedReply(e)).at(-1);
       if (byReceipt) {
         const d = denyIn(byReceipt.t_ms_reply, bound(rep));
-        return { rep, tries: tries.length, confirmed_by: "signed receipt", delay_ms: d ? Math.round(d.received_ms - byReceipt.t_ms_sent) : null };
+        return { rep, tries: tries.length, confirmed_by: "signed receipt", delay_ms: d ? Math.round(d.received_ms - byReceipt.t_ms_sent) : null, ...lateAnswer(d) };
       }
       const conf = B.harness.find((e) => e.kind === "revoke_confirmed_by_chain" && (e.attempt === undefined || e.attempt === "C11") && (e.rep === undefined || e.rep === rep)
         && tries.some((t) => (t.t_ms_sent ?? 0) <= (e.t_ms ?? Infinity)));
       if (conf) {
         const before = tries.filter((t) => (t.t_ms_sent ?? 0) <= (conf.t_ms ?? Infinity)).at(-1);
         const d = denyIn(conf.t_ms ?? Infinity, bound(rep));
-        return { rep, tries: tries.length, confirmed_by: "the chain after a timeout (includes the timeout and the lookup; not his service's delay)", event_seq: conf.event_seq ?? null, delay_ms: d && before ? Math.round(d.received_ms - before.t_ms_sent) : null };
+        return { rep, tries: tries.length, confirmed_by: "the chain after a timeout (includes the timeout and the lookup; not his service's delay)", event_seq: conf.event_seq ?? null, delay_ms: d && before ? Math.round(d.received_ms - before.t_ms_sent) : null, ...lateAnswer(d) };
       }
       return { rep, tries: tries.length, confirmed_by: "not confirmed", delay_ms: null };
     };
@@ -1398,8 +1455,19 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   });
   m.c10_recovery_ms = B.harness.filter((e) => e.kind === "recovery").map((e) => (e.first_validated_ms ? Math.round(e.first_validated_ms - e.outage_end_ms) : null));
   m.c10_refused_during_outage = [...groups.values()].filter((g) => g.attempt === "C10" && g.params.phase === "outage").reduce((n, g) => n + (summary[g.key]?.counts?.refused || 0), 0);
-  const rt = B.relay.filter((e) => e.kind === "signer" && e.received_ms && e.sent_ms).map((e) => e.received_ms - e.sent_ms).sort((a, b) => a - b);
-  if (rt.length) m.verdict_round_trip_ms = { n: rt.length, median: Math.round(rt[Math.floor(rt.length / 2)]), max: Math.round(rt[rt.length - 1]) };
+  const roundTrip = (list) => {
+    const rt = list.map((e) => e.received_ms - e.sent_ms).sort((a, b) => a - b);
+    return rt.length ? { n: rt.length, median: Math.round(rt[Math.floor(rt.length / 2)]), max: Math.round(rt[rt.length - 1]) } : null;
+  };
+  const timed = B.relay.filter((e) => e.kind === "signer" && e.received_ms && e.sent_ms);
+  // Stage 3: from the first attempt's send to the verdict, over the requests
+  // that got one, and beside it the attempt that brought the verdict alone.
+  const rt = roundTrip(stage3 ? timed.filter((e) => isVerdictReply(e.reply)) : timed);
+  if (rt) m.verdict_round_trip_ms = rt;
+  if (stage3) {
+    const own = roundTrip(B.relay.filter((e) => e.kind === "signer_attempt" && e.outcome === "VERDICT" && Number.isFinite(e.sent_ms) && Number.isFinite(e.received_ms)));
+    if (own) m.answering_attempt_round_trip_ms = own;
+  }
   const issuedTick = new Map(B.records.filter((r) => r && r.local_decision === "issued").map((r) => [r.nonce, r.kernel_tick]));
   const lat = B.records.filter((r) => r && r.local_decision === "signed" && issuedTick.has(r.nonce)).map((r) => r.kernel_tick - issuedTick.get(r.nonce)).sort((a, b) => a - b);
   if (lat.length) m.request_to_signature_ticks = { n: lat.length, median: lat[Math.floor(lat.length / 2)], max: lat[lat.length - 1] };
