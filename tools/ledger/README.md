@@ -54,6 +54,10 @@ node tools/ledger/standin_signer.mjs --chain <file>      # Testnet ledger index;
 node scripts/verify_ledger_gate.mjs --mock [--boots 3] [--reps 2] [--c1-extra 2] [--time-scale 0.02]
 # the same for stage 3: against the stand-in's imitation of RelicTek's service 2.4.0, on loopback
 node scripts/verify_ledger_gate.mjs --mock --stage 3 [--boots 3] [--reps 2] [--c1-extra 4]
+#   a mock run accepts a signer, chain and health URL on http://127.0.0.1 only
+# after a run was killed with its subject revoked at the signer: restore it (the stage must be given, because
+# run ids of stages 2 and 3 look the same; exit 0 restored, 1 not revoked, 2 refused, 3 chain unreadable, 4 not confirmed)
+node scripts/verify_ledger_gate.mjs --restore-subject <run id> --stage <2|3> --harness-key-file <file>
 # harness against a kernel image (needs Engineer B's image and XRPL Testnet)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
 # development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
@@ -284,7 +288,12 @@ refused while `health_url` and `build_id` in `pins_stage3.json` are null. It nee
 - **Readiness.** Before each boot the harness asks the health URL until the service says it is ready: three start
   attempts of 15 s, 300 s apart, then the run ends with `signer_not_ready`.
 - **Steps I1 to I5.** Requests the harness makes to test the idempotency layer, counted apart.
-- **Stops.** A 409, a 400 for the key, or a verdict for another request ends the run with `idempotency_violation`.
+- **Stops.** A 409, an unsigned 400, a verdict for another request, or two signed replies under one key that differ end
+  the run with `idempotency_violation`; a record line that cannot be written ends it with `log_write_failed` (the line is
+  kept and written as soon as the file takes it); a signed reply without the pinned `build_id` with `signer_changed`.
+- **S1 and S5.** Their owner is silent for 30,000 guest ticks and then takes over the relay's answers. A ladder of another
+  process in that time gets no attempt that could run past it (`ladder_cut` `step_window`, a loss of our relay's). In a dry
+  run the mock's owner waits for a signal instead, and each such hold is logged as `mock_owner_hold`.
 - **Development faults.** Stage 3 adds `cut_before_send` and `cut_after_send` to `--dev-fault`; every fault applies to
   the first attempt, and the ladder goes on.
 
