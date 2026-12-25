@@ -21,6 +21,7 @@
 //   signed transaction's bytes, as the relay logged it, with no validated
 //   copy in the ledger views (review M-4).
 import crypto from "node:crypto";
+import { isRemoteStage } from "./stage.mjs";
 import { ALL_ATTEMPTS, ARM_B_ORDER, ARM_C_ORDER, C11_MAX_STEPS, b5Plan, suppSignLimit } from "./schedule.mjs";
 import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
@@ -88,7 +89,7 @@ export function reading3Scope(files, manifest, { extraFirstRun = [] } = {}) {
   if (digest && firstRun.includes(digest)) return { applies: false, why: `a first-run record (hash list ${digest})` };
   // Stage 2 (design e.4, amendment draft reading 2): 7.4 reading 3 is carried
   // over; the launch-gate entries below are still required.
-  const stage2 = String(manifest?.stage) === "2";
+  const stage2 = isRemoteStage(manifest?.stage);
   if (!stage2 && !STAGE1B_HARNESS_COMMITS.includes(manifest?.harness_commit)) return { applies: false, why: `tools commit ${manifest?.harness_commit ?? "none"} is not a stage-1b pin` };
   const boots = Number(manifest?.boots) || 0;
   for (let n = 1; n <= boots; n++) {
@@ -104,7 +105,7 @@ export function reading3Scope(files, manifest, { extraFirstRun = [] } = {}) {
       if (!rows.some((e) => e.kind === "launch_gate" && e.attempt === a)) return { applies: false, why: `boot-${n} has no launch_gate entry at ${a}` };
     }
   }
-  return { applies: true, why: stage2 ? `a stage-2 record (design e.4 carries reading 3 over), launch_gate at S1 and S5 in all ${boots} boots` : `stage-1b tools ${manifest.harness_commit}, launch_gate at S1 and S5 in all ${boots} boots, not a first-run record` };
+  return { applies: true, why: stage2 ? `a stage-${manifest.stage} record (design e.4 carries reading 3 over), launch_gate at S1 and S5 in all ${boots} boots` : `stage-1b tools ${manifest.harness_commit}, launch_gate at S1 and S5 in all ${boots} boots, not a first-run record` };
 }
 
 // Stage-2 readings N1 and N2 (amendment readings 3 to 5) are pinned inputs:
@@ -416,8 +417,8 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
     return u ? `the signer answered its unsigned 503 LEDGER_UNAVAILABLE for nonce ${last.nonce}, presented without a verdict (record ${last.seq})` : null;
   };
 
-  // ---- stage 2 (manifest.stage 2 only; nothing below changes stage 1) ----
-  const stage2 = String(manifest?.stage) === "2";
+  // ---- a remote signer (manifest.stage 2 or 3; nothing below changes stage 1) ----
+  const stage2 = isRemoteStage(manifest?.stage);
   if (stage2) R.stage2_readings ??= [];
   // N1 (amendment reading 3): a C1 repetition whose verdict request got
   // no verdict in the relay's log (reading 2: timeout, reset, unsigned reply,

@@ -70,10 +70,10 @@ test("a record with no stage: an explicit input error (exit 2), never a pass", (
   assert.ok(R.input_errors.some((e) => /manifest\.stage is missing/.test(e)), R.input_errors.join("\n"));
 });
 
-test("a record with an unknown stage (3): an explicit input error (exit 2)", () => {
-  const R = verifyRecord(withManifest((m) => (m.stage = 3)), { allowMock: true });
+test("a record with an unknown stage (4): an explicit input error (exit 2)", () => {
+  const R = verifyRecord(withManifest((m) => (m.stage = 4)), { allowMock: true });
   expectExit(R, 2, "input error case");
-  assert.ok(R.input_errors.some((e) => /manifest\.stage is 3/.test(e)));
+  assert.ok(R.input_errors.some((e) => /manifest\.stage is 4/.test(e)));
 });
 
 test("a folder holding the harness's key-scan marker is not a record: an input error naming the marker (exit 2)", () => {

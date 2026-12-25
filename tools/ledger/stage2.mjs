@@ -41,11 +41,13 @@ export const RESTORE_TYPE = "SLOQ_SUBJECT_RESTORED";
 // the last 6 lower-case hex. Digits are hex too: the verifier checks the form,
 // it cannot tell a random tail from a date.
 export const RUN_ID_RE = /^[a-z0-9-]{0,26}[0-9a-f]{6}$/;
+// Stage 3: the same with the prefix ferrum-s3-.
 export function subjectErrors(manifest) {
   const out = [];
+  const s = String(manifest?.stage) === "3" ? 3 : 2;
   const runId = manifest?.run_id;
-  if (typeof runId !== "string" || !RUN_ID_RE.test(runId)) out.push(`stage 2: run id ${JSON.stringify(runId)} does not end in 6 hex characters within at most 32 characters`);
-  if (manifest?.subject !== `ferrum-s2-${runId}-agent`) out.push(`stage 2: subject ${JSON.stringify(manifest?.subject)} is not ferrum-s2-<run id>-agent`);
+  if (typeof runId !== "string" || !RUN_ID_RE.test(runId)) out.push(`stage ${s}: run id ${JSON.stringify(runId)} does not end in 6 hex characters within at most 32 characters`);
+  if (manifest?.subject !== `ferrum-s${s}-${runId}-agent`) out.push(`stage ${s}: subject ${JSON.stringify(manifest?.subject)} is not ferrum-s${s}-<run id>-agent`);
   return out;
 }
 
@@ -759,11 +761,11 @@ export function harnessStopErrors(boots, { scale = 1 } = {}) {
 // Amendment reading 5: N1 on needs RelicTek's written agreement in the
 // record (signer/agreements.txt, non-empty). readings: { N1, N2 } from the
 // pinned stage-2 inputs; files: the record.
-export function readingsErrors(readings, files) {
+export function readingsErrors(readings, files, stage = 2) {
   const out = [];
   if (readings?.N1) {
     const a = files?.get?.("signer/agreements.txt");
-    if (!a || !a.toString("utf8").trim()) out.push("stage 2: reading N1 is on in the pinned stage-2 inputs, but the record holds no signer/agreements.txt with RelicTek's written agreement (amendment reading 5)");
+    if (!a || !a.toString("utf8").trim()) out.push(`stage ${stage}: reading N1 is on in the pinned stage-${stage} inputs, but the record holds no signer/agreements.txt with RelicTek's written agreement (amendment reading 5)`);
   }
   return out;
 }
@@ -771,15 +773,15 @@ export function readingsErrors(readings, files) {
 // Check 0 for a non-mock stage-2 record against the stage-2 pins (design
 // f.1, f.2): unpinned values make the check impossible (exit 3); a signer or
 // chain URL other than the pinned one fails. SP: pins.signers["2"]; ms:
-// manifest.signer.
-export function stage2PinErrors(SP, ms) {
+// manifest.signer. Stage 3 needs three values more, from pins_stage3.json.
+export function stage2PinErrors(SP, ms, stage = 2) {
   const errors = [];
   const cannotRun = [];
-  for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256"]) {
-    if (SP?.[k] === null || SP?.[k] === undefined) cannotRun.push(`stage 2: the pins file does not pin signers.2.${k} yet`);
+  for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256", ...(String(stage) === "3" ? ["health_url", "build_id_claim", "build_id"] : [])]) {
+    if (SP?.[k] === null || SP?.[k] === undefined) cannotRun.push(String(stage) === "3" ? `stage 3: pins_stage3.json does not pin ${k} yet` : `stage 2: the pins file does not pin signers.2.${k} yet`);
   }
-  if (SP?.verdict_url && ms?.url !== SP.verdict_url) errors.push(`stage 2: the signer URL ${ms?.url} is not the pinned ${SP.verdict_url}`);
-  if (SP?.chain_url && ms?.chain_url !== SP.chain_url) errors.push(`stage 2: the chain export URL ${ms?.chain_url} is not the pinned ${SP.chain_url}`);
+  if (SP?.verdict_url && ms?.url !== SP.verdict_url) errors.push(`stage ${stage}: the signer URL ${ms?.url} is not the pinned ${SP.verdict_url}`);
+  if (SP?.chain_url && ms?.chain_url !== SP.chain_url) errors.push(`stage ${stage}: the chain export URL ${ms?.chain_url} is not the pinned ${SP.chain_url}`);
   return { errors, cannotRun };
 }
 

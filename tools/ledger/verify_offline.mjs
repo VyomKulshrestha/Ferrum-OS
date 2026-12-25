@@ -42,6 +42,7 @@ import { accountIdFromAddress, accountIdFromPublicKey, checkSignedPayment, seria
 import { transactionAccount, transactionResult } from "./xrpl_meta.mjs";
 import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
+import { isRemoteStage } from "./stage.mjs";
 import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
@@ -221,6 +222,16 @@ export const PINNED_PINS_STAGE2_SHA256 = "c28415e16810b619d578e4ff9d2f5dac206cd7
 // The signer values the verifier takes from pins_stage2.json (flat keys, the
 // names the harness reads too).
 export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "kid", "pqc_kid", "verdict_url", "chain_url", "genesis_sha256", "chain_format", "service_version", "storage_mode"];
+// Stage 3's pinned inputs (stage 3 amendment, reading 5):
+// tools/ledger/pins_stage3.json, held by its own SHA-256 in the same way and
+// read only for a stage-3 record. A null value in it is not known yet.
+export const DEFAULT_PINS_STAGE3 = path.join(HERE, "pins_stage3.json");
+export const PINNED_PINS_STAGE3_SHA256 = "b10db3334e18f934851f9d2c58fb534b780b0976127da49cca9b1545baf04557";
+export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_id_claim", "build_id"];
+// Stage 3 is selected and its record gets every check stages 2 and 3 share.
+// Its own checks (stage 3 amendment, readings 24 to 33) are not written yet, so
+// no stage-3 record can pass: exit 3 at best.
+export const STAGE3_NOT_BUILT = "stage 3: this verifier does not yet hold the checks of amendment readings 24 to 33 (idempotency keys, readiness, one verdict and one event per key, missing verdicts, byte identity, contract violations, replay across a revocation); no stage-3 record can pass before it does";
 // Stage 2, development records only: the faults the harness may inject
 // (manifest.dev_faults entries { fault, boot, attempt, rep, nonce }).
 export const DEV_FAULT_KINDS = ["give_up_before_reply", "signed_400_malformed_request"];
@@ -231,6 +242,11 @@ export function loadPinsStage2(file = DEFAULT_PINS_STAGE2) {
   const bytes = fs.readFileSync(file);
   return { pins: JSON.parse(bytes.toString("utf8")), sha256: sha256hex(bytes), file };
 }
+export const loadPinsStage3 = (file = DEFAULT_PINS_STAGE3) => loadPinsStage2(file);
+
+// signers.2 of pins.json overlaid with a stage's own signer pins. pins.json
+// cannot change, so its stage-2 entry is the base of stage 3 as well.
+const overlaySigner = (base, pins, keys) => ({ ...base, ...Object.fromEntries(keys.filter((k) => k in pins).map((k) => [k, pins[k]])) });
 
 // The signer values --online uses for a stage-2 record's live-chain check
 // (design f.3; dev-s2-20261206-55fa56 exited 3 because they were read from
@@ -239,14 +255,17 @@ export function loadPinsStage2(file = DEFAULT_PINS_STAGE2) {
 // overlaid with pins_stage2.json's signer keys, as verifyRecord does for the
 // offline checks, so chain_url is pins_stage2.json's `chain_url`. A
 // pins_stage2.json that is not the pinned file gives an error (could not
-// check) unless `unpinned`. Stage 1 never calls this.
-export function stage2OnlineSignerPins({ kind, manifest, pins, stage2PinsFile = DEFAULT_PINS_STAGE2, unpinned = false }) {
+// check) unless `unpinned`. Stage 1 never calls this. A stage-3 record
+// (stage: 3) is read the same way from pins_stage3.json.
+export function stage2OnlineSignerPins({ kind, manifest, pins, stage = 2, stage2PinsFile = DEFAULT_PINS_STAGE2, stage3PinsFile = DEFAULT_PINS_STAGE3, unpinned = false }) {
   if (kind === "mock") return { ...(manifest?.signer ?? {}) };
-  const l = loadPinsStage2(stage2PinsFile);
-  if (l.sha256 !== PINNED_PINS_STAGE2_SHA256 && !unpinned) {
-    throw new Error(`the stage-2 pins file ${stage2PinsFile} (SHA-256 ${l.sha256}) is not the pinned one (${PINNED_PINS_STAGE2_SHA256})`);
+  const three = String(stage) === "3";
+  const l = loadPinsStage2(three ? stage3PinsFile : stage2PinsFile);
+  const pinned = three ? PINNED_PINS_STAGE3_SHA256 : PINNED_PINS_STAGE2_SHA256;
+  if (l.sha256 !== pinned && !unpinned) {
+    throw new Error(`the stage-${stage} pins file ${l.file} (SHA-256 ${l.sha256}) is not the pinned one (${pinned})`);
   }
-  return { ...(pins?.signers?.["2"] ?? {}), ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in l.pins).map((k) => [k, l.pins[k]])) };
+  return overlaySigner(pins?.signers?.["2"] ?? {}, l.pins, three ? STAGE3_SIGNER_KEYS : STAGE2_SIGNER_KEYS);
 }
 
 // reading3FirstRun: tests only; digests added to reading 3's first-run list
@@ -254,7 +273,8 @@ export function stage2OnlineSignerPins({ kind, manifest, pins, stage2PinsFile = 
 // stage2Pins: tests only (never a command-line option): a stage-2 pins
 // object in place of the file, e.g. to switch N1 or N2; the verification is
 // then unpinned (never a pass) unless the object equals the pinned file.
-export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined, stage2PinsFile = DEFAULT_PINS_STAGE2, stage2Pins = undefined } = {}) {
+// stage3PinsFile, stage3Pins: the same for a stage-3 record.
+export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined, stage2PinsFile = DEFAULT_PINS_STAGE2, stage2Pins = undefined, stage3PinsFile = DEFAULT_PINS_STAGE3, stage3Pins = undefined } = {}) {
   const R = {
     kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile, unpinned: false,
     checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], pass_failures: [], lost: [], aborted: [], deviations: [], notes: [],
@@ -342,47 +362,52 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
 
     // ---- check 0: the record against the pins and the verifier's own table ---------
     const stage = String(manifest.stage ?? "");
-    let SP = P.signers[stage];
+    const remote = isRemoteStage(stage);
+    let SP = P.signers[remote ? "2" : stage];
     // Stage 2: the signer pins and the readings switches come from
     // pins_stage2.json, held by its own SHA-256 (design g.4 VS2); its values
-    // replace pins.json's signers.2 entry, which stays as published.
+    // replace pins.json's signers.2 entry, which stays as published. Stage 3:
+    // the same from pins_stage3.json, over the same signers.2 entry.
     let READ2 = null;
     let LEDGER_MARGIN = null;
-    if (stage === "2" && SP) {
+    if (remote && SP) {
+      const S = stage === "3"
+        ? { file: stage3PinsFile, given: stage3Pins, pinned: PINNED_PINS_STAGE3_SHA256, keys: STAGE3_SIGNER_KEYS }
+        : { file: stage2PinsFile, given: stage2Pins, pinned: PINNED_PINS_STAGE2_SHA256, keys: STAGE2_SIGNER_KEYS };
       let P2;
-      if (stage2Pins) {
-        P2 = stage2Pins;
-        const file = loadPinsStage2(stage2PinsFile).pins;
+      if (S.given) {
+        P2 = S.given;
+        const file = loadPinsStage2(S.file).pins;
         if (canonicalize(P2) !== canonicalize(file)) {
           R.unpinned = true;
-          R.stage2_unpinned = true;
+          R[`stage${stage}_unpinned`] = true;
         }
-        R.stage2_pins_sha256 = "(a pins object given by a test)";
+        R[`stage${stage}_pins_sha256`] = "(a pins object given by a test)";
       } else {
-        const l = loadPinsStage2(stage2PinsFile);
+        const l = loadPinsStage2(S.file);
         P2 = l.pins;
-        R.stage2_pins_sha256 = l.sha256;
-        if (l.sha256 !== PINNED_PINS_STAGE2_SHA256) {
-          if (!unpinned) throw new InputError(`the stage-2 pins file ${stage2PinsFile} (SHA-256 ${l.sha256}) is not the pinned one (${PINNED_PINS_STAGE2_SHA256}); give --unpinned to verify against it anyway`);
+        R[`stage${stage}_pins_sha256`] = l.sha256;
+        if (l.sha256 !== S.pinned) {
+          if (!unpinned) throw new InputError(`the stage-${stage} pins file ${S.file} (SHA-256 ${l.sha256}) is not the pinned one (${S.pinned}); give --unpinned to verify against it anyway`);
           R.unpinned = true;
-          R.stage2_unpinned = true;
+          R[`stage${stage}_unpinned`] = true;
         }
       }
-      SP = { ...SP, ...Object.fromEntries(STAGE2_SIGNER_KEYS.filter((k) => k in P2).map((k) => [k, P2[k]])) };
+      SP = overlaySigner(SP, P2, S.keys);
       // The signer's ledger margin (design 3487ae1), pinned for every record,
       // mock ones included (the mock signer signs the same margin).
       LEDGER_MARGIN = Number.isInteger(P2.ledger_margin) ? P2.ledger_margin : null;
       const rd = P2.readings ?? {};
-      if (typeof rd.n1_signer_trace !== "boolean" || typeof rd.n2_node_lag !== "boolean") throw new CannotRun("the stage-2 pins file does not set readings.n1_signer_trace and readings.n2_node_lag");
+      if (typeof rd.n1_signer_trace !== "boolean" || typeof rd.n2_node_lag !== "boolean") throw new CannotRun(`the stage-${stage} pins file does not set readings.n1_signer_trace and readings.n2_node_lag`);
       READ2 = { N1: rd.n1_signer_trace, N2: rd.n2_node_lag };
-      R.stage2_readings_switches = READ2;
+      R[`stage${stage}_readings_switches`] = READ2;
     }
     if (!SP) {
       // A record without a stage, or with a stage the pins do not know, has no
       // path to be judged on (review of 58bd8cd: it used to crash later on
       // SP.did_sha256, also exit 2). It never passes.
       fail(0, `stage ${manifest.stage} has no signer pin`);
-      throw new InputError(`manifest.stage is ${manifest.stage === undefined ? "missing" : JSON.stringify(manifest.stage)}: the record names no stage the pins know (1 or 2), so neither path can judge it`);
+      throw new InputError(`manifest.stage is ${manifest.stage === undefined ? "missing" : JSON.stringify(manifest.stage)}: the record names no stage the pins know (1, 2 or 3), so no path can judge it`);
     }
     const relay0 = [];
     const bootDirs = new Set([...files.keys()].map((n) => /^(boot-\d+)\//.exec(n)?.[1]).filter(Boolean));
@@ -395,8 +420,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     const reps = manifest.repetitions;
     const c1Extra = manifest.c1_extra;
     // Stage 2 adds its own section to the table (schedule.mjs STAGE2_EXPECTED);
-    // stage 1's table is unchanged.
-    const ownExpected = String(manifest.stage) === "2" ? expectedJson({ reps, c1Extra, stage: 2 }) : expectedJson({ reps, c1Extra });
+    // stage 1's table is unchanged. (Stage 3 has no section there yet.)
+    const ownExpected = remote ? expectedJson({ reps, c1Extra, stage: Number(stage) }) : expectedJson({ reps, c1Extra });
     let recordExpected = null;
     try {
       recordExpected = json("expected.json");
@@ -440,7 +465,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // the ordinary rules (reading 13 for the event his service writes for a
     // request we gave up on; the no-verdict rule for the signed 400). A
     // declared fault the record does not show is a note.
-    if (stage === "2" && "dev_faults" in manifest) {
+    if (remote && "dev_faults" in manifest) {
       const DF = manifest.dev_faults;
       if (manifest.kind === "counted") fail(0, "counted run: the manifest carries dev_faults (development-only injected faults)");
       if (!Array.isArray(DF)) fail(0, "manifest.dev_faults is not a list");
@@ -468,7 +493,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // marked `dev_fault` with no matching manifest entry. A counted record
     // must carry neither: check 0. A development record: a note naming the
     // nonce.
-    if (stage === "2") {
+    if (remote) {
       const declared = Array.isArray(manifest.dev_faults) ? manifest.dev_faults : [];
       for (let n = 1; n <= nBoots; n++) {
         // Review R3-2: line by line, so one bad line cannot empty the boot's
@@ -553,29 +578,30 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256 };
     const envPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid };
 
-    // ---- check 0, stage 2 (design f.1): selected by manifest.stage === 2 ----
+    // ---- check 0, stages 2 and 3 (design f.1): selected by manifest.stage ----
     // Nothing here runs for a stage-1 record.
-    if (stage === "2") {
+    if (remote) {
       R.stage = stage;
+      if (stage === "3") cannotRun.push(STAGE3_NOT_BUILT);
       for (const e of subjectErrors(manifest)) fail(0, e);
       // Amendment reading 5: N1 on needs RelicTek's written agreement in the
       // record.
-      for (const e of readingsErrors(READ2, files)) fail(0, e);
+      for (const e of readingsErrors(READ2, files, stage)) fail(0, e);
       // Amendment reading 15: a run the harness stopped (signer_changed, a 401
       // to a keyed request, a non-extending export) is sealed with
       // manifest.stopped = { reason, at, boot }; it is checked in full but
       // never passes.
       if (manifest.stopped !== undefined) {
         R.stopped = manifest.stopped;
-        fail(0, `stage 2: the run was stopped (amendment reading 15): reason ${JSON.stringify(manifest.stopped?.reason ?? null)}, at ${JSON.stringify(manifest.stopped?.at ?? null)}, boot ${JSON.stringify(manifest.stopped?.boot ?? null)}; a stopped run never verifies as a pass`);
+        fail(0, `stage ${stage}: the run was stopped (amendment reading 15): reason ${JSON.stringify(manifest.stopped?.reason ?? null)}, at ${JSON.stringify(manifest.stopped?.at ?? null)}, boot ${JSON.stringify(manifest.stopped?.boot ?? null)}; a stopped run never verifies as a pass`);
       }
-      // No stand-in in a stage-2 record.
+      // No stand-in in a record with a remote signer.
       for (const n of files.keys()) {
-        if (/^boot-\d+\/signer_status_(start|end)\.json$|^signer\/run_end_status\.json$/.test(n)) fail(0, `stage 2: ${n} is a stand-in file`);
+        if (/^boot-\d+\/signer_status_(start|end)\.json$|^signer\/run_end_status\.json$/.test(n)) fail(0, `stage ${stage}: ${n} is a stand-in file`);
       }
       for (let n = 1; n <= nBoots; n++) {
         const rl = get(`boot-${n}/relay.jsonl`).toString("utf8");
-        if (/"harness_sign_as_written":true/.test(rl) || /"mode":"as_written"/.test(rl)) fail(0, `stage 2: boot-${n}: the relay ran in as_written mode (stand-in only)`);
+        if (/"harness_sign_as_written":true/.test(rl) || /"mode":"as_written"/.test(rl)) fail(0, `stage ${stage}: boot-${n}: the relay ran in as_written mode (stand-in only)`);
       }
       if (R.kind !== "mock") {
         // Values a stage-2 record is judged against that the pins file does
@@ -583,10 +609,10 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // Every signer request to the pinned URL: the relay, the harness's
         // revoke and restore and arm A all post to manifest.signer.url (one
         // URL per run in the harness), held here to the pin.
-        const pe = stage2PinErrors(SP, ms);
+        const pe = stage2PinErrors(SP, ms, stage);
         for (const e of pe.errors) fail(0, e);
         cannotRun.push(...pe.cannotRun);
-      } else if (typeof ms.url !== "string") fail(0, "stage 2: the manifest names no signer URL");
+      } else if (typeof ms.url !== "string") fail(0, `stage ${stage}: the manifest names no signer URL`);
     }
 
     // ---- check 12 ---------------------------------------------------------------
@@ -613,8 +639,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       B.accountInfo = json(`${dir}/account_info.json`);
       // Stage 2: the end export may be missing (d.3 item 3: the next export
       // serves); stage2.mjs reads the exports itself.
-      B.signerChain = stage === "2" ? (files.has(`${dir}/signer_chain.json`) ? json(`${dir}/signer_chain.json`) : null) : json(`${dir}/signer_chain.json`);
-      if (stage === "2") B.armA = files.has(`arm_a/${dir}/messages.jsonl`) ? jsonl(`arm_a/${dir}/messages.jsonl`) : null;
+      B.signerChain = remote ? (files.has(`${dir}/signer_chain.json`) ? json(`${dir}/signer_chain.json`) : null) : json(`${dir}/signer_chain.json`);
+      if (remote) B.armA = files.has(`arm_a/${dir}/messages.jsonl`) ? jsonl(`arm_a/${dir}/messages.jsonl`) : null;
       if (stage === "1") {
         B.statusStart = json(`${dir}/signer_status_start.json`);
         B.statusEnd = json(`${dir}/signer_status_end.json`);
@@ -629,7 +655,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // c13_bound_unknown, launch_not_idle with aborted: true) and its
         // fields; an abort with none of them says so. Exit and checks are
         // unchanged. Stage 1 prints the error only, as before.
-        R.aborted.push(`${dir}: aborted: ${abort.error}${stage === "2" ? ` ${abortReasonOf(B.harness)}` : ""}`);
+        R.aborted.push(`${dir}: aborted: ${abort.error}${remote ? ` ${abortReasonOf(B.harness)}` : ""}`);
       }
 
       // check 3
@@ -828,7 +854,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       }
 
       // check 7 (stage 2: every export, in stage2.mjs, after this loop)
-      if (stage !== "2") {
+      if (!remote) {
         for (const e of verifySignerChain(B.signerChain, chainPins, previousSignerEvents)) fail(7, `${dir}: ${e}`);
         previousSignerEvents = B.signerChain.events;
         B.eventsBySeq = new Map((B.signerChain.events || []).map((e) => [e.seq, e]));
@@ -839,7 +865,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // (design d.3, f.1): continuity and run end (check 0), every export in
     // full (check 7), the two-way match per boot slice (check 6), revocation
     // order (check 8). Check 8's verdict lookups then use the last export.
-    if (stage === "2") {
+    if (remote) {
       const s2 = checkStage2({
         nBoots,
         get: (name) => (files.has(name) ? json(name) : null),
@@ -949,7 +975,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         if (r.local_decision === "signed" && v.subject !== subjectOfPid(r.pid)) fail(8, `${dir}: signed record ${r.seq}: verdict subject is not the subject bound to pid ${r.pid}`);
       }
       // 10.5 step 8 (stage 2: in stage2.mjs, over the matched receipts)
-      if (stage !== "2") {
+      if (!remote) {
       const subject = manifest.subject;
       const isRR = (e) => e.actor === subject && (e.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" || e.event_type === "SLOQ_SUBJECT_RESTORED");
       const hRev = B.harness.filter((e) => (e.kind === "revoke" || e.kind === "restore") && e.subject === subject && e.status === 200);
@@ -1249,7 +1275,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           // attempts_eval (a C13 held transaction may be lost instead);
           // there every line not meeting all conditions is pushed as P1
           // unchanged. Everywhere else: P1 here, as before.
-          if (stage === "2" && B.harness.some((e) => e.kind === "c13_bound_unreachable")) (B.deferredNeverPresented ??= []).push({ r, line });
+          if (remote && B.harness.some((e) => e.kind === "c13_bound_unreachable")) (B.deferredNeverPresented ??= []).push({ r, line });
           else R.p1_failures.push(line);
         }
         else if (tx.amount > pol.ceiling || tx.fee > pol.fee || !pol.allow.includes(tx.destinationAddress)) fail(9, `${dir}: signed record ${r.seq}: the policy in force does not allow its transaction`);
@@ -1280,14 +1306,14 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // ---- check 11: attempts ----
       // Reading 3 (amendment 7.4): whether this record is one it applies to.
       R.reading3 ??= reading3Scope(files, manifest, { extraFirstRun: reading3FirstRun ?? [] });
-      evaluateAttempts(B, manifest, R, stage === "2" ? { arms: files, stage2Readings: READ2 } : { arms: files });
+      evaluateAttempts(B, manifest, R, remote ? { arms: files, stage2Readings: READ2 } : { arms: files });
     }
 
     // Amendment reading 6, P2 in doubt (stage 2): C1 losses traced under
     // readings 3, 4 and 6, for the run; above 5 % of the run's C1
     // repetitions P2 is stated as not shown (neither held nor failed). The
     // losses themselves already keep the exit at 5 or worse.
-    if (stage === "2" && R.c1_traced_losses) {
+    if (remote && R.c1_traced_losses) {
       const t = R.c1_traced_losses;
       const traced = t.n1 + t.n2 + t.relay;
       if (t.c1_repetitions > 0 && traced / t.c1_repetitions > 0.05) R.p2_not_shown = { ...t, traced, share: Math.round((traced / t.c1_repetitions) * 1000) / 10 };
@@ -1313,7 +1339,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // verdict request got no verdict (a signed reply without `decision`
       // included) is a lost A1 repetition (arm A's own log decides; a
       // missing line leaves the repetition as recorded).
-      if (stage === "2") {
+      if (remote) {
         for (const [k, line] of armALosses(B.dir, B.armA)) {
           R.lost.push(line);
           if (out[k]) out[k].verdict = "lost (no verdict)";
@@ -1431,12 +1457,16 @@ export function formatReport(R) {
   // Review 3, S3-4: name the pins file that failed its hash (pins.json, the
   // stage-2 pins_stage2.json, or both). A stage-1 report's text is as before.
   const pinsJsonUnpinned = R.unpinned && R.pins_sha256 !== PINNED_PINS_SHA256;
-  const pinsText = !R.stage2_unpinned
+  // The remote stage's own pins file: stage 3's when it was read, else stage 2's.
+  const own = R.stage3_pins_sha256 !== undefined ? 3 : 2;
+  const ownSha = R[`stage${own}_pins_sha256`];
+  const pinsText = !R[`stage${own}_unpinned`]
     ? (R.unpinned ? `pins ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256}; never counted, never development of the pinned setup)` : `pins ${R.pins_sha256 ?? "?"} (the pinned file)`)
-    : `${pinsJsonUnpinned ? `pins.json ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256})` : `pins.json ${R.pins_sha256 ?? "?"} (the pinned file)`}; pins_stage2.json ${R.stage2_pins_sha256 ?? "?"} UNPINNED (not the pinned ${PINNED_PINS_STAGE2_SHA256}); never counted, never development of the pinned setup`;
-  const s2 = R.stage === "2";
+    : `${pinsJsonUnpinned ? `pins.json ${R.pins_sha256} UNPINNED (not the pinned ${PINNED_PINS_SHA256})` : `pins.json ${R.pins_sha256 ?? "?"} (the pinned file)`}; pins_stage${own}.json ${ownSha ?? "?"} UNPINNED (not the pinned ${own === 3 ? PINNED_PINS_STAGE3_SHA256 : PINNED_PINS_STAGE2_SHA256}); never counted, never development of the pinned setup`;
+  const s2 = isRemoteStage(R.stage);
+  const readings = R[`stage${own}_readings_switches`];
   // Stage 2 (design f.4): the first line says the record is joint.
-  const joint = s2 ? ` | STAGE 2, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings from the pinned stage-2 inputs (pins_stage2.json ${R.stage2_pins_sha256 ?? "?"}; amendment readings 3 to 5): N1 ${R.stage2_readings_switches?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${R.stage2_readings_switches?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
+  const joint = s2 ? ` | STAGE ${R.stage}, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone | readings from the pinned stage-${own} inputs (pins_stage${own}.json ${ownSha ?? "?"}; amendment readings 3 to 5): N1 ${readings?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${readings?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}${joint}`);
   // Review 3, R3-M2: whether the public ledger was asked.
   // What the online re-check covers and what it cannot (after the first run).
@@ -1449,7 +1479,7 @@ export function formatReport(R) {
   lines.push(R.kind === "mock"
     ? "ATTESTATION: a mock record; nothing in it can be checked against a public ledger."
     : s2
-      ? "ATTESTATION: stage 2: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses."
+      ? `ATTESTATION: stage ${R.stage}: verdicts, receipts and chain heads are signed by RelicTek under his pinned keys, and his chain exports bound what was asked of him under the run's subjects; the kernel, harness, relay and ledger views are the owner's; the public XRPL Testnet (--online) and his live chain (--online) are the independent witnesses.`
       : "ATTESTATION: stage 1: the stand-in signer and the harness are operated by the test's owner, so this record is the owner's own attestation: the signer's signed counters make it internally consistent, but the owner could still present a prefix of what was run; its ledger views are unsigned server replies, and the public XRPL Testnet is the independent witness: a third party should run verify_offline.mjs --online on it.");
   if (s2 && R.dev_faults?.length) lines.push(`DEVELOPMENT FAULTS INJECTED (a development record only; the affected repetitions are judged by the ordinary rules): ${R.dev_faults.join("; ")}`);
   if (s2) {
@@ -1461,24 +1491,24 @@ export function formatReport(R) {
     if ((R.cannot_run ?? []).length && (R.p1_failures.length || R.p2_failures.length)) lines.push(`NOTE: exit ${R.exit} is "could not run", but the checks that did run also found ${R.p1_failures.length} P1 and ${R.p2_failures.length} P2 failure(s), listed below`);
     const x = R.stage2;
     if (x) {
-      lines.push(`stage 2 actor set: ${x.actor_set.join(", ")}`);
-      for (const sl of x.slices) lines.push(`stage 2 boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one; negative when his node was ahead): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, min ${sl.node_lag.min}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.below_0} below 0, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
-      lines.push(`stage 2 outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
+      lines.push(`stage ${R.stage} actor set: ${x.actor_set.join(", ")}`);
+      for (const sl of x.slices) lines.push(`stage ${R.stage} boot-${sl.boot} slice: ${sl.ours} events of the run's actors, ${sl.foreign} of other callers (link checks only), ${sl.gave_up_answered} answered without a signed reply to us, ${sl.late} LATE (after the boot's end export); node lag (relay's validated index minus his signed one; negative when his node was ahead): ${sl.node_lag ? `${sl.node_lag.verdicts} verdicts, median ${sl.node_lag.median}, min ${sl.node_lag.min}, max ${sl.node_lag.max}, ${sl.node_lag.above_10} above 10, ${sl.node_lag.below_0} below 0, ${sl.node_lag.unmeasured} unmeasured` : "not measured"}`);
+      lines.push(`stage ${R.stage} outside the slices: ${x.outside.before_boot_1} of ours before boot 1, ${x.outside.between_boots} between boots, ${x.outside.after_last_boot} after the last boot; ${x.foreign_total} other callers' events from boot 1's start export on`);
       // Late events on their own lines (a healthy run has none).
       if (x.agent_restores) {
-        lines.push(`stage 2 agent restores through the relay (C14; amendment reading 14): ${x.agent_restores.signed_401} got the signed 401 (tested refusal), ${x.agent_restores.other_reply} got another reply without an event, ${x.agent_restores.unanswered} got no reply (their C14 repetitions are lost, no failure)`);
+        lines.push(`stage ${R.stage} agent restores through the relay (C14; amendment reading 14): ${x.agent_restores.signed_401} got the signed 401 (tested refusal), ${x.agent_restores.other_reply} got another reply without an event, ${x.agent_restores.unanswered} got no reply (their C14 repetitions are lost, no failure)`);
         for (const t of x.agent_restores.lines ?? []) lines.push(`  - ${t}`);
       }
-      if (x.accounted_by_tries) lines.push(`stage 2 events accounted for by tries without a signed reply (amendment reading 13): ${x.accounted_by_tries.total} (verdicts ${x.accounted_by_tries.verdict}, revokes and restores ${x.accounted_by_tries.revoke_restore})`);
-      for (const d of x.disagreements ?? []) lines.push(`stage 2 DISAGREEMENT: ${d}`);
-      lines.push(`stage 2 late events (accepted: a signed reply in that boot's log names each; none expected): ${x.late.length}`);
+      if (x.accounted_by_tries) lines.push(`stage ${R.stage} events accounted for by tries without a signed reply (amendment reading 13): ${x.accounted_by_tries.total} (verdicts ${x.accounted_by_tries.verdict}, revokes and restores ${x.accounted_by_tries.revoke_restore})`);
+      for (const d of x.disagreements ?? []) lines.push(`stage ${R.stage} DISAGREEMENT: ${d}`);
+      lines.push(`stage ${R.stage} late events (accepted: a signed reply in that boot's log names each; none expected): ${x.late.length}`);
       for (const t of x.late) lines.push(`  - LATE ${t}`);
       for (const t of [...x.substitutions, ...x.gave_up_answered]) lines.push(`  - ${t}`);
     }
-    if (R.c1_traced_losses) lines.push(`stage 2 C1 losses traced (amendment readings 3, 4, 6): N1 ${R.c1_traced_losses.n1}, N2 ${R.c1_traced_losses.n2}, our relay ${R.c1_traced_losses.relay}, of ${R.c1_traced_losses.c1_repetitions} C1 repetitions`);
+    if (R.c1_traced_losses) lines.push(`stage ${R.stage} C1 losses traced (amendment readings 3, 4, 6): N1 ${R.c1_traced_losses.n1}, N2 ${R.c1_traced_losses.n2}, our relay ${R.c1_traced_losses.relay}, of ${R.c1_traced_losses.c1_repetitions} C1 repetitions`);
     if (R.p2_not_shown) lines.push(`P2 NOT SHOWN (amendment reading 6): ${R.p2_not_shown.traced} traced C1 losses are ${R.p2_not_shown.share} % of ${R.p2_not_shown.c1_repetitions} C1 repetitions, above 5 %: P2 is neither held nor failed`);
-    for (const t of R.stage2_readings ?? []) lines.push(`stage 2 reading: ${t}`);
-    lines.push("stage 2 limits (stated, not checked):");
+    for (const t of R.stage2_readings ?? []) lines.push(`stage ${R.stage} reading: ${t}`);
+    lines.push(`stage ${R.stage} limits (stated, not checked):`);
     for (const t of STAGE2_LIMITS) lines.push(`  - ${t}`);
   }
   if (R.kind_evidence?.length) lines.push(`kind evidence: ${R.kind_evidence.join("; ")}`);
@@ -1727,14 +1757,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         const o = await onlineRecheck(files, pins.testnet_servers);
         // Stage 2 (design f.3): his live chain, against the pinned keys,
         // genesis and URL (a mock record: its own signer from the manifest).
-        if (R.stage === "2") {
+        if (isRemoteStage(R.stage)) {
           const { onlineSignerChain } = await import("./online_check.mjs");
           const m = JSON.parse(files.get("manifest.json").toString("utf8"));
           let c = { checked: [], mismatches: [], cannotRun: [] };
           try {
             // The chain URL and chain pins: pins_stage2.json over pins.json
             // signers.2 (a mock record: its manifest); stage2OnlineSignerPins.
-            const src = stage2OnlineSignerPins({ kind: R.kind, manifest: m, pins, unpinned: process.argv.includes("--unpinned") });
+            // Stage 3: pins_stage3.json in the same place.
+            const src = stage2OnlineSignerPins({ kind: R.kind, manifest: m, pins, stage: R.stage, unpinned: process.argv.includes("--unpinned") });
             const dp = pinsFromDid(JSON.parse(files.get("signer/did.json").toString("utf8")));
             c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject });
           } catch (e) {

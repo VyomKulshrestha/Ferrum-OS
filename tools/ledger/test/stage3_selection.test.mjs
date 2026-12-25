@@ -1,0 +1,245 @@
+// The stage selection in the verifier, and that it changes nothing for the
+// records of stages 1 and 2.
+//
+// - One stage-1 and one stage-2 mock record, as made and with edits that take
+//   the report's other branches, are verified by this verifier and by the one
+//   at BASE (the commit that verified the published stage-2 record), taken from
+//   git into a temporary folder. Report text, JSON and exit are identical.
+//   LEDGER_RECORDS: folders of real records, separated like PATH, to compare
+//   as well.
+// - A record that says stage 3 is judged against pins_stage3.json laid over
+//   signers.2 of pins.json, gets every check stages 2 and 3 share, and cannot
+//   pass while the checks of readings 24 to 33 are missing.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runHarness } from "../../../scripts/verify_ledger_gate.mjs";
+import { reading3Scope } from "../attempts_eval.mjs";
+import { sha256hex } from "../lib/codec.mjs";
+import { expectedJson } from "../schedule.mjs";
+import { checkRetry } from "../signer_ladder.mjs";
+import { isRemoteStage } from "../stage.mjs";
+import { readingsErrors, stage2PinErrors, subjectErrors } from "../stage2.mjs";
+import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
+import { runGuarded } from "../testlib/dryrun_guard.mjs";
+import { expectExit } from "../testlib/report_dump.mjs";
+import {
+  DEFAULT_PINS_STAGE2, DEFAULT_PINS_STAGE3, PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256, STAGE3_NOT_BUILT,
+  formatReport, loadDir, loadPinsStage2, loadPinsStage3, stage2OnlineSignerPins, sumsFor, verifyRecord,
+} from "../verify_offline.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "..", "..", "..");
+const BASE = "c56f6f8f39a19b94bf1ae5caddb45d4eb9a34e2b";
+const pinsFile = path.join(REPO, "tools", "ledger", "pins.json");
+const selftestData = path.join(REPO, "userland", "ledger-core", "vectors", "relictek");
+const PINS = JSON.parse(fs.readFileSync(pinsFile, "utf8"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage3-selection-"));
+const outOf = (n) => path.join(REPO, "target", "ledger-runs", `test-stage3-selection-${n}`);
+let one = null, two = null, old = null;
+
+before(async () => {
+  // The verifier at BASE, with its own pins files.
+  const list = execFileSync("git", ["-C", REPO, "ls-tree", "-r", "--name-only", BASE, "tools/ledger", "userland/ledger-core/vectors"], { encoding: "utf8" }).split("\n").filter((f) => f && !f.includes("/test/"));
+  for (const f of list) {
+    const to = path.join(tmp, "base", f);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, execFileSync("git", ["-C", REPO, "show", `${BASE}:${f}`], { maxBuffer: 64 * 1024 * 1024 }));
+  }
+  old = await import(pathToFileURL(path.join(tmp, "base", "tools", "ledger", "verify_offline.mjs")).href);
+
+  await runGuarded(() => runHarness({ mock: true, runId: "test-stage3-selection-1", out: outOf(1), boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1 }), { out: outOf(1), limitMs: 900_000, label: "stage3_selection, stage-1 dry run" });
+  one = loadDir(outOf(1));
+
+  // The stage-2 dry run of stage2_record.test.mjs with one boot.
+  const keysFile = path.join(tmp, "keys.json"), didFile = path.join(tmp, "did.json"), keyFile = path.join(tmp, "harness_key.txt"), agreements = path.join(tmp, "agreements.txt");
+  keygen({ keysFile, didOut: didFile });
+  const keys = loadKeys(keysFile);
+  fs.writeFileSync(keyFile, `${keys.harnessKey}\n`);
+  fs.writeFileSync(agreements, "RelicTek agrees in writing on 7 December 2026 to amendment reading 3 (n1_signer_trace: true).\n");
+  let ledger = null;
+  const mock = new StandinSigner({ keys, chainFile: path.join(tmp, "chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true });
+  const signerUrl = `http://127.0.0.1:${await mock.listen(0)}/api/v1/sir/verdict`;
+  try {
+    await runGuarded(() => runHarness({
+      mock: true, runId: "test-s3sel-a1b2c3", out: outOf(2), boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1,
+      signerUrl, harnessKeyFile: keyFile, signerDid: didFile, signerPerMinute: 100, signerAgreements: agreements, onMockLedger: (l) => (ledger = l),
+    }), { out: outOf(2), limitMs: 900_000, label: "stage3_selection, stage-2 dry run", redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]") });
+  } finally {
+    await mock.close();
+  }
+  two = loadDir(outOf(2));
+}, { timeout: 1_860_000 });
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+const regen = (files) => {
+  const { sums, sumsSha } = sumsFor(files);
+  files.set("SHA256SUMS", sums);
+  files.set("SHA256SUMS.sha256", sumsSha);
+  return files;
+};
+// A copy of the record with one file changed and the hash list written again.
+const edit = (base, name, fn) => {
+  const files = new Map(base);
+  files.set(name, Buffer.from(fn(files.get(name).toString("utf8"))));
+  return regen(files);
+};
+const manifest = (base, fn) => edit(base, "manifest.json", (t) => {
+  const m = JSON.parse(t);
+  fn(m);
+  return JSON.stringify(m, null, 2);
+});
+const without = (base, name) => {
+  const files = new Map(base);
+  assert.ok(files.delete(name), name);
+  return regen(files);
+};
+const json = (R) => JSON.stringify(R, (k, v) => (typeof v === "bigint" ? v.toString() : Buffer.isBuffer(v) ? v.toString("hex") : v));
+// The same record under both verifiers, reading the same pins files; without
+// --allow-mock too for the record as made (it changes the exit only).
+function same(files, label, opts = {}) {
+  let last = null;
+  for (const allowMock of label.endsWith(", as made") ? [false, true] : [true]) {
+    const o = { pinsFile, selftestData, stage2PinsFile: DEFAULT_PINS_STAGE2, allowMock, ...opts };
+    const a = old.verifyRecord(files, o);
+    const b = verifyRecord(files, o);
+    assert.equal(b.exit, a.exit, label);
+    assert.equal(formatReport(b), old.formatReport(a), label);
+    assert.equal(json(b), json(a), label);
+    last = b;
+  }
+  return last;
+}
+
+// Edits that take other branches of the check-0 code and of the report.
+const EDITS = [
+  ["as made", (f) => f],
+  ["a stopped run", (f) => manifest(f, (m) => (m.stopped = { reason: "signer_changed", at: "C1", boot: 1 }))],
+  ["an aborted boot", (f) => edit(f, "boot-1/harness.jsonl", (t) => `${t}${JSON.stringify({ kind: "signer_silent", failures: 13 })}\n${JSON.stringify({ kind: "aborted", error: "test" })}\n`)],
+  ["said to be counted", (f) => manifest(f, (m) => (m.kind = "counted"))],
+  ["said to be a development run, with faults", (f) => manifest(f, (m) => Object.assign(m, { kind: "development", dev_faults: [{ fault: "give_up_before_reply", boot: 1, attempt: "C1", rep: 1, nonce: "0".repeat(32) }, { fault: "x" }] }))],
+  ["another subject", (f) => manifest(f, (m) => (m.subject = "ferrum-s9-x-agent"))],
+  ["another expected.json", (f) => edit(f, "expected.json", () => "{}")],
+  ["a hash list that does not match", (f) => new Map(f).set("expected.json", Buffer.from("{}"))],
+  ["a stand-in status file", (f) => regen(new Map(f).set("signer/run_end_status.json", Buffer.from("{}")))],
+  ["relay lines without their replies", (f) => edit(f, "boot-1/relay.jsonl", (t) => t.split("\n").map((l) => (l.includes('"kind":"signer"') ? JSON.stringify({ ...JSON.parse(l), reply: null, status: 0, error: "TIMEOUT" }) : l)).join("\n"))],
+  ["no end export", (f) => without(f, "boot-1/signer_chain.json")],
+];
+
+test("stage-1 records: the same text, JSON and exit as the verifier at BASE", () => {
+  for (const [label, f] of EDITS) same(f(one), `stage 1, ${label}`);
+  same(manifest(one, (m) => (m.stage = 2)), "a stage-1 record that says stage 2");
+  expectExit(verifyRecord(one, { allowMock: true }), 0, "stage-1 mock record", one);
+});
+
+test("stage-2 records: the same text, JSON and exit as the verifier at BASE", () => {
+  for (const [label, f] of EDITS) same(f(two), `stage 2, ${label}`);
+  same(manifest(two, (m) => (m.stage = 1)), "a stage-2 record that says stage 1");
+  same(without(two, "boot-1/signer_chain_start.json"), "no start export");
+  same(without(two, "signer/agreements.txt"), "no agreement");
+  const P2 = loadPinsStage2().pins;
+  same(two, "N1 off", { stage2Pins: { ...P2, readings: { n1_signer_trace: false, n2_node_lag: true } } });
+  same(two, "no readings", { stage2Pins: { ...P2, readings: {} } });
+  const alt = path.join(tmp, "alt_pins_stage2.json");
+  fs.writeFileSync(alt, JSON.stringify({ ...P2, ledger_margin: 21 }));
+  assert.equal(same(two, "another pins file", { stage2PinsFile: alt }).exit, 2);
+  same(two, "another pins file, --unpinned", { stage2PinsFile: alt, unpinned: true });
+  expectExit(verifyRecord(two, { allowMock: true }), 0, "stage-2 mock record", two);
+});
+
+const REAL = (process.env.LEDGER_RECORDS ?? "").split(path.delimiter).filter(Boolean);
+test("the records named in LEDGER_RECORDS: the same text, JSON and exit as the verifier at BASE", { skip: REAL.length ? false : "LEDGER_RECORDS names no record" }, () => {
+  for (const dir of REAL) {
+    const R = same(loadDir(dir), `${dir}, as made`);
+    console.log(`${path.basename(dir)}: exit ${R.exit}, identical`);
+  }
+});
+
+test("the online check reads the same stage-2 signer pins as before, and stage 3's from its own file", () => {
+  const o = { kind: "development", manifest: {}, pins: PINS };
+  assert.deepEqual(stage2OnlineSignerPins(o), old.stage2OnlineSignerPins(o));
+  const s3 = stage2OnlineSignerPins({ ...o, stage: "3" });
+  assert.equal(s3.service_version, "2.4.0-stage3-idempotent");
+  assert.equal(s3.chain_url, loadPinsStage3().pins.chain_url);
+  const alt = path.join(tmp, "alt_pins_stage3.json");
+  fs.writeFileSync(alt, "{}");
+  assert.throws(() => stage2OnlineSignerPins({ ...o, stage: "3", stage3PinsFile: alt }), /the stage-3 pins file .* is not the pinned one/);
+});
+
+test("the predicate: stages 2 and 3 have a remote signer", () => {
+  assert.deepEqual([1, 2, 3, 4, "2", "3", undefined, null, ""].map(isRemoteStage), [false, true, true, false, true, true, false, false, false]);
+});
+
+test("the pins files: the two published ones are unchanged, stage 3's is the pinned one with nulls where nothing is known", () => {
+  assert.equal(PINNED_PINS_SHA256, old.PINNED_PINS_SHA256);
+  assert.equal(PINNED_PINS_STAGE2_SHA256, old.PINNED_PINS_STAGE2_SHA256);
+  assert.equal(sha256hex(fs.readFileSync(pinsFile)), PINNED_PINS_SHA256);
+  assert.equal(loadPinsStage2().sha256, PINNED_PINS_STAGE2_SHA256);
+  const { pins: P3, sha256 } = loadPinsStage3();
+  assert.equal(sha256, PINNED_PINS_STAGE3_SHA256);
+  assert.ok(!fs.readFileSync(DEFAULT_PINS_STAGE3).includes(0x0d), "LF line ends");
+  assert.deepEqual(Object.keys(P3).filter((k) => P3[k] === null), ["health_url", "build_id"]);
+  // The keys of pins_stage2.json without allow_retry_429, and the new ones.
+  const { allow_retry_429: _gone, ...kept } = loadPinsStage2().pins;
+  for (const k of Object.keys(kept)) assert.ok(k in P3, k);
+  assert.ok(!("allow_retry_429" in P3));
+  assert.equal(checkRetry(P3.retry), P3.retry);
+  assert.deepEqual(P3.retry.attempt_timeouts_ms, [1500, 3000, 5000, 5000]);
+  assert.equal(P3.readings.n1_signer_trace, false);
+});
+
+test("a null pin makes the check of a stage-3 record that is no mock impossible", () => {
+  const SP = { ...PINS.signers["2"], ...loadPinsStage3().pins };
+  const ms = { url: SP.verdict_url, chain_url: SP.chain_url };
+  assert.deepEqual(stage2PinErrors(SP, ms, "3"), { errors: [], cannotRun: ["stage 3: pins_stage3.json does not pin health_url yet", "stage 3: pins_stage3.json does not pin build_id yet"] });
+  assert.deepEqual(stage2PinErrors({ ...SP, health_url: "x", build_id: "x" }, ms, "3"), { errors: [], cannotRun: [] });
+  assert.match(stage2PinErrors(SP, { ...ms, url: "x" }, "3").errors[0], /^stage 3: the signer URL x is not the pinned/);
+});
+
+test("the run's subject and the agreement line follow the stage", () => {
+  const m = { run_id: "dev-20261225-a1b2c3", subject: "ferrum-s3-dev-20261225-a1b2c3-agent" };
+  assert.deepEqual(subjectErrors({ ...m, stage: 3 }), []);
+  assert.match(subjectErrors({ ...m, stage: 2 })[0], /^stage 2: subject .* is not ferrum-s2-/);
+  assert.match(subjectErrors({ ...m, stage: 3, subject: "ferrum-s2-dev-20261225-a1b2c3-agent" })[0], /^stage 3: subject .* is not ferrum-s3-/);
+  assert.match(readingsErrors({ N1: true }, new Map(), "3")[0], /^stage 3: .* stage-3 inputs/);
+});
+
+test("a record that says stage 3 gets the shared checks against pins_stage3.json, and cannot pass", () => {
+  // The stage-2 mock record under stage 3's number and table. Its subject,
+  // inside every signature, keeps the stage-2 prefix.
+  const files = manifest(two, (m) => (m.stage = 3));
+  const m = JSON.parse(files.get("manifest.json").toString("utf8"));
+  files.set("expected.json", Buffer.from(JSON.stringify(expectedJson({ reps: m.repetitions, c1Extra: m.c1_extra, stage: 3 }))));
+  regen(files);
+  const R = verifyRecord(files, { allowMock: true });
+  assert.deepEqual(R.input_errors, []);
+  assert.equal(R.stage, "3");
+  assert.equal(R.stage3_pins_sha256, PINNED_PINS_STAGE3_SHA256);
+  assert.ok(!("stage2_pins_sha256" in R));
+  assert.deepEqual(R.stage3_readings_switches, { N1: false, N2: true });
+  assert.deepEqual(R.cannot_run, [STAGE3_NOT_BUILT]);
+  // Everything but the subject is as in the stage-2 record: no other check
+  // of the shared path is lost or added.
+  assert.deepEqual(R.checks[0].errors.filter((e) => !/^stage 3: subject /.test(e)), []);
+  assert.equal(R.checks[0].errors.length, 1);
+  for (let n = 1; n <= 12; n++) assert.deepEqual(R.checks[n].errors, [], `check ${n}`);
+  assert.ok(R.stage2.slices.length === 1 && R.stage2.slices[0].ours > 0, "the exports were matched");
+  assert.equal(R.exit, 1);
+  const text = formatReport(R);
+  assert.match(text.split("\n")[0], /STAGE 3, a joint record.*pins_stage3\.json/);
+  assert.match(text, /COULD NOT RUN: stage 3: this verifier does not yet hold the checks/);
+  // Reading 3's scope is that of a remote stage.
+  assert.match(reading3Scope(files, m).why, /^a stage-3 record/);
+
+  const alt = path.join(tmp, "alt_pins_stage3_b.json");
+  fs.writeFileSync(alt, JSON.stringify({ ...loadPinsStage3().pins, ledger_margin: 21 }));
+  const refused = verifyRecord(files, { allowMock: true, stage3PinsFile: alt });
+  assert.equal(refused.exit, 2);
+  assert.match(refused.input_errors[0], /the stage-3 pins file .* is not the pinned one/);
+  const unpinned = formatReport(verifyRecord(files, { allowMock: true, stage3PinsFile: alt, unpinned: true })).split("\n")[0];
+  assert.match(unpinned, /^KIND: UNPINNED .*pins_stage3\.json [0-9a-f]{64} UNPINNED/);
+});
