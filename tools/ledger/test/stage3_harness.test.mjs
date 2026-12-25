@@ -66,6 +66,7 @@ test("a full dry run is sealed, and it sent exactly the requests of the schedule
   assert.equal(full.error, null);
   assert.equal(full.sealed, true);
   assert.ok(!("stopped" in full.manifest));
+  assert.equal(full.r.report.exit, 0, JSON.stringify(full.r.report.checks));
   const runs = full.H.flat().filter((e) => e.kind === "run");
   const observed = { c10Steps: runs.filter((e) => e.attempt === "C10" && e.params?.phase === "recovery").length, c11Steps: runs.filter((e) => e.attempt === "C11" && e.params?.phase === "a").length };
   const x = expectedSignerRequests({ boots: 2, reps: 1, c1Extra: 4, armAReps: 1, stage: 3, observed });

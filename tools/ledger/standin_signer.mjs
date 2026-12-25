@@ -445,13 +445,15 @@ export class StandinSigner {
   }
 
   // The policy for one request. mode: the `refuse` rule's answer for it (true,
-  // "429" or { signed }; it applies to an evaluation, never to a replay).
+  // "429", { signed } or { unsigned: status, error }; it applies to an
+  // evaluation, never to a replay).
   // Returns { status, bytes, keep }: keep is true for a signed verdict.
   async evaluate(body, headers, mode) {
     let r;
     if (mode) {
       this.counts.refused_by_rule = (this.counts.refused_by_rule ?? 0) + 1;
       if (Number.isInteger(mode.signed)) r = { status: mode.signed, body: this.sign({ error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", http: mode.signed, ...this.identity, storage_mode: STORAGE_MODE }, 60_000, this.now()) };
+      else if (Number.isInteger(mode.unsigned)) r = { status: mode.unsigned, body: { error: mode.error ?? "REFUSED_BY_RULE" } };
       else r = { status: 429, body: { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit } };
     } else {
       try {
