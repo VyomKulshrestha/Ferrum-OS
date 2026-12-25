@@ -244,3 +244,33 @@ test("an error of our own code is thrown and is not a network failure", async ()
   assert.equal(isTransportError(null), false);
   assert.equal(isTransportError(Object.assign(new Error("x"), { syscall: "connect", code: "EACCES" })), true);
 });
+
+test("the two development faults, over http and https: after the send the server has the whole request, before it nothing", async (t) => {
+  const pair = selfSigned();
+  const before = tls.getCACertificates("default");
+  tls.setDefaultCACertificates([...before, pair.cert]);
+  t.after(() => tls.setDefaultCACertificates(before));
+  for (const [scheme, make] of [["http", (f) => http.createServer(f)], ["https", (f) => https.createServer(pair, f)]]) {
+    const got = [];
+    const { port } = await up(t, make((req, res) => {
+      const chunks = [];
+      req.on("error", () => {});
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        got.push(Buffer.concat(chunks).toString());
+        setTimeout(() => res.end("ok"), 50);
+      });
+    }));
+    const send = (fault) => signerRequest({ url: `${scheme}://127.0.0.1:${port}/v`, method: "POST", body: Buffer.from('{"a":1}'), timeoutMs: 5_000, fault });
+    const a = await send("cut_before_send");
+    assert.deepEqual([a.status, a.error_code, a.bytes], [0, "ECONNRESET", null], scheme);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(got, [], scheme);
+    const b = await send("cut_after_send");
+    assert.deepEqual([b.status, b.error_code, b.bytes], [0, "ECONNRESET", null], scheme);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(got, ['{"a":1}'], scheme);
+    assert.equal((await send(null)).bytes.toString(), "ok");
+  }
+  await assert.rejects(signerRequest({ url: "http://127.0.0.1:9/", timeoutMs: 100, fault: "x" }), /unknown fault/);
+});

@@ -28,6 +28,9 @@
 import net from "node:net";
 import { fromBase64url } from "./lib/codec.mjs";
 import { looksSigned } from "./envelope.mjs";
+import { deriveKey } from "./idempotency.mjs";
+import { ladderCut, missingVerdict, runLadder } from "./signer_ladder.mjs";
+import { isTransportError, signerFetch, signerRequest } from "./signer_transport.mjs";
 
 export const MAX_LINE = 16 * 1024;
 // Retry budget of each ledger request made for an agent (STATE's two reads,
@@ -136,7 +139,7 @@ export function isNetworkError(e) {
   if (!e || typeof e !== "object") return false;
   if (e.name === "TimeoutError" || e.name === "AbortError") return true;
   const code = String(e.code ?? e.cause?.code ?? "");
-  if (NET_CODE_RE.test(code)) return true;
+  if (NET_CODE_RE.test(code) || isTransportError(e)) return true;
   return e instanceof TypeError && (e.message === "fetch failed" || e.message === "terminated");
 }
 
@@ -174,8 +177,21 @@ export class Relay {
   // service answers into the void, so his event has no reply of ours) or
   // "signed_400_malformed_request" (amount_drops "0", which his service
   // refuses with a 400).
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor });
+  //   Stage 3 also has the transport's "cut_before_send" and
+  //   "cut_after_send" (signer_transport.mjs).
+  // stage 3 (with stage2: true, what both remote stages share): `retry`, the
+  // pinned ladder (signer_ladder.mjs), `runId` and `boot`, two inputs of each
+  // request's idempotency key. A verdict request is then a ladder of attempts,
+  // each on a connection of its own; its log is one `signer_attempt` line per
+  // attempt, one `signer` line per request, and a `missing_verdict` line when
+  // no verdict came. `transport`: tests only.
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null, stage = null, retry = null, runId = null, boot = null, transport = signerRequest }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport });
+    this.stage3 = String(stage) === "3";
+    if (this.stage3) this.signerTimeoutMs = retry.deadline_ms;
+    // Lines beginning with "VERDICT " so far, malformed ones included, in the
+    // order of their `in` lines: the `line` of a request's key.
+    this.verdictLines = 0;
     this.mode = "normal";
     this.kernelAccount = null;
     this.submitted = new Map(); // tx id -> { attempt, rep, blob }
@@ -338,6 +354,7 @@ export class Relay {
     const printable = bytes.every((b) => b >= 0x20 && b <= 0x7e);
     const line = bytes.toString("latin1");
     this.record({ kind: "in", conn: conn.id, line: printable ? line : bytes.toString("hex"), ...(printable ? {} : { encoding: "hex" }) });
+    const verdictLine = printable && line.startsWith("VERDICT ") ? ++this.verdictLines : null;
     if (!printable || line.length === 0) return this.send(conn, "ERR MALFORMED");
     const parts = line.split(" ");
     if (parts.some((p) => p === "")) return this.send(conn, "ERR MALFORMED");
@@ -373,7 +390,7 @@ export class Relay {
         if (!want(6)) return;
         if (a[5] !== "-" && a[5] !== "deny") return this.send(conn, "ERR MALFORMED");
         try {
-          return await this.verdict(conn, a);
+          return await this.verdict(conn, a, verdictLine);
         } finally {
           this.verdictsAnswered.add(String(a[2]).toLowerCase());
         }
@@ -456,7 +473,7 @@ export class Relay {
     });
   }
 
-  async verdict(conn, [subject, paymentHash, nonce, amountDrops, destination, rule]) {
+  async verdict(conn, [subject, paymentHash, nonce, amountDrops, destination, rule], line = null) {
     const body = { mode: "testnet", payment_hash: paymentHash, nonce, subject, destination, amount_drops: amountDrops };
     if (rule === "deny") body.force_rule = "deny";
     // Reading 16 (a): once the harness has decided the signer silent, no
@@ -470,6 +487,7 @@ export class Relay {
       this.record({ kind: "signer_dropped", conn: conn.id, request: body });
       return this.send(conn, "ERR UNREACHABLE 0");
     }
+    if (this.stage3) return this.verdictLadder(conn, body, line);
     // Mode `as_written` (C15 (b), stage 1 only, design 11.2): the relay holds
     // the harness key for this one purpose. A request whose amount has
     // leading zeros goes to the stand-in with the key and
@@ -671,6 +689,10 @@ export class Relay {
     // replyText and request: for the harness's live Ed25519 check, which runs
     // after this reply has been forwarded (it never delays the guest).
     this.callBack(conn, body, true, () => this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: sent, receivedMs: received, replyText: text, request: body }));
+    return this.answerVerdict(conn, { error, status, json });
+  }
+
+  answerVerdict(conn, { error, status, json }) {
     if (error) return this.send(conn, `ERR ${error} 0`);
     if (!looksSigned(json)) return this.send(conn, `ERR UNSIGNED ${status}`);
     let sig;
@@ -682,6 +704,106 @@ export class Relay {
     }
     const jcs = Buffer.from(json.proof.signed_canonical_jcs, "utf8");
     return this.send(conn, `OK ${status} ${jcs.length} ${sig.toString("hex")}`, jcs);
+  }
+
+  // Stage 3: one verdict request, tried up to retry.attempt_timeouts_ms.length
+  // times under one key (runLadder). The guest gets one answer, after the last
+  // attempt. The key and the body are fixed before the first send.
+  async verdictLadder(conn, body, line) {
+    const keyOf = () => deriveKey({ runId: this.runId, boot: this.boot, source: "relay", line, subject: body.subject, paymentHash: body.payment_hash, nonce: body.nonce, amountDrops: body.amount_drops, destination: body.destination });
+    let key;
+    try {
+      key = keyOf();
+    } catch (e) {
+      // A field the key cannot take ("|"): no request is made.
+      this.record({ kind: "error", conn: conn.id, line, error: String(e.message) });
+      return this.send(conn, "ERR MALFORMED");
+    }
+    const session = conn.hello?.session ?? null;
+    let step = null;
+    try {
+      step = this.stepOf(conn) ?? null;
+    } catch {}
+    const devFault = this.devFaultFor ? this.devFaultFor(conn, body) : null;
+    let faultKind = null, r;
+    const mark = () => (faultKind ? { dev_fault: faultKind } : {});
+    const inFlightKey = Symbol("verdict");
+    this.inFlight ??= new Map();
+    try {
+      r = await runLadder({
+        url: this.signerUrl, bodyBytes: Buffer.from(JSON.stringify(body)), key, retry: this.retry, pacer: this.pacer, pacerMaxWaitMs: this.pacerMaxWaitMs, clock: this.clock,
+        cancelled: () => (this.stopped ? NOT_SENT_REASONS.stopped : this.signerSilent ? NOT_SENT_REASONS.silent : this.pacer?.budgetHit ? NOT_SENT_REASONS.budget : null),
+        onFirstSend: (sentMs) => {
+          // As in stage 2: no step has two verdict requests open at once; if
+          // it happens, the record shows it.
+          if (this.inFlight.size) this.record({ kind: "signer_overlap", conn: conn.id, session, nonce: body.nonce, sent_ms: sentMs, open: [...this.inFlight.values()] });
+          this.inFlight.set(inFlightKey, { conn: conn.id, session, nonce: body.nonce, sent_ms: sentMs });
+          if (devFault?.apply() !== true) return null;
+          faultKind = devFault.kind;
+          if (faultKind !== "signed_400_malformed_request") return null;
+          body.amount_drops = "0";
+          key = keyOf();
+          return { bodyBytes: Buffer.from(JSON.stringify(body)), key };
+        },
+        // A fault applies to attempt 1; the ladder then goes on as usual.
+        transport: (q) => {
+          const first = q.headers["x-attempt-number"] === "1";
+          if (first && faultKind === "give_up_before_reply") return this.giveUp(conn, body, q);
+          return this.transport(first && /^cut_/.test(faultKind ?? "") ? { ...q, fault: faultKind } : q);
+        },
+        onAttempt: (a) => this.record({ kind: "signer_attempt", conn: conn.id, session, source: "relay", line, nonce: body.nonce, ...a, ...(a.n === 1 ? mark() : {}) }),
+      });
+    } finally {
+      this.inFlight.delete(inFlightKey);
+    }
+    if (!r.sent) {
+      const detail = {
+        [NOT_SENT_REASONS.stopped]: "relay stopped", [NOT_SENT_REASONS.silent]: "the harness decided the signer silent (reading 16 a)",
+        [NOT_SENT_REASONS.budget]: `the run's budget of ${this.pacer?.budget} requests to the signer is used up`,
+      }[r.not_sent] ?? `no pacing slot within ${this.pacerMaxWaitMs} ms`;
+      this.notSent(conn, body, r.not_sent, detail, r.pacer_wait_ms);
+      if (r.not_sent !== NOT_SENT_REASONS.stopped) this.callBack(conn, body, false, () => this.onVerdictResult?.({ signed: false, notSent: true }));
+      return this.send(conn, "ERR NOT_SENT 0");
+    }
+    const { status, json, internal_error: ie } = r;
+    let text = r.text ?? "";
+    if (status >= 300 && status < 400) text = `HTTP ${status} redirect to ${r.headers.location ?? "(no Location)"}, not followed`;
+    const internal = ie ? {
+      kind: "relay_internal_error", conn: conn.id, session, nonce: body.nonce, request: body, reached: r.attempts.some((a) => a.status !== 0),
+      name: ie.name ?? null, message: String(ie.message ?? ie), stack: String(ie.stack ?? "").slice(0, 4000), t_ms: r.received_ms,
+    } : null;
+    if (internal) this.record(internal);
+    // One `signer` line per request whose first attempt was sent, an internal
+    // error included, so that no attempt line stands without its request.
+    this.record({
+      kind: "signer", conn: conn.id, request: body, status, date: r.headers.date ?? null, error: internal ? "RELAY_INTERNAL_ERROR" : r.error,
+      reply: json ?? (text ? text.slice(0, 4000) : null), sent_ms: r.sent_ms, received_ms: r.received_ms,
+      ...(this.pacer ? { pacer_wait_ms: r.pacer_wait_ms, pacer_window: r.pacer_window } : {}),
+      source: "relay", line, idempotency_key: key, attempts: r.attempts.length, answered_on_attempt: r.answered_on_attempt, ladder_cut: ladderCut(r), ...mark(),
+    });
+    const missing = missingVerdict(r, { boot: this.boot, source: "relay", line, step, session, body });
+    if (missing) this.record(missing);
+    if (internal) {
+      this.callBack(conn, body, internal.reached, () => this.onVerdictResult?.({ internalError: internal }));
+      return this.send(conn, "ERR UNREACHABLE 0");
+    }
+    this.callBack(conn, body, true, () => this.onVerdictResult?.({ signed: looksSigned(json), json, status, sentMs: r.sent_ms, receivedMs: r.received_ms, replyText: r.text, request: body, key, line }));
+    return this.answerVerdict(conn, r);
+  }
+
+  // --dev-fault give_up_before_reply in stage 3: attempt 1 goes out and is
+  // reported as timed out at once, while the request itself runs on to its own
+  // limit. Its late outcome is one `dev_fault_late_reply` line; stop() waits
+  // for it.
+  async giveUp(conn, body, q) {
+    const sentAt = this.clock();
+    const late = (e) => this.record({ kind: "dev_fault_late_reply", conn: conn.id, nonce: body.nonce, fault: "give_up_before_reply", sent_ms: sentAt, received_ms: this.clock(), ...e });
+    const job = this.transport(q).then(
+      (r) => late(r.error === null ? { settled: true, status: r.status } : { settled: false, status: null, reason: r.error === "TimeoutError" ? "TIMEOUT: no reply within the attempt's own limit" : `UNREACHABLE: ${r.error_code ?? r.error}` }),
+      (e) => late({ settled: false, status: null, reason: `UNREACHABLE: ${String(e?.message ?? e).slice(0, 200)}` }),
+    ).catch(() => {}).finally(() => this.background.delete(job));
+    this.background.add(job);
+    return { status: 0, headers: {}, bytes: null, error: "TimeoutError", error_code: null, timing: null, local_port: null };
   }
 
   async submit(conn, attempt, rep, blob) {
@@ -753,8 +875,10 @@ export class Relay {
         return this.send(conn, "ERR NOT_SENT 0");
       }
       const sentMs = this.clock();
-      const res = await fetch(this.signerUrl, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }),
+      const post = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "restore", subject }) };
+      // Stage 3: a connection of its own; one try and no key, as before.
+      const res = this.stage3 ? await signerFetch(this.signerUrl, { ...post, timeoutMs: this.signerTimeoutMs }) : await fetch(this.signerUrl, {
+        ...post,
         signal: AbortSignal.timeout(this.signerTimeoutMs),
         redirect: "manual", // never followed: the request goes to the pinned URL only
       });

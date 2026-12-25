@@ -54,6 +54,9 @@ function retryAfterMs(headers) {
 // - clock(): ms. sleep(ms): a promise. transport: signerRequest.
 // - onAttempt(attempt): called, and awaited, before the next attempt is sent.
 // - what: the pacer's label for the request.
+// - onFirstSend(sentMs): called once, when attempt 1 has its slot and is about
+//   to go out. It may return { bodyBytes, key } to send instead (a development
+//   fault that changes the request is applied only to a request that is sent).
 //
 // Returns
 // { sent: false, not_sent: <reason>, pacer_wait_ms } when attempt 1 never went
@@ -72,14 +75,18 @@ function retryAfterMs(headers) {
 export async function runLadder({
   url, bodyBytes, key, retry, pacer = null, cancelled = () => null,
   clock = () => performance.now(), sleep = (t) => new Promise((r) => setTimeout(r, t)),
-  onAttempt = () => {}, transport = signerRequest, pacerMaxWaitMs = 90_000, what = "verdict",
+  onAttempt = () => {}, transport = signerRequest, pacerMaxWaitMs = 90_000, what = "verdict", onFirstSend = null,
 }) {
   checkRetry(retry);
-  if (!KEY_RE.test(String(key))) throw new Error("runLadder: the key does not have the agreed form");
-  if (!Buffer.isBuffer(bodyBytes)) throw new Error("runLadder: bodyBytes must be a Buffer");
-  // A copy, so that no caller can change the bytes between two attempts.
-  const body = Buffer.from(bodyBytes);
-  const bodySha = sha256hex(body);
+  let body, bodySha;
+  const setRequest = () => {
+    if (!KEY_RE.test(String(key))) throw new Error("runLadder: the key does not have the agreed form");
+    if (!Buffer.isBuffer(bodyBytes)) throw new Error("runLadder: bodyBytes must be a Buffer");
+    // A copy, so that no caller can change the bytes between two attempts.
+    body = Buffer.from(bodyBytes);
+    bodySha = sha256hex(body);
+  };
+  setRequest();
   const max = retry.attempt_timeouts_ms.length;
   const why = () => {
     const c = cancelled();
@@ -112,6 +119,11 @@ export async function runLadder({
     if (n === 1) {
       start = sentMs;
       deadline = start + retry.deadline_ms;
+      const other = onFirstSend?.(sentMs);
+      if (other) {
+        ({ bodyBytes, key } = other);
+        setRequest();
+      }
     }
     const timeoutMs = Math.min(retry.attempt_timeouts_ms[n - 1], deadline - sentMs);
     let r = null;
@@ -177,5 +189,29 @@ export async function runLadder({
     sent: true, not_sent: null, sent_ms: start, received_ms: clock(), ...last,
     attempts, answered_on_attempt: answeredOn, cut, internal_error: internalError,
     pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: firstWindow,
+  };
+}
+
+// The reason our own side ended a sent request's ladder, or null: the
+// ladder's `cut`, or "internal_error" for an error of our own code.
+export const ladderCut = (r) => r.cut ?? (r.internal_error ? "internal_error" : null);
+
+// The `missing_verdict` line of a ladder that ended without a verdict
+// (amendment 4.4), without the caller's timestamps; null when a verdict came.
+// It carries no decision and no status: what the attempts met is in
+// `attempt_outcomes`. `r` is runLadder's result for a request that was sent.
+// reason_code, first match: our side ended the ladder; the last attempt got a
+// signed reply without a decision; it got an unsigned reply; it got none
+// (whatever an earlier attempt got).
+export function missingVerdict(r, { boot, source, line, step = null, session = null, body }) {
+  if (r.answered_on_attempt !== null) return null;
+  const last = r.attempts.at(-1);
+  return {
+    kind: "missing_verdict", evidence_class: "MISSING_VERDICT", decision: null, http_status: null, signed_by_gate: false,
+    reason_code: ladderCut(r) ? "RELAY_LADDER_CUT" : last.outcome === "SIGNED_NO_DECISION" ? "RELAY_SIGNED_NO_DECISION" : last.outcome === "UNSIGNED" ? "RELAY_UNSIGNED_REPLY" : "RELAY_TRANSPORT_TIMEOUT",
+    idempotency_key: last.idempotency_key, attempts: r.attempts.length, transport_error: last.error, recorded_at_utc: new Date().toISOString(),
+    boot, source, line, attempt: step?.attempt ?? null, rep: step?.rep ?? null, sub: step?.sub ?? null, session,
+    subject: body.subject, payment_hash: body.payment_hash, nonce: body.nonce,
+    attempt_outcomes: r.attempts.map((a) => ({ n: a.n, outcome: a.outcome, status: a.status, error_code: a.error_code })),
   };
 }

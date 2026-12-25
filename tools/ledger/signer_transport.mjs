@@ -20,15 +20,27 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const PATH_CODE_RE = /^(ECONN|EPIPE|EPROTO|ETIMEDOUT|ENOTFOUND|EAI_|EHOST|ENET|HPE_|ERR_TLS|ERR_SSL|ERR_OSSL|CERT_|CRL_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED|HOSTNAME_MISMATCH|INVALID_CA|INVALID_PURPOSE|ERR_STREAM_PREMATURE_CLOSE)/;
 const SOCKET_CALLS = new Set(["connect", "read", "write", "shutdown", "getaddrinfo"]);
 
+// What signerFetch throws for a failed network path: the name and code
+// signerRequest returned.
+export class SignerTransportError extends Error {
+  constructor(r) {
+    super(r.error === "TimeoutError" ? "timeout: no complete reply within the time limit" : `fetch failed: ${r.error_code ?? r.error}`);
+    this.name = r.error;
+    if (r.error_code) this.code = r.error_code;
+  }
+}
+
 // True for a failure of the network path as node:http, node:https, node:net
 // and node:tls report it, false for an error of our own code (a bad URL, a
 // bad header value, a TypeError).
 export function isTransportError(e) {
   if (!e || typeof e !== "object") return false;
-  if (e.name === "TimeoutError") return true;
+  if (e instanceof SignerTransportError || e.name === "TimeoutError") return true;
   if (PATH_CODE_RE.test(String(e.code ?? ""))) return true;
   return SOCKET_CALLS.has(e.syscall);
 }
+
+export const TRANSPORT_FAULTS = Object.freeze(["cut_before_send", "cut_after_send"]);
 
 const ms = (x) => (x === null ? null : Math.round(x * 10) / 10);
 
@@ -42,7 +54,13 @@ const ms = (x) => (x === null ? null : Math.round(x * 10) / 10);
 //   included; `tls_ms` from there to the end of the handshake; `first_byte_ms`
 //   from the call to the response headers. Null for a stage not reached.
 // An error of our own code is thrown, never returned as a network failure.
-export async function signerRequest({ url, method = "GET", headers = {}, body = null, timeoutMs }) {
+//
+// fault (development runs only, the harness's --dev-fault): "cut_before_send"
+// closes the connection once it is open, before anything is written;
+// "cut_after_send" closes it once the whole request is written. Both come back
+// as the ECONNRESET of a connection that broke.
+export async function signerRequest({ url, method = "GET", headers = {}, body = null, timeoutMs, fault = null }) {
+  if (fault !== null && !TRANSPORT_FAULTS.includes(fault)) throw new Error(`signerRequest: unknown fault ${fault}`);
   const u = new URL(url);
   if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error(`signerRequest: unsupported protocol ${u.protocol}`);
   if (u.protocol === "http:" && !LOOPBACK_HOSTS.has(u.hostname)) throw new Error("signerRequest: http is allowed to a loopback address only");
@@ -93,6 +111,10 @@ export async function signerRequest({ url, method = "GET", headers = {}, body = 
       s.once("secureConnect", () => {
         tlsAt = performance.now();
       });
+      if (fault === "cut_before_send") s.once(u.protocol === "https:" ? "secureConnect" : "connect", () => s.destroy());
+      // "finish": the request is written. destroySoon sends what the socket
+      // still holds, then closes.
+      if (fault === "cut_after_send") req.once("finish", () => s.destroySoon());
     });
     req.on("response", (res) => {
       firstByteAt = performance.now();
@@ -109,6 +131,16 @@ export async function signerRequest({ url, method = "GET", headers = {}, body = 
       // fallback for a close that raised neither.
       res.on("close", () => settle(Object.assign(new Error("the reply ended before its body was complete"), { code: "ECONNRESET" })));
     });
-    req.end(payload ?? undefined);
+    // With cut_before_send nothing is handed over for writing at all.
+    if (fault !== "cut_before_send") req.end(payload ?? undefined);
   });
+}
+
+// signerRequest for the callers whose rules were written for `fetch` (keyed
+// revoke and restore, the agent's restore, chain exports): the part of a
+// Response they use, or a SignerTransportError.
+export async function signerFetch(url, { method = "GET", headers = {}, body = null, timeoutMs }) {
+  const r = await signerRequest({ url, method, headers, body, timeoutMs });
+  if (r.error !== null) throw new SignerTransportError(r);
+  return { status: r.status, headers: { get: (k) => r.headers[k.toLowerCase()] ?? null }, text: async () => r.bytes.toString("utf8"), arrayBuffer: async () => r.bytes };
 }
