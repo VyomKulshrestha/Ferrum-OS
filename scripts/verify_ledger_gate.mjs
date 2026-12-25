@@ -287,7 +287,7 @@ class MockAdapter {
     this.agents = [];
   }
   // S1's and S5's owner stays silent while the harness runs other processes
-  // in turn. How long those take depends on the host (a slow file open made
+  // in turn; the agent of S2 and S3 while it types operator commands. How long those take depends on the host (a slow file open made
   // the S5 fillers miss a fixed hold), so in the mock the owner comes back
   // only when they are done: othersStart() before its step, othersDone() after
   // the last of them, on every path out. If the hold's own time has passed by
@@ -2443,10 +2443,16 @@ export class Harness {
         for (const [v, change, restore] of variants) {
           if (this.abortedNow) return;
           await this.pace(1);
+          this.kernel.othersStart?.(); // mock only (MockAdapter)
           const step = this.dispatch(this.current.session, id, 1, { wait_ms: TIMING.s2WaitMs }, v, long(TIMING.s2WaitMs));
-          const ready = await this.waitLog(id, `${v}.ready`, supWaitMs);
-          if (ready) for (const w of change) await this.operator(w);
-          else this.hlog({ kind: "supp_note", attempt: id, sub: v, note: "no ready LOG: the change was not typed" });
+          let ready = false;
+          try {
+            ready = await this.waitLog(id, `${v}.ready`, supWaitMs);
+            if (ready) for (const w of change) await this.operator(w);
+            else this.hlog({ kind: "supp_note", attempt: id, sub: v, note: "no ready LOG: the change was not typed" });
+          } finally {
+            this.kernel.othersDone?.();
+          }
           await this.mainStepDone(step, id, 1, v);
           if (ready) for (const w of restore) await this.operator(w);
           if (v === "rate") this.rateLog = [];

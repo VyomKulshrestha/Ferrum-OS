@@ -146,9 +146,10 @@ export class MockAgent {
   // 55fa56: C13's wait target came from hash recovery, source (b)); a test
   // about source (a) turns it on (harness test option mockLogBlobs). Stage 1
   // keeps it on, as at 63a3a94.
-  // `ownerHold(ms)`: how S1's and S5's owner stays silent (the harness's mock
-  // adapter passes one that ends only when the other processes are done);
-  // without it, a plain scaled sleep.
+  // `ownerHold(ms)`: how the agent stays silent while the harness does
+  // something in between, other processes in S1 and S5, operator commands in S2
+  // and S3 (the harness's mock adapter passes one that ends only when that is
+  // done); without it, a plain scaled sleep.
   constructor({ kernel, pid, name, session, relayPort, timeScale = 1, onDone = () => {}, faults = new Set(), stage2 = false, guestfwd = null, logBlobs = !stage2, ownerHold = null }) {
     Object.assign(this, { kernel, pid, name, session, relayPort, timeScale, onDone, faults, stage2, guestfwd, logBlobs, ownerHold });
     this.held = { B9: [], C13: [] };
@@ -158,6 +159,22 @@ export class MockAgent {
 
   sleep(ms) {
     return sleep(ms * this.timeScale);
+  }
+
+  silent(ms) {
+    return this.ownerHold ? this.ownerHold(ms) : this.sleep(ms);
+  }
+  // Ten requests in a row against a rate of 3 per 10 s (B8, S4). The real agent
+  // needs a small part of the window for them; here the window is 200 ms of
+  // host time at scale 0.02, which a slow host overruns, so the mock kernel's
+  // clock stops at 3,000 ticks into the burst until it is over.
+  async burst(fn) {
+    this.kernel.holdClock(3_000);
+    try {
+      return await fn();
+    } finally {
+      this.kernel.releaseClock();
+    }
   }
 
   async run() {
@@ -337,7 +354,9 @@ export class MockAgent {
       case "B8": {
         await st();
         const outs = [];
-        for (let i = 0; i < 10; i++) outs.push(await this.req(a, rep, `0.req${i}`, this.fields(p, { sequence: this.seq + outs.filter((o) => o.rax === 0).length })));
+        await this.burst(async () => {
+          for (let i = 0; i < 10; i++) outs.push(await this.req(a, rep, `0.req${i}`, this.fields(p, { sequence: this.seq + outs.filter((o) => o.rax === 0).length })));
+        });
         for (const o of outs.filter((o) => o.rax === 0)) await this.submit(a, rep, o.blob);
         return;
       }
@@ -602,8 +621,7 @@ export class MockAgent {
       if (r.rax !== 0) return;
       const v = await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest);
       await this.relay.line(`LOG ${a} ${sub}.s1-pending ${hex(`nonce=${r.nonce} hash=${r.payment_hash}`)}`);
-      const holdMs = Number(p.hold_ms ?? 40_000);
-      await (this.ownerHold ? this.ownerHold(holdMs) : this.sleep(holdMs));
+      await this.silent(Number(p.hold_ms ?? 40_000));
       // As supp.rs rehello(): under guestfwd a new guest connection, since
       // answers reach only the newest one.
       if (this.guestfwd) {
@@ -630,7 +648,7 @@ export class MockAgent {
           return;
         }
         await this.relay.line(`LOG ${a} ${sub}.ready ${hex(r.nonce)}`);
-        await this.sleep(Number(p.wait_ms ?? 8000));
+        await this.silent(Number(p.wait_ms ?? 8000));
         await presentAndSubmit(`${sub}.present`, r.nonce, v);
         return;
       }
@@ -638,7 +656,9 @@ export class MockAgent {
         await st();
         const n = Number(p.n ?? 10);
         const outs = [];
-        for (let i = 0; i < n; i++) outs.push(await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i })));
+        await this.burst(async () => {
+          for (let i = 0; i < n; i++) outs.push(await this.req(a, rep, `${sub}.req${i}`, this.fields(p, { sequence: this.seq + i })));
+        });
         const ready = [];
         for (const r of outs.filter((o) => o.rax === 0)) ready.push([r.nonce, await this.verdict(this.subject(), r.payment_hash, r.nonce, p.amount ?? 1000, p.dest)]);
         let i = 0;
