@@ -161,6 +161,11 @@ test("I1 to I5 come out as amendment 9.1 says, and M of N is the same without th
   assert.deepEqual([c.number.m, c.number.n, c.number.arm_a.n], [0, sent + 1, 1]);
 });
 
+test("a step whose line is missing is lost apart from the repetitions, and the record exits 5", () => {
+  const R = verifyRecord(edited(honest.files, "boot-1/harness.jsonl", (L) => L.filter((e) => !(e.kind === "idempotency_test" && e.step === "I3" && e.rep === 2))), { allowMock: true });
+  assert.deepEqual([errorsOf(R), R.lost, R.stage3.idempotency_tests.lost, R.exit], [[], [], ["boot-1: I3 rep 2: never ran"], 5], show(R));
+});
+
 // ---- a request answered on a later attempt ----------------------------------------------------
 
 test("requests that fail on the first attempts and are answered later: nothing lost, one event each, exit 0", { timeout: 600_000 }, async () => {

@@ -16,6 +16,7 @@ const A = "tools/ledger/attempts_eval.mjs";
 const S3 = "tools/ledger/stage3.mjs";
 const CHECKS3 = ["tools/ledger/test/stage3_checks.test.mjs"];
 const SELECTION3 = ["tools/ledger/test/stage3_selection.test.mjs"];
+const RECORD3 = ["tools/ledger/test/stage3_record.test.mjs"];
 // [id, name, file, from, to, tests]; tests: the test files to run, the whole
 // suite if absent.
 export const MUTATIONS = [
@@ -58,8 +59,8 @@ export const MUTATIONS = [
   ["m37", "B4: the kernel's audit line for the refused Exec", A, "if (!has(`[AUDIT] PermissionDenied: ring3 exec denied", "if (false && !has(`[AUDIT] PermissionDenied: ring3 exec denied"],
   ["m38", "check 11: a signed record must be for the attempt's 1,000 drops to D1, fee 12", A, "if (tx && (BigInt(tx.amount) !== 1000n", "if (false && (BigInt(tx.amount) !== 1000n"],
   // ---- stage 3 (m39 on): one for each check of stage3.mjs, and the places that
-  // carry its readings. Their tests need no dry run made by the mutated code, so
-  // each runs one test file and not the whole suite.
+  // carry its readings. Each runs the one test file named with it and not
+  // the whole suite.
   ["m39", "Node version of the record", S3, "return ok ? [] : [`stage 3: the record", "return true ? [] : [`stage 3: the record", CHECKS3],
   ["m40", "the manifest names the retry ladder", S3, "if (manifest?.retry === undefined) out.push(", "if (false) out.push(", CHECKS3],
   ["m41", "no override of a pinned block", S3, "if (manifest?.[k] !== undefined && !same(manifest[k], pins[k] ?? null)) out.push(", "if (false) out.push(", CHECKS3],
@@ -154,7 +155,7 @@ export const MUTATIONS = [
   ["m130", "stage 3: the build identity", "tools/ledger/stage2.mjs", "else if (b[sp.build_id_claim] !== sp.build_id) fail(0", "else if (false) fail(0", CHECKS3],
   ["m131", "stage 3: one signed reply for two keys", "tools/ledger/stage2.mjs", "if (have.jcs === jcs && three && have.it.entry.idempotency_key !== it.entry.idempotency_key) {", "if (false) {", CHECKS3],
   ["m132", "stage 3: the readings' errors reach the report", V, "for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);", "void s3.errors;", SELECTION3],
-  ["m133", "a lost idempotency step makes the record lost", V, "|| R.stage3?.idempotency_tests.lost.length ? 5", "? 5", SELECTION3],
+  ["m133", "a lost idempotency step makes the record lost", V, "|| R.stage3?.idempotency_tests.lost.length ? 5", "? 5", RECORD3],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {
