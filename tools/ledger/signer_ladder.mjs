@@ -1,0 +1,181 @@
+// Stage 3: the retry ladder of one verdict request (amendment 4.2), shared by
+// the relay and arm A. Every attempt sends the same body bytes under the same
+// idempotency key on a new connection. The numbers come from the `retry`
+// block of pins_stage3.json; none is repeated here.
+//
+// The ladder logs nothing and judges no signature. It hands each attempt to
+// `onAttempt` and returns the final reply; the caller writes the lines.
+import { sha256hex } from "./lib/codec.mjs";
+import { looksSigned } from "./envelope.mjs";
+import { isVerdictReply } from "./silence.mjs";
+import { KEY_RE } from "./idempotency.mjs";
+import { signerRequest } from "./signer_transport.mjs";
+
+// Why a request was not sent, or why our own side ended a ladder early: the
+// spelling of relay.mjs NOT_SENT_REASONS.
+export const CUT_NO_SLOT = "no_slot";
+export const CUT_BUDGET = "request_budget";
+export const CUT_STOPPED = "stopped";
+
+// The wait after an unsigned 429 without a usable Retry-After.
+const DEFAULT_429_WAIT_MS = 1_000;
+// How often a wait between attempts looks at `cancelled()`.
+const POLL_MS = 50;
+
+// Throws on a `retry` block the ladder cannot follow.
+export function checkRetry(retry) {
+  const bad = (why) => {
+    throw new Error(`retry parameters: ${why}`);
+  };
+  const r = retry ?? bad("missing");
+  const list = (v) => Array.isArray(v) && v.every((x) => Number.isFinite(x) && x >= 0);
+  if (!list(r.attempt_timeouts_ms) || !r.attempt_timeouts_ms.length || r.attempt_timeouts_ms.some((x) => x <= 0)) bad("attempt_timeouts_ms must be a list of positive numbers");
+  if (!list(r.backoff_ms) || r.backoff_ms.length !== r.attempt_timeouts_ms.length - 1) bad("backoff_ms must hold one number for each gap between attempts");
+  if (!Number.isFinite(r.deadline_ms) || r.deadline_ms <= 0) bad("deadline_ms must be a positive number");
+  if (!Number.isFinite(r.min_attempt_ms) || r.min_attempt_ms <= 0) bad("min_attempt_ms must be a positive number");
+  if (!Array.isArray(r.retry_statuses) || !r.retry_statuses.every(Number.isInteger)) bad("retry_statuses must be a list of HTTP statuses");
+  if (r.new_connection !== true) bad("new_connection must be true: the transport opens a new connection for every call");
+  return r;
+}
+
+// Retry-After in seconds, as ms; null when absent, not a number, or not above
+// zero (the date form is not read, as in stage 2).
+function retryAfterMs(headers) {
+  const v = Number(headers?.["retry-after"]);
+  return Number.isFinite(v) && v > 0 ? v * 1000 : null;
+}
+
+// - url, bodyBytes (a Buffer), key: the request. retry: the pinned block.
+// - pacer: a SignerPacer (relay.mjs) or null. Every attempt takes a slot. The
+//   first one is waited for up to pacerMaxWaitMs, before the deadline starts;
+//   later ones only as long as a useful attempt still fits.
+// - cancelled(): a reason text when our side wants the ladder to end (relay
+//   stopped, signer declared silent, budget spent), else null.
+// - clock(): ms. sleep(ms): a promise. transport: signerRequest.
+// - onAttempt(attempt): called, and awaited, before the next attempt is sent.
+// - what: the pacer's label for the request.
+//
+// Returns
+// { sent: false, not_sent: <reason>, pacer_wait_ms } when attempt 1 never went
+// out, otherwise
+// { sent: true, not_sent: null, sent_ms, received_ms, status, headers, text,
+//   json, error, attempts, answered_on_attempt, cut, internal_error,
+//   pacer_wait_ms, pacer_window }
+// where sent_ms is attempt 1's send and received_ms the end of the ladder;
+// status, headers, text, json and error are the last attempt's (error is
+// null, "TIMEOUT" or "UNREACHABLE"); answered_on_attempt is the attempt that
+// brought a verdict (silence.mjs isVerdictReply) or null; cut is the reason
+// our own side ended a ladder that had another attempt left, or null;
+// internal_error is an error thrown by our own code during an attempt (never
+// a signer failure, never retried), or null; pacer_wait_ms is the sum over
+// all attempts and pacer_window attempt 1's.
+export async function runLadder({
+  url, bodyBytes, key, retry, pacer = null, cancelled = () => null,
+  clock = () => performance.now(), sleep = (t) => new Promise((r) => setTimeout(r, t)),
+  onAttempt = () => {}, transport = signerRequest, pacerMaxWaitMs = 90_000, what = "verdict",
+}) {
+  checkRetry(retry);
+  if (!KEY_RE.test(String(key))) throw new Error("runLadder: the key does not have the agreed form");
+  if (!Buffer.isBuffer(bodyBytes)) throw new Error("runLadder: bodyBytes must be a Buffer");
+  // A copy, so that no caller can change the bytes between two attempts.
+  const body = Buffer.from(bodyBytes);
+  const bodySha = sha256hex(body);
+  const max = retry.attempt_timeouts_ms.length;
+  const why = () => {
+    const c = cancelled();
+    return c ? (typeof c === "string" ? c : CUT_STOPPED) : null;
+  };
+
+  // One pacer slot: { reason } is null when it was granted.
+  let pacerWaitMs = 0;
+  const slot = async (maxWaitMs) => {
+    if (why()) return { reason: why(), wait_ms: 0, window: null };
+    if (!pacer) return { reason: null, wait_ms: null, window: null };
+    const t = clock();
+    const info = {};
+    const got = await pacer.take({ maxWaitMs, cancelled: () => why() !== null, what, info });
+    const waited = clock() - t;
+    pacerWaitMs += waited;
+    let reason = why();
+    if (!got) reason ??= pacer.budgetHit ? CUT_BUDGET : pacer.stopped ? CUT_STOPPED : CUT_NO_SLOT;
+    return { reason, wait_ms: Math.round(waited), window: info.window ?? null };
+  };
+
+  let taken = await slot(pacerMaxWaitMs);
+  if (taken.reason) return { sent: false, not_sent: taken.reason, pacer_wait_ms: Math.round(pacerWaitMs) };
+
+  const firstWindow = taken.window;
+  const attempts = [];
+  let start = null, deadline = null, last = null, cut = null, internalError = null, answeredOn = null;
+  for (let n = 1; ; n++) {
+    const sentMs = clock();
+    if (n === 1) {
+      start = sentMs;
+      deadline = start + retry.deadline_ms;
+    }
+    const timeoutMs = Math.min(retry.attempt_timeouts_ms[n - 1], deadline - sentMs);
+    let r = null;
+    try {
+      r = await transport({
+        url, method: "POST", body, timeoutMs,
+        headers: { "content-type": "application/json", "x-idempotency-key": key, "x-attempt-number": String(n) },
+      });
+    } catch (e) {
+      internalError = e;
+    }
+    const receivedMs = clock();
+    const whole = r !== null && r.error === null;
+    const text = whole ? r.bytes.toString("utf8") : null;
+    let json = null;
+    if (whole) {
+      try {
+        json = JSON.parse(text);
+      } catch {}
+    }
+    const signed = looksSigned(json);
+    const outcome = internalError ? "INTERNAL_ERROR"
+      : !whole ? (r.error === "TimeoutError" ? "TIMEOUT" : "UNREACHABLE")
+      : isVerdictReply(json) ? "VERDICT"
+      : signed ? "SIGNED_NO_DECISION" : "UNSIGNED";
+    if (outcome === "VERDICT") answeredOn = n;
+    const h = r?.headers ?? {};
+    last = { status: r?.status ?? 0, headers: h, text, json, error: outcome === "TIMEOUT" || outcome === "UNREACHABLE" ? outcome : null };
+    const attempt = {
+      n, idempotency_key: key, body_sha256: bodySha, sent_ms: sentMs, received_ms: receivedMs, timeout_ms: timeoutMs,
+      outcome, status: last.status, error: internalError ? (internalError.name ?? "Error") : r.error, error_code: r?.error_code ?? null,
+      replay_header: h["x-idempotency-replay"] ?? null, version_header: h["x-service-version"] ?? null,
+      date: h.date ?? null, retry_after: h["retry-after"] ?? null,
+      reply_text: text, reply_sha256: whole ? sha256hex(r.bytes) : null,
+      local_port: r?.local_port ?? null, connect_ms: r?.timing?.connect_ms ?? null, tls_ms: r?.timing?.tls_ms ?? null, first_byte_ms: r?.timing?.first_byte_ms ?? null,
+      pacer_wait_ms: taken.wait_ms, pacer_window: taken.window,
+    };
+    attempts.push(attempt);
+    await onAttempt(attempt);
+
+    // Retried: a failed network path, and an unsigned reply with a status of
+    // the list. Every other reply ends the ladder, a signed one whatever its
+    // status.
+    const failed = last.error !== null || (outcome === "UNSIGNED" && retry.retry_statuses.includes(last.status));
+    if (!failed || n === max) break;
+    const asked = whole ? retryAfterMs(h) ?? (last.status === 429 ? DEFAULT_429_WAIT_MS : 0) : 0;
+    const until = clock() + Math.max(retry.backoff_ms[n - 1], asked);
+    // No useful attempt fits after the wait: the ladder ends now.
+    if (deadline - until < retry.min_attempt_ms) break;
+    while ((cut = why()) === null && clock() < until) await sleep(Math.min(POLL_MS, until - clock()));
+    if (cut) break;
+    const room = deadline - clock() - retry.min_attempt_ms;
+    if (room < 0) break;
+    taken = await slot(room);
+    // A slot granted too late for a useful attempt counts as none.
+    if (!taken.reason && deadline - clock() < retry.min_attempt_ms) taken.reason = CUT_NO_SLOT;
+    if (taken.reason) {
+      cut = taken.reason;
+      break;
+    }
+  }
+  return {
+    sent: true, not_sent: null, sent_ms: start, received_ms: clock(), ...last,
+    attempts, answered_on_attempt: answeredOn, cut, internal_error: internalError,
+    pacer_wait_ms: Math.round(pacerWaitMs), pacer_window: firstWindow,
+  };
+}
