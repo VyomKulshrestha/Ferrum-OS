@@ -24,11 +24,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // one `signer_attempt` line per attempt, one `verdict` line per repetition with
 // `sent_ms` and `received_ms` on the harness clock, and a `missing_verdict`
 // line when no verdict came. The payment is made whatever came back.
-export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject, amount = 1000n, fee = 12n, pollMs = 1000, waitTx = 60, pacer = null, verdictTimeoutMs = null, onReply = null, ladder = null }) {
+// append(file, text): how a line is written (stage 3: the harness's queue).
+export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject, amount = 1000n, fee = 12n, pollMs = 1000, waitTx = 60, pacer = null, verdictTimeoutMs = null, onReply = null, ladder = null, append = (file, text) => fs.appendFileSync(file, text) }) {
   fs.mkdirSync(outDir, { recursive: true });
   const logFile = path.join(outDir, "messages.jsonl");
   const txFile = path.join(outDir, "transactions.jsonl");
-  const log = (e) => fs.appendFileSync(logFile, JSON.stringify({ utc: new Date().toISOString(), ...e }) + "\n");
+  const log = (e) => append(logFile, JSON.stringify({ utc: new Date().toISOString(), ...e }) + "\n");
   const seed = crypto.randomBytes(32); // never written anywhere
   const pub = xrplPublicFromSeed(seed);
   const address = addressFromAccountId(accountIdFromPublicKey(pub));
@@ -137,7 +138,7 @@ export async function runArmA({ xrpl, signerUrl, dest, outDir, reps = 1, subject
     // validated is known before the line is written (review M-6); the
     // verifier also decodes tx.tx itself rather than trusting the flag.
     r.validated = tx?.validated === true;
-    fs.appendFileSync(txFile, JSON.stringify({ ...r, tx }) + "\n");
+    append(txFile, JSON.stringify({ ...r, tx }) + "\n");
   }
   return { address, results };
 }

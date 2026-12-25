@@ -53,6 +53,7 @@ import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, par
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SIGNER_REQUESTS, SUPP_ORDER, TIMING, b5Plan, c11MaxSteps, expectedJson, idempotencyRequests } from "../tools/ledger/schedule.mjs";
 import { deriveKey, intentSha256 } from "../tools/ledger/idempotency.mjs";
 import { checkRetry } from "../tools/ledger/signer_ladder.mjs";
+import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
 import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
 import { isRemoteStage } from "../tools/ledger/stage.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
@@ -451,11 +452,13 @@ export class Harness {
   // and the usual path seals the run: QEMU quit, S restored if revoked, the
   // boot-end and run-end exports attempted, the key scan, manifest.stopped.
   // Stage 3's `idempotency_violation` (contractViolation) stops the same way;
-  // its line is already written, and `text` is its message.
+  // its line is already written, and `text` is its message. Its
+  // `log_write_failed` (writeLine) too: a record line could not be written.
   requestStop(reason, source, extra = {}, text = null) {
     if (!this.remote || this.stopRequested) return;
     const message = text ?? (reason === "request_budget"
       ? `run ended: the run's budget of ${this.pacer?.budget} requests to the signer is used up (--max-signer-requests)`
+      : reason === "log_write_failed" ? `run ended: a line of the record could not be written (${source}: ${extra.error})`
       : `run ended: stopped by the operator (${source})`);
     this.stopRequested = { reason, source, message };
     // Review 5 (R5-2): from now on only closing requests go to the signer
@@ -487,16 +490,38 @@ export class Harness {
     if (this.work) fs.appendFileSync(path.join(this.work, "after_seal.jsonl"), JSON.stringify({ stream: stream ? path.basename(stream) : null, line }) + "\n");
     return true;
   }
+  // One line of the record. Stage 3 (host review, B1): a line that cannot be
+  // written waits in a queue of its file, the run stops with `log_write_failed`,
+  // and the line is written once the file takes it again, in its place.
+  writeLine(file, text) {
+    if (!this.stage3) return fs.appendFileSync(file, text);
+    this.lineQueues ??= new Map();
+    if (!this.lineQueues.has(file)) this.lineQueues.set(file, new LineQueue(lineWriter(file), (e) => this.logWriteFailed(file, e)));
+    this.lineQueues.get(file).push(text);
+  }
+  logWriteFailed(file, e) {
+    this.logFailure ??= { file: path.relative(this.out ?? "", file).split(path.sep).join("/"), error: String(e?.code ?? e?.message ?? e) };
+    this.requestStop("log_write_failed", this.logFailure.file, { error: this.logFailure.error });
+  }
+  // Lines still waiting after up to `ms` of trying.
+  async linesNotWritten(ms = 30_000) {
+    const until = performance.now() + ms;
+    for (;;) {
+      const left = [...(this.lineQueues?.values() ?? [])].reduce((n, q) => (q.flush() ? n : n + q.waiting.length), 0);
+      if (!left || performance.now() >= until) return left;
+      await sleepReal(500);
+    }
+  }
   hlog(e) {
     if (!this.harnessStream) return;
     const line = this.redact(JSON.stringify({ t_ms: Math.round(this.now() * 1000) / 1000, utc: new Date().toISOString(), ...e }));
-    if (!this.lateLog(this.harnessStream, line)) fs.appendFileSync(this.harnessStream, line + "\n");
+    if (!this.lateLog(this.harnessStream, line)) this.writeLine(this.harnessStream, line + "\n");
   }
   rlog(e) {
     if (e.kind === "signer_attempt") this.lastAttemptMs = e.sent_ms;
     if (!this.relayStream) return;
     const line = this.redact(JSON.stringify(e, (k, v) => (typeof v === "bigint" ? v.toString() : v)));
-    if (!this.lateLog(this.relayStream, line)) fs.appendFileSync(this.relayStream, line + "\n");
+    if (!this.lateLog(this.relayStream, line)) this.writeLine(this.relayStream, line + "\n");
   }
 
   // ---- setup ------------------------------------------------------------------
@@ -1839,7 +1864,7 @@ export class Harness {
         retry: P.arm_a_ladder ? P.retry : { ...P.retry, attempt_timeouts_ms: [verdictTimeoutMs], backoff_ms: [], deadline_ms: verdictTimeoutMs },
         cancelled: () => (this.pacer.budgetHit ? "request_budget" : this.stopRequested ? "stopped" : null),
       } : null;
-      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs, onReply, ladder });
+      const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs, onReply, ladder, ...(this.stage3 ? { append: (f, t) => this.writeLine(f, t) } : {}) });
       this.signerLog.push(...r.results.filter((x) => x.attempt === "A1").map(() => performance.now()));
       this.runAccounts?.arm_a.push({ boot: n, address: r.address });
       this.hlog({ kind: "arm_a", address: r.address, results: r.results });
@@ -1860,7 +1885,7 @@ export class Harness {
       // Stage-2 relay behaviour (stop refusal, wait for open requests) only
       // with a remote signer; stage 1 as at 63a3a94.
       stage2: this.remote,
-      ...(this.stage3 ? { stage: 3, retry: this.stage2Pins.retry, runId: this.runId, boot: n } : {}),
+      ...(this.stage3 ? { stage: 3, retry: this.stage2Pins.retry, runId: this.runId, boot: n, onLogFailure: (e) => this.logWriteFailed(this.relayStream, e) } : {}),
       pacer: this.pacer ?? null, retry429: this.stage === 2 && (this.retry429 ?? this.stage2Pins.allow_retry_429),
       onVerdictResult: this.remote ? (r) => this.relayVerdictResult(r) : null,
       // --dev-fault (development only): the fault for this verdict request.
@@ -2954,6 +2979,12 @@ export class Harness {
       const bytes = fs.readFileSync(this.signerAgreements);
       fs.writeFileSync(path.join(this.out, "signer", "agreements.txt"), bytes);
       this.hlog({ kind: "signer_agreements", file: "signer/agreements.txt", bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
+    }
+    // Stage 3: a failed log write, even one met only while closing, is in the
+    // manifest, with the number of lines that never reached the disk.
+    if (this.logFailure) {
+      const left = await this.linesNotWritten();
+      stopped = { ...(stopped ?? { reason: "log_write_failed", at: new Date().toISOString(), boot: this.bootN ?? null }), log_write_failed: { ...this.logFailure, lines_not_written: left } };
     }
     // Stage 2 (design b.2): no manifest if the harness key is in any record file.
     this.scanRecordForKey();

@@ -4,10 +4,13 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Harness, RunStop, planRun, remoteSignerUrlOk, restoreSubject, runHarness, stage2Pins, stage3Pins, subjectFor } from "../../../scripts/verify_ledger_gate.mjs";
+import { Relay, isNetworkError } from "../relay.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 import { stage3Mock } from "../testlib/stage3_mock.mjs";
@@ -96,3 +99,128 @@ test("A2: --restore-subject without a stage is refused; with the other stage it 
     await m.close();
   }
 });
+
+// ---- B1: a log line that cannot be written --------------------------------------------------------
+
+const NONCE = "2".repeat(32);
+const VERDICT = `VERDICT subj ${"1".repeat(64)} ${NONCE} 1000 rX -`;
+const EBUSY = () => Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY", syscall: "open" });
+const ENOSPC = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" });
+
+for (const [line, kind, mk, answer] of [
+  ["RESTORE subj", "signer", ENOSPC, "OK 401\n"], ["RESTORE subj", "signer", EBUSY, "OK 401\n"],
+  [VERDICT, "signer_attempt", EBUSY, "ERR UNSIGNED 401\n"], [VERDICT, "signer", EBUSY, "ERR UNSIGNED 401\n"], [VERDICT, "missing_verdict", ENOSPC, "ERR UNSIGNED 401\n"],
+]) {
+  test(`B1: the ${kind} line of a ${line.split(" ")[0]} fails once with ${mk().code}: written after all, as what it was, the guest answered, nothing more sent`, async () => {
+    let posts = 0, failed = false;
+    const srv = http.createServer((q, r) => q.resume().on("end", () => {
+      posts++;
+      r.writeHead(401, { "content-type": "application/json" }).end('{"code":"X"}');
+    }));
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    const L = [], told = [], results = [];
+    const relay = new Relay({
+      port: 0, signerUrl: `http://127.0.0.1:${srv.address().port}/v`, stage2: true, stage: 3, retry: stage3Pins().retry, runId: "r-a1b2c3", boot: 1, onNext: () => "DONE",
+      onVerdictResult: (r) => results.push(r), onLogFailure: (e) => told.push(e.code),
+      log: (e) => {
+        if (e.kind === kind && !failed) {
+          failed = true;
+          throw mk();
+        }
+        L.push(e);
+      },
+    });
+    const port = await relay.start();
+    const s = net.connect(port, "127.0.0.1");
+    try {
+      let got = "";
+      s.on("data", (d) => (got += d));
+      s.write(`${line}\n`);
+      const until = performance.now() + 5_000;
+      while (!got.includes("\n") && performance.now() < until) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(got, answer);
+      assert.equal(posts, 1);
+      const own = L.filter((e) => ["signer_attempt", "signer", "missing_verdict", "relay_internal_error", "error"].includes(e.kind));
+      assert.deepEqual(own.map((e) => e.kind), line === VERDICT ? ["signer_attempt", "signer", "missing_verdict"] : ["signer"]);
+      const signer = own.find((e) => e.kind === "signer");
+      assert.deepEqual([signer.status, signer.error ?? null, signer.reply], [401, null, { code: "X" }]);
+      assert.deepEqual(told, [mk().code]);
+      assert.equal(results.length, line === VERDICT ? 1 : 0);
+      // The next request is not sent.
+      got = "";
+      s.write(`${VERDICT.replace(NONCE, "3".repeat(32))}\n`);
+      while (!got.includes("\n") && performance.now() < until) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(got, "ERR NOT_SENT 0\n");
+      assert.equal(posts, 1);
+    } finally {
+      s.destroy();
+      await relay.stop();
+      srv.close();
+    }
+  });
+}
+
+test("B1: a full disk or a busy file is no failure of the network path; a socket's own errors still are", () => {
+  for (const e of [ENOSPC(), EBUSY(), Object.assign(new Error("x"), { code: "EIO", syscall: "read" })]) assert.equal(isNetworkError(e), false, e.code);
+  assert.equal(isNetworkError(Object.assign(new Error("x"), { code: "ECONNRESET", syscall: "read" })), true);
+  assert.equal(isNetworkError(Object.assign(new Error("x"), { code: "EACCES", syscall: "connect" })), true);
+});
+
+test("B1: an error that leaves the ladder's handler is logged, told to the harness and answered", async () => {
+  const L = [], results = [];
+  const relay = new Relay({
+    port: 0, signerUrl: "http://127.0.0.1:9/v", stage2: true, stage: 3, retry: stage3Pins().retry, runId: "r-a1b2c3", boot: 1, onNext: () => "DONE", onVerdictResult: (r) => results.push(r), log: (e) => L.push(e),
+    devFaultFor: () => {
+      throw new RangeError("a defect of our own");
+    },
+  });
+  const s = net.connect(await relay.start(), "127.0.0.1");
+  try {
+    s.write(`${VERDICT}\n`);
+    const [d] = await Promise.race([new Promise((r) => s.once("data", (x) => r([x]))), new Promise((r) => setTimeout(() => r(["(no answer)"]), 3_000))]);
+    assert.equal(String(d), "ERR UNREACHABLE 0\n");
+    assert.equal(L.filter((e) => e.kind === "relay_internal_error").length, 1);
+    assert.ok(results[0]?.internalError);
+  } finally {
+    s.destroy();
+    await relay.stop();
+  }
+});
+
+// Fails the first append whose file and text match, writing half of it.
+async function failingAppend(match, mk, run) {
+  const real = fs.appendFileSync;
+  let n = 0;
+  fs.appendFileSync = (file, text, ...rest) => {
+    if (n === 0 && match(String(file).replaceAll("\\", "/"), String(text))) {
+      n++;
+      real(file, String(text).slice(0, 40), ...rest);
+      throw mk();
+    }
+    return real(file, text, ...rest);
+  };
+  try {
+    const x = await run();
+    assert.equal(n, 1, "the write that fails was met");
+    return x;
+  } finally {
+    fs.appendFileSync = real;
+  }
+}
+for (const [name, where, text, o] of [
+  ["relayline", "boot-1/relay.jsonl", '"kind":"signer",', { ...small("C1"), c1Extra: 5 }],
+  ["armline", "arm_a/boot-1/messages.jsonl", '"kind":"signer_attempt"', { supplementary: false, armAReps: 3, skipAttempts: small().skipAttempts }],
+  ["harnessline", "boot-1/harness.jsonl", '"kind":"run"', small("C1")],
+]) {
+  test(`B1: one failed write in ${where} stops the run with log_write_failed; the line stands whole in its place`, { timeout: 300_000 }, async () => {
+    const x = await failingAppend((f, t) => f.endsWith(`${name}/${where}`) && t.includes(text), ENOSPC, () => dryRun(name, { ...o, expected: isStop("log_write_failed") }));
+    assert.ok(x.error);
+    assert.deepEqual([x.manifest.stopped.reason, x.manifest.stopped.log_write_failed], ["log_write_failed", { file: where, error: "ENOSPC", lines_not_written: 0 }]);
+    assert.ok(x.H.some((e) => e.kind === "log_write_failed" && e.source === where));
+    const L = name === "armline" ? x.A : x.R, sent = L.filter((e) => e.kind === "signer_attempt");
+    if (name !== "harnessline") assert.equal(sent.length, 1, "nothing sent after it");
+    assert.equal(L.filter((e) => ["signer", "verdict"].includes(e.kind) && e.attempts > 0).length, sent.length);
+    if (name === "relayline") assert.ok(L.some((e) => e.kind === "out" && /^OK 200 /.test(e.line)), "the guest got its answer");
+    assert.ok(fs.existsSync(path.join(x.out, "SHA256SUMS")));
+  });
+}

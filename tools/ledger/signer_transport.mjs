@@ -18,7 +18,11 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 // Codes of a failed network path that carry no `syscall`: a TLS or
 // certificate failure, a reply the HTTP parser refuses, a stream cut short.
 const PATH_CODE_RE = /^(ECONN|EPIPE|EPROTO|ETIMEDOUT|ENOTFOUND|EAI_|EHOST|ENET|HPE_|ERR_TLS|ERR_SSL|ERR_OSSL|CERT_|CRL_|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED|HOSTNAME_MISMATCH|INVALID_CA|INVALID_PURPOSE|ERR_STREAM_PREMATURE_CLOSE)/;
-const SOCKET_CALLS = new Set(["connect", "read", "write", "shutdown", "getaddrinfo"]);
+// The calls of a socket. "read" and "write" are file calls as well: a full disk
+// or a busy log file raises them too, so they count only for an error the
+// request itself raised (host review, B1).
+const NET_CALLS = new Set(["connect", "shutdown", "getaddrinfo"]);
+const SOCKET_CALLS = new Set([...NET_CALLS, "read", "write"]);
 
 // What signerFetch throws for a failed network path: the name and code
 // signerRequest returned.
@@ -32,12 +36,12 @@ export class SignerTransportError extends Error {
 
 // True for a failure of the network path as node:http, node:https, node:net
 // and node:tls report it, false for an error of our own code (a bad URL, a
-// bad header value, a TypeError).
+// bad header value, a TypeError, a log file that cannot be written).
 export function isTransportError(e) {
   if (!e || typeof e !== "object") return false;
   if (e instanceof SignerTransportError || e.name === "TimeoutError") return true;
   if (PATH_CODE_RE.test(String(e.code ?? ""))) return true;
-  return SOCKET_CALLS.has(e.syscall);
+  return NET_CALLS.has(e.syscall);
 }
 
 export const TRANSPORT_FAULTS = Object.freeze(["cut_before_send", "cut_after_send"]);
@@ -78,7 +82,7 @@ export async function signerRequest({ url, method = "GET", headers = {}, body = 
       settled = true;
       clearTimeout(timer);
       if (error) req?.destroy();
-      if (error && !isTransportError(error)) return reject(error);
+      if (error && !isTransportError(error) && !SOCKET_CALLS.has(error.syscall)) return reject(error);
       resolve({
         status, headers: resHeaders, bytes: error ? null : bytes,
         error: error ? String(error.name ?? "Error") : null, error_code: error?.code ? String(error.code) : null,

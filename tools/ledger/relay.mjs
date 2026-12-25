@@ -29,6 +29,7 @@ import net from "node:net";
 import { fromBase64url } from "./lib/codec.mjs";
 import { looksSigned } from "./envelope.mjs";
 import { deriveKey } from "./idempotency.mjs";
+import { LineQueue } from "./line_queue.mjs";
 import { ladderCut, missingVerdict, runLadder } from "./signer_ladder.mjs";
 import { isTransportError, signerFetch, signerRequest } from "./signer_transport.mjs";
 
@@ -184,11 +185,19 @@ export class Relay {
   // request's idempotency key. A verdict request is then a ladder of attempts,
   // each on a connection of its own; its log is one `signer_attempt` line per
   // attempt, one `signer` line per request, and a `missing_verdict` line when
-  // no verdict came. `transport`: tests only.
-  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null, stage = null, retry = null, runId = null, boot = null, transport = signerRequest }) {
-    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport });
+  // no verdict came. `transport`: tests only. A line that `log` cannot write
+  // is kept and written before the next one; the relay then sends nothing more
+  // and calls onLogFailure(error).
+  constructor({ host = "127.0.0.1", port = 8090, signerUrl, xrpl, log, onNext, onReport = () => {}, onLog = () => {}, onBye = () => {}, signerTimeoutMs = 10_000, clock = () => performance.now(), harnessKey = null, pacer = null, retry429 = false, pacerMaxWaitMs = 90_000, onVerdictResult = null, stepOf = () => null, stage2 = false, fetchImpl = (...a) => fetch(...a), onSignerReply = null, devFaultFor = null, stage = null, retry = null, runId = null, boot = null, transport = signerRequest, onLogFailure = null }) {
+    Object.assign(this, { host, port, signerUrl, xrpl, log, onNext, onReport, onLog, onBye, signerTimeoutMs, clock, harnessKey, pacer, retry429, pacerMaxWaitMs, onVerdictResult, stepOf, stage2, fetchImpl, onSignerReply, devFaultFor, retry, runId, boot, transport, onLogFailure });
     this.stage3 = String(stage) === "3";
-    if (this.stage3) this.signerTimeoutMs = retry.deadline_ms;
+    if (this.stage3) {
+      this.signerTimeoutMs = retry.deadline_ms;
+      this.lines = new LineQueue((e) => this.log(e), (e) => {
+        this.stopped = true;
+        this.onLogFailure?.(e);
+      });
+    }
     // Lines beginning with "VERDICT " so far, malformed ones and those logged
     // in hex included, in the order of their `in` lines: the `line` of a
     // request's key.
@@ -244,7 +253,9 @@ export class Relay {
   }
 
   record(entry) {
-    this.log({ t_ms: Math.round(this.clock() * 1000) / 1000, utc: new Date().toISOString(), ...entry });
+    const line = { t_ms: Math.round(this.clock() * 1000) / 1000, utc: new Date().toISOString(), ...entry };
+    if (this.stage3) this.lines.push(line);
+    else this.log(line);
   }
 
   setMode(mode) {
@@ -283,7 +294,7 @@ export class Relay {
 
   accept(sock) {
     const id = this.nextConn++;
-    const conn = { id, sock, buf: Buffer.alloc(0), queue: Promise.resolve(), hello: null, closed: false };
+    const conn = { id, sock, buf: Buffer.alloc(0), queue: Promise.resolve(), hello: null, closed: false, answers: 0 };
     this.connections.set(id, conn);
     this.record({ kind: "connect", conn: id, remote: `${sock.remoteAddress}:${sock.remotePort}` });
     sock.on("data", (chunk) => {
@@ -343,6 +354,7 @@ export class Relay {
   }
 
   send(conn, line, payload = null) {
+    conn.answers += 1;
     this.record({ kind: "out", conn: conn.id, line, ...(payload ? { payload: payload.toString("utf8") } : {}) });
     if (conn.sock.destroyed) return;
     conn.sock.write(Buffer.concat([Buffer.from(line + "\n", "ascii"), payload ?? Buffer.alloc(0)]));
@@ -390,8 +402,17 @@ export class Relay {
       case "VERDICT":
         if (!want(6)) return;
         if (a[5] !== "-" && a[5] !== "deny") return this.send(conn, "ERR MALFORMED");
+        const answers = conn.answers;
         try {
           return await this.verdict(conn, a, verdictLine);
+        } catch (e) {
+          // Stage 3: whatever leaves the handler is an error of our own code.
+          // It is logged, ends the run, and the guest gets its one answer.
+          if (!this.stage3) throw e;
+          const ie = { kind: "relay_internal_error", conn: conn.id, session: conn.hello?.session ?? null, nonce: a[2], line: verdictLine, name: e?.name ?? null, message: String(e?.message ?? e), stack: String(e?.stack ?? "").slice(0, 4000) };
+          this.record(ie);
+          this.callBack(conn, { nonce: a[2] }, null, () => this.onVerdictResult?.({ internalError: ie }));
+          if (conn.answers === answers) return this.send(conn, "ERR UNREACHABLE 0");
         } finally {
           this.verdictsAnswered.add(String(a[2]).toLowerCase());
         }
