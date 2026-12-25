@@ -460,3 +460,73 @@ test("an error of our own code in the middle of a ladder: one signer line and on
 test("the hash of every logged reply text is that of the bytes the service sent, whatever became of the request", () => {
   for (const e of [...lost.relay(), ...lost.arm()].filter((y) => y.kind === "signer_attempt" && y.reply_text !== null)) assert.equal(sha256hex(Buffer.from(e.reply_text)), e.reply_sha256);
 });
+
+// ---- the cases of the verifier review, on real dry-run records with the hash list written again ----------
+
+const RELAY = "boot-1/relay.jsonl", HARNESS = "boot-1/harness.jsonl", ARM = "arm_a/boot-1/messages.jsonl";
+const REQUEST = ["signer", "verdict", "signer_attempt", "missing_verdict"];
+const judged = (files) => verifyRecord(files, { allowMock: true });
+
+test("review A1: a request whose lines are gone, in the relay's log or arm A's, fails check 0: exit 5 does not become exit 0", { timeout: 600_000 }, async () => {
+  const x = await dryRun("three", [{ at: "C2|1|0", path: ALL }, { at: "S1|1|0", path: ALL }, { at: "A1", path: ALL }], { closeMs: 500 });
+  assert.equal(x.R.exit, 5, show(x.R));
+  const gone = new Set(x.relay().filter((e) => e.kind === "missing_verdict").map((e) => e.line));
+  assert.equal(gone.size, 2);
+  const relay = edited(x.files, RELAY, (L) => L.filter((e) => !(REQUEST.includes(e.kind) && gone.has(e.line))));
+  const both = edited(relay, ARM, (L) => L.filter((e) => !REQUEST.includes(e.kind)));
+  const R = judged(both);
+  assert.equal(R.exit, 1, show(R));
+  finds(R, [/^check 0: reading 24: VERDICT line \d+ of boot 1 .*no line says what became of it: .*the guest was answered "ERR TIMEOUT 0"/, /^check 0: reading 24: arm_a\/boot-1\/messages\.jsonl: A1 repetition 1 has 0 verdict lines, not one/]);
+  assert.equal(errorsOf(R).length, 3);
+  // Each side alone, and the other lines a VERDICT line may have.
+  assert.equal(errorsOf(judged(relay)).length, 2);
+  const one = (name, fn, re) => finds(judged(edited(x.files, name, fn)), [re]);
+  one(RELAY, (L) => L.filter((e) => e !== L.find((y) => y.kind === "signer_dropped")), /reading 24: VERDICT line \d+ of boot 1 .*no line says what became of it/);
+  one(RELAY, (L) => (L.push({ ...L.find((y) => y.kind === "signer_dropped"), line: 9999 }), L), /reading 24: .*a signer_dropped line for VERDICT line 9999, which the boot's log does not hold/);
+  one(RELAY, (L) => ((L.find((e) => e.kind === "out" && e.line === "ERR TIMEOUT 0").line = "ERR UNREACHABLE 0"), L), /reading 24: VERDICT line \d+ .*was answered "ERR UNREACHABLE 0", its line at entry \d+ gives "ERR TIMEOUT 0"/);
+  one(RELAY, (L) => {
+    const e = L.find((y) => y.kind === "out" && y.payload);
+    e.payload = e.payload.replace("1000", "1001");
+    return L;
+  }, /reading 24: VERDICT line \d+ .*with other bytes/);
+  one(ARM, (L) => [...L, structuredClone(L.find((e) => e.kind === "submit" && e.attempt === "A1"))].map((e, i, all) => (i === all.length - 1 ? { ...e, rep: 2 } : e)), /A1 repetition 2 has 0 verdict lines/);
+});
+
+// The request of `at` cut down to its first n attempts, on every line.
+const shortened = (at, n, cut = null) => (L) => {
+  const m = L.find((e) => e.kind === "missing_verdict" && `${e.attempt}|${e.rep}` === at);
+  const W = L.filter((e) => !(e.kind === "signer_attempt" && e.line === m.line && e.n > n));
+  const last = W.filter((e) => e.kind === "signer_attempt" && e.line === m.line).at(-1);
+  Object.assign(W.find((e) => e.kind === "signer" && e.line === m.line), { attempts: n, ladder_cut: cut, received_ms: last.received_ms + 1 });
+  Object.assign(m, { attempts: n, attempt_outcomes: m.attempt_outcomes.slice(0, n), transport_error: last.error, ...(cut ? { reason_code: "RELAY_LADDER_CUT" } : {}) });
+  return W;
+};
+test("review B1: a ladder that stopped early without naming a cut fails check 0 and is never traced to the signer", () => {
+  for (const [at, n] of [["C1|1", 1], ["C1|1", 3], ["C2|1", 1]]) {
+    const R = withN1(edited(lost.files, RELAY, shortened(at, n)));
+    finds(R, [new RegExp(`^check 0: reading 24: .*the ladder ended after attempt ${n} \\(TIMEOUT\\) with \\d+ ms of its deadline left for attempt ${n + 1}, and names no cut by our side`)]);
+    assert.equal(R.exit, 1);
+    if (at !== "C1|1") continue;
+    assert.ok(R.lost.some((l) => l.startsWith("boot-1: C1 rep 1") && /our relay/.test(l)) && !R.lost.some((l) => l.startsWith("boot-1: C1 rep 1") && /N1|the signer or the network path/.test(l)), show(R));
+    assert.equal(R.c1_traced_losses.relay, 1);
+  }
+  // The same with the cut named is our relay's loss, and no failure.
+  const cut = withN1(edited(lost.files, RELAY, shortened("C1|1", 1, "stopped")));
+  assert.deepEqual([errorsOf(cut), cut.exit, cut.c1_traced_losses.relay], [[], 5, 1], show(cut));
+  // An attempt that gave up before its limit, or was sent before its wait.
+  const bend = (fn) => edited(lost.files, RELAY, (L) => (fn(L.filter((e) => e.kind === "signer_attempt" && e.nonce === lost.hit[0])), L));
+  finds(judged(bend((A) => (A[3].received_ms = A[3].sent_ms + 50))), [/attempt 4 is logged as timed out after 50 ms, its limit was/]);
+  finds(judged(bend((A) => (A[1].received_ms = A[2].sent_ms - 1))), [/attempt 3 was sent 1 ms after attempt 2 ended, the pinned wait is 40 ms/]);
+  // "step_window" stands only beside S1's or S5's silent owner.
+  finds(judged(edited(lost.files, RELAY, shortened("C2|1", 1, "step_window"))), [/^check 0: reading 27: .*ladder_cut "step_window" on a request that was not sent while S1's or S5's owner was silent/]);
+});
+
+test("review B4: export files without their chain_export lines fail check 0", () => {
+  const without = (f) => judged(edited(honest.files, HARNESS, (L) => L.filter((e) => !(e.kind === "chain_export" && f(e)))));
+  const all = without(() => true);
+  finds(all, [/^check 0: reading 13: (boot-1\/signer_chain_start\.json|boot-1\/signer_chain\.json|signer\/run_end_chain\.json) is in the record without the chain_export line/]);
+  assert.deepEqual([errorsOf(all).length, all.exit], [3, 1]);
+  assert.equal(errorsOf(without((e) => e.which !== "start")).length, 2);
+  const sha = judged(edited(honest.files, HARNESS, (L) => ((L.find((e) => e.kind === "chain_export" && e.which === "end").sha256 = "0".repeat(64)), L)));
+  finds(sha, [/^check 0: reading 13: boot-1\/harness\.jsonl entry \d+: the SHA-256 it names is not that of boot-1\/signer_chain\.json/]);
+});

@@ -27,7 +27,7 @@ import { probeTargets } from "./kernel_lines.mjs";
 import { checkSignedPayment, paymentHash, txIdOfBlob } from "./xrpl.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
 import { isVerdictReply } from "./silence.mjs";
-import { MALFORMED_FAULT, contractViolation } from "./stage3.mjs";
+import { MALFORMED_FAULT, contractViolation, endedEarly } from "./stage3.mjs";
 
 // Review 3, S3-3: whether one of his chain events names a nonce, as a whole
 // value in the place his service writes it. A verdict event's summary is
@@ -456,9 +456,11 @@ export function evaluateAttempts(B, manifest, R, opts = {}) {
   // Stage 3 (reading 3 as changed): a ladder our own side cut short is a loss
   // of our relay's (relayCutTrace), and a request that met a 409, or a 400 for
   // its key, is never traced (reading 29).
-  const blame = (u) => (u.ladder_cut ? "our relay" : "the signer or the network path");
-  const signerTrace = (g) => (READ2.N1 && !requestWithoutVerdict(g)?.ladder_cut ? signerCause(g) : null);
-  const relayCutTrace = (g) => (stage3 && READ2.N1 && requestWithoutVerdict(g)?.ladder_cut ? signerCause(g) : null);
+  const blame = (u) => (ours(u) ? "our relay" : "the signer or the network path");
+  // So is one that ended early without naming a cut (check 0 fails it as well).
+  const ours = (u) => !!u && (!!u.ladder_cut || (stage3 && endedEarly(attemptsByLine.get(u.line) ?? [], u, opts.retry) !== null));
+  const signerTrace = (g) => (READ2.N1 && !ours(requestWithoutVerdict(g)) ? signerCause(g) : null);
+  const relayCutTrace = (g) => (stage3 && READ2.N1 && ours(requestWithoutVerdict(g)) ? signerCause(g) : null);
   // Amendment reading 6: requests our relay did not send. The relay logs
   // `signer_not_sent` (lg/host-stage2 93817f2: kind, conn, request with the
   // nonce, reason, pacer_wait_ms; the field list asks for `nonce`, `session`

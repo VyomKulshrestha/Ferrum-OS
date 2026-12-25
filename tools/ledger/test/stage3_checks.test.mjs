@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { onlineSignerChain } from "../online_check.mjs";
 import { abortReasonOf, armALosses, harnessStopErrors, loggedItems, silenceOfRelay } from "../stage2.mjs";
 import {
-  IDEMPOTENCY_STEPS, byteErrors, comparison, contractViolation, crossingErrors, exportErrors, idempotencyTests, keyErrors, keyVerdictErrors, missingErrors, missingReason, nodeVersionErrors, readinessErrors, runBlockErrors, stage3Lines, verdictLines, violationErrors,
+  IDEMPOTENCY_STEPS, accountErrors, byteErrors, endedEarly, comparison, contractViolation, crossingErrors, exportErrors, exportLineErrors, idempotencyTests, keyErrors, keyVerdictErrors, missingErrors, missingReason, nodeVersionErrors, readinessErrors, runBlockErrors, stage3Lines, verdictLines, violationErrors,
 } from "../stage3.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { resign, testSigner } from "../testlib/stage2_fixtures.mjs";
@@ -42,6 +42,8 @@ test("an honest run: no error in any check, and every function on its own accept
   const t = idempotencyTests({ ...x, reps: 1 });
   assert.deepEqual([t.errors, t.lost, t.deviations], [[], [], []]);
   for (const s of Object.values(t.by_step)) assert.deepEqual(s, { as_expected: 2, failed: 0, lost: 0, other: 0 });
+  assert.deepEqual(accountErrors({ ...x }), []);
+  assert.deepEqual(exportLineErrors({ boots: x.boots, files: x.exportFiles }), []);
   // The event of the request that ended without a verdict (reading 13).
   assert.equal(j.stage2.gave_up_answered.length, 2);
 });
@@ -59,13 +61,13 @@ test("the VERDICT lines are counted from the in lines: malformed ones, dropped o
 for (const [name, wanted, edit] of [
   ["another key on one attempt", [[0, /reading 24: .*\(attempt 1 of relay 3\): its key 0{8}.* is not the computed/]], (M) => (M.lateAnswer.attempts[0].idempotency_key = "00000000-0000-4000-8000-000000000000")],
   ["no key on the request's line", [[0, /reading 24: .*relay line 3\): no idempotency key/]], (M) => delete M.lateAnswer.entry.idempotency_key],
-  ["a number that names another VERDICT line", [[0, /reading 24: .*the request's subject, .*destination are not what VERDICT line 1 of the boot asked for/], [0, /relay (line )?1\): its key .* is not the computed/]], (M) => [M.denied.entry, ...M.denied.attempts].forEach((e) => (e.line = 1))],
-  ["a number beyond the log", [[0, /reading 24: .*boot 1's log holds no VERDICT line with that number \(it holds 13\)/], [0, /is not the computed/]], (M) => [M.denied.entry, ...M.denied.attempts].forEach((e) => (e.line = 99))],
+  ["a number that names another VERDICT line", [[0, /reading 24: .*the request's subject, .*destination are not what VERDICT line 1 of the boot asked for/], [0, /relay (line )?1\): its key .* is not the computed/], [0, /VERDICT line 1 of boot 1 .*malformed, and yet the log has 1 line/], [0, /VERDICT line 13 of boot 1 .*no line says what became of it/]], (M) => [M.denied.entry, ...M.denied.attempts].forEach((e) => (e.line = 1))],
+  ["a number beyond the log", [[0, /reading 24: .*boot 1's log holds no VERDICT line with that number \(it holds 13\)/], [0, /is not the computed/], [0, /VERDICT line 13 of boot 1 .*no line says what became of it/]], (M) => [M.denied.entry, ...M.denied.attempts].forEach((e) => (e.line = 99))],
   ["other body bytes on the second attempt", [[0, /reading 24: .*its attempts carried different body bytes/]], (M) => (M.lateAnswer.attempts[1].body_sha256 = "11".repeat(32))],
   ["body bytes that are not the logged request's", [[0, /reading 24: .*is not that of the logged request/]], (M) => (M.denied.attempts[0].body_sha256 = "11".repeat(32))],
   ["a missing attempt line", [[0, /reading 24: .*numbered 2, not 1 to 1/], [0, /it names 2 attempts, the log holds 1/], [0, /is not its first attempt's/], [0, /time limit/]], (M, B) => drop(B.relay, M.lateAnswer.attempts[0])],
   ["no attempt line at all", [[0, /reading 24: .*no attempt line/], [0, /reading 27: .*has 0 missing_verdict lines/]], (M, B) => drop(B.relay, M.denied.attempts[0])],
-  ["attempt lines without their request", [[0, /reading 24: .*1 attempt line\(s\) for relay 2 of boot 1, for which the record has no request/], [6, /matches no signed reply or receipt/], [6, /repeats key/]], (M, B) => drop(B.relay, M.c1.entry)],
+  ["attempt lines without their request", [[0, /reading 24: .*1 attempt line\(s\) for relay 2 of boot 1, for which the record has no request/], [0, /VERDICT line 2 of boot 1 .*no line says what became of it: neither its request nor a reason why nothing was sent; the guest was answered "OK 200/], [6, /matches no signed reply or receipt/], [6, /repeats key/]], (M, B) => drop(B.relay, M.c1.entry)],
   ["a longer time limit than pinned", [[0, /reading 24: .*attempt 2 had a time limit of 9000 ms, the pinned ladder gives 3000 ms/]], (M) => (M.lateAnswer.attempts[1].timeout_ms = 9000)],
   ["another nonce on an attempt line", [[0, /reading 24: .*\(attempt 1 of relay 3\): its nonce 0{32} is not the request's/]], (M) => (M.lateAnswer.attempts[0].nonce = "0".repeat(32))],
   ["another source on an attempt line", [[0, /reading 24: .*its source is "arm_a", the log it stands in is the relay's/]], (M) => (M.lateAnswer.attempts[0].source = "arm_a")],
@@ -82,7 +84,7 @@ for (const [name, wanted, edit] of [
 test("reading 24, check 0: one line asked twice is two requests with one key", () => {
   const run = make();
   run.boot(1).relay.push(structuredClone(run.made[1].c1.entry));
-  finds(run, [[0, /two requests with one key/]]);
+  finds(run, [[0, /two requests with one key/], [0, /VERDICT line 2 of boot 1 .*2 lines say what became of it/]]);
 });
 test("reading 24, check 0: more attempts than pinned, and a ladder that went on after a signed reply or a 404", () => {
   const x = stage3Input(honest);
@@ -133,7 +135,7 @@ test("reading 25: a boot that never got ready and sent nothing is no failure of 
 test("reading 13, check 0: an export sent too soon after the last attempt, one without a send time; a try that was not sent has none", () => {
   const delay = PINS3.end_export_delay_ms;
   const lastOf = (b) => Math.max(...[...b.relay, ...b.armA].filter((e) => e.kind === "signer_attempt").map((e) => e.sent_ms), ...b.harness.filter((e) => e.kind === "idempotency_test").map((e) => e.sent_ms));
-  const end = (run) => run.boot(1).harness.find((e) => e.kind === "chain_export");
+  const end = (run) => run.boot(1).harness.find((e) => e.kind === "chain_export" && e.which === "end");
   const early = make();
   end(early).t_ms_sent = lastOf(early.boot(1)) + delay - 5;
   finds(early, [[0, /reading 13: boot-1\/harness\.jsonl entry \d+: the end export was sent 29995 ms after the last attempt \(boot-1\/relay\.jsonl entry \d+\), the pinned wait is 30000 ms/]]);
@@ -166,7 +168,7 @@ test("reading 26, check 6: a retry that was evaluated again (two events for one 
   finds(make({ inBoot: (r, n) => r.ask(n, { path: ["TIMEOUT", "VERDICT"], evaluated: 1 }) }), [[6, /reading 26: 2 events name nonce [0-9a-f]{32} \(\d+, \d+\), which 1 request\(s\) carried/], [6, /matches no signed reply or receipt/]]);
 });
 test("reading 26, check 6: a request without a verdict covers one event, not two", () => {
-  finds(make({ inBoot: (r, n) => r.ask(n, { path: ["TIMEOUT", "TIMEOUT"], evaluated: 2 }) }), [[6, /reading 26: 2 events name nonce/], [6, /matches no signed reply or receipt/]]);
+  finds(make({ inBoot: (r, n) => r.ask(n, { path: ["TIMEOUT", "TIMEOUT", "TIMEOUT", "TIMEOUT"], evaluated: 2 }) }), [[6, /reading 26: 2 events name nonce/], [6, /matches no signed reply or receipt/]]);
 });
 test("reading 26, check 6: one verdict for two of S1's lines (two keys, one signed text, one event)", () => {
   const run = make({ inBoot: (r, n) => {
@@ -223,7 +225,7 @@ for (const [name, wanted, edit] of [
   ["an internal error that no attempt shows", [[0, /reading 27: .*ladder_cut is "internal_error" and its last attempt ended with TIMEOUT/]], (M) => (M.cut.entry.ladder_cut = "internal_error")],
   ["one for a request that got a verdict", [[0, /a missing_verdict line for .*, which got a verdict/]], (M, B) => B.relay.push({ ...M.lost.missing, line: M.c1.line })],
   ["one for no request", [[0, /a missing_verdict line for relay 77, for which the record has no request/]], (M, B) => B.relay.push({ ...M.lost.missing, line: 77 })],
-  ["an attempt's outcome that its text contradicts", [[0, /reading 27: .*its outcome TIMEOUT is not what it logged \(VERDICT\)/]], (M) => (M.c1.attempts[0].outcome = "TIMEOUT")],
+  ["an attempt's outcome that its text contradicts", [[0, /reading 27: .*its outcome TIMEOUT is not what it logged \(VERDICT\)/], [0, /reading 24: .*attempt 1 is logged as timed out after 40 ms, its limit was 1500 ms/], [0, /reading 24: .*the ladder ended after attempt 1 \(TIMEOUT 200\)/]], (M) => (M.c1.attempts[0].outcome = "TIMEOUT")],
   ["arm A's missing_verdict line removed", [[0, /reading 27: arm_a\/boot-1.*has 0 missing_verdict lines/]], (M, B) => drop(B.armA, M.a2.missing)],
 ]) {
   test(`reading 27, check 0: ${name}`, () => {
@@ -574,7 +576,56 @@ test("lines that are malformed in any way never throw", () => {
   const x = { boots, runId: null, subject: "s", finalEvents: [{}, { summary: 4 }] };
   assert.ok(keyErrors({ ...x, retry: PINS3.retry }).length);
   assert.ok(readinessErrors({ ...x, health: PINS3.health, serviceVersion: "v" }).length);
+  assert.ok(accountErrors({ ...x, armAReps: 1 }).length && exportLineErrors({ boots, files: new Map() }).length);
   assert.ok(missingErrors(x).length);
   keyVerdictErrors(x), byteErrors(x), violationErrors(x), crossingErrors(x), comparison(x);
   assert.ok(idempotencyTests({ ...x, reps: 1 }).errors.length);
+});
+
+// ---- the verifier review's rules on the synthetic record ------------------------------
+
+test("reading 24: a manifest that does not say how many A1 repetitions a boot has, a boot whose arm A never ended, and a repetition without its line", () => {
+  finds(make(), [[0, /stage 3: the manifest does not say how many A1 repetitions a boot has/]], { input: { armAReps: undefined } });
+  finds(make(), [[0, /reading 24: arm_a\/boot-1\/messages\.jsonl: A1 repetition 3 has 0 verdict lines, not one/]], { input: { armAReps: 3 } });
+  const run = make();
+  drop(run.boot(1).harness, run.boot(1).harness.find((e) => e.kind === "arm_a"));
+  finds(run, [[0, /reading 24: boot-1: no arm_a line/]]);
+  finds(run, [], { input: { stopped: true } });
+});
+test("reading 24: what became of a VERDICT line: a request not sent, one dropped, a malformed one, and the answers that go with them", () => {
+  const line = (nonce, rule = "-") => `VERDICT s h ${nonce} 1000 d ${rule}`;
+  const of = (...rows) => accountErrors({ boots: [{ n: 1, dir: "boot-1", harness: [], armA: null, relay: rows }] });
+  const ask = { kind: "in", conn: 1, line: line("n1") }, says = (l) => ({ kind: "out", conn: 1, line: l });
+  const notSent = { kind: "signer_not_sent", line: 1, request: { nonce: "n1" }, reason: "stopped" };
+  assert.deepEqual(of(ask, notSent, says("ERR NOT_SENT 0")), []);
+  assert.deepEqual(of(ask, { ...notSent, kind: "signer_dropped" }, says("ERR UNREACHABLE 0")), []);
+  assert.match(of(ask, { ...notSent, request: { nonce: "n2" } }, says("ERR NOT_SENT 0"))[0], /its nonce is not that of VERDICT line 1/);
+  assert.match(of(ask, notSent, says("ERR TIMEOUT 0"))[0], /was answered "ERR TIMEOUT 0", its line at entry 2 gives "ERR NOT_SENT 0"/);
+  assert.match(of(ask, notSent)[0], /the guest was answered nothing/);
+  // Answers are taken by connection: another agent's answer in between is not this one's.
+  assert.deepEqual(of(ask, { kind: "out", conn: 2, line: "OK" }, notSent, says("ERR NOT_SENT 0")), []);
+  for (const bad of ["VERDICT x", line("n1", "maybe"), `${line("n1")} more`, "VERDICT  s h n1 1000 d"]) {
+    assert.deepEqual(of({ ...ask, line: bad }, says("ERR MALFORMED")), [], bad);
+    assert.equal(of({ ...ask, line: bad }, says("ERR TIMEOUT 0")).length, 1, bad);
+  }
+});
+test("a ladder's end: enough time left for another attempt and no cut named is too early; no room after the wait, or a named cut, is not", () => {
+  const R = PINS3.retry;
+  const A = (received, o = {}) => [{ n: 1, sent_ms: 0, received_ms: received, outcome: "TIMEOUT", status: 0, ...o }];
+  assert.match(endedEarly(A(1500), { received_ms: 1501 }, R), /ended after attempt 1 \(TIMEOUT\) with 13899 ms of its deadline left for attempt 2/);
+  assert.equal(endedEarly(A(1500), { received_ms: 1501, ladder_cut: "stopped" }, R), null);
+  assert.equal(endedEarly(A(14_950), { received_ms: 14_950 }, R), null, "450 ms left after the wait");
+  // Retry-After leaves no room: the ladder ends at once.
+  const later = { outcome: "UNSIGNED", status: 503, reply_text: "{}", retry_after: "15" };
+  assert.equal(endedEarly(A(400, later), { received_ms: 401 }, R), null);
+  assert.match(endedEarly(A(400, { ...later, retry_after: "3" }), { received_ms: 401 }, R), /UNSIGNED 503/);
+  assert.match(endedEarly(A(400, { ...later, retry_after: "3" }), { received_ms: 3_500 }, R), /with 12000 ms/, "it waited, and still had time");
+  assert.equal(endedEarly(A(400, { outcome: "UNSIGNED", status: 404, reply_text: "{}" }), { received_ms: 401 }, R), null);
+});
+test("reading 13: a run that was not stopped has a line for every export, a failed try's included", () => {
+  const boots = (harness) => [{ n: 1, dir: "boot-1", harness }];
+  const of = (harness, stopped = false) => exportLineErrors({ boots: boots(harness), files: new Map(), stopped });
+  assert.deepEqual(of([]).map((e) => /no chain_export line for the (\w+) export/.exec(e)[1]), ["start", "end", "run_end"]);
+  assert.deepEqual(of([], true), []);
+  assert.deepEqual(of(["start", "end", "run_end"].map((which) => ({ kind: "chain_export", which, status: 0, error: "timeout" }))), []);
 });

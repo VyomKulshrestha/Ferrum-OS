@@ -3080,6 +3080,7 @@ export class Harness {
       policy_profile: { ceiling: 1000000, fee: 100, allow: [this.dest.D1, this.dest.D2], rate: "30/10, 3/10 in B8", amount: 1000, fee_per_tx: 12 },
       testnet_servers: this.servers,
       skip_arm_a: !!this.skipArmA,
+      ...(this.stage3 ? { arm_a_repetitions: this.skipArmA ? 0 : this.armAReps } : {}),
       // --dev-fault (development only): one { fault, boot, attempt, rep,
       // nonce } per fault injected (the verifier's manifest.dev_faults);
       // absent when none was injected, and never in a counted run.

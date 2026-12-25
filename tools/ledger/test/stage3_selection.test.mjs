@@ -225,7 +225,7 @@ test("a stage-2 record that only says stage 3 gets the shared checks against pin
   assert.deepEqual(R.cannot_run, []);
   // Everything but the subject and stage 3's own readings is as in the stage-2
   // record: no other check of the shared path is lost or added.
-  const own = (e) => /^(reading (24|25|27): |stage 3: subject |reading 13: .*: a chain export \(\w+\) without a send time$)/.test(e);
+  const own = (e) => /^(reading (24|25|27): |stage 3: (subject |the manifest does not say how many A1)|reading 13: .*: a chain export \(\w+\) without a send time$)/.test(e);
   assert.deepEqual(R.checks[0].errors.filter((e) => !own(e)), []);
   assert.ok(R.checks[0].errors.some((e) => /^reading 24: .*no idempotency key/.test(e)));
   assert.ok(R.checks[0].errors.some((e) => /^reading 25: boot-1: no signer_ready line/.test(e)));

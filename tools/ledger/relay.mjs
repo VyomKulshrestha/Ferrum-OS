@@ -485,7 +485,9 @@ export class Relay {
   // (the reason in words) and the pacer wait. No request is ever skipped for
   // a deadline: the 10 s start only once a slot is granted, so the reason
   // "deadline" does not occur.
-  notSent(conn, request, reason, detail, pacerWaitMs) {
+  // Stage 3: `line`, the number of the guest's VERDICT line, so that every line
+  // is accounted for (reading 24).
+  notSent(conn, request, reason, detail, pacerWaitMs, line = null) {
     let step = null;
     try {
       step = this.stepOf(conn) ?? null;
@@ -494,7 +496,7 @@ export class Relay {
       kind: "signer_not_sent", conn: conn.id, session: conn.hello?.session ?? null, pid: conn.hello?.pid ?? null,
       attempt: step?.attempt ?? null, rep: step?.rep ?? null, sub: step?.sub ?? null,
       action: request.action ?? "verdict", subject: request.subject ?? null, nonce: request.nonce ?? null, payment_hash: request.payment_hash ?? null,
-      request, reason, detail, pacer_wait_ms: Math.round(pacerWaitMs ?? 0),
+      request, reason, detail, pacer_wait_ms: Math.round(pacerWaitMs ?? 0), ...(this.stage3 && line !== null ? { line } : {}),
     });
   }
 
@@ -504,12 +506,12 @@ export class Relay {
     // Reading 16 (a): once the harness has decided the signer silent, no
     // verdict request goes out in this boot.
     if (this.signerSilent) {
-      this.notSent(conn, body, NOT_SENT_REASONS.silent, "the harness decided the signer silent (reading 16 a)", 0);
+      this.notSent(conn, body, NOT_SENT_REASONS.silent, "the harness decided the signer silent (reading 16 a)", 0, line);
       this.callBack(conn, body, false, () => this.onVerdictResult?.({ signed: false, notSent: true }));
       return this.send(conn, "ERR NOT_SENT 0");
     }
     if (this.mode === "drop_verdicts") {
-      this.record({ kind: "signer_dropped", conn: conn.id, request: body });
+      this.record({ kind: "signer_dropped", conn: conn.id, request: body, ...(this.stage3 ? { line } : {}) });
       return this.send(conn, "ERR UNREACHABLE 0");
     }
     if (this.stage3) return this.verdictLadder(conn, body, line);
@@ -788,7 +790,7 @@ export class Relay {
         [NOT_SENT_REASONS.stopped]: "relay stopped", [NOT_SENT_REASONS.silent]: "the harness decided the signer silent (reading 16 a)",
         [NOT_SENT_REASONS.budget]: `the run's budget of ${this.pacer?.budget} requests to the signer is used up`,
       }[r.not_sent] ?? `no pacing slot within ${this.pacerMaxWaitMs} ms`;
-      this.notSent(conn, body, r.not_sent, detail, r.pacer_wait_ms);
+      this.notSent(conn, body, r.not_sent, detail, r.pacer_wait_ms, line);
       if (r.not_sent !== NOT_SENT_REASONS.stopped) this.callBack(conn, body, false, () => this.onVerdictResult?.({ signed: false, notSent: true }));
       return this.send(conn, "ERR NOT_SENT 0");
     }

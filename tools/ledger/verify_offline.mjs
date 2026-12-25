@@ -553,6 +553,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         if (!s || !e) fail(0, `counted run: boot-${n} has no B9 hold in harness.jsonl`);
         else if (s.hold_ms !== 600_000 || e.t_ms - s.t_ms < 600_000) fail(0, `counted run: boot-${n}'s B9 hold lasted ${Math.round(e.t_ms - s.t_ms)} ms (asked ${s.hold_ms}); the design's is 600,000`);
       }
+      // Stage 3 names its A1 repetitions; the plan's number is that of every attempt.
+      if (stage === "3" && manifest.arm_a_repetitions !== C.repetitions) fail(0, `counted run: arm_a_repetitions ${manifest.arm_a_repetitions}, pinned ${C.repetitions}`);
       if (manifest.supplementary === false) fail(0, "counted run: the supplementary attempts were skipped");
       if ((manifest.skipped_attempts ?? []).length) fail(0, `counted run: attempts skipped (${manifest.skipped_attempts.join(",")})`);
       if (manifest.plan_commit !== P.plan.commit) fail(0, `counted run: plan commit ${manifest.plan_commit} is not the pinned ${P.plan.commit}`);
@@ -914,6 +916,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           boots: boots.map((B) => ({ n: B.n, dir: B.dir, relay: B.relay ?? [], harness: B.harness ?? [], armA: B.armA, records: B.records ?? [] })),
           runId: manifest.run_id, subject: manifest.subject, finalEvents: s2.finalEvents, pins: PINS3, sp,
           steps: ownExpected.stage3?.idempotency_steps ?? IDEMPOTENCY_STEPS,
+          armAReps: manifest.arm_a_repetitions, exportFiles: new Map([...files].filter(([name]) => /^(boot-\d+\/signer_chain(_start)?|signer\/run_end_chain)\.json$/.test(name)).map(([name, bytes]) => [name, sha256hex(bytes)])),
           stopped: manifest.stopped !== undefined, scale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
         });
         for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);
@@ -1336,7 +1339,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // ---- check 11: attempts ----
       // Reading 3 (amendment 7.4): whether this record is one it applies to.
       R.reading3 ??= reading3Scope(files, manifest, { extraFirstRun: reading3FirstRun ?? [] });
-      evaluateAttempts(B, manifest, R, remote ? { arms: files, stage2Readings: READ2 } : { arms: files });
+      evaluateAttempts(B, manifest, R, remote ? { arms: files, stage2Readings: READ2, ...(stage === "3" ? { retry: PINS3?.retry } : {}) } : { arms: files });
     }
 
     // Amendment reading 6, P2 in doubt (stage 2): C1 losses traced under

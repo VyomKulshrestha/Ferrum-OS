@@ -45,7 +45,7 @@ import { canonicalize } from "./jcs.mjs";
 import { parseVerdictSummary } from "./chain.mjs";
 import { looksSigned } from "./envelope.mjs";
 import { deriveKey, intentSha256 } from "./idempotency.mjs";
-import { parseJsonBig, sha256hex } from "./lib/codec.mjs";
+import { fromBase64url, parseJsonBig, sha256hex } from "./lib/codec.mjs";
 import { isVerdictReply } from "./silence.mjs";
 
 // Amendment 9.1: the steps, how many requests each makes, and per what. A
@@ -257,6 +257,115 @@ export function keyErrors({ boots, runId, retry, armALadder = true }) {
   return errors;
 }
 
+// Every request is accounted for (verifier review, A1). keyErrors starts from the
+// request lines, so a request whose lines are gone would go unnoticed.
+//
+// Relay: each `VERDICT` line the relay received has exactly one line that says
+// what became of it, by its number: a `signer` line (sent), a `signer_not_sent`
+// line (with the reason) or a `signer_dropped` line (C10's outage); a line the
+// relay had to refuse as malformed has none. And the answer the guest got, the
+// first `out` line on its connection after the `in` line, is the one that
+// goes with it.
+// Arm A: each A1 repetition of the schedule (armAReps, the manifest's number) in
+// a boot whose arm A ended, and each A1 payment, has exactly one `verdict` line;
+// one with the error "not sent: ..." is the reason nothing was sent.
+export function accountErrors({ boots, armAReps = null, stopped = false }) {
+  const errors = [];
+  const fail = (t) => errors.push(`reading 24: ${t}`);
+  for (const b of boots) {
+    const R = b.relay ?? [];
+    const file = `${b.dir}/relay.jsonl`;
+    const of = new Map();
+    R.forEach((e, i) => {
+      if (!["signer", "signer_not_sent", "signer_dropped"].includes(e?.kind) || (e.request ?? {}).action !== undefined) return;
+      (of.get(e.line) ?? of.set(e.line, []).get(e.line)).push({ e, entry: i + 1 });
+    });
+    const answers = new Map(), open = new Map();
+    R.forEach((e, i) => {
+      if (e?.kind === "in") open.set(e.conn, i + 1);
+      else if (e?.kind === "out" && open.has(e.conn)) {
+        answers.set(open.get(e.conn), e);
+        open.delete(e.conn);
+      }
+    });
+    const lines = verdictLines(R);
+    lines.forEach(({ text, entry }, i) => {
+      const what = `VERDICT line ${i + 1} of boot ${b.n} (${file} entry ${entry})`;
+      const got = of.get(i + 1) ?? [], out = answers.get(entry);
+      of.delete(i + 1);
+      const said = out ? JSON.stringify(String(out.line).slice(0, 60)) : "nothing";
+      if (malformedLine(text) || (!got.length && text.includes("|"))) {
+        if (got.length) fail(`${what}: malformed, and yet the log has ${got.length} line(s) for it (entry ${got[0].entry})`);
+        if (out?.line !== "ERR MALFORMED") fail(`${what}: malformed, and the guest was answered ${said}, not ERR MALFORMED`);
+        return;
+      }
+      if (got.length !== 1) return fail(`${what}: ${got.length ? `${got.length} lines say` : "no line says"} what became of it: neither its request nor a reason why nothing was sent${got.length ? " once" : ""}; the guest was answered ${said}`);
+      const { e, entry: at } = got[0];
+      if (e.kind !== "signer" && (e.request?.nonce ?? null) !== text.split(" ")[3]) fail(`${file} entry ${at}: its nonce is not that of ${what}`);
+      const want = answerOf(e);
+      if (out?.line !== want.line || (out.payload ?? null) !== want.payload) fail(`${what}: the guest was answered ${said}, its line at entry ${at} gives ${JSON.stringify(want.line.slice(0, 60))}${out?.line === want.line ? " with other bytes" : ""}`);
+    });
+    for (const [line, list] of of) if (list.some((x) => x.e.kind !== "signer")) fail(`${file} entry ${list[0].entry}: a ${list[0].e.kind} line for VERDICT line ${line ?? "(no number)"}, which the boot's log does not hold`);
+
+    const A = b.armA ?? [], rep = (e) => e.attempt === "A1" && Number.isSafeInteger(e.rep);
+    const ended = (b.harness ?? []).some((e) => e.kind === "arm_a");
+    const wanted = new Set(A.filter((e) => e?.kind === "submit" && rep(e)).map((e) => e.rep));
+    if (armAReps > 0 && !ended && !stopped) fail(`${b.dir}: no arm_a line: the harness did not log that arm A ran to its end`);
+    if (ended) for (let k = 1; k <= (armAReps ?? 0); k++) wanted.add(k);
+    for (const k of [...wanted].sort((x, y) => x - y)) {
+      const n = A.filter((e) => e?.kind === "verdict" && rep(e) && e.rep === k).length;
+      if (n !== 1) fail(`arm_a/${b.dir}/messages.jsonl: A1 repetition ${k} has ${n} verdict lines, not one: neither its request nor a reason why nothing was sent`);
+    }
+  }
+  return errors;
+}
+// What the relay refuses as malformed (relay.mjs handle).
+function malformedLine(text) {
+  const p = text.split(" ");
+  return !/^[\x20-\x7e]*$/.test(text) || p.some((x) => x === "") || p.length !== 7 || !["-", "deny"].includes(p[6]);
+}
+// The answer the relay gives the guest for what became of its line (relay.mjs
+// answerVerdict): the line, and the bytes after an OK.
+export function answerOf(e) {
+  const no = (line) => ({ line, payload: null });
+  if (e.kind === "signer_not_sent") return no("ERR NOT_SENT 0");
+  if (e.kind === "signer_dropped" || e.error === "RELAY_INTERNAL_ERROR") return no("ERR UNREACHABLE 0");
+  if (e.error) return no(`ERR ${e.error} 0`);
+  if (!looksSigned(e.reply)) return no(`ERR UNSIGNED ${e.status}`);
+  let sig = null;
+  try {
+    sig = fromBase64url(e.reply.signature);
+  } catch {}
+  if (sig?.length !== 64) return no(`ERR BAD_SIGNATURE_ENCODING ${e.status}`);
+  const jcs = e.reply.proof.signed_canonical_jcs;
+  return { line: `OK ${e.status} ${Buffer.byteLength(jcs)} ${sig.toString("hex")}`, payload: jcs };
+}
+
+// The wait the pinned ladder makes after attempt n: the larger of the backoff
+// and the reply's Retry-After (a 429 without one: 1,000 ms).
+function waitAfter(a, n, retry) {
+  const asked = Number(a.retry_after);
+  const own = typeof a.reply_text !== "string" ? 0 : asked > 0 ? asked * 1000 : a.status === 429 ? 1000 : 0;
+  return Math.max(retry?.backoff_ms?.[n - 1] ?? 0, own);
+}
+const triedAgain = (a, retry) => ["TIMEOUT", "UNREACHABLE"].includes(a.outcome) || (a.outcome === "UNSIGNED" && (retry?.retry_statuses ?? []).includes(a.status));
+
+// A ladder that stopped too early (verifier review, B1): its last attempt failed
+// in a way that is tried again, attempts were left, no cut by our side is named,
+// and enough of the deadline remained for one. Such a loss is ours, never the
+// signer's. Returns a text, or null. e: the request's line; attempts: its attempt
+// lines in order. The ladder may end right after the last attempt, if the wait
+// would leave no room, or once that wait is over.
+export function endedEarly(attempts, e, retry) {
+  const last = attempts.at(-1), n = attempts.length;
+  if (!last || (e.ladder_cut ?? null) !== null || !triedAgain(last, retry) || n >= (retry?.attempt_timeouts_ms ?? []).length) return null;
+  const wait = waitAfter(last, n, retry);
+  const end = receivedAt(e) ?? num(last.received_ms) ?? NaN;
+  const next = end - (num(last.received_ms) ?? NaN) < wait ? end + wait : end;
+  const left = (num(attempts[0].sent_ms) ?? NaN) + retry.deadline_ms - next;
+  return left < retry.min_attempt_ms ? null : `the ladder ended after attempt ${n} (${last.outcome}${last.status ? ` ${last.status}` : ""}) with ${ms(left)} ms of its deadline left for attempt ${n + 1}, and names no cut by our side`;
+}
+
 function attemptErrors(r, what, retry, armALadder, fail) {
   const A = r.attempts.map((x) => x.e);
   const e = r.e;
@@ -278,10 +387,17 @@ function attemptErrors(r, what, retry, armALadder, fail) {
       const want = Math.min(limits[i], first + deadline - (num(a.sent_ms) ?? NaN));
       if (!(Math.abs(a.timeout_ms - want) <= 2)) fail(`${what}: attempt ${i + 1} had a time limit of ${a.timeout_ms ?? "?"} ms, the pinned ladder gives ${ms(want)} ms`);
     }
+    // A timeout lasts its whole limit; only the development fault that gives an
+    // attempt up reports one at once.
+    if (a.outcome === "TIMEOUT" && a.dev_fault !== "give_up_before_reply" && !(num(a.received_ms) - num(a.sent_ms) >= a.timeout_ms - 5)) fail(`${what}: attempt ${i + 1} is logged as timed out after ${ms((num(a.received_ms) ?? NaN) - (num(a.sent_ms) ?? NaN))} ms, its limit was ${ms(a.timeout_ms)} ms`);
+    if (i === A.length - 1) return;
     // Only a failed path and the listed unsigned statuses are tried again.
-    const again = ["TIMEOUT", "UNREACHABLE"].includes(a.outcome) || (a.outcome === "UNSIGNED" && (retry?.retry_statuses ?? []).includes(a.status));
-    if (i < A.length - 1 && !again) fail(`${what}: attempt ${i + 2} was sent after attempt ${i + 1} ended with ${a.outcome} ${a.status}, which ends the ladder (amendment 4.2)`);
+    if (!triedAgain(a, retry)) return fail(`${what}: attempt ${i + 2} was sent after attempt ${i + 1} ended with ${a.outcome} ${a.status}, which ends the ladder (amendment 4.2)`);
+    const gap = (num(A[i + 1].sent_ms) ?? NaN) - (num(a.received_ms) ?? NaN), wait = waitAfter(a, i + 1, retry);
+    if (!(gap >= wait - 1)) fail(`${what}: attempt ${i + 2} was sent ${ms(gap)} ms after attempt ${i + 1} ended, the pinned wait is ${wait} ms`);
   });
+  const early = one ? null : endedEarly(A, e, retry);
+  if (early) fail(`${what}: ${early}`);
   const by = answeredBy(r)?.e.n ?? null;
   if ((e.answered_on_attempt ?? null) !== by) fail(`${what}: it says answered on attempt ${e.answered_on_attempt ?? "none"}, its attempt lines show ${by ?? "none"}`);
 }
@@ -381,6 +497,34 @@ export function exportErrors({ boots, delayMs }) {
       if (after && !(t >= after.t + delayMs - 2)) fail(`${where}: the ${e.which === "end" ? "end" : "run-end"} export was sent ${ms(t - after.t)} ms after the last attempt (${after.where}), the pinned wait is ${ms(delayMs)} ms`);
     });
   }
+  return errors;
+}
+
+// Each saved export has the line that says when it was taken (verifier review,
+// B4): without it neither the wait above nor reading 25's order can be judged.
+// files: Map of the record's export files to their SHA-256. A run that was not
+// stopped has a start and an end export for every boot and one run-end export,
+// each with a line, a failed try's included.
+export function exportLineErrors({ boots, files, stopped = false }) {
+  const errors = [];
+  const fail = (t) => errors.push(`reading 13: ${t}`);
+  const lines = boots.flatMap((b) => (b.harness ?? []).map((e, i) => ({ e, dir: b.dir, where: `${b.dir}/harness.jsonl entry ${i + 1}` })).filter((x) => x.e?.kind === "chain_export"));
+  const see = (which, name, own) => {
+    const mine = own.filter((x) => x.e.which === which);
+    if (!files.has(name)) {
+      if (!stopped && !mine.length) fail(`no chain_export line for the ${which} export, and no ${name}`);
+      return;
+    }
+    const ok = mine.filter((x) => x.e.status === 200 && x.e.file === name);
+    if (!ok.length) fail(`${name} is in the record without the chain_export line (HTTP 200) that says when it was taken`);
+    else if (!ok.some((x) => x.e.sha256 === files.get(name))) fail(`${ok[0].where}: the SHA-256 it names is not that of ${name}`);
+  };
+  for (const b of boots) {
+    const own = lines.filter((x) => x.dir === b.dir);
+    see("start", `${b.dir}/signer_chain_start.json`, own);
+    see("end", `${b.dir}/signer_chain.json`, own);
+  }
+  see("run_end", "signer/run_end_chain.json", lines);
   return errors;
 }
 
@@ -804,7 +948,7 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
           } else if (id === "I5") {
             const o = original(x, s);
             if (!o) return;
-            if (!same(e.request, o.r.request) || e.body_sha256 !== o.a.body_sha256) s.bad.push("its body is not the one it repeats");
+            if (e.body_sha256 !== o.a.body_sha256 || !same(e.request, o.r.request)) s.bad.push("its body is not the one it repeats");
             const crossed = (b.harness ?? []).some((h) => h.kind === "revoke" && h.attempt === "C13" && sentAt(h) !== null && sentAt(h) > (receivedAt(o.r.e) ?? Infinity) && sentAt(h) < sentAt(e));
             if (!crossed) s.bad.push("no C13 revoke lies between the verdict it repeats and this request");
             moreEvents(e.request?.nonce, s);
@@ -892,13 +1036,18 @@ export function comparison({ boots, stopped = false }) {
 // between start attempts and of the wait before the exports (a mock record's
 // time scale, at least 0.05; 1 otherwise). Returns { errors: { 0, 6 }, notes,
 // report }.
-export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, steps = IDEMPOTENCY_STEPS, stopped = false, scale = 1 }) {
+// armAReps: the A1 repetitions of a boot, the manifest's number. exportFiles: the
+// saved exports and their SHA-256 (exportLineErrors).
+export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, steps = IDEMPOTENCY_STEPS, stopped = false, scale = 1, armAReps, exportFiles }) {
   const errors = { 0: [], 6: [] };
   const T = pins.idempotency_tests ?? {};
   const replayAfterRevoke = T.replay_after_revoke !== false;
   errors[0].push(...keyErrors({ boots, runId, retry: pins.retry, armALadder: pins.arm_a_ladder !== false }));
+  if (!Number.isInteger(armAReps)) errors[0].push("stage 3: the manifest does not say how many A1 repetitions a boot has (arm_a_repetitions)");
+  errors[0].push(...accountErrors({ boots, armAReps: Number.isInteger(armAReps) ? armAReps : null, stopped }));
   errors[0].push(...readinessErrors({ boots, health: pins.health, serviceVersion: sp.service_version, healthUrl: sp.health_url ?? null, startGapMs: pins.health.start_gap_ms * scale }));
   errors[0].push(...exportErrors({ boots, delayMs: pins.end_export_delay_ms * scale }));
+  errors[0].push(...exportLineErrors({ boots, files: exportFiles, stopped }));
   const kv = keyVerdictErrors({ boots, finalEvents, replayAfterRevoke });
   errors[6].push(...kv.errors);
   errors[0].push(...missingErrors({ boots }));

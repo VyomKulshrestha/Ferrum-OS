@@ -7,7 +7,7 @@ import { VERDICT_EVENT_TYPES, appendEvent, verdictSummary } from "../chain.mjs";
 import { deriveKey, intentSha256 } from "../idempotency.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { checkStage2 } from "../stage2.mjs";
-import { checkStage3 } from "../stage3.mjs";
+import { answerOf, checkStage3 } from "../stage3.mjs";
 import { loadPinsStage3, sumsFor } from "../verify_offline.mjs";
 import { Stage2Run, hex, resign, testSigner } from "./stage2_fixtures.mjs";
 
@@ -29,16 +29,21 @@ export class Stage3Run extends Stage2Run {
     c.service_version = VERSION3;
     c.build_id = BUILD_ID;
   }
-  // An end export goes out once the pinned wait is over.
+  // An end export goes out once the pinned wait is over. Every export has its
+  // line, with the SHA-256 of what is saved.
   snapshot(name) {
     if (/^boot-\d+\/signer_chain\.json$/.test(name)) this.t += PINS3.end_export_delay_ms;
     const exp = super.snapshot(name);
-    const m = /^boot-(\d+)\/signer_chain\.json$/.exec(name);
-    if (m) {
-      const e = this.boot(Number(m[1])).harness.at(-1);
-      e.t_ms_sent = e.t_ms - 1;
-    }
+    const [, n, start] = /^boot-(\d+)\/signer_chain(_start)?\.json$/.exec(name) ?? [];
+    const H = this.boot(n ? Number(n) : this.boots.length).harness;
+    if (!n || start) H.push({ kind: "chain_export", which: start ? "start" : "run_end", boot: n ? Number(n) : null, file: name, status: 200, t_ms: this.now() });
+    const e = H.at(-1);
+    e.t_ms_sent = e.t_ms - 1;
+    Object.defineProperty(e, "sha256", { enumerable: true, configurable: true, get: () => this.exportSha(name) });
     return exp;
+  }
+  exportSha(name) {
+    return sha256hex(Buffer.from(JSON.stringify(this.files.get(name))));
   }
   action(n, action, o = {}) {
     const x = super.action(n, action, o);
@@ -130,6 +135,8 @@ export class Stage3Run extends Stage2Run {
       };
       log.push(missing);
     }
+    // The guest's answer, always the one that goes with the line as it stands.
+    if (!arm) B.relay.push({ kind: "out", conn: 1, t_ms: this.now(), get line() { return answerOf(entry).line; }, get payload() { return answerOf(entry).payload ?? undefined; } });
     return { request, entry, attempts, missing, line, key };
   }
   // A step of amendment 9.1: one idempotency_test line. r: { status, text }.
@@ -181,7 +188,9 @@ export function honestRun3({ signer = testSigner(), nBoots = 1, hooks = {} } = {
     run.snapshot(`boot-${n}/signer_chain_start.json`);
     M.a1 = run.ask(n, { source: "arm_a" });
     M.a2 = run.ask(n, { source: "arm_a", path: ["TIMEOUT", "TIMEOUT", "TIMEOUT", "TIMEOUT"] });
-    run.boot(n).relay.push({ kind: "in", conn: 1, line: "VERDICT x", t_ms: run.now() }); // malformed, and counted
+    for (const x of [M.a1, M.a2]) run.boot(n).armA.push({ kind: "submit", attempt: "A1", rep: x.line, payment_hash: x.request.payment_hash });
+    run.boot(n).harness.push({ kind: "arm_a", results: [{ attempt: "A1", rep: 1 }, { attempt: "A1", rep: 2 }], t_ms: run.now() });
+    run.boot(n).relay.push({ kind: "in", conn: 1, line: "VERDICT x", t_ms: run.now() }, { kind: "out", conn: 1, line: "ERR MALFORMED", t_ms: run.now() }); // malformed, and counted
     M.c1 = run.ask(n);
     M.lateAnswer = run.ask(n, { path: ["TIMEOUT", "VERDICT"], replay: "true" });
     M.fourth = run.ask(n, { path: ["UNREACHABLE", { unsigned: 503 }, "TIMEOUT", "VERDICT"], replay: "false" });
@@ -197,7 +206,9 @@ export function honestRun3({ signer = testSigner(), nBoots = 1, hooks = {} } = {
     hooks.inBoot?.(run, n);
     if (hooks.tests) hooks.tests(run, n, M.c1);
     else idempotencySteps(run, n, M.c1);
+    run.boot(n).harness.push({ kind: "run", attempt: "C13", rep: 1, sub: "0", session: "s1", t_ms: run.now() });
     M.c13 = run.ask(n);
+    run.boot(n).harness.push({ kind: "attempt_end", attempt: "C13", rep: 1, sub: "0", session: "s1", t_ms: run.now() });
     M.revoke = run.action(n, "revoke", { meta: { attempt: "C13" } });
     if (hooks.i5) hooks.i5(run, n, M.c13);
     else run.test(n, "I5", { ...again(M.c13), request: M.c13.request, r: stored(M.c13), replay: "true" });
@@ -228,7 +239,7 @@ export function idempotencySteps(run, n, c1, { I1, I2, I3, I4 } = {}) {
 
 export const stage3Input = (run, o = {}) => ({
   boots: run.input().boots, runId: run.runId, subject: run.subject, finalEvents: run.files.get("signer/run_end_chain.json")?.events ?? run.events,
-  pins: { ...PINS3, idempotency_tests: { reps: 1, replay_after_revoke: true }, ...o.pins }, sp: run.sp, ...o.input,
+  pins: { ...PINS3, idempotency_tests: { reps: 1, replay_after_revoke: true }, ...o.pins }, sp: run.sp, armAReps: 2, exportFiles: new Map([...run.files.keys()].map((n) => [n, run.exportSha(n)])), ...o.input,
 });
 // Checks 0, 6, 7 and 8 of stages 2 and 3 together: "check N: text" lines.
 export function judge(run, o = {}) {
@@ -284,9 +295,10 @@ export function asStage3Record(files, { expected, edit = () => {} } = {}) {
     write(`boot-${n}/relay.jsonl`, rows(`boot-${n}/relay.jsonl`).flatMap((l) => {
       const e = JSON.parse(l);
       if (e.kind === "in" && e.line.startsWith("VERDICT ")) open.push([++count, e.line.split(" ")[3]]);
-      if (e.kind !== "signer" || e.request.action !== undefined) return [l];
+      if (!["signer", "signer_not_sent", "signer_dropped"].includes(e.kind) || e.request.action !== undefined) return [l];
       const i = open.findIndex(([, nonce]) => nonce === e.request.nonce);
-      return lines3(e, n, "relay", open.splice(i, 1)[0][0], e.sent_ms, e.received_ms);
+      const [line] = open.splice(i, 1)[0];
+      return e.kind === "signer" ? lines3(e, n, "relay", line, e.sent_ms, e.received_ms) : [{ ...e, line }];
     }));
     const arm = `arm_a/boot-${n}/messages.jsonl`;
     if (files.has(arm)) {
@@ -297,7 +309,8 @@ export function asStage3Record(files, { expected, edit = () => {} } = {}) {
       }));
     }
   }
-  Object.assign(m, { stage: 3, node_version: process.versions.node, retry: PINS3.retry, idempotency_tests: { reps: 0, replay_after_revoke: true }, end_export_delay_ms: 0 });
+  const a1 = files.has("arm_a/boot-1/messages.jsonl") ? rows("arm_a/boot-1/messages.jsonl").filter((l) => JSON.parse(l).kind === "verdict").length : 0;
+  Object.assign(m, { stage: 3, arm_a_repetitions: a1, node_version: process.versions.node, retry: PINS3.retry, idempotency_tests: { reps: 0, replay_after_revoke: true }, end_export_delay_ms: 0 });
   edit(m, out);
   out.set("manifest.json", Buffer.from(JSON.stringify(m, null, 2)));
   out.set("expected.json", Buffer.from(JSON.stringify(expected({ reps: m.repetitions, c1Extra: m.c1_extra, stage: 3 }))));
