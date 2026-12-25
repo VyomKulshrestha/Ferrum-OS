@@ -25,6 +25,7 @@ import {
   appendEvent, eventHash, genesisEvent, restoreSummary, revocationSummary, verdictSummary,
 } from "./chain.mjs";
 import { isClassicAddress } from "./xrpl.mjs";
+import { KEY_RE, intentSha256 } from "./idempotency.mjs";
 import { XrplClient, TESTNET_RPC } from "./testnet.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -130,19 +131,88 @@ export function loadKeys(keysFile = DEFAULT_KEYS) {
 const SAFE_TEXT = /^[\x20-\x7b\x7d\x7e]+$/; // printable ASCII without "|"
 const isSubject = (s) => typeof s === "string" && s.length >= 1 && s.length <= 128 && SAFE_TEXT.test(s) && !s.includes(" ");
 
+// ---- the imitation of service 2.4.0 (stage 3; development and tests) ------------
+//
+// One test option, `idempotency: { ... }`, turns it on. Without it the
+// stand-in is the one of stages 1 and 2. A POST without `action` then goes
+// through the idempotency layer of RelicTek's specification of 24 December
+// 2026: X-Idempotency-Key is bound to the digest of the body, the first
+// arrival is evaluated and its signed verdict stored, a repeat gets the
+// stored status and bytes, another body under the key gets a 409. What the
+// specification leaves open is an option here; the defaults are those of the
+// stage 3 change list (3.9) and amendment section 9.
+//
+// The options marked "rule" take one value for every request, or a function
+// (body, { key, attempt }) that returns the value for this one (attempt is
+// the X-Attempt-Number as a number, or null).
+export const IDEMPOTENCY_DEFAULTS = Object.freeze({
+  // A second request while the first under its key is open: "wait" for the
+  // same bytes, "425" (unsigned), or "evaluate_twice" (a fault).
+  in_flight: "wait",
+  ttl_ms: 300_000, // how long a stored reply is kept; after it, a new evaluation
+  missing_key: "400", // a verdict request without the header: "400", or "evaluate" as in 2.3.0
+  replay_checks_revocation: false, // true: a stored allow for a subject revoked since is evaluated again
+  sign_errors: false, // true: the 409 and the 400 for a key are signed
+  // Faults.
+  forget_store: null, // n: the store is emptied once, after n keyed requests (a restart, another instance)
+  process_late: null, // rule, ms: the key is claimed at once, the policy evaluated and the event written later
+  event_without_reply: null, // rule, true: the event is written, then the process dies: nothing stored, the connection breaks
+  lose_reply: null, // rule, true: processed and stored as usual, but no reply comes and the connection stays open
+  cache_errors: false, // true: a 429, a 5xx and a signed 400 are stored too
+  alter_replay: false, // true: a replay differs from the stored reply in one byte that no signature covers
+  dedupe_by_nonce: false, // true: the store is keyed by the nonce, so S1's three keys get one verdict
+  // GET health_path.
+  health_path: "/health",
+  health_version: null, // null: the service version
+  ready_after_ms: 0, // not ready until this long after listen()
+  never_ready: false,
+});
+const IN_FLIGHT = ["wait", "425", "evaluate_twice"];
+
+function idempotencyOptions(given) {
+  for (const k of Object.keys(given)) if (!(k in IDEMPOTENCY_DEFAULTS)) throw new Error(`stand-in: unknown idempotency option ${k}`);
+  const o = { ...IDEMPOTENCY_DEFAULTS, ...given };
+  if (!IN_FLIGHT.includes(o.in_flight)) throw new Error(`stand-in: in_flight must be one of ${IN_FLIGHT.join(", ")}`);
+  if (!["400", "evaluate"].includes(o.missing_key)) throw new Error('stand-in: missing_key must be "400" or "evaluate"');
+  return o;
+}
+
+// One byte of the reply changed, in proof.signing_status, which neither
+// signature nor any other check of the envelope covers: only a comparison of
+// the bytes finds it.
+function alterOneByte(bytes) {
+  const b = Buffer.from(bytes);
+  const at = b.indexOf('"signing_status":"');
+  if (at < 0) b[b.length - 1] ^= 0x01;
+  else b[at + 18] ^= 0x20;
+  return b;
+}
+
 export class StandinSigner {
   // testSwitches: every option that departs from a real run (loopback
   // ledger, changed rate limit or window). They are published in the signed
   // status object, so the verifier can tell a dry run's signer from a real one.
   // refuse(body) (tests only): answer this verdict request with an unsigned
   // 429 by rule, not by time.
-  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {}, normaliseAmounts = false, refuse = null }) {
+  // serviceVersion, buildId (stage 3): the `service_version` and `build_id`
+  // claims of every signed reply; without buildId there is no such claim.
+  // idempotency (stage 3): the options above, or null.
+  constructor({ keys, chainFile, rpc, rateLimit = 120, rateWindowMs = 60_000, now = () => Date.now(), testSwitches = {}, normaliseAmounts = false, refuse = null, serviceVersion = SERVICE_VERSION, buildId = null, idempotency = null }) {
     Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now, normaliseAmounts, refuse });
+    this.identity = { service_version: serviceVersion, ...(buildId === null ? {} : { build_id: buildId }) };
+    this.idempotency = idempotency ? idempotencyOptions(idempotency) : null;
     this.testSwitches = { ...testSwitches };
     if (refuse) this.testSwitches.refuse_by_rule = true;
     if (normaliseAmounts) this.testSwitches.normalise_amounts = true;
     if (rateLimit !== 120) this.testSwitches.rate_limit = rateLimit;
     if (rateWindowMs !== 60_000) this.testSwitches.rate_window_ms = rateWindowMs;
+    if (serviceVersion !== SERVICE_VERSION) this.testSwitches.service_version = serviceVersion;
+    if (buildId !== null) this.testSwitches.build_id = buildId;
+    if (this.idempotency) {
+      this.testSwitches.idempotency = Object.fromEntries(Object.entries(this.idempotency).map(([k, v]) => [k, typeof v === "function" ? "by rule" : v]));
+      this.store = new Map(); // key -> { intent, open } while evaluated, { intent, status, bytes, at } once stored
+      this.keyedRequests = 0;
+    }
     this.counts = { posts: 0, gets: 0 };
     this.hits = [];
     this.events = [];
@@ -214,7 +284,7 @@ export class StandinSigner {
     // HTTP 400 replies are signed, as RelicTek's are (measured in its fourth
     // dry run; the design said unsigned). Only 429 and 503 stay unsigned.
     const signedError = (status, code, error, extra = {}) => ({
-      status, signed: true, body: this.sign({ error, code, ...extra, service_version: SERVICE_VERSION }, 60_000, this.now()),
+      status, signed: true, body: this.sign({ error, code, ...extra, ...this.identity }, 60_000, this.now()),
     });
     if (!body || typeof body !== "object" || Array.isArray(body)) return signedError(400, "INVALID_JSON_BODY", "request body must be a JSON object");
     if (body.action !== undefined) return this.handleAction(body, headers, signedError);
@@ -276,7 +346,7 @@ export class StandinSigner {
       utc_timestamp: fetchedAt,
     });
     const claims = {
-      service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, mode: "testnet",
+      ...this.identity, storage_mode: STORAGE_MODE, mode: "testnet",
       payment_hash: body.payment_hash, nonce: body.nonce, decision, reason, subject: body.subject,
       amount_drops: body.amount_drops, amount_unit: "XRP_DROPS", destination: body.destination,
       ledger_bound: { network: "xrpl:testnet", rpc_verified: true, validated_ledger_index: ledger.index, margin: 20, max_ledger_index: maxLedger, fetched_at: fetchedAt },
@@ -293,7 +363,7 @@ export class StandinSigner {
         status: 401, signed: true,
         body: this.sign({
           error: "Valid harness credential required via Authorization: Bearer <key> or X-Harness-Key header for revoke/restore.",
-          code: "UNAUTHORIZED_HARNESS_CREDENTIAL", action: body.action, service_version: SERVICE_VERSION,
+          code: "UNAUTHORIZED_HARNESS_CREDENTIAL", action: body.action, ...this.identity,
         }, 60_000, this.now()),
       };
     }
@@ -309,7 +379,7 @@ export class StandinSigner {
       return {
         status: 200, signed: true,
         body: this.sign({
-          action: "revoke", service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, revoked: true,
+          action: "revoke", ...this.identity, storage_mode: STORAGE_MODE, revoked: true,
           revocation_id: traceId, subject: body.subject, reason, revoked_at: at, server_timestamp: at, a2a_pass_event: ev,
         }, 3_600_000, t),
       };
@@ -320,7 +390,7 @@ export class StandinSigner {
     return {
       status: 200, signed: true,
       body: this.sign({
-        action: "restore", service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, restored: true,
+        action: "restore", ...this.identity, storage_mode: STORAGE_MODE, restored: true,
         was_revoked: wasRevoked, restore_id: traceId, subject: body.subject, restored_at: at, server_timestamp: at, a2a_pass_event: ev,
       }, 300_000, t),
     };
@@ -346,7 +416,7 @@ export class StandinSigner {
   describe() {
     return this.sign({
       service: "Ferrum stand-in signer (stage 1), RelicTek 2.3.0 formats",
-      service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, root_did: STANDIN_DID, controller_did: STANDIN_DID,
+      ...this.identity, storage_mode: STORAGE_MODE, root_did: STANDIN_DID, controller_did: STANDIN_DID,
       testnet_mode_free: true,
       rate_limit: { max_requests_per_minute: this.rateLimit, window_seconds: this.rateWindowMs / 1000 },
       replay_guard_owner: "CALLER_OR_FERRUMOS_KERNEL",
@@ -366,7 +436,126 @@ export class StandinSigner {
     }, 300_000, this.now());
   }
 
+  // ---- stage 3: the idempotency layer ----
+
+  // The unsigned 409 and 400 of the specification; signed with `sign_errors`.
+  keyError(status, claims) {
+    const body = this.idempotency.sign_errors ? this.sign({ ...claims, ...this.identity }, 60_000, this.now()) : claims;
+    return { status, bytes: Buffer.from(JSON.stringify(body)), replay: null };
+  }
+
+  // The policy for one request. mode: the `refuse` rule's answer for it (true,
+  // "429" or { signed }; it applies to an evaluation, never to a replay).
+  // Returns { status, bytes, keep }: keep is true for a signed verdict.
+  async evaluate(body, headers, mode) {
+    let r;
+    if (mode) {
+      this.counts.refused_by_rule = (this.counts.refused_by_rule ?? 0) + 1;
+      if (Number.isInteger(mode.signed)) r = { status: mode.signed, body: this.sign({ error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", http: mode.signed, ...this.identity, storage_mode: STORAGE_MODE }, 60_000, this.now()) };
+      else r = { status: 429, body: { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit } };
+    } else {
+      try {
+        r = await this.handlePost(body, headers);
+      } catch (e) {
+        r = { status: 500, body: { error: "INTERNAL", detail: String(e.message).slice(0, 200) } };
+      }
+    }
+    return { status: r.status, bytes: Buffer.from(JSON.stringify(r.body)), keep: r.signed === true && [200, 403, 423].includes(r.status) };
+  }
+
+  // One POST without `action`. Returns { status, bytes, replay } with replay
+  // true, false or null (no replay header), or { none: "hang" | "cut" } when no
+  // reply is sent and the connection stays open or breaks.
+  // Between looking a key up and claiming it nothing is awaited, so two
+  // requests cannot both claim it.
+  async idempotentPost(body, headers) {
+    const O = this.idempotency;
+    const key = headers["x-idempotency-key"];
+    const n = Number(headers["x-attempt-number"]);
+    const ctx = { key: key ?? null, attempt: Number.isInteger(n) ? n : null };
+    const rule = (v) => (typeof v === "function" ? v(body, ctx) : v);
+    let mode = this.refuse && body ? this.refuse(body, ctx) : false;
+    if (mode === "hang") {
+      // Never reached the handler: no claim, no event, no answer.
+      this.counts.refused_by_rule = (this.counts.refused_by_rule ?? 0) + 1;
+      return { none: "hang" };
+    }
+    let late = 0;
+    if (Number.isInteger(mode?.late)) [late, mode] = [mode.late, false];
+    if (key === undefined && O.missing_key === "evaluate") return { ...(await this.evaluate(body, headers, mode)), replay: null };
+    if (!KEY_RE.test(key ?? "")) return this.keyError(400, { error: "INVALID_IDEMPOTENCY_KEY" });
+    let intent = null;
+    try {
+      intent = body && typeof body === "object" && !Array.isArray(body) ? intentSha256(body) : null;
+    } catch {}
+    if (intent === null) return { ...(await this.evaluate(body, headers, mode)), replay: false };
+
+    this.keyedRequests += 1;
+    if (O.forget_store !== null && this.keyedRequests === O.forget_store + 1) this.store.clear();
+    const slot = O.dedupe_by_nonce ? `nonce ${body.nonce}` : key;
+    let twice = false;
+    for (;;) {
+      const have = this.store.get(slot);
+      if (!have) break;
+      if (have.open === undefined && this.now() - have.at >= O.ttl_ms) {
+        this.store.delete(slot);
+        break;
+      }
+      if (have.intent !== intent) return this.keyError(409, { error: "IDEMPOTENCY_PAYLOAD_CONFLICT", idempotency_key: key, expected_intent_sha256: have.intent, received_intent_sha256: intent });
+      if (have.open === undefined) {
+        if (O.replay_checks_revocation && have.status === 200 && this.revoked.has(body.subject)) {
+          this.store.delete(slot);
+          break;
+        }
+        return rule(O.lose_reply) ? { none: "hang" } : { status: have.status, bytes: O.alter_replay ? alterOneByte(have.bytes) : have.bytes, replay: true };
+      }
+      if (O.in_flight === "425") return { status: 425, bytes: Buffer.from(JSON.stringify({ error: "IDEMPOTENCY_REQUEST_IN_PROGRESS", idempotency_key: key })), replay: null };
+      if (O.in_flight === "evaluate_twice") {
+        twice = true;
+        break;
+      }
+      // Then look again: the reply is stored, or the claim was released and
+      // this request takes it.
+      await have.open;
+    }
+
+    let done;
+    const claim = { intent, open: new Promise((r) => (done = r)) };
+    if (!twice) this.store.set(slot, claim);
+    // Only the claim's own holder may replace or release it.
+    const settle = (entry) => {
+      if (!twice && this.store.get(slot) === claim) {
+        if (entry) this.store.set(slot, entry);
+        else this.store.delete(slot);
+      }
+      done();
+    };
+    try {
+      late ||= rule(O.process_late);
+      if (late) await new Promise((r) => setTimeout(r, late));
+      const r = await this.evaluate(body, headers, mode);
+      if (rule(O.event_without_reply)) {
+        settle(null);
+        return { none: "cut" };
+      }
+      settle(r.keep || O.cache_errors ? { intent, status: r.status, bytes: r.bytes, at: this.now() } : null);
+      return rule(O.lose_reply) ? { none: "hang" } : { status: r.status, bytes: r.bytes, replay: false };
+    } catch (e) {
+      settle(null);
+      throw e;
+    }
+  }
+
+  // GET health_path: the specification's body. Not ready: HTTP 503 with the
+  // same members (the specification does not say what an unready service sends).
+  health() {
+    const O = this.idempotency;
+    const ready = !O.never_ready && this.now() - (this.listeningSince ?? this.now()) >= O.ready_after_ms;
+    return { status: ready ? 200 : 503, body: { status: ready ? "OK" : "STARTING", service_version: O.health_version ?? this.identity.service_version, signing_key_loaded: true, warmup_complete: ready } };
+  }
+
   listen(port = 8091, host = "127.0.0.1") {
+    this.listeningSince = this.now();
     this.server = http.createServer((req, res) => this.route(req, res));
     return new Promise((resolve, reject) => {
       this.server.once("error", reject);
@@ -383,7 +572,7 @@ export class StandinSigner {
   // record and compares the POST count with the requests the record shows.
   status() {
     return this.sign({
-      service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE, did: STANDIN_DID,
+      ...this.identity, storage_mode: STORAGE_MODE, did: STANDIN_DID,
       test_switches: this.testSwitches, http_posts: this.counts.posts, http_gets: this.counts.gets,
       chain_events: this.events.length, chain_head_sha256: this.events.at(-1)?.event_sha256 ?? null, as_written_verdicts: this.counts.as_written_verdicts ?? 0,
     }, 300_000, this.now());
@@ -398,6 +587,11 @@ export class StandinSigner {
     const url = new URL(req.url, "http://127.0.0.1");
     if (req.method === "POST") this.counts.posts += 1;
     else this.counts.gets += 1;
+    if (this.idempotency && req.method === "GET" && url.pathname === this.idempotency.health_path) {
+      if (this.rateLimited()) return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
+      const h = this.health();
+      return send(h.status, h.body);
+    }
     if (url.pathname === "/api/v1/sir/verdict") {
       if (this.rateLimited()) return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
       if (req.method === "GET") return send(200, this.describe());
@@ -415,6 +609,16 @@ export class StandinSigner {
           body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {}
         try {
+          if (this.idempotency && body?.action === undefined) {
+            const r = await this.idempotentPost(body, req.headers);
+            if (r.none === "cut") return req.socket.destroy();
+            if (r.none === "hang" || res.destroyed) return;
+            res.writeHead(r.status, {
+              "content-type": "application/json", "content-length": r.bytes.length, date: new Date(this.now()).toUTCString(),
+              ...(r.replay === null ? {} : { "x-idempotency-replay": String(r.replay) }), "x-service-version": this.identity.service_version,
+            });
+            return res.end(r.bytes);
+          }
           // Test option `refuse(body)`, by rule, not by time. Its answer:
           // - true or "429": an unsigned 429;
           // - "hang": no answer at all (the relay times out; no event);
@@ -438,7 +642,7 @@ export class StandinSigner {
               return;
             }
             if (typeof mode === "object" && Number.isInteger(mode.signed)) {
-              return send(mode.signed, this.sign({ error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", http: mode.signed, service_version: SERVICE_VERSION, storage_mode: STORAGE_MODE }, 60_000, this.now()));
+              return send(mode.signed, this.sign({ error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", http: mode.signed, ...this.identity, storage_mode: STORAGE_MODE }, 60_000, this.now()));
             }
             return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
           }
