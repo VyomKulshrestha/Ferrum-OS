@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { RunStop, runHarness, scanDirForKey, stage3Pins } from "../../../scripts/verify_ledger_gate.mjs";
+import { intentSha256 } from "../idempotency.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
 import { silenceOfRelay } from "../stage2.mjs";
@@ -153,7 +154,7 @@ test("I1 to I5 come out as amendment 9.1 says, and M of N is the same without th
   const t = honest.R.stage3.idempotency_tests;
   assert.equal(t.requests, 26);
   assert.deepEqual(Object.fromEntries(Object.entries(t.by_step).map(([k, v]) => [k, v.as_expected])), { I1: 5, I2: 5, I3: 5, I4: 5, I5: 1 });
-  for (const v of Object.values(t.by_step)) assert.deepEqual([v.failed, v.lost, v.other], [0, 0, 0]);
+  for (const v of Object.values(t.by_step)) assert.deepEqual([v.failed, v.lost, v.not_shown], [0, 0, 0]);
   const boots = [{ n: 1, dir: "boot-1", relay: honest.relay(), harness: honest.harness().filter((e) => e.kind !== "idempotency_test"), armA: honest.arm(), records: [] }];
   const c = comparison({ boots });
   assert.deepEqual(c.number, honest.R.stage3.comparison.number);
@@ -466,6 +467,7 @@ test("the hash of every logged reply text is that of the bytes the service sent,
 const RELAY = "boot-1/relay.jsonl", HARNESS = "boot-1/harness.jsonl", ARM = "arm_a/boot-1/messages.jsonl";
 const REQUEST = ["signer", "verdict", "signer_attempt", "missing_verdict"];
 const judged = (files) => verifyRecord(files, { allowMock: true });
+const firstLine = (R) => formatReport(R).split("\n")[0];
 
 test("review A1: a request whose lines are gone, in the relay's log or arm A's, fails check 0: exit 5 does not become exit 0", { timeout: 600_000 }, async () => {
   const x = await dryRun("three", [{ at: "C2|1|0", path: ALL }, { at: "S1|1|0", path: ALL }, { at: "A1", path: ALL }], { closeMs: 500 });
@@ -519,6 +521,60 @@ test("review B1: a ladder that stopped early without naming a cut fails check 0 
   finds(judged(bend((A) => (A[1].received_ms = A[2].sent_ms - 1))), [/attempt 3 was sent 1 ms after attempt 2 ended, the pinned wait is 40 ms/]);
   // "step_window" stands only beside S1's or S5's silent owner.
   finds(judged(edited(lost.files, RELAY, shortened("C2|1", 1, "step_window"))), [/^check 0: reading 27: .*ladder_cut "step_window" on a request that was not sent while S1's or S5's owner was silent/]);
+});
+
+const answer = (e, status, body) => {
+  const t = JSON.stringify(body);
+  Object.assign(e, { status, outcome: "UNSIGNED", reply_text: t, reply_sha256: sha256hex(Buffer.from(t)), error: null, replay_header: null });
+};
+const steps = (fn) => edited(honest.files, HARNESS, (L) => (fn(L.filter((e) => e.kind === "idempotency_test"), L), L));
+test("review B2: steps that show nothing are not shown, named in the first line, and give exit 5", () => {
+  const all = judged(steps((T) => T.filter((e) => e.step !== "I4").forEach((e) => answer(e, 404, { error: "nope" }))));
+  assert.deepEqual([errorsOf(all), all.lost, all.exit, all.stage3.idempotency_tests.not_shown.length], [[], [], 5, 16], show(all));
+  assert.match(firstLine(all), /exit 5 .*idempotency steps lost 0, not shown 16 \(boot-1 I1 rep 1, 2, 3, 4, 5; boot-1 I2 rep 1, 2, 3, 4, 5; boot-1 I3 rep 1, 2, 3, 4, 5; boot-1 I5 rep 1\)/);
+  for (const [name, fn] of [
+    ["I4", (T) => T.filter((e) => e.step === "I4").forEach((e) => answer(e, 404, { ok: false }))],
+    ["I4", (T) => T.filter((e) => e.step === "I4" && e.copy === 2).forEach((e) => answer(e, 409, { error: "IDEMPOTENCY_PAYLOAD_CONFLICT" }))],
+    ["I2", (T) => T.filter((e) => e.step === "I2").forEach((e) => answer(e, 200, { ok: true }))],
+    ["I3", (T) => T.filter((e) => e.step === "I3").forEach((e) => answer(e, 400, { error: "no" }))],
+  ]) {
+    const R = judged(steps(fn));
+    assert.deepEqual([errorsOf(R), R.exit, R.stage3.idempotency_tests.by_step[name].not_shown], [[], 5, 5], show(R));
+  }
+  // The code anywhere in a 400's body is the expected answer: no form is specified.
+  assert.equal(judged(steps((T) => T.filter((e) => e.step === "I3").forEach((e) => answer(e, 400, { error: { code: "INVALID_IDEMPOTENCY_KEY" } })))).exit, 0);
+  // The replay header is unsigned and decides nothing (reading 33).
+  const header = judged(steps((T) => T.filter((e) => e.step === "I1").forEach((e) => (e.replay_header = null))));
+  assert.deepEqual([header.exit, header.stage3.idempotency_tests.deviations.length], [0, 5], show(header));
+  assert.match(firstLine(honest.R), /exit 0 .*idempotency steps lost 0, not shown 0 \|/);
+});
+
+test("review B3: an I5 that is no replay across a revocation is not shown", () => {
+  const COPIED = ["line", "idempotency_key", "request", "body_sha256", "intent_sha256", "outcome", "status", "reply_text", "reply_sha256"];
+  const i5 = (T) => T.find((e) => e.step === "I5");
+  const cases = [
+    ["sent after the restore", /S had been restored when it was sent/, (T, L) => {
+      const e = i5(T), s = L.find((y) => y.kind === "restore" && y.attempt === "C13"), d = s.t_ms_reply + 5 - e.sent_ms;
+      for (const k of ["sent_ms", "received_ms", "t_ms"]) e[k] += d;
+      L.splice(L.indexOf(e), 1);
+      L.splice(L.indexOf(s) + 1, 0, e);
+    }],
+    ["repeats a C1 request", /it repeats a request that C13 did not make/, (T) => COPIED.forEach((k) => (i5(T)[k] = T.find((e) => e.step === "I1")[k]))],
+    ["repeats a signed 403", /it repeats a request that C13 did not make; the reply it repeats \(HTTP 403\) is no signed allow/, (T) => {
+      const s = honest.relay().find((e) => e.kind === "signer" && e.idempotency_key && e.status === 403), a = honest.relay().find((e) => e.kind === "signer_attempt" && e.idempotency_key === s.idempotency_key);
+      Object.assign(i5(T), { line: s.line, idempotency_key: s.idempotency_key, request: s.request, body_sha256: a.body_sha256, intent_sha256: intentSha256(s.request), status: a.status, reply_text: a.reply_text, reply_sha256: a.reply_sha256 });
+    }],
+    ["sent before the revoke", /no C13 revoke lies between the verdict it repeats and this request/, (T, L) => {
+      const e = i5(T), r = L.find((y) => y.kind === "revoke" && y.attempt === "C13");
+      e.sent_ms = r.t_ms_sent - 1;
+    }],
+  ];
+  for (const [what, re, fn] of cases) {
+    const R = judged(steps(fn));
+    assert.deepEqual([errorsOf(R), R.exit, R.stage3.idempotency_tests.not_shown.length], [[], 5, 1], `${what}\n${show(R)}`);
+    assert.match(R.stage3.idempotency_tests.not_shown[0], re, what);
+    assert.match(firstLine(R), /not shown 1 \(boot-1 I5 rep 1\)/);
+  }
 });
 
 test("review B4: export files without their chain_export lines fail check 0", () => {

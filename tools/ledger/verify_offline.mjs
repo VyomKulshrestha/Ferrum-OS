@@ -44,7 +44,7 @@ import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
 import { isRemoteStage } from "./stage.mjs";
 import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
-import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NOT_FINAL, STAGE3_RUN_BLOCKS, checkStage3, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
+import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NOT_FINAL, STAGE3_RUN_BLOCKS, checkStage3, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -1432,7 +1432,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   // the Sequence checks fail, and the cause is the missing answer.
   R.exit = inputErrors.length ? 2 : R.checks[0]?.errors.length ? 1 : R.cannot_run.length ? 3 : integrity ? 1
     : R.p1_failures.length || R.p2_failures.length || R.pass_failures.length ? 4
-    : R.aborted.length || R.lost.length || R.stage3?.idempotency_tests.lost.length ? 5 // a lost idempotency step counts apart, and is lost
+    : R.aborted.length || R.lost.length || R.stage3?.idempotency_tests.lost.length || R.stage3?.idempotency_tests.not_shown.length ? 5 // an idempotency step that is lost, or shows nothing, counts apart and is no pass
     : R.kind === "mock" && !allowMock ? 6
     : R.unpinned ? 6 : 0; // an unpinned verification never passes as counted or development
   return R;
@@ -1480,6 +1480,8 @@ function gateChecks(B, R) {
 
 // ---- reports ---------------------------------------------------------------------
 
+const stepsText = (list) => `${list.length}${list.length ? ` (${namedSteps(list)})` : ""}`;
+
 export function formatReport(R) {
   const lines = [];
   const what = {
@@ -1500,7 +1502,7 @@ export function formatReport(R) {
   const three = String(R.stage) === "3";
   const readings = R[`stage${own}_readings_switches`];
   // Stage 2 (design f.4): the first line says the record is joint.
-  const joint = s2 ? ` | STAGE ${R.stage}, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone${three ? `; verdict requests carry an idempotency key and are retried on new connections${R.stage3 ? `, ${R.stage3.comparison.number ? `${R.stage3.comparison.number.m} of ${R.stage3.comparison.number.n} ended without a verdict` : "no comparison number (stopped run)"}, idempotency steps lost ${R.stage3.idempotency_tests.lost.length}` : ""}` : ""} | readings from the pinned stage-${own} inputs (pins_stage${own}.json ${ownSha ?? "?"}; amendment readings 3 to 5): N1 ${readings?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${readings?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
+  const joint = s2 ? ` | STAGE ${R.stage}, a joint record: the owner runs the kernel, harness and relay; RelicTek runs the signer and its chain; the public XRPL Testnet and his public chain are the witnesses neither runs alone${three ? `; verdict requests carry an idempotency key and are retried on new connections${R.stage3 ? `, ${R.stage3.comparison.number ? `${R.stage3.comparison.number.m} of ${R.stage3.comparison.number.n} ended without a verdict` : "no comparison number (stopped run)"}, idempotency steps lost ${stepsText(R.stage3.idempotency_tests.lost)}, not shown ${stepsText(R.stage3.idempotency_tests.not_shown)}` : ""}` : ""} | readings from the pinned stage-${own} inputs (pins_stage${own}.json ${ownSha ?? "?"}; amendment readings 3 to 5): N1 ${readings?.N1 ? "ON" : "OFF (needs RelicTek's written agreement)"}, N2 ${readings?.N2 ? "ON" : "OFF"}${R.stopped ? ` | STOPPED RUN: ${JSON.stringify(R.stopped)}` : ""}` : "";
   lines.push(`KIND: ${R.unpinned ? "UNPINNED " : ""}${String(R.kind ?? "unknown").toUpperCase()} (stated ${R.stated_kind ?? "?"}) -- ${what} | exit ${R.exit} | lost ${R.lost.length} | aborted boots ${R.aborted.length} | ${pinsText}${joint}`);
   // Review 3, R3-M2: whether the public ledger was asked.
   // What the online re-check covers and what it cannot (after the first run).

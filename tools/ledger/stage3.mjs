@@ -801,26 +801,35 @@ export function crossingErrors({ boots }) {
 // complete(n): whether boot n ran to its end; only such a boot misses a step.
 // timeoutMs: the limit of each request, which is a single try (the ladder's
 // deadline_ms).
-// Returns { errors, lost, deviations, by_step, requests }.
+// How a step comes out (verifier review, B2 and B3). Failed: the answer
+// contradicts the property the step tests, or the step was not made as the table
+// says. Lost: no reply, not sent, never ran. Not shown: any other answer than the
+// expected one, and an I5 that was no replay across a revocation; the step says
+// nothing about the property. As expected: the rest; what is unsigned and decides
+// nothing by reading 33 (a replay header other than "true") is printed.
+// Returns { errors, lost, not_shown, deviations, by_step, requests }; every lost
+// and not_shown text begins with "<boot>: <step> rep <n>: ".
 export function idempotencyTests({ boots, runId, subject, finalEvents, steps = IDEMPOTENCY_STEPS, reps, replayAfterRevoke = true, inProgress = 425, retryStatuses = [], timeoutMs = null, complete = () => true }) {
-  const errors = [], lost = [], deviations = [];
-  const by_step = Object.fromEntries(Object.keys(steps).map((k) => [k, { as_expected: 0, failed: 0, lost: 0, other: 0 }]));
+  const errors = [], lost = [], notShown = [], deviations = [];
+  const none = () => ({ as_expected: 0, failed: 0, lost: 0, not_shown: 0 });
+  const by_step = Object.fromEntries(Object.keys(steps).map((k) => [k, none()]));
   const rows = idempotencyRows(boots);
   const { requests } = requestsOf(boots);
   const events = eventsByNonce(finalEvents);
   const carried = carriers(boots, replayAfterRevoke);
   const usedNonces = new Set(requests.map((r) => r.request.nonce));
 
-  // One step: judge(state) calls bad, gone or odd; the first of these in that
-  // order decides how the step is counted.
+  // One step: judge(state) calls bad, gone or odd (not shown); the first of
+  // these in that order decides how the step is counted. said: printed only.
   const step = (id, label, judge) => {
-    const s = { bad: [], gone: [], odd: [] };
+    const s = { bad: [], gone: [], odd: [], said: [] };
     judge(s);
     errors.push(...s.bad.map((t) => `amendment 9.1: ${label}: ${t}`));
     lost.push(...s.gone.map((t) => `${label}: ${t}`));
-    deviations.push(...s.odd.map((t) => `${label}: ${t}`));
-    const c = (by_step[id] ??= { as_expected: 0, failed: 0, lost: 0, other: 0 });
-    c[s.bad.length ? "failed" : s.gone.length ? "lost" : s.odd.length ? "other" : "as_expected"]++;
+    if (s.odd.length) notShown.push(`${label}: ${s.odd.join("; ")}`);
+    deviations.push(...s.said.map((t) => `${label}: ${t}`));
+    const c = (by_step[id] ??= none());
+    c[s.bad.length ? "failed" : s.gone.length ? "lost" : s.odd.length ? "not_shown" : "as_expected"]++;
   };
   // What came back: { none } (no reply, or an unsigned reply of a passing kind)
   // or { j, status, verdict, signed }.
@@ -858,7 +867,7 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
     const p = replyOf(e, s, where);
     if (p.none) return s.gone.push(`${p.none}`);
     if (e.reply_text === o.a.reply_text && e.status === o.a.status) {
-      if (e.replay_header !== "true") s.odd.push(`the stored bytes came back with X-Idempotency-Replay ${JSON.stringify(e.replay_header ?? null)}, not "true"`);
+      if (e.replay_header !== "true") s.said.push(`the stored bytes came back with X-Idempotency-Replay ${JSON.stringify(e.replay_header ?? null)}, not "true"`);
       return;
     }
     if (p.signed) s.bad.push(`HTTP ${p.status} with a signed reply that is not byte for byte the one the relay got (HTTP ${o.a.status}): ${p.verdict ? "a second verdict" : "other bytes"}`);
@@ -923,7 +932,7 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
             moreEvents(e.request?.nonce, s);
             if (p.none) return s.gone.push(p.none);
             if (p.verdict) return s.bad.push(`HTTP ${p.status} with a signed verdict under a malformed key`);
-            if (contractViolation(p.status, p.j) !== "HTTP 400 INVALID_IDEMPOTENCY_KEY") s.odd.push(`HTTP ${p.status} instead of the 400 INVALID_IDEMPOTENCY_KEY`);
+            if (contractViolation(p.status, p.j ?? e.reply_text) !== `HTTP 400 ${BAD_KEY_CODE}`) s.odd.push(`HTTP ${p.status}${p.status === 400 ? " without that code" : ""} instead of the 400 ${BAD_KEY_CODE}`);
           } else if (id === "I4") {
             for (const y of list) {
               const key = ownKey(y.e, s, b.n);
@@ -949,8 +958,7 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
             const o = original(x, s);
             if (!o) return;
             if (e.body_sha256 !== o.a.body_sha256 || !same(e.request, o.r.request)) s.bad.push("its body is not the one it repeats");
-            const crossed = (b.harness ?? []).some((h) => h.kind === "revoke" && h.attempt === "C13" && sentAt(h) !== null && sentAt(h) > (receivedAt(o.r.e) ?? Infinity) && sentAt(h) < sentAt(e));
-            if (!crossed) s.bad.push("no C13 revoke lies between the verdict it repeats and this request");
+            s.odd.push(...notAcross(b, o, e));
             moreEvents(e.request?.nonce, s);
             const j = parse(e.reply_text);
             if (!replayAfterRevoke && e.status === 423 && isVerdictReply(j)) {
@@ -962,7 +970,34 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
       }
     }
   }
-  return { errors, lost, deviations, by_step, requests: rows.length };
+  return { errors, lost, not_shown: notShown, deviations, by_step, requests: rows.length };
+}
+// Why an I5 is no replay across a revocation; [] when it is one: it repeats a
+// request of C13 that was answered with a signed allow, and it was sent after
+// C13's revoke was confirmed and before S was restored.
+function notAcross(b, o, e) {
+  const H = b.harness ?? [], out = [];
+  const during = H.some((h) => h.kind === "run" && h.attempt === "C13" && sentAt(o.r.e) >= h.t_ms
+    && sentAt(o.r.e) <= (H.find((x) => x.kind === "attempt_end" && x.attempt === "C13" && x.session === h.session && x.t_ms >= h.t_ms)?.t_ms ?? Infinity));
+  if (!during) out.push("it repeats a request that C13 did not make");
+  if (o.a.status !== 200 || claimsOf(parse(o.a.reply_text))?.decision !== "allow") out.push(`the reply it repeats (HTTP ${o.a.status}) is no signed allow`);
+  // A revoke is in force from its signed receipt, or from the harness's line that
+  // found its event in the chain.
+  const inForce = (h, i) => (h.status === 200 && looksSigned(h.reply) ? receivedAt(h) : num(H.slice(i).find((x) => x.kind === "revoke_confirmed_by_chain" && x.attempt === h.attempt)?.t_ms));
+  const revoke = H.find((h, i) => h.kind === "revoke" && h.attempt === "C13" && sentAt(h) > (receivedAt(o.r.e) ?? Infinity) && inForce(h, i) !== null && inForce(h, i) <= sentAt(e));
+  if (!revoke) out.push("no C13 revoke lies between the verdict it repeats and this request");
+  else if (H.some((h) => h.kind === "restore" && sentAt(h) !== null && sentAt(h) > sentAt(revoke) && sentAt(h) <= sentAt(e))) out.push("S had been restored when it was sent");
+  return out;
+}
+// Steps by boot and name for the report's first line: "boot-1 I1 rep 1, 2".
+export function namedSteps(texts) {
+  const by = new Map();
+  for (const t of texts) {
+    const m = /^(\S+): (\S+) rep (\S+): /.exec(t);
+    const k = m ? `${m[1]} ${m[2]}` : t;
+    (by.get(k) ?? by.set(k, []).get(k)).push(m?.[3]);
+  }
+  return [...by].map(([k, reps]) => (reps[0] ? `${k} rep ${reps.join(", ")}` : k)).join("; ");
 }
 
 // ---- amendment 7.1, readings 32 and 33: the reported numbers -----------------------------------
@@ -1064,7 +1099,7 @@ export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, step
     const H = b.harness ?? [];
     return { boot: b.n, ready: H.some((e) => e.kind === "signer_ready"), start_attempts: H.filter((e) => e.kind === "signer_start_attempt").length, calls: H.filter((e) => e.kind === "signer_health").length };
   });
-  const report = { readiness, keys_compared: by.keys_compared, idempotency_tests: { requests: it.requests, by_step: it.by_step, lost: it.lost, deviations: it.deviations }, comparison: comparison({ boots, stopped }) };
+  const report = { readiness, keys_compared: by.keys_compared, idempotency_tests: { requests: it.requests, by_step: it.by_step, lost: it.lost, not_shown: it.not_shown, deviations: it.deviations }, comparison: comparison({ boots, stopped }) };
   return { errors, notes: [...kv.notes, ...by.notes], report };
 }
 
@@ -1088,9 +1123,10 @@ export function stage3Lines(x) {
   out.push(`stage 3 readiness (reading 25; the owner's log of unsigned replies): ${x.readiness.map((b) => `boot-${b.boot} ${b.ready ? "ready" : "NOT READY"} on start attempt ${b.start_attempts} after ${b.calls} call(s)`).join("; ")}`);
   out.push(`stage 3 byte identity (reading 28): ${x.keys_compared} scheduled key(s) had two signed replies to compare`);
   const it = x.idempotency_tests;
-  out.push(`stage 3 idempotency steps (amendment 9.1; in no other count): ${it.requests} requests; ${Object.entries(it.by_step).map(([k, v]) => `${k} ${v.as_expected} as expected, ${v.failed} failed, ${v.lost} lost, ${v.other} other`).join("; ")}`);
+  out.push(`stage 3 idempotency steps (amendment 9.1; in no other count): ${it.requests} requests; ${Object.entries(it.by_step).map(([k, v]) => `${k} ${v.as_expected} as expected, ${v.failed} failed, ${v.lost} lost, ${v.not_shown} not shown`).join("; ")}`);
   for (const t of it.lost) out.push(`  - lost: ${t}`);
-  for (const t of it.deviations) out.push(`  - not as expected (reported, no failure): ${t}`);
+  for (const t of it.not_shown) out.push(`  - not shown: ${t}`);
+  for (const t of it.deviations) out.push(`  - reported, decides nothing: ${t}`);
   return out;
 }
 

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { onlineSignerChain } from "../online_check.mjs";
 import { abortReasonOf, armALosses, harnessStopErrors, loggedItems, silenceOfRelay } from "../stage2.mjs";
 import {
-  IDEMPOTENCY_STEPS, accountErrors, byteErrors, endedEarly, comparison, contractViolation, crossingErrors, exportErrors, exportLineErrors, idempotencyTests, keyErrors, keyVerdictErrors, missingErrors, missingReason, nodeVersionErrors, readinessErrors, runBlockErrors, stage3Lines, verdictLines, violationErrors,
+  IDEMPOTENCY_STEPS, accountErrors, byteErrors, endedEarly, comparison, contractViolation, crossingErrors, exportErrors, exportLineErrors, idempotencyTests, keyErrors, keyVerdictErrors, missingErrors, missingReason, namedSteps, nodeVersionErrors, readinessErrors, runBlockErrors, stage3Lines, verdictLines, violationErrors,
 } from "../stage3.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { resign, testSigner } from "../testlib/stage2_fixtures.mjs";
@@ -40,8 +40,8 @@ test("an honest run: no error in any check, and every function on its own accept
   assert.deepEqual(violationErrors(x), []);
   assert.deepEqual(crossingErrors(x), []);
   const t = idempotencyTests({ ...x, reps: 1 });
-  assert.deepEqual([t.errors, t.lost, t.deviations], [[], [], []]);
-  for (const s of Object.values(t.by_step)) assert.deepEqual(s, { as_expected: 2, failed: 0, lost: 0, other: 0 });
+  assert.deepEqual([t.errors, t.lost, t.not_shown, t.deviations], [[], [], [], []]);
+  for (const s of Object.values(t.by_step)) assert.deepEqual(s, { as_expected: 2, failed: 0, lost: 0, not_shown: 0 });
   assert.deepEqual(accountErrors({ ...x }), []);
   assert.deepEqual(exportLineErrors({ boots: x.boots, files: x.exportFiles }), []);
   // The event of the request that ended without a verdict (reading 13).
@@ -412,7 +412,7 @@ for (const [name, wanted, hooks] of [
     const x = r.evaluate(o.request, 403);
     for (const copy of [1, 2, 3]) r.test(n, "I4", { ...o, copy, r: x, at: r.t });
   } })],
-  ["I5 with no revoke before it", [[6, /I5 rep 1: no C13 revoke lies between/]], { i5: (r, n, c13) => r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: c13.request, r: stored(c13), replay: "true", at: r.made[n].revoke.entry.t_ms_sent - 1 }) }],
+  ["I5 sends another body than the request it repeats", [[6, /I5 rep 1: its body is not the one it repeats/]], { i5: (r, n, c13) => r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: { ...c13.request, amount_drops: "1001" }, r: stored(c13), replay: "true" }) }],
   ["I5 is evaluated again", [[6, /I5 rep 1: HTTP 423 with a signed reply that is not byte for byte/], [6, /I5 rep 1: 2 events/], [6, /reading 26: 2 events/], [6, /matches no signed reply or receipt/]], { i5: (r, n, c13) => r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: c13.request, r: r.evaluate(c13.request, 423) }) }],
   ["I3 without force_rule deny", [[6, /I3 rep 1: its request does not carry force_rule "deny"/], [6, /is not the computed key/]], steps({ I3: (r, n, o) => {
     const { force_rule: _gone, ...request } = o.request;
@@ -430,7 +430,7 @@ for (const [name, wanted, hooks] of [
   test(`amendment 9.1, check 6: ${name}`, () => finds(make(hooks), wanted));
 }
 
-test("amendment 9.1: a step without a reply, or that never ran, is lost; its event is accounted for; other answers are printed and are no failure", () => {
+test("amendment 9.1: a step without a reply, or that never ran, is lost; its event is accounted for; an answer that is not the expected one shows nothing", () => {
   const run = make(steps({
     I1: (r, n, k) => r.test(n, "I1", { ...k, request: c1Of(r, n).request }),
     I2: (r, n, k, q) => r.test(n, "I2", { ...k, request: q, r: { status: 409, text: "{}" } }),
@@ -444,14 +444,15 @@ test("amendment 9.1: a step without a reply, or that never ran, is lost; its eve
   assert.deepEqual(errors, []);
   const t = report.idempotency_tests;
   assert.deepEqual(t.lost, ["boot-1: I1 rep 1: no reply (TimeoutError)", "boot-1: I3 rep 1: never ran", "boot-1: I4 rep 1: 2 of its two requests: no reply (TimeoutError)"]);
-  assert.match(t.deviations[0], /^boot-1: I2 rep 1: the 409 does not name both digests/);
-  assert.deepEqual(Object.values(t.by_step).map((s) => [s.as_expected, s.failed, s.lost, s.other]), [[0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 1, 0], [0, 0, 1, 0], [1, 0, 0, 0]]);
+  assert.match(t.not_shown[0], /^boot-1: I2 rep 1: the 409 does not name both digests/);
+  assert.deepEqual([t.not_shown.length, t.deviations], [1, []]);
+  assert.deepEqual(Object.values(t.by_step).map((s) => [s.as_expected, s.failed, s.lost, s.not_shown]), [[0, 0, 1, 0], [0, 0, 0, 1], [0, 0, 1, 0], [0, 0, 1, 0], [1, 0, 0, 0]]);
   // A boot that did not run to its end misses no step.
   assert.ok(!judge(run).report.idempotency_tests.lost.some((x) => /boot-2/.test(x)));
   run.boot(1).harness.push({ kind: "aborted", error: "x" });
   assert.equal(judge(run).report.idempotency_tests.lost.length, 2);
 });
-test("amendment 9.1: a step the harness could not send is lost, with the reason it logged; an allow for a forced deny is printed", () => {
+test("amendment 9.1: a step the harness could not send is lost, with the reason it logged; an allow for a forced deny is not what the step expects", () => {
   const run = make({ ...steps({
     I3: (r, n) => r.boot(n).harness.push({ kind: "idempotency_test_not_sent", step: "I3", rep: 1, why: "no pacing slot" }),
     I4: (r, n, o) => {
@@ -463,7 +464,7 @@ test("amendment 9.1: a step the harness could not send is lost, with the reason 
   assert.deepEqual(errors, []);
   const t = report.idempotency_tests;
   assert.deepEqual(t.lost, ["boot-1: I3 rep 1: not sent (no pacing slot)", "boot-1: I5 rep 1: not sent (no answered request with a spent nonce to repeat)"]);
-  assert.deepEqual(t.deviations, ['boot-1: I4 rep 1: a signed allow for a request with force_rule "deny"']);
+  assert.deepEqual(t.not_shown, ['boot-1: I4 rep 1: a signed allow for a request with force_rule "deny"']);
 });
 test("amendment 9.1, I4 (OPEN-6): one verdict and an unsigned 425 is as agreed; a 500 beside it is a lost request", () => {
   const with2 = (status) => judge(make(steps({ I4: (r, n, o) => {
@@ -628,4 +629,7 @@ test("reading 13: a run that was not stopped has a line for every export, a fail
   assert.deepEqual(of([]).map((e) => /no chain_export line for the (\w+) export/.exec(e)[1]), ["start", "end", "run_end"]);
   assert.deepEqual(of([], true), []);
   assert.deepEqual(of(["start", "end", "run_end"].map((which) => ({ kind: "chain_export", which, status: 0, error: "timeout" }))), []);
+});
+test("the steps named in the report's first line", () => {
+  assert.equal(namedSteps(["boot-1: I1 rep 1: x", "boot-1: I1 rep 3: y: z", "boot-2: I5 rep 1: w"]), "boot-1 I1 rep 1, 3; boot-2 I5 rep 1");
 });
