@@ -83,8 +83,8 @@ test("A1: a mock run whose pins send the chain or health calls off loopback is r
 
 // ---- A2: --restore-subject and the stage ------------------------------------------------------
 
-test("A2: --restore-subject without a stage is refused; with the other stage it names the revoked subject; with the right one it restores", async () => {
-  const m = await stage3Mock();
+test("A2: --restore-subject without a stage is refused; with the other stage it says where to look; with the right one it restores", async () => {
+  const m = await stage3Mock(), two = await stage3Mock({ idempotency: null });
   try {
     const runId = "test-revrest-a1b2c3", subject = subjectFor(runId, 3);
     await fetch(m.url, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": m.keys.harnessKey }, body: JSON.stringify({ action: "revoke", subject, reason: "t" }) });
@@ -92,7 +92,15 @@ test("A2: --restore-subject without a stage is refused; with the other stage it 
     const o = { mock: true, runId, signerUrl: m.url, harnessKeyFile: m.options.harnessKeyFile, signerDid: m.options.signerDid };
     const none = await restoreSubject({ ...o, logDir: path.join(tmp, "rest0") });
     assert.deepEqual([none.exit, /--stage 2 or --stage 3/.test(none.outcome)], [2, true], none.outcome);
-    const wrong = await restoreSubject({ ...o, stage: 2, logDir: path.join(tmp, "rest2") });
+    // Stage 3 has a chain of its own: stage 2's shows nothing of this run, and
+    // the answer has to say so.
+    const o2 = { ...o, stage: 2, signerUrl: two.url, harnessKeyFile: two.options.harnessKeyFile, signerDid: two.options.signerDid };
+    const apart = await restoreSubject({ ...o2, logDir: path.join(tmp, "rest1") });
+    assert.equal(apart.exit, 1, apart.outcome);
+    assert.match(apart.outcome, /^not revoked: .* on stage 2's chain \(a stage 3 run of this id is looked up with --stage 3\); nothing sent$/);
+    // And if the other stage's subject is revoked on the chain that was read, it is named.
+    await fetch(two.url, { method: "POST", headers: { "content-type": "application/json", "x-harness-key": two.keys.harnessKey }, body: JSON.stringify({ action: "revoke", subject, reason: "t" }) });
+    const wrong = await restoreSubject({ ...o2, logDir: path.join(tmp, "rest2") });
     assert.equal(wrong.exit, 2, wrong.outcome);
     assert.match(wrong.outcome, new RegExp(`${subject} is revoked .*--stage 3`));
     assert.ok(m.signer.revoked.has(subject));
@@ -100,6 +108,7 @@ test("A2: --restore-subject without a stage is refused; with the other stage it 
     const right = await restoreSubject({ ...o, stage: "3", logDir: path.join(tmp, "rest3") });
     assert.deepEqual([right.exit, m.signer.revoked.has(subject)], [0, false], right.outcome);
   } finally {
+    await two.close();
     await m.close();
   }
 });

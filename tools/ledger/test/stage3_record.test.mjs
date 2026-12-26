@@ -13,6 +13,7 @@ import { RunStop, runHarness, scanDirForKey, stage3Pins } from "../../../scripts
 import { intentSha256 } from "../idempotency.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
+import { unsignedBody } from "../signer_ladder.mjs";
 import { silenceOfRelay } from "../stage2.mjs";
 import { comparison } from "../stage3.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
@@ -527,7 +528,7 @@ test("review B1: a ladder that stopped early without naming a cut fails check 0 
 
 const answer = (e, status, body) => {
   const t = JSON.stringify(body);
-  Object.assign(e, { status, outcome: "UNSIGNED", reply_text: t, reply_sha256: sha256hex(Buffer.from(t)), error: null, replay_header: null });
+  Object.assign(e, { status, outcome: "UNSIGNED", reply_text: t, reply_sha256: sha256hex(Buffer.from(t)), error: null, replay_header: null, ...unsignedBody(body) });
 };
 const steps = (fn) => edited(honest.files, HARNESS, (L) => (fn(L.filter((e) => e.kind === "idempotency_test"), L), L));
 test("review B2: steps that show nothing are not shown, named in the first line, and give exit 5", () => {

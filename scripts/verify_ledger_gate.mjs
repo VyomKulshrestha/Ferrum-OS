@@ -280,7 +280,7 @@ export function signerAddresses(signerUrl, P, mock) {
   const other = mock ? [["chain", chainUrl], ["health", healthUrl]].find(([, u]) => u && !/^http:\/\/127\.0\.0\.1:\d+\//.test(u)) : null;
   return { base, hisSigner, chainUrl, healthUrl, problem: other ? `the ${other[0]} URL ${other[1]} is not on loopback, and a mock run (--mock) uses loopback only` : null };
 }
-const urlRule = (mock, stage) => (mock ? "a mock run (--mock) may use only a signer on http://127.0.0.1" : `a real boot may use only ${remotePins(stage).verdict_url}`);
+const urlRule = (mock, stage) => (mock ? `a mock run (--mock) may use only a signer on http://127.0.0.1, with stage ${stage}'s path /api/v${Number(stage) === 3 ? 2 : 1}/sir/verdict` : `a real boot may use only ${remotePins(stage).verdict_url}`);
 
 // Each stage has its own subjects, ferrum-s<stage>-<run id>-agent, so no run
 // touches a subject of another stage.
@@ -3612,7 +3612,7 @@ export async function restoreSubject(o) {
     const other = stage === 3 ? 2 : 3, s = subjectFor(runId, other);
     const theirs = h.lastRevocationEvent(x.eventsList, s);
     if (theirs?.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED") return done(2, `refused: ${s} is revoked (event ${theirs.seq}), the subject of a stage-${other} run of this id; run the command with --stage ${other}. Nothing sent`);
-    return done(1, `not revoked: ${subject}'s last revoke-or-restore event is ${last ? `${last.event_type} (seq ${last.seq})` : "none"}; nothing sent`);
+    return done(1, `not revoked: ${subject}'s last revoke-or-restore event is ${last ? `${last.event_type} (seq ${last.seq})` : "none"} on stage ${stage}'s chain (a stage ${other} run of this id is looked up with --stage ${other}); nothing sent`);
   }
   h.sState = { seq: last.seq, revoked: true };
   try {

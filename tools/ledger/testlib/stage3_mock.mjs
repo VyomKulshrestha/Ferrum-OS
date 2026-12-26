@@ -2,6 +2,7 @@
 // loopback, with keys made for this process and removed with it. Used by the
 // tests and by the harness's `--mock --stage 3`. Never RelicTek's service.
 //
+// idempotency null: the stand-in of stage 2, under /api/v1.
 // stage3Mock({ idempotency, ...StandinSigner options }) returns
 // { signer, url, keys, options, redact, close }. `options` go to runHarness;
 // its onMockLedger gives the signer the run's own mock ledger to read, as
@@ -30,7 +31,7 @@ export async function stage3Mock({ idempotency = {}, ...more } = {}) {
     keys, chainFile: file("chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true,
     serviceVersion: JSON.parse(fs.readFileSync(path.join(LEDGER, "pins_stage3.json"), "utf8")).service_version, idempotency, ...more,
   });
-  const url = `http://127.0.0.1:${await signer.listen(0)}/api/v2/sir/verdict`;
+  const url = `http://127.0.0.1:${await signer.listen(0)}${signer.api}/sir/verdict`;
   return {
     signer, url, keys,
     options: { signerUrl: url, harnessKeyFile: file("harness_key.txt"), signerDid: file("did.json"), signerAgreements: file("agreements.txt"), onMockLedger: (l) => (ledger = l) },
