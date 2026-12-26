@@ -297,6 +297,18 @@ test("a record with the lines of stage 3: the stage-3 readings accept it, and th
   assert.match(formatReport({ ...R, kind: "development" }), /ATTESTATION: stage 3: .*RelicTek signs none of these/);
 });
 
+test("a stage-3 record is not verified on Node 26.0.0 to 26.15.0: exit 3 and a plain message; records of stages 1 and 2 are judged there as before", () => {
+  const rec = asStage3Record(two, { expected: expectedJson });
+  for (const nodeVersion of ["26.0.0", "26.13.0", "26.15.0"]) {
+    const R = verifyRecord(rec, { allowMock: true, nodeVersion });
+    assert.equal(R.exit, 3);
+    assert.deepEqual(R.cannot_run, [`a stage 3 record is verified on Node 26.15.1 or a later 26.x, not on ${nodeVersion}`]);
+    assert.match(formatReport(R), new RegExp(`could not run: a stage 3 record is verified on Node 26\\.15\\.1 .* not on ${nodeVersion.replaceAll(".", "\\.")}`));
+    for (const f of [one, two]) assert.equal(json(verifyRecord(f, { allowMock: true, nodeVersion })), json(verifyRecord(f, { allowMock: true })));
+  }
+  for (const nodeVersion of ["26.15.1", "26.16.0"]) assert.equal(verifyRecord(rec, { allowMock: true, nodeVersion }).cannot_run.length, 0);
+});
+
 test("a record with the lines of stage 3: a wrong key, an old Node, a lost step and the new development faults are found inside verifyRecord", () => {
   const rec = (fn) => asStage3Record(two, { expected: expectedJson, edit: fn });
   const run = (f, o) => verifyRecord(f, { allowMock: true, ...o });

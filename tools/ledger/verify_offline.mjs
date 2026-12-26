@@ -44,7 +44,7 @@ import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
 import { isRemoteStage } from "./stage.mjs";
 import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
-import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_RUN_BLOCKS, checkStage3, genesisInForce, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
+import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NODE_MIN, STAGE3_RUN_BLOCKS, checkStage3, genesisInForce, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -282,7 +282,8 @@ export function stage2OnlineSignerPins({ kind, manifest, pins, stage = 2, stage2
 // object in place of the file, e.g. to switch N1 or N2; the verification is
 // then unpinned (never a pass) unless the object equals the pinned file.
 // stage3PinsFile, stage3Pins: the same for a stage-3 record.
-export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined, stage2PinsFile = DEFAULT_PINS_STAGE2, stage2Pins = undefined, stage3PinsFile = DEFAULT_PINS_STAGE3, stage3Pins = undefined } = {}) {
+// nodeVersion: tests only, the Node version a stage-3 record is verified on.
+export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pinsFile = DEFAULT_PINS, allowMock = false, unpinned = false, reading3FirstRun = undefined, stage2PinsFile = DEFAULT_PINS_STAGE2, stage2Pins = undefined, stage3PinsFile = DEFAULT_PINS_STAGE3, stage3Pins = undefined, nodeVersion = process.versions.node } = {}) {
   const R = {
     kind: null, stated_kind: null, kind_evidence: [], pins_sha256: null, pins_file: pinsFile, unpinned: false,
     checks: {}, attempts: {}, measurements: {}, p1_failures: [], p2_failures: [], pass_failures: [], lost: [], aborted: [], deviations: [], notes: [],
@@ -370,6 +371,9 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
 
     // ---- check 0: the record against the pins and the verifier's own table ---------
     const stage = String(manifest.stage ?? "");
+    // Stage 3's floor (stage3.mjs STAGE3_NODE_MIN) holds for the verifier as for
+    // the run. Stages 1 and 2 keep the rule above: any Node 26.
+    if (stage === "3" && nodeVersionErrors(nodeVersion).length) throw new CannotRun(`a stage 3 record is verified on Node ${STAGE3_NODE_MIN.join(".")} or a later 26.x, not on ${nodeVersion}`);
     const remote = isRemoteStage(stage);
     let SP = P.signers[remote ? "2" : stage];
     // Stage 2: the signer pins and the readings switches come from
