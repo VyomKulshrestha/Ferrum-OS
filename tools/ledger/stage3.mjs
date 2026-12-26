@@ -70,6 +70,23 @@ export function nodeVersionErrors(version) {
   return ok ? [] : [`stage 3: the record was made with Node ${version ?? "(not named)"}; stage 3 needs ${a}.${b}.${c} or a later ${a}.x (amendment section 8, item 2)`];
 }
 
+// The build identity. RelicTek's service signs no claim that names a build (its
+// answers of 26 December 2026, 4, 5 and 7): the pins say so with
+// build_identity "service_version_only" and a null build_id_claim, and the
+// service_version of every signed reply is all there is to check. A service
+// that signs one is pinned with build_id_claim (the claim's name) and build_id.
+export const VERSION_ONLY = "service_version_only";
+export const buildClaimOf = (pins) => (pins?.build_identity === VERSION_ONLY ? null : pins?.build_id_claim ?? null);
+const BUILD_VALUES = ["build_id_claim", "build_id"];
+// The build values a pins file still owes, by name.
+export function unpinnedBuild(pins) {
+  const has = (k) => pins?.[k] !== null && pins?.[k] !== undefined;
+  if (pins?.build_identity === VERSION_ONLY) return BUILD_VALUES.some(has) ? ["build_identity"] : [];
+  return BUILD_VALUES.filter((k) => !has(k));
+}
+// Every value of pins_stage3.json that is not known yet.
+export const unpinnedValues = (pins) => [...Object.keys(pins).filter((k) => pins[k] === null && !BUILD_VALUES.includes(k)), ...unpinnedBuild(pins)];
+
 // The blocks of pins_stage3.json a run is made with. A mock run may carry its
 // own (scaled) values in its manifest under the same names, and is judged by
 // those. Any other record is held to the pins (reading 18: no override): a
@@ -1137,6 +1154,7 @@ export const STAGE3_LIMITS = [
   "why fewer verdicts are missing than in stage 2, if so: the new connections, the longer ladder, the stored replies and a better network can each lower the count; only recoveries with X-Idempotency-Replay true needed the stored reply, and that header is unsigned",
   "readiness is shown for the moment of the call and for the server instance that answered it",
   "that 2.4.0 differs from 2.3.0 only in the idempotency layer is RelicTek's statement",
+  "the identity of the service's code rests on RelicTek's written statement and on the version string service_version inside its signed replies: no signed claim names a build, so a change of code under the same version string would not show here",
 ];
 // Rules that rest on answers RelicTek has not given (amendment section 9).
 export const STAGE3_NOT_FINAL = [

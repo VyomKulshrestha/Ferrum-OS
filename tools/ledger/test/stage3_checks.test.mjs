@@ -199,6 +199,15 @@ test("stage 3's claim: the same line logged twice under one key is still one rep
   const lines = run.boot(1).relay.filter((e) => e.kind === "signer").length + 2;
   assert.equal(items.verdicts.length + items.gaveUp.length + items.signedOther.length, lines);
 });
+test("check 0: with no build identity beyond the version, every signed reply is held to service_version and to nothing else", () => {
+  const run = make();
+  Object.assign(run.sp, { build_identity: "service_version_only", build_id_claim: null });
+  delete run.sp.build_id;
+  assert.deepEqual(judge(run).errors, []);
+  run.sp.service_version = "2.4.1";
+  const { errors } = judge(run);
+  assert.ok(errors.filter((e) => /^check 0: .*service_version 2\.4\.0-stage3-idempotent is not the pinned 2\.4\.1/.test(e)).length > 5, errors.join("\n"));
+});
 test("check 0: a signed reply without the pinned build identity, or with another", () => {
   const run = make();
   run.sp.build_id = "another build";

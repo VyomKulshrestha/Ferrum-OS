@@ -22,7 +22,7 @@ export class Stage3Run extends Stage2Run {
   constructor(signer, o = {}) {
     super(signer, o);
     this.subject = `ferrum-s3-${this.runId}-agent`;
-    this.sp = { ...signer.sp, service_version: VERSION3, build_id_claim: "build_id", build_id: BUILD_ID };
+    this.sp = { ...signer.sp, service_version: VERSION3, build_identity: "claim", build_id_claim: "build_id", build_id: BUILD_ID };
     this.steps = new Map(); // boot -> running number of the idempotency steps
   }
   stage3(c) {

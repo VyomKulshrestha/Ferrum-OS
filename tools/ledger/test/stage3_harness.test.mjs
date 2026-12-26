@@ -83,7 +83,7 @@ test("the record says stage 3 and holds the values it ran with", () => {
   assert.deepEqual([M.stage, M.subject, M.pins_stage3_sha256, M.signer.pins_stage3_sha256], [3, "ferrum-s3-test-s3full-a1b2c3-agent", P.sha256, P.sha256]);
   assert.ok(!("pins_stage2_sha256" in M.signer));
   assert.deepEqual([M.retry, M.health, M.idempotency_tests, M.arm_a_ladder, M.stop_on_contract_violation], [P.retry, P.health, P.idempotency_tests, true, true]);
-  assert.deepEqual([M.signer.service_version, M.signer.build_id_claim, M.signer.build_id], [P.service_version, "build_id", "mock-build-1"]);
+  assert.deepEqual([M.signer.service_version, M.signer.build_identity, M.signer.build_id_claim, "build_id" in M.signer], [P.service_version, "service_version_only", null, false]);
   const E = JSON.parse(fs.readFileSync(path.join(full.out, "expected.json"), "utf8"));
   assert.ok(E.stage3 && !E.stage2);
 });
@@ -291,7 +291,7 @@ test("contractCheck: a 400 for the key, a verdict for another nonce, hash or sub
 test("a changed build identity ends the run, by the pinned claim name", () => {
   const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", stage: 3 });
   h.harnessStream = path.join(tmp, "build.jsonl");
-  h.stage2Pins = { ...stage3Pins(), build_id_claim: "build", ledger_margin: null };
+  h.stage2Pins = { ...stage3Pins(), build_identity: "claim", build_id_claim: "build", build_id: "one", ledger_margin: null };
   const reply = (build) => ({ signed: true, json: { signature: "s", proof: { signed_canonical_jcs: JSON.stringify({ service_version: "v", build }) } } });
   h.noteSignerReply(reply("one"), "revoke");
   assert.doesNotThrow(() => h.checkSigner());
@@ -331,15 +331,16 @@ test("the request table gives the amendment's numbers for the counted settings",
 
 test("a run that is no dry run is refused while a pin is null, with another pins file, or on an old Node", async () => {
   const P = stage3Pins();
-  assert.deepEqual(P.nulls, ["health_url", "build_id"]);
-  assert.deepEqual(stage3StartProblems(P).filter((p) => /does not pin/.test(p)).length, 2);
-  const filled = { ...P, health_url: "x", build_id: "x", nulls: [] };
+  assert.deepEqual(P.nulls, ["genesis_sha256"]);
+  const filled = { ...P, genesis_sha256: "x", nulls: [] };
+  assert.match(stage3StartProblems({ ...P, nulls: ["health_url"] }, "26.15.1")[0], /does not pin health_url yet/);
   assert.deepEqual(stage3StartProblems(filled, "26.15.1"), []);
   assert.match(stage3StartProblems({ ...filled, pinned: false }, "26.15.1")[0], /not the pinned/);
   assert.deepEqual(["26.15.1", "26.15.2", "26.16.0"].map(stage3NodeProblem), [null, null, null]);
   for (const v of ["26.15.0", "26.13.0", "25.9.9", "27.0.0"]) assert.match(stage3NodeProblem(v), /26\.15\.1 or a later/, v);
   const out = path.join(tmp, "never");
-  await assert.rejects(new Harness({ mock: false, stage: 3, runId: "dev-x-a1b2c3", out, signerUrl: P.verdict_url }).setup(), /refusing to start: .*does not pin health_url yet/);
+  const dev = { mock: false, stage: 3, runId: "dev-x-a1b2c3", out, signerUrl: P.verdict_url };
+  await assert.rejects(new Harness({ ...dev, testStage3Pins: { ...P, nulls: ["health_url"] } }).setup(), /refusing to start: .*does not pin health_url yet/);
   assert.ok(!fs.existsSync(out));
   const alt = path.join(tmp, "alt_pins.json");
   fs.writeFileSync(alt, JSON.stringify({ ...JSON.parse(fs.readFileSync(P.file, "utf8")), ledger_margin: 21 }));
@@ -347,14 +348,14 @@ test("a run that is no dry run is refused while a pin is null, with another pins
 });
 
 test("the counted preflight refuses every override and what is not settled", () => {
-  const P = { ...stage3Pins(), health_url: "x", build_id: "x", nulls: [] };
+  const P = { ...stage3Pins(), genesis_sha256: "x", nulls: [] };
   const ok = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x" };
   const t = { enabled: true, pins: P, version: "26.15.1" };
   assert.deepEqual(stage3CountedProblems(ok, t), []);
   assert.deepEqual(stage3CountedProblems({ ...ok, maxSignerRequests: "5000" }, t), []);
   const one = (o, re, more = {}) => assert.ok(stage3CountedProblems({ ...ok, ...o }, { ...t, ...more }).some((p) => re.test(p)), String(re));
   one({}, /stage-3 counted runs are not enabled/, { enabled: false });
-  one({}, /does not pin health_url yet/, { pins: stage3Pins() });
+  one({}, /does not pin genesis_sha256 yet/, { pins: stage3Pins() });
   one({}, /not the pinned/, { pins: { ...P, pinned: false } });
   one({}, /26\.15\.1 or a later/, { version: "26.13.0" });
   one({}, /needs --signer-agreements/, { pins: { ...P, n1_signer_trace: true } });
@@ -390,8 +391,8 @@ test("--plan for stage 3: its own banner, and what is missing; nothing contacted
   assert.match(text, /pins_stage3\.json [0-9a-f]{64} \(pinned\)/);
   assert.match(text, /about 2356 expected/);
   assert.match(text, /request budget: 5000/);
-  assert.match(text, /health NOT PINNED, idempotency steps 26 requests a boot/);
-  assert.equal(p.problems.filter((x) => /does not pin/.test(x)).length, 2);
+  assert.match(text, /health https:\/\/relicagentarmor\.com\/api\/v2\/sir\/health, idempotency steps 26 requests a boot/);
+  assert.equal(p.problems.filter((x) => /does not pin/.test(x)).length, 1);
 });
 
 test("--restore-subject for a stage-3 run restores S over the new transport", async () => {

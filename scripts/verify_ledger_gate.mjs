@@ -56,7 +56,7 @@ import { checkRetry } from "../tools/ledger/signer_ladder.mjs";
 import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
 import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
 import { isRemoteStage } from "../tools/ledger/stage.mjs";
-import { BAD_KEY_CODE, MALFORMED_FAULT, contractViolation } from "../tools/ledger/stage3.mjs";
+import { BAD_KEY_CODE, MALFORMED_FAULT, buildClaimOf, contractViolation, unpinnedValues } from "../tools/ledger/stage3.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
@@ -227,7 +227,7 @@ export function loadStage3Pins(file = PINS_STAGE3_FILE) {
   checkRetry(p.retry);
   return {
     ...p, file, sha256, pinned: sha256 === PINNED_PINS_STAGE3_SHA256, allow_retry_429: false, n1_signer_trace: readings?.n1_signer_trace === true,
-    ledger_margin: Number.isInteger(p.ledger_margin) ? p.ledger_margin : null, nulls: Object.keys(p).filter((k) => p[k] === null),
+    ledger_margin: Number.isInteger(p.ledger_margin) ? p.ledger_margin : null, nulls: unpinnedValues(p),
   };
 }
 let stage3PinsCache = null;
@@ -657,7 +657,7 @@ export class Harness {
       // H2-4: the identity every signed reply is compared with, from the pins
       // file the run started with (read once, here); for his signer, by his
       // DID document's hash. testPinnedIdentity: tests only.
-      this.pinnedIdentity = this.testPinnedIdentity ?? (didSha === P.did_sha256 ? { signer: `pins_stage${this.stage}.json`, service_version: P.service_version, storage_mode: P.storage_mode, ...(this.stage3 ? { [P.build_id_claim]: P.build_id } : {}) } : null);
+      this.pinnedIdentity = this.testPinnedIdentity ?? (didSha === P.did_sha256 ? { signer: `pins_stage${this.stage}.json`, service_version: P.service_version, storage_mode: P.storage_mode, ...(this.stage3 && buildClaimOf(P) ? { [P.build_id_claim]: P.build_id } : {}) } : null);
       // The live Ed25519 check's key: the pins file's ed25519_hex for his
       // signer, the DID document's key for a mock.
       this.livePins = this.hisSigner && P.ed25519_hex ? { ...this.pins, ed25519: Buffer.from(P.ed25519_hex, "hex"), kid: P.kid ?? this.pins.kid } : this.pins;
@@ -884,17 +884,20 @@ export class Harness {
     try {
       c = JSON.parse(json.proof.signed_canonical_jcs);
     } catch {}
-    // Stage 3 also compares the build identity, under its pinned claim name.
+    // Stage 3 also compares the build identity, under its pinned claim name if
+    // the service signs one.
     const id = { service_version: c?.service_version ?? null, storage_mode: c?.storage_mode ?? null };
-    if (this.stage3) id[this.stage2Pins.build_id_claim] = c?.[this.stage2Pins.build_id_claim] ?? null;
+    const claim = this.stage3 ? buildClaimOf(this.stage2Pins) : null;
+    if (claim) id[claim] = c?.[claim] ?? null;
     if (!this.signerIdentity) this.signerIdentity = { ...id };
     for (const k of Object.keys(id)) {
       // A field a reply does not carry (a 400 or 401 body may omit
-      // storage_mode) is not a change. The pinned build identity of stage 3
-      // must be in every signed reply: the verifier's check 0 wants it there,
-      // so a run without it could never verify (host review, B3).
+      // storage_mode) is not a change. What identifies the service in stage 3,
+      // service_version and a build claim if one is pinned, must be in every
+      // signed reply: the verifier's check 0 wants it there, so a run without
+      // it could never verify (host review, B3).
       const pinned = this.pinnedIdentity?.[k] ?? null;
-      const missing = id[k] === null && this.stage3 && k === this.stage2Pins.build_id_claim && pinned !== null;
+      const missing = id[k] === null && this.stage3 && (k === "service_version" || k === claim) && pinned !== null;
       if ((id[k] === null && !missing) || this.stopRun) continue;
       if (pinned !== null && id[k] !== pinned) {
         this.stopRun = missing ? `run ended: a signed reply of the remote signer carries no ${k}, pinned as ${pinned} (${where})`
@@ -2924,7 +2927,7 @@ export class Harness {
           const e = JSON.parse(l);
           if (e.kind === "signer" && e.reply?.proof?.signed_canonical_jcs) {
             const c = JSON.parse(e.reply.proof.signed_canonical_jcs);
-            first = { service_version: c.service_version ?? null, storage_mode: c.storage_mode ?? null, build_id: c[this.stage2Pins?.build_id_claim] ?? null, from: `boot-${n}/relay.jsonl`, status: e.status };
+            first = { service_version: c.service_version ?? null, storage_mode: c.storage_mode ?? null, build_id: c[buildClaimOf(this.stage2Pins)] ?? null, from: `boot-${n}/relay.jsonl`, status: e.status };
             break;
           }
         } catch {}
@@ -2945,7 +2948,7 @@ export class Harness {
       service_version: first?.service_version ?? (his ? this.stage2Pins.service_version : null), storage_mode: first?.storage_mode ?? (his ? this.stage2Pins.storage_mode : null), signed_in: first?.from ?? null,
       // The stage's pins file the run started with (its SHA-256).
       [`pins_stage${this.stage}_sha256`]: this.stage2Pins?.sha256 ?? null,
-      ...(this.stage3 ? { build_id_claim: this.stage2Pins.build_id_claim, build_id: first?.build_id ?? (his ? this.stage2Pins.build_id : null), health_url: this.healthUrl } : {}),
+      ...(this.stage3 ? { build_identity: this.stage2Pins.build_identity ?? null, build_id_claim: this.stage2Pins.build_id_claim, ...(buildClaimOf(this.stage2Pins) ? { build_id: first?.build_id ?? (his ? this.stage2Pins.build_id : null) } : {}), health_url: this.healthUrl } : {}),
       genesis_sha256: this.chainMeta?.genesis_sha256 ?? null, chain_format: this.chainMeta?.chain_format ?? null,
       // Design b.4: the actor set A (the verifier derives it too).
       actor_set: [s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)],
@@ -3500,7 +3503,7 @@ export async function restoreSubject(o) {
     stage2Pins: P, signerBase: at.base, hisSigner, chainUrl: at.chainUrl,
     pacer: new SignerPacer({ perWindow: 100, windowMs: Math.round(60_000 * (mock ? Math.max(h.scale, 0.05) : 1)) }),
     did, pins, livePins: hisSigner && P.ed25519_hex ? { ...pins, ed25519: Buffer.from(P.ed25519_hex, "hex"), kid: P.kid ?? pins.kid } : pins,
-    pinnedIdentity: didSha === P.did_sha256 ? { signer: `pins_stage${stage}.json`, service_version: P.service_version, storage_mode: P.storage_mode, ...(stage === 3 ? { [P.build_id_claim]: P.build_id } : {}) } : null,
+    pinnedIdentity: didSha === P.did_sha256 ? { signer: `pins_stage${stage}.json`, service_version: P.service_version, storage_mode: P.storage_mode, ...(stage === 3 && buildClaimOf(P) ? { [P.build_id_claim]: P.build_id } : {}) } : null,
   });
   fs.writeFileSync(h.harnessStream, "");
   h.hlog({ kind: "restore_subject_start", run_id: runId, subject, signer: signerUrl, pid: process.pid });

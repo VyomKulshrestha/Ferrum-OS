@@ -24,6 +24,7 @@ import { expectedJson } from "../schedule.mjs";
 import { checkRetry } from "../signer_ladder.mjs";
 import { isRemoteStage } from "../stage.mjs";
 import { readingsErrors, stage2PinErrors, subjectErrors } from "../stage2.mjs";
+import { unpinnedValues } from "../stage3.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 import { expectExit } from "../testlib/report_dump.mjs";
@@ -183,7 +184,13 @@ test("the pins files: the two published ones are unchanged, stage 3's is the pin
   const { pins: P3, sha256 } = loadPinsStage3();
   assert.equal(sha256, PINNED_PINS_STAGE3_SHA256);
   assert.ok(!fs.readFileSync(DEFAULT_PINS_STAGE3).includes(0x0d), "LF line ends");
-  assert.deepEqual(Object.keys(P3).filter((k) => P3[k] === null), ["health_url", "build_id"]);
+  // RelicTek's answers of 26 December 2026: the four addresses of service 2.4.0,
+  // no build identity beyond the version, and a new chain whose genesis is not known.
+  assert.deepEqual([P3.verdict_url, P3.health_url, P3.chain_url, P3.did_url], [
+    "https://relicagentarmor.com/api/v2/sir/verdict", "https://relicagentarmor.com/api/v2/sir/health", "https://relicagentarmor.com/api/v2/a2a/pass?format=raw&download=1", "https://relicagentarmor.com/.well-known/did.json"]);
+  assert.deepEqual([P3.service_version, P3.build_identity, P3.build_id_claim, "build_id" in P3], ["2.4.0-stage3-idempotent", "service_version_only", null, false]);
+  assert.deepEqual([P3.health.probe_timeout_ms, P3.health.interval_ms, P3.health.max_wait_ms], [1000, 1000, 15_000]);
+  assert.deepEqual(unpinnedValues(P3), ["genesis_sha256"]);
   // The keys of pins_stage2.json without allow_retry_429, and the new ones.
   const { allow_retry_429: _gone, ...kept } = loadPinsStage2().pins;
   for (const k of Object.keys(kept)) assert.ok(k in P3, k);
@@ -193,12 +200,16 @@ test("the pins files: the two published ones are unchanged, stage 3's is the pin
   assert.equal(P3.readings.n1_signer_trace, false);
 });
 
-test("a null pin makes the check of a stage-3 record that is no mock impossible", () => {
-  const SP = { ...PINS.signers["2"], ...loadPinsStage3().pins };
-  const ms = { url: SP.verdict_url, chain_url: SP.chain_url };
-  assert.deepEqual(stage2PinErrors(SP, ms, "3"), { errors: [], cannotRun: ["stage 3: pins_stage3.json does not pin health_url yet", "stage 3: pins_stage3.json does not pin build_id yet"] });
-  assert.deepEqual(stage2PinErrors({ ...SP, health_url: "x", build_id: "x" }, ms, "3"), { errors: [], cannotRun: [] });
+test("a null pin makes the check of a stage-3 record that is no mock impossible; no build identity beyond the version is a pinned state", () => {
+  const SP = { ...PINS.signers["2"], ...loadPinsStage3().pins, genesis_sha256: "ab".repeat(32) };
+  const ms = { url: SP.verdict_url, chain_url: SP.chain_url, build_identity: "service_version_only" };
+  assert.deepEqual(stage2PinErrors(SP, ms, "3"), { errors: [], cannotRun: [] });
+  assert.deepEqual(stage2PinErrors({ ...SP, health_url: null, service_version: null }, ms, "3").cannotRun, ["stage 3: pins_stage3.json does not pin service_version yet", "stage 3: pins_stage3.json does not pin health_url yet"]);
+  // Without the marker the two build values are wanted; with it neither may be given.
+  assert.deepEqual(stage2PinErrors({ ...SP, build_identity: undefined }, ms, "3").cannotRun, ["stage 3: pins_stage3.json does not pin build_id_claim yet", "stage 3: pins_stage3.json does not pin build_id yet"]);
+  assert.match(stage2PinErrors({ ...SP, build_id_claim: "build_id" }, ms, "3").cannotRun[0], /does not pin build_identity/);
   assert.match(stage2PinErrors(SP, { ...ms, url: "x" }, "3").errors[0], /^stage 3: the signer URL x is not the pinned/);
+  assert.match(stage2PinErrors(SP, { ...ms, build_identity: "claim" }, "3").errors[0], /^stage 3: .*build_identity "claim" is not the pinned "service_version_only"/);
 });
 
 test("the run's subject and the agreement line follow the stage", () => {
@@ -269,6 +280,7 @@ test("a record with the lines of stage 3: the stage-3 readings accept it, and th
   assert.match(text, /not final\):\n {2}- OPEN-4/);
   assert.match(text, /stage 3 limits \(stated, not checked\):/);
   assert.match(text, /that 2\.4\.0 differs from 2\.3\.0 only in the idempotency layer is RelicTek's statement/);
+  assert.match(text, /the identity of the service's code rests on RelicTek's written statement and on the version string service_version .*no signed claim names a build/);
   // The other attestation, for a record that is no mock.
   assert.match(formatReport({ ...R, kind: "development" }), /ATTESTATION: stage 3: .*RelicTek signs none of these/);
 });

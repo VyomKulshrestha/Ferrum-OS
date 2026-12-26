@@ -242,13 +242,26 @@ test("B3: with build_id pinned, the first signed reply without it, or with anoth
   const base = { service_version: P.service_version, storage_mode: P.storage_mode };
   const verdict = { ...base, decision: "allow", ledger_bound: { margin: 20, validated_ledger_index: 1, max_ledger_index: 21 } };
   for (const [i, [claims, stops]] of [[verdict, true], [{ ...verdict, build_id: "B2" }, true], [{ service_version: P.service_version, code: "UNAUTHORIZED" }, true], [{ ...verdict, build_id: "B1" }, false]].entries()) {
-    const h = harness(`b3-${i}`, { build_id: "B1" });
+    const h = harness(`b3-${i}`, { build_identity: "claim", build_id_claim: "build_id", build_id: "B1" });
     h.pinnedIdentity = { ...base, build_id: "B1" };
     h.noteSignerReply({ signed: true, json: signedReply(claims), sentMs: 1, receivedMs: 2 }, "relay");
     if (!stops) assert.doesNotThrow(() => h.checkSigner());
     else {
       assert.throws(() => h.checkSigner(), isStop("signer_changed"));
       assert.deepEqual(rd(h.harnessStream).map((e) => [e.kind, e.field, e.pinned, e.now]), [["signer_changed", "build_id", "B1", claims.build_id ?? null]]);
+    }
+  }
+  // No build identity beyond the version: service_version takes its place. A
+  // signed reply without it, or with another, stops the run; no other claim is asked for.
+  for (const [i, [claims, stops]] of [[verdict, false], [{ ...verdict, service_version: "2.4.1" }, true], [{ ...verdict, service_version: undefined }, true], [{ service_version: P.service_version, code: "UNAUTHORIZED" }, false], [{ code: "UNAUTHORIZED" }, true]].entries()) {
+    const h = harness(`b3-v${i}`);
+    h.pinnedIdentity = { ...base };
+    h.noteSignerReply({ signed: true, json: signedReply(claims), sentMs: 1, receivedMs: 2 }, "relay");
+    assert.deepEqual(Object.keys(h.signerIdentity), ["service_version", "storage_mode"]);
+    if (!stops) assert.doesNotThrow(() => h.checkSigner());
+    else {
+      assert.throws(() => h.checkSigner(), isStop("signer_changed"));
+      assert.deepEqual(rd(h.harnessStream).map((e) => [e.kind, e.field, e.now]), [["signer_changed", "service_version", claims.service_version ?? null]]);
     }
   }
   // Not pinned (a dry run): a reply without it is no change.

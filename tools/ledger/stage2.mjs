@@ -28,7 +28,7 @@ import { sha256hex } from "./lib/codec.mjs";
 import { looksSigned, verifyEnvelope } from "./envelope.mjs";
 import { parseVerdictSummary, verifySignerChain } from "./chain.mjs";
 import { describeNoVerdict } from "./attempts_eval.mjs";
-import { sentAfterViolation } from "./stage3.mjs";
+import { buildClaimOf, sentAfterViolation, unpinnedBuild } from "./stage3.mjs";
 import { SILENCE_CAP_MS, SILENCE_LIMIT_MS, isVerdictReply, silenceDecision as sharedSilenceDecision, silenceEntries } from "./silence.mjs";
 
 export const VERDICT_TYPES = ["SWARM_EXECUTION_ALLOWED_HTTP_200", "POLICY_DENY_VERDICT_HTTP_403", "LINEAGE_REVOKED_CASCADE_HTTP_423"];
@@ -180,7 +180,7 @@ export function verdictEventAgrees(evn, v, status, verdictEventTypes) {
 // silenceScale: the harness's scale of the silence rule (a mock record's time
 // scale, at least 0.05; 1 otherwise).
 // ledgerMargin: the pinned margin (pins_stage2.json $.ledger_margin).
-// stage 3 only: stage "3", sp.build_id_claim and sp.build_id, and
+// stage 3 only: stage "3", sp.build_identity (buildClaimOf), sp.build_id, and
 // replayAfterRevoke (loggedItems).
 export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null, devFaults = [], stage = 2, replayAfterRevoke = true }) {
   const three = String(stage) === "3";
@@ -283,10 +283,12 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
     const b = it.body;
     if (!("service_version" in b)) fail(0, `${it.where}: a signed reply without service_version`);
     else if (b.service_version !== sp.service_version) fail(0, `${it.where}: service_version ${b.service_version} is not the pinned ${sp.service_version}: his service changed during the run`);
-    // Stage 3: the build identity, in the signed claim the pins name (OPEN-4).
-    if (three && sp.build_id_claim && sp.build_id) {
-      if (!(sp.build_id_claim in b)) fail(0, `${it.where}: a signed reply without ${sp.build_id_claim}`);
-      else if (b[sp.build_id_claim] !== sp.build_id) fail(0, `${it.where}: ${sp.build_id_claim} ${b[sp.build_id_claim]} is not the pinned ${sp.build_id}: his service changed during the run`);
+    // Stage 3: the build identity, in the signed claim the pins name, if they
+    // name one (buildClaimOf); service_version above is all there is otherwise.
+    const claim3 = three ? buildClaimOf(sp) : null;
+    if (claim3 && sp.build_id) {
+      if (!(claim3 in b)) fail(0, `${it.where}: a signed reply without ${claim3}`);
+      else if (b[claim3] !== sp.build_id) fail(0, `${it.where}: ${claim3} ${b[claim3]} is not the pinned ${sp.build_id}: his service changed during the run`);
     }
     // storage_mode is signed on verdicts and receipts; 400 and 401 replies
     // do not carry it.
@@ -817,12 +819,19 @@ export function readingsErrors(readings, files, stage = 2) {
 // Check 0 for a non-mock stage-2 record against the stage-2 pins (design
 // f.1, f.2): unpinned values make the check impossible (exit 3); a signer or
 // chain URL other than the pinned one fails. SP: pins.signers["2"]; ms:
-// manifest.signer. Stage 3 needs three values more, from pins_stage3.json.
+// manifest.signer. Stage 3 needs the health URL and its build identity more,
+// from pins_stage3.json.
 export function stage2PinErrors(SP, ms, stage = 2) {
   const errors = [];
   const cannotRun = [];
-  for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256", ...(String(stage) === "3" ? ["health_url", "build_id_claim", "build_id"] : [])]) {
-    if (SP?.[k] === null || SP?.[k] === undefined) cannotRun.push(String(stage) === "3" ? `stage 3: pins_stage3.json does not pin ${k} yet` : `stage 2: the pins file does not pin signers.2.${k} yet`);
+  const three = String(stage) === "3";
+  const missing = (k) => cannotRun.push(three ? `stage 3: pins_stage3.json does not pin ${k} yet` : `stage 2: the pins file does not pin signers.2.${k} yet`);
+  for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256", ...(three ? ["health_url"] : [])]) {
+    if (SP?.[k] === null || SP?.[k] === undefined) missing(k);
+  }
+  if (three) {
+    unpinnedBuild(SP).forEach(missing);
+    if ((ms?.build_identity ?? null) !== (SP?.build_identity ?? null)) errors.push(`stage 3: the manifest's build_identity ${JSON.stringify(ms?.build_identity ?? null)} is not the pinned ${JSON.stringify(SP?.build_identity ?? null)}`);
   }
   if (SP?.verdict_url && ms?.url !== SP.verdict_url) errors.push(`stage ${stage}: the signer URL ${ms?.url} is not the pinned ${SP.verdict_url}`);
   if (SP?.chain_url && ms?.chain_url !== SP.chain_url) errors.push(`stage ${stage}: the chain export URL ${ms?.chain_url} is not the pinned ${SP.chain_url}`);

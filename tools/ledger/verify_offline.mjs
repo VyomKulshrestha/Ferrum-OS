@@ -227,8 +227,8 @@ export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "
 // tools/ledger/pins_stage3.json, held by its own SHA-256 in the same way and
 // read only for a stage-3 record. A null value in it is not known yet.
 export const DEFAULT_PINS_STAGE3 = path.join(HERE, "pins_stage3.json");
-export const PINNED_PINS_STAGE3_SHA256 = "b10db3334e18f934851f9d2c58fb534b780b0976127da49cca9b1545baf04557";
-export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_id_claim", "build_id"];
+export const PINNED_PINS_STAGE3_SHA256 = "aade0e03ca60e31f348d6d6721075c115caf829100b5136a490eac38903ff1d6";
+export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_identity", "build_id_claim", "build_id"];
 // Stage 2, development records only: the faults the harness may inject
 // (manifest.dev_faults entries { fault, boot, attempt, rep, nonce }).
 export const DEV_FAULT_KINDS = ["give_up_before_reply", "signed_400_malformed_request"];
@@ -578,7 +578,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     const ms = manifest.signer || {};
     const sp = R.kind === "mock"
       ? { ...ms }
-      : { did_sha256: SP.did_sha256, ed25519_hex: SP.ed25519_hex, kid: SP.kid, pqc_kid: SP.pqc_kid, genesis_sha256: SP.genesis_sha256, service_version: SP.service_version ?? ms.service_version, storage_mode: SP.storage_mode, chain_format: SP.chain_format, ...(stage === "3" ? { build_id_claim: SP.build_id_claim, build_id: SP.build_id, health_url: SP.health_url } : {}) };
+      : { did_sha256: SP.did_sha256, ed25519_hex: SP.ed25519_hex, kid: SP.kid, pqc_kid: SP.pqc_kid, genesis_sha256: SP.genesis_sha256, service_version: SP.service_version ?? ms.service_version, storage_mode: SP.storage_mode, chain_format: SP.chain_format, ...(stage === "3" ? { build_identity: SP.build_identity, build_id_claim: SP.build_id_claim, build_id: SP.build_id, health_url: SP.health_url } : {}) };
     if (sha256hex(didBytes) !== sp.did_sha256) fail(2, "signer/did.json does not hash to the pinned value");
     if (didPins.ed25519.toString("hex") !== sp.ed25519_hex) fail(2, "Ed25519 key in did.json differs from the pin");
     if (R.kind === "mock") {

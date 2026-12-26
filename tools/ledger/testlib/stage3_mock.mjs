@@ -27,7 +27,7 @@ export async function stage3Mock({ idempotency = {}, ...more } = {}) {
   let ledger = null;
   const signer = new StandinSigner({
     keys, chainFile: file("chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true,
-    serviceVersion: JSON.parse(fs.readFileSync(path.join(LEDGER, "pins_stage3.json"), "utf8")).service_version, buildId: "mock-build-1", idempotency, ...more,
+    serviceVersion: JSON.parse(fs.readFileSync(path.join(LEDGER, "pins_stage3.json"), "utf8")).service_version, idempotency, ...more,
   });
   const url = `http://127.0.0.1:${await signer.listen(0)}/api/v1/sir/verdict`;
   return {
