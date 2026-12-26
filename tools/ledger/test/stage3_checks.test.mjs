@@ -685,3 +685,32 @@ test("reading 13: a run that was not stopped has a line for every export, a fail
 test("the steps named in the report's first line", () => {
   assert.equal(namedSteps(["boot-1: I1 rep 1: x", "boot-1: I1 rep 3: y: z", "boot-2: I5 rep 1: w"]), "boot-1 I1 rep 1, 3; boot-2 I5 rep 1");
 });
+
+// ---- a 425 under the pinned mode -----------------------------------------------------------
+
+const BUSY = { unsigned: 425, json: { error: "IDEMPOTENCY_IN_FLIGHT" }, after: "1" };
+const askAgain = { ...PINS3.retry, on_425: "ask_again" };
+const withBusy = (retry, path, o = {}) => honestRun3({ signer, retry, hooks: { inBoot: (r, n) => (r.made[n].x = r.ask(n, { path, ...o })) } });
+test("reading 24: a 425 uses up an attempt under the agreed mode; the same lines fail under the other, and the other way round", () => {
+  const four = ["TIMEOUT", BUSY, BUSY, BUSY], seven = ["TIMEOUT", BUSY, BUSY, BUSY, BUSY, BUSY, "VERDICT"];
+  finds(withBusy(PINS3.retry, four, { evaluated: 1 }), []);
+  finds(withBusy(askAgain, seven, { replay: "true" }), [], { pins: { retry: askAgain } });
+  // Seven requests are three too many where a 425 is an attempt.
+  finds(withBusy(askAgain, seven, { replay: "true" }), [[0, /7 attempts, at most 4 are pinned/], [0, /attempt [34] had a time limit of 3000 ms, the pinned ladder gives 5000 ms/]]);
+  // Four are too few where it is none: the ladder had time to ask again.
+  finds(withBusy(PINS3.retry, four), [[0, /attempt [34] had a time limit of 5000 ms, the pinned ladder gives 3000 ms/], [0, /the ladder ended after attempt 4 \(UNSIGNED 425\) with \d+ ms of its deadline left/]], { pins: { retry: askAgain } });
+});
+test("reading 24, ask again: the wait after a 425 is Retry-After within its bounds, asks have a cap, other failures still use up the four attempts", () => {
+  const o = { pins: { retry: askAgain } };
+  const soon = withBusy(askAgain, ["TIMEOUT", BUSY, "VERDICT"], { replay: "true" });
+  finds(soon, [], o);
+  soon.made[1].x.attempts[1].received_ms += 300;
+  finds(soon, [[0, /attempt 3 was sent 700 ms after attempt 2 ended, the pinned wait is 1000 ms/]], o);
+  // A Retry-After of 60 s is waited for 2 s.
+  finds(withBusy(askAgain, ["TIMEOUT", { ...BUSY, after: "60" }, "VERDICT"], { replay: "true" }), [], o);
+  finds(withBusy(askAgain, ["TIMEOUT", { unsigned: 503 }, BUSY, { unsigned: 503 }, { unsigned: 503 }]), [], o);
+  const capped = { ...askAgain, ask_again: { ...askAgain.ask_again, max_asks: 5 } };
+  finds(withBusy(capped, ["TIMEOUT", BUSY, BUSY, BUSY, BUSY]), [], { pins: { retry: capped } });
+  finds(withBusy(capped, ["TIMEOUT", BUSY, BUSY, BUSY, BUSY, "VERDICT"], { replay: "true" }), [[0, /6 attempts, at most 5 are pinned/]], { pins: { retry: capped } });
+  finds(withBusy(askAgain, ["TIMEOUT", { unsigned: 503 }, { unsigned: 503 }, BUSY, { unsigned: 503 }, "VERDICT"]), [[0, /6 attempts, 5 of them no 425, at most 4 are pinned/]], o);
+});

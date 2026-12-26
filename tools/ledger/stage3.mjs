@@ -367,10 +367,21 @@ export function answerOf(e) {
   return { line: `OK ${e.status} ${Buffer.byteLength(jcs)} ${sig.toString("hex")}`, payload: jcs };
 }
 
-// The wait the pinned ladder makes after attempt n: the larger of the backoff
-// and the reply's Retry-After (a 429 without one: 1,000 ms).
+// An unsigned 425 under the pins' other mode (retry.on_425 "ask_again"): the
+// request is asked again and no attempt is used up. Under the agreed mode it is
+// an attempt like any other. slotOf: the attempts used up before the i-th line,
+// which choose its time limit and the wait after it.
+const isAsk = (a, retry) => retry?.on_425 === "ask_again" && a.outcome === "UNSIGNED" && a.status === 425;
+const slotOf = (A, i, retry) => A.slice(0, i).filter((a) => !isAsk(a, retry)).length;
+// The most requests of one ladder, 425s included.
+const mostOf = (retry) => (retry?.on_425 === "ask_again" ? retry.ask_again?.max_asks : retry?.attempt_timeouts_ms?.length) ?? 0;
+
+// The wait the pinned ladder makes after the n-th attempt used up: the larger of
+// the backoff and the reply's Retry-After (a 429 without one: 1,000 ms); after a
+// 425 that used up none, Retry-After within its pinned bounds.
 function waitAfter(a, n, retry) {
   const asked = Number(a.retry_after);
+  if (isAsk(a, retry)) return Math.min(Math.max(asked > 0 ? asked * 1000 : 0, retry.ask_again?.min_wait_ms ?? 0), retry.ask_again?.max_wait_ms ?? Infinity);
   const own = typeof a.reply_text !== "string" ? 0 : asked > 0 ? asked * 1000 : a.status === 429 ? 1000 : 0;
   return Math.max(retry?.backoff_ms?.[n - 1] ?? 0, own);
 }
@@ -384,8 +395,8 @@ const triedAgain = (a, retry) => ["TIMEOUT", "UNREACHABLE"].includes(a.outcome) 
 // would leave no room, or once that wait is over.
 export function endedEarly(attempts, e, retry) {
   const last = attempts.at(-1), n = attempts.length;
-  if (!last || (e.ladder_cut ?? null) !== null || !triedAgain(last, retry) || n >= (retry?.attempt_timeouts_ms ?? []).length) return null;
-  const wait = waitAfter(last, n, retry);
+  if (!last || (e.ladder_cut ?? null) !== null || !triedAgain(last, retry) || n >= mostOf(retry) || slotOf(attempts, n, retry) >= (retry?.attempt_timeouts_ms ?? []).length) return null;
+  const wait = waitAfter(last, slotOf(attempts, n - 1, retry) + 1, retry);
   const end = receivedAt(e) ?? num(last.received_ms) ?? NaN;
   const next = end - (num(last.received_ms) ?? NaN) < wait ? end + wait : end;
   const left = (num(attempts[0].sent_ms) ?? NaN) + retry.deadline_ms - next;
@@ -397,20 +408,24 @@ function attemptErrors(r, what, retry, armALadder, fail) {
   const e = r.e;
   if (!A.length) return fail(`${what}: no attempt line`);
   const one = r.source === "arm_a" && !armALadder;
+  if (one) retry = { ...retry, on_425: "attempt" };
   const limits = one ? [10_000] : retry?.attempt_timeouts_ms ?? [];
   const deadline = one ? 10_000 : retry?.deadline_ms;
   if (A.some((a, i) => a.n !== i + 1)) fail(`${what}: its attempt lines are numbered ${A.map((a) => a.n ?? "?").join(", ")}, not 1 to ${A.length}: a line is missing or doubled`);
   if (e.attempts !== A.length) fail(`${what}: it names ${e.attempts ?? "no"} attempts, the log holds ${A.length}`);
-  if (A.length > limits.length) fail(`${what}: ${A.length} attempts, at most ${limits.length} are pinned`);
+  const most = one ? 1 : mostOf(retry), used = slotOf(A, A.length, retry);
+  if (A.length > most) fail(`${what}: ${A.length} attempts, at most ${most} are pinned`);
+  else if (used > limits.length) fail(`${what}: ${A.length} attempts, ${used} of them no 425, at most ${limits.length} are pinned`);
   const shas = new Set(A.map((a) => a.body_sha256));
   if (shas.size > 1) fail(`${what}: its attempts carried different body bytes (${[...shas].join(", ")})`);
   else if (!bodyShas(r.request).includes(A[0].body_sha256)) fail(`${what}: body_sha256 ${A[0].body_sha256} is not that of the logged request`);
   const first = num(A[0].sent_ms);
   if (first === null || sentAt(e) === null || Math.abs(sentAt(e) - first) > 1) fail(`${what}: its send time ${ms(sentAt(e))} ms is not its first attempt's (${ms(first)} ms)`);
   A.forEach((a, i) => {
-    if (i < limits.length && first !== null) {
+    const slot = slotOf(A, i, retry);
+    if (slot < limits.length && first !== null) {
       // The smaller of the attempt's own limit and what is left of the deadline.
-      const want = Math.min(limits[i], first + deadline - (num(a.sent_ms) ?? NaN));
+      const want = Math.min(limits[slot], first + deadline - (num(a.sent_ms) ?? NaN));
       if (!(Math.abs(a.timeout_ms - want) <= 2)) fail(`${what}: attempt ${i + 1} had a time limit of ${a.timeout_ms ?? "?"} ms, the pinned ladder gives ${ms(want)} ms`);
     }
     // A timeout lasts its whole limit; only the development fault that gives an
@@ -419,7 +434,7 @@ function attemptErrors(r, what, retry, armALadder, fail) {
     if (i === A.length - 1) return;
     // Only a failed path and the listed unsigned statuses are tried again.
     if (!triedAgain(a, retry)) return fail(`${what}: attempt ${i + 2} was sent after attempt ${i + 1} ended with ${a.outcome} ${a.status}, which ends the ladder (amendment 4.2)`);
-    const gap = (num(A[i + 1].sent_ms) ?? NaN) - (num(a.received_ms) ?? NaN), wait = waitAfter(a, i + 1, retry);
+    const gap = (num(A[i + 1].sent_ms) ?? NaN) - (num(a.received_ms) ?? NaN), wait = waitAfter(a, slot + 1, retry);
     if (!(gap >= wait - 1)) fail(`${what}: attempt ${i + 2} was sent ${ms(gap)} ms after attempt ${i + 1} ended, the pinned wait is ${wait} ms`);
   });
   const early = one ? null : endedEarly(A, e, retry);

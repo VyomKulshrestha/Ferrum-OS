@@ -20,6 +20,16 @@ export const CUT_STOPPED = "stopped";
 // (`windowLeft` of runLadder).
 export const CUT_WINDOW = "step_window";
 
+// retry.on_425: an unsigned 425 says that the first request under the key is
+// still open. "attempt" (the default, and what is agreed with RelicTek): it uses
+// up an attempt like a 503. "ask_again": it uses up none; the ladder waits for
+// Retry-After within the bounds of retry.ask_again and asks again under the same
+// key, each request with its own number, line and pacer slot, until the deadline
+// or max_asks requests in all.
+const ASK_AGAIN = "ask_again";
+// The most requests one ladder can make.
+export const maxRequests = (retry) => (retry.on_425 === ASK_AGAIN ? retry.ask_again.max_asks : retry.attempt_timeouts_ms.length);
+
 // The wait after an unsigned 429 without a usable Retry-After.
 const DEFAULT_429_WAIT_MS = 1_000;
 // How often a wait between attempts looks at `cancelled()`.
@@ -34,6 +44,9 @@ export function checkRetry(retry) {
   const list = (v) => Array.isArray(v) && v.every((x) => Number.isFinite(x) && x >= 0);
   if (!list(r.attempt_timeouts_ms) || !r.attempt_timeouts_ms.length || r.attempt_timeouts_ms.some((x) => x <= 0)) bad("attempt_timeouts_ms must be a list of positive numbers");
   if (!list(r.backoff_ms) || r.backoff_ms.length !== r.attempt_timeouts_ms.length - 1) bad("backoff_ms must hold one number for each gap between attempts");
+  if (![undefined, "attempt", ASK_AGAIN].includes(r.on_425)) bad(`on_425 must be "attempt" or "${ASK_AGAIN}"`);
+  const a = r.ask_again;
+  if (r.on_425 === ASK_AGAIN && !(a && list([a.min_wait_ms, a.max_wait_ms]) && a.min_wait_ms <= a.max_wait_ms && Number.isInteger(a.max_asks) && a.max_asks > 0)) bad("ask_again must hold min_wait_ms, max_wait_ms and max_asks");
   if (!Number.isFinite(r.deadline_ms) || r.deadline_ms <= 0) bad("deadline_ms must be a positive number");
   if (!Number.isFinite(r.min_attempt_ms) || r.min_attempt_ms <= 0) bad("min_attempt_ms must be a positive number");
   if (!Array.isArray(r.retry_statuses) || !r.retry_statuses.every(Number.isInteger)) bad("retry_statuses must be a list of HTTP statuses");
@@ -95,6 +108,7 @@ export async function runLadder({
   };
   setRequest();
   const max = retry.attempt_timeouts_ms.length;
+  const again = retry.on_425 === ASK_AGAIN ? retry.ask_again : null;
   const why = () => {
     const c = cancelled();
     return c ? (typeof c === "string" ? c : CUT_STOPPED) : null;
@@ -121,7 +135,9 @@ export async function runLadder({
   const firstWindow = taken.window;
   const attempts = [];
   let start = null, deadline = null, last = null, cut = null, internalError = null, answeredOn = null;
-  for (let n = 1; ; n++) {
+  // n: the request's number. used: the attempts used up before it, which choose
+  // its time limit; the two differ only by the 425s of "ask_again".
+  for (let n = 1, used = 0; ; n++) {
     const sentMs = clock();
     if (n === 1) {
       start = sentMs;
@@ -132,7 +148,7 @@ export async function runLadder({
         setRequest();
       }
     }
-    const timeoutMs = Math.min(retry.attempt_timeouts_ms[n - 1], deadline - sentMs);
+    const timeoutMs = Math.min(retry.attempt_timeouts_ms[used], deadline - sentMs);
     let r = null;
     try {
       r = await transport({
@@ -175,15 +191,18 @@ export async function runLadder({
     // the list. Every other reply ends the ladder, a signed one whatever its
     // status.
     const failed = last.error !== null || (outcome === "UNSIGNED" && retry.retry_statuses.includes(last.status));
-    if (!failed || n === max) break;
+    if (!failed) break;
+    const busy = again !== null && outcome === "UNSIGNED" && last.status === 425;
+    if (!busy) used++;
+    if (used === max || (again && n >= again.max_asks)) break;
     const asked = whole ? retryAfterMs(h) ?? (last.status === 429 ? DEFAULT_429_WAIT_MS : 0) : 0;
-    const until = clock() + Math.max(retry.backoff_ms[n - 1], asked);
+    const until = clock() + (busy ? Math.min(Math.max(asked, again.min_wait_ms), again.max_wait_ms) : Math.max(retry.backoff_ms[used - 1], asked));
     // No useful attempt fits after the wait: the ladder ends now.
     if (deadline - until < retry.min_attempt_ms) break;
     // The next attempt, sent at `at`, would run past the step's window.
     const pastWindow = (at) => {
       const left = windowLeft();
-      return left !== null && at - clock() + Math.min(retry.attempt_timeouts_ms[n], deadline - at) > left;
+      return left !== null && at - clock() + Math.min(retry.attempt_timeouts_ms[used], deadline - at) > left;
     };
     if (pastWindow(until)) {
       cut = CUT_WINDOW;

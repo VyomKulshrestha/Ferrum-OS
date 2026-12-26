@@ -1924,7 +1924,7 @@ export class Harness {
       const P = this.stage2Pins, verdictTimeoutMs = this.remote ? 10_000 : null;
       const ladder = this.stage3 ? {
         runId: this.runId, boot: n, clock: () => this.now(), onAttempt: (a) => (this.lastAttemptMs = a.sent_ms),
-        retry: P.arm_a_ladder ? P.retry : { ...P.retry, attempt_timeouts_ms: [verdictTimeoutMs], backoff_ms: [], deadline_ms: verdictTimeoutMs },
+        retry: P.arm_a_ladder ? P.retry : { ...P.retry, attempt_timeouts_ms: [verdictTimeoutMs], backoff_ms: [], deadline_ms: verdictTimeoutMs, on_425: "attempt" },
         cancelled: () => (this.pacer.budgetHit ? "request_budget" : this.stopRequested ? "stopped" : null),
       } : null;
       const r = await runArmA({ xrpl: this.xrpl, signerUrl: this.signerUrl, dest: this.dest.D1, outDir: path.join(this.out, "arm_a", `boot-${n}`), reps: this.armAReps, subject: `${this.subject}-arma`, pollMs: this.mockLedger ? 50 : 1000, pacer: this.pacer ?? null, verdictTimeoutMs, onReply, ladder, ...(this.stage3 ? { append: (f, t) => this.writeLine(f, t) } : {}) });
@@ -3355,7 +3355,7 @@ export function expectedSignerRequests({ boots = 1, reps = 1, c1Extra = 0, armAR
   const out = { typical: boots * t + T.perRun, worst: boots * w + T.perRun, per_boot: { typical: t, worst: w } };
   if (s3) {
     const notVerdict = extra + T.perBoot.exports + T.perBoot.C13 + Object.values(T.notVerdictPerRep).reduce((n, x) => n + x, 0) * reps;
-    const more = s3.retry.attempt_timeouts_ms.length - 1;
+    const more = maxRequests(s3.retry) - 1;
     out.all_attempts_typical = out.typical + more * boots * (t - notVerdict);
     out.all_attempts = out.worst + more * boots * (w - notVerdict);
   }
@@ -3387,7 +3387,8 @@ export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSign
     `  reps ${reps}, c1-extra ${c1Extra}, arm-a-reps ${armAReps}, supplementary ${supplementary ? "on" : "off"}`,
     `  requests to the signer: about ${x.typical} expected; at most ${x.worst} if C10's recovery and C11 run to their step limits (keyed retries not counted)`,
     ...(stage === 3 ? [
-      `  retry ladder: ${P.retry.attempt_timeouts_ms.join(", ")} ms, deadline ${P.retry.deadline_ms} ms; with every verdict request tried ${P.retry.attempt_timeouts_ms.length} times: ${x.all_attempts_typical} expected, ${x.all_attempts} at most`,
+      `  retry ladder: ${P.retry.attempt_timeouts_ms.join(", ")} ms, deadline ${P.retry.deadline_ms} ms; with every verdict request tried ${maxRequests(P.retry)} times: ${x.all_attempts_typical} expected, ${x.all_attempts} at most`,
+      `  an unsigned 425 ${P.retry.on_425 === "ask_again" ? "uses up no attempt and is asked again" : "uses up an attempt"} (retry.on_425); at most ${maxRequests(P.retry)} requests for one verdict`,
       `  health ${mock ? "(the mock's)" : P.health_url ?? "NOT PINNED"}, idempotency steps ${idempotencyRequests(P.idempotency_tests)} requests a boot`,
       `  genesis ${P.genesis_sha256 ?? "NOT PINNED: a development run records the one it sees; a counted run is refused"}`,
     ] : []),

@@ -2,6 +2,7 @@
 // a loopback server with the real transport.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
 import { runLadder, checkRetry } from "../signer_ladder.mjs";
 import { SignerPacer } from "../relay.mjs";
@@ -20,7 +21,8 @@ const reset = { error: "Error", code: "ECONNRESET", takes: 5 };
 
 // A ladder on a fake clock. `script`: what each attempt meets, the last entry
 // repeated. `slots(n, opts, clock)`: the pacer's answer for slot n.
-async function ladder(script, { retry = RETRY, slots = null, start = 1000, ...o } = {}) {
+// `wrap(now, add)`: a transport of the test's own, on the same clock.
+async function ladder(script, { retry = RETRY, slots = null, start = 1000, wrap = null, ...o } = {}) {
   let now = start;
   const clock = { now: () => now, add: (ms) => (now += ms) };
   const calls = [], takes = [], logged = [];
@@ -48,7 +50,7 @@ async function ladder(script, { retry = RETRY, slots = null, start = 1000, ...o 
     return { status: s.status, headers: s.headers, bytes: Buffer.from(s.text), error: null, error_code: null, timing: { connect_ms: 1, tls_ms: 2, first_byte_ms: 3 }, local_port: calls.length };
   };
   const r = await runLadder({
-    url: "https://signer.invalid/v", bodyBytes: BODY, key: KEY, retry, pacer, transport,
+    url: "https://signer.invalid/v", bodyBytes: BODY, key: KEY, retry, pacer, transport: wrap ? wrap(() => now - start, (ms) => (now += ms)) : transport,
     clock: () => now, sleep: async (ms) => void (now += ms),
     onAttempt: (a) => {
       logged.push(a);
@@ -252,4 +254,78 @@ test("with the real transport, clock and pacer: a dead first connection, a 503, 
   assert.deepEqual(r.attempts.map((a) => a.local_port), seen.map((s) => s.port));
   assert.equal(pacer.taken, 3);
   assert.deepEqual(pacer.byWhat, { verdict: 3 });
+});
+
+// ---- an unsigned 425: the first request under the key is still open ---------------------------
+
+const ASK = { ...RETRY, on_425: "ask_again", ask_again: { min_wait_ms: 500, max_wait_ms: 2000, max_asks: 12 } };
+// RelicTek's service with a first request that never reaches its caller and is
+// committed at `commit` ms: a later one waits up to 750 ms for the stored reply,
+// then gets the 425 with Retry-After: 1.
+const slowFirst = (commit, { wait = 750, after = "1" } = {}) => async (o) => {
+  let first = true;
+  const calls = [];
+  const x = await ladder([timeout], { ...o, wrap: (now, add) => async (req) => {
+    calls.push({ at: now(), limit: req.timeoutMs, n: req.headers["x-attempt-number"], key: req.headers["x-idempotency-key"] });
+    const none = { headers: {}, bytes: null, timing: {}, local_port: 1, error_code: null };
+    if (first) {
+      first = false;
+      add(req.timeoutMs);
+      return { ...none, status: 0, error: "TimeoutError" };
+    }
+    const got = Math.max(now(), commit) - now();
+    if (got <= wait) {
+      add(got + 20);
+      return { ...none, status: 200, error: null, headers: { "x-idempotency-replay": "true" }, bytes: Buffer.from(ALLOW) };
+    }
+    add(wait);
+    return { ...none, status: 425, error: null, headers: after === null ? {} : { "retry-after": after }, bytes: Buffer.from('{"error":"IDEMPOTENCY_IN_FLIGHT"}') };
+  } });
+  return { ...x, calls };
+};
+
+test("425, the agreed mode (it uses up an attempt): a first request committed at 10 s is missing, its ladder over at 5.85 s after four requests", async () => {
+  for (const retry of [RETRY, { ...RETRY, on_425: "attempt", ask_again: ASK.ask_again }]) {
+    const { r, calls, end, takes } = await slowFirst(10_000)({ retry });
+    assert.deepEqual(calls.map((c) => [c.at, c.limit, c.n]), [[0, 1500, "1"], [1600, 3000, "2"], [3350, 5000, "3"], [5100, 5000, "4"]]);
+    assert.deepEqual([r.answered_on_attempt, r.cut, r.attempts.at(-1).status, end, takes.length], [null, null, 425, 5850, 4]);
+  }
+});
+
+test("425, ask again: it uses up no attempt, so the same request is answered at 10 s, each ask its own line, number and pacer slot, under one key", async () => {
+  const { r, calls, end, takes, logged } = await slowFirst(10_000)({ retry: ASK });
+  assert.deepEqual(calls.map((c) => c.at), [0, 1600, 3350, 5100, 6850, 8600, 10_350]);
+  // The limit of attempt 2 stays in force: no attempt was used up since.
+  assert.deepEqual(calls.map((c) => c.limit), [1500, 3000, 3000, 3000, 3000, 3000, 3000]);
+  assert.deepEqual(calls.map((c) => c.n), ["1", "2", "3", "4", "5", "6", "7"]);
+  assert.equal(new Set(calls.map((c) => c.key)).size, 1);
+  assert.deepEqual([r.answered_on_attempt, r.cut, takes.length, logged.length, end], [7, null, 7, 7, 10_370]);
+  assert.deepEqual(logged.map((a) => a.n), [1, 2, 3, 4, 5, 6, 7]);
+});
+
+test("425, ask again: the deadline, the cap on asks and the bounds of the wait", async () => {
+  // Never committed: asks go on until less than min_attempt_ms would be left.
+  const all = await slowFirst(1e9)({ retry: ASK });
+  assert.ok(all.end <= 15_500 && all.calls.at(-1).at <= 15_000 && all.r.answered_on_attempt === null, JSON.stringify(all.calls));
+  assert.equal(all.calls.length, 9);
+  // At most max_asks requests, however short the waits: Retry-After 0 or none is 500 ms, 60 is 2 s.
+  const quick = await slowFirst(1e9, { wait: 10, after: null })({ retry: ASK });
+  assert.equal(quick.calls.length, 12);
+  assert.equal(quick.calls[3].at - quick.calls[2].at, 510);
+  const long = await slowFirst(1e9, { wait: 10, after: "60" })({ retry: ASK });
+  assert.equal(long.calls[3].at - long.calls[2].at, 2010);
+  // Other failures still use up attempts: four, with the asks between them.
+  const mixed = await ladder([timeout, reply(425), reply(503), reply(425), reset, reply(503)], { retry: ASK });
+  assert.deepEqual(mixed.logged.map((a) => a.status || a.outcome), ["TIMEOUT", 425, 503, 425, "UNREACHABLE", 503]);
+  assert.deepEqual(mixed.limits.slice(0, 5), [1500, 3000, 3000, 5000, 5000]);
+  // The pacer has a say in every ask.
+  const none = await ladder([timeout, reply(425)], { retry: ASK, slots: (n) => n < 4 });
+  assert.deepEqual([none.r.cut, none.logged.length], ["no_slot", 3]);
+});
+
+test("the pins: a 425 counts as an attempt, and checkRetry refuses a mode or a block it does not know", () => {
+  const P = JSON.parse(fs.readFileSync(new URL("../pins_stage3.json", import.meta.url), "utf8")).retry;
+  assert.deepEqual([P.on_425, P.ask_again], ["attempt", ASK.ask_again]);
+  assert.equal(checkRetry(P), P);
+  for (const [o, re] of [[{ on_425: "never" }, /on_425/], [{ on_425: "ask_again", ask_again: undefined }, /ask_again/], [{ on_425: "ask_again", ask_again: { min_wait_ms: 5, max_wait_ms: 1, max_asks: 12 } }, /ask_again/], [{ on_425: "ask_again", ask_again: { ...ASK.ask_again, max_asks: 0 } }, /ask_again/]]) assert.throws(() => checkRetry({ ...P, ...o }), re);
 });

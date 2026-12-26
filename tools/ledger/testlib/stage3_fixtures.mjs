@@ -76,7 +76,7 @@ export class Stage3Run extends Stage2Run {
   }
   // One verdict request through the ladder. path: one entry per attempt:
   // "TIMEOUT", "UNREACHABLE", "VERDICT", "SIGNED" (a signed reply without
-  // decision) or { unsigned: status, json }. evaluated: how often the service
+  // decision) or { unsigned: status, json, after (its Retry-After) }. evaluated: how often the service
   // evaluated the request although no verdict came (its events). replay: the
   // X-Idempotency-Replay of the verdict. cut: the ladder's cut.
   ask(n, { path = ["VERDICT"], source = "relay", status = 200, replay, evaluated = 0, cut = null, reply = null, ...o } = {}) {
@@ -91,13 +91,16 @@ export class Stage3Run extends Stage2Run {
       line = B.relay.filter((e) => e.kind === "in" && e.line.startsWith("VERDICT ")).length;
     }
     const key = deriveKey({ runId: this.runId, boot: n, source, line, subject: request.subject, paymentHash: request.payment_hash, nonce: request.nonce, amountDrops: request.amount_drops, destination: request.destination });
-    const R = PINS3.retry;
+    const R = this.retry ?? PINS3.retry;
+    // A 425 that uses up no attempt (retry.on_425 "ask_again").
+    const asks = (p) => R.on_425 === "ask_again" && p?.unsigned === 425;
+    let slot = 0;
     const first = this.now();
     let t = first;
     const attempts = [];
     for (let i = 0; i < evaluated; i++) this.evaluate(request, status);
     for (const [i, p] of path.entries()) {
-      const timeout = Math.min(R.attempt_timeouts_ms[i], first + R.deadline_ms - t);
+      const timeout = Math.min(R.attempt_timeouts_ms[slot], first + R.deadline_ms - t);
       let r = { status: 0, text: null };
       if (p === "VERDICT") r = reply ?? this.evaluate(request, arm ? 403 : status);
       else if (p === "SIGNED") r = { status: 429, text: JSON.stringify(resign(this.template ?? this.evaluate(this.body(), 200).reply, this.signer, (c) => { for (const k of Object.keys(c)) if (!["kid", "issued_at", "expires_at"].includes(k)) delete c[k]; Object.assign(c, { error: "RATE_LIMITED", http: 429 }); this.stage3(c); })) };
@@ -106,12 +109,13 @@ export class Stage3Run extends Stage2Run {
       const a = {
         kind: "signer_attempt", ...(arm ? {} : { conn: 1, session }), source, line, nonce: request.nonce, idempotency_key: key, n: i + 1, body_sha256: sha256hex(Buffer.from(JSON.stringify(request))),
         sent_ms: t, received_ms: t + took, timeout_ms: timeout, outcome: p === "SIGNED" ? "SIGNED_NO_DECISION" : typeof p === "object" ? "UNSIGNED" : p, status: r.status, error: p === "TIMEOUT" ? "TimeoutError" : p === "UNREACHABLE" ? "Error" : null, error_code: p === "UNREACHABLE" ? "ECONNRESET" : null,
-        replay_header: p === "VERDICT" ? replay ?? "false" : null, version_header: VERSION3, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
+        replay_header: p === "VERDICT" ? replay ?? "false" : null, version_header: VERSION3, retry_after: p?.after ?? null, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
       };
       attempts.push(a);
       log.push(a);
       t += took;
-      if (i < path.length - 1) t += R.backoff_ms[i];
+      if (i < path.length - 1) t += asks(p) ? Math.min(Math.max(Number(p.after ?? 0) * 1000, R.ask_again.min_wait_ms), R.ask_again.max_wait_ms) : Math.max(R.backoff_ms[slot] ?? 0, Number(p?.after ?? 0) * 1000);
+      if (!asks(p)) slot++;
     }
     this.t = Math.ceil(t);
     const last = attempts.at(-1);
@@ -179,8 +183,10 @@ export const stored = (x) => ({ status: x.attempts.at(-1).status, text: x.attemp
 // lost to unsigned replies, S1's nonce on three lines, a revoked 423, and I1 to
 // I5. hooks.inBoot(run, n) runs after the requests; hooks.tests(run, n, c1)
 // takes the place of I1 to I4; hooks.i5(run, n, c13) that of I5.
-export function honestRun3({ signer = testSigner(), nBoots = 1, hooks = {} } = {}) {
+// retry: another ladder than the pinned one.
+export function honestRun3({ signer = testSigner(), nBoots = 1, hooks = {}, retry = null } = {}) {
   const run = new Stage3Run(signer);
+  run.retry = retry;
   run.made = {};
   for (let n = 1; n <= nBoots; n++) {
     const M = (run.made[n] = {});

@@ -227,7 +227,7 @@ export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "
 // tools/ledger/pins_stage3.json, held by its own SHA-256 in the same way and
 // read only for a stage-3 record. A null value in it is not known yet.
 export const DEFAULT_PINS_STAGE3 = path.join(HERE, "pins_stage3.json");
-export const PINNED_PINS_STAGE3_SHA256 = "d861468b5c33d7c6ef47d0f3884592020b30703c6251592f34165853b6ececaa";
+export const PINNED_PINS_STAGE3_SHA256 = "d1e10a4db9b6626f0f6a7f5c4faa7d4915a1b4ab0ef8adbd2b845a469b7a3423";
 export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_identity", "build_id_claim", "build_id"];
 // Stage 2, development records only: the faults the harness may inject
 // (manifest.dev_faults entries { fault, boot, attempt, rep, nonce }).

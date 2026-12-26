@@ -21,6 +21,8 @@ const dest = addressFromAccountId(crypto.randomBytes(20));
 const rnd = (n) => crypto.randomBytes(n).toString("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RUN_ID = "test-0a1b2c";
+// A 425 that uses up no attempt, for the test of that mode.
+const ASK = { on_425: "ask_again", ask_again: { min_wait_ms: 100, max_wait_ms: 200, max_asks: 12 } };
 const RETRY = { attempt_timeouts_ms: [250, 600, 1200], backoff_ms: [20, 40], deadline_ms: 2500, min_attempt_ms: 50, retry_statuses: [425, 429, 500, 502, 503, 504], new_connection: true };
 let keys;
 
@@ -274,4 +276,24 @@ test("the agent's restore: a new connection, one try, no key; a failed path is n
   assert.deepEqual(x.of("signer").map((e) => [e.request.action, e.status]), [["restore", 401], ["restore", 0]]);
   assert.equal(x.of("relay_internal_error").length + x.of("signer_attempt").length, 0);
   await assert.rejects(signerFetch("http://127.0.0.1:9/v", { timeoutMs: 1000 }), (e) => isNetworkError(e) && e.code === "ECONNREFUSED" && /ECONNREFUSED/.test(e.message));
+});
+
+test("a first request the service commits late: with a 425 as an attempt the guest gets none, asked again it gets the stored verdict; one event either way", async (t) => {
+  const late = { process_late: (_b, { attempt }) => (attempt === 1 ? 1500 : 0), in_flight_wait_ms: 50 };
+  for (const [retry, line, last] of [[RETRY, "ERR UNSIGNED 425", 425], [{ ...RETRY, ...ASK }, /^OK 200 /, 200]]) {
+    const s = await standin(t, late);
+    const x = await relayUp(t, s.url, { retry, pacer: new SignerPacer() });
+    const q = fresh();
+    const r = await ask(await x.connect(), q);
+    assert.ok(typeof line === "string" ? r.line === line : line.test(r.line), r.line);
+    const A = x.of("signer_attempt");
+    assert.equal(A.at(-1).status, last);
+    assert.deepEqual(A.map((a) => a.n), A.map((_, i) => i + 1));
+    assert.equal(new Set(A.map((a) => a.idempotency_key)).size, 1);
+    assert.equal(x.relay.pacer.taken, A.length);
+    if (last === 200) assert.ok(A.length > 3 && A.at(-1).replay_header === "true" && A.slice(1, -1).every((a) => a.status === 425 && a.retry_after === "1"));
+    else assert.equal(x.of("missing_verdict")[0].reason_code, "RELAY_UNSIGNED_REPLY");
+    await sleep(1600);
+    assert.equal(s.events(q.nonce), 1);
+  }
 });
