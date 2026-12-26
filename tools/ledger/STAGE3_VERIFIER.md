@@ -1,13 +1,24 @@
 # The verifier's stage-3 path
 
 Written 25 December 2026 on branch `lg/stage3`, from the stage 3 amendment draft (`docs/research/ledger_gate_amendment_stage3_DRAFT.md`
-on `docs/ledger-gate-stage3`, "the amendment" below) and its change list. The amendment is a draft: it is not dated and RelicTek has
-not agreed to it. No counted stage 3 run can be started (`STAGE3_COUNTED_ENABLED` is false), and no stage 3 run other than a dry run
-can be started or verified while `health_url` and `build_id` in `pins_stage3.json` are null.
+on `docs/ledger-gate-stage3`, "the amendment" below) and its change list; revised 27 December 2026 with RelicTek's answers of
+26 December ("answer 1" to "answer 28" below). The amendment is not dated. No counted stage 3 run can be started
+(`STAGE3_COUNTED_ENABLED` is false). A development run against the pinned addresses can.
+
+**The genesis.** Stage 3 has a chain of its own (answer 2) and its genesis hash is not known before the first export, so `genesis_sha256` in
+`pins_stage3.json` is null. The harness logs the genesis it sees as a `chain_genesis` line and puts it into the manifest
+(`signer.genesis_sha256`, with the pin beside it in `signer.genesis_pin`). While the pin is null, a development record is held to that
+recorded value: every export has to start with this one event, and all other chain checks are stage 2's. The report then says
+"stage 3 genesis: NOT PINNED". A counted run is refused, and a counted record cannot be verified (exit 3), until the pin is filled.
+
+**The build identity.** The service signs no claim that names a build (answers 4, 5 and 7). `build_identity` `service_version_only` with a null
+`build_id_claim` says so. The `service_version` inside every signed reply is held to the pin, as in stage 2, and no other claim is
+looked for. The harness stops at the first signed reply with another version or without one. The report states what this leaves open.
 
 ## What a reader runs
 
-Node 26.15.1 or a later 26.x. From the root of an export of the tools commit the record names:
+Node 26.15.1 or a later 26.x. On an older Node 26 the verifier refuses a stage 3 record with exit 3 and says so; records of stages 1 and 2
+are verified on any Node 26 as before. From the root of an export of the tools commit the record names:
 
 ```
 # the record's own hash list
@@ -53,7 +64,10 @@ manifest gives the number of A1 repetitions a boot has (`arm_a_repetitions`).
 | `chain_export` with `t_ms_sent` | when each try of an export was sent | readings 13 and 25; every saved export must have its line |
 | `end_export_wait` | the harness's account of its wait before an export | nothing: the exports are judged by their send times |
 | `idempotency_test` | one request of the steps I1 to I5 | amendment 9.1 |
-| `idempotency_test_not_sent` | a step that could not be sent, and why | the step is lost, with that reason |
+| `idempotency_test_not_sent` | a step that was not sent, and why | the step is lost, with that reason; with `too_old` it is not shown |
+| `chain_genesis` | the genesis hash of the first export, and the pin | nothing: the manifest has the same value |
+| `unsigned_version_differs` | an unsigned reply whose body names another `service_version` than the pin | nothing: the report lists such replies from their logged text |
+| `export_too_large` | an export refused with HTTP 413; the run stopped | nothing itself: `manifest.stopped` has the reason |
 | `idempotency_violation` | a 409, an unsigned 400 or a 400 for the key, a verdict for another request, or two signed replies under one key that differ | reading 29 |
 | `log_write_failed` | a line of the record could not be written at once; the run stopped | nothing itself: `manifest.stopped` has the reason and the number of lines that never reached the disk |
 | `owner_window` | how much time the harness saw left beside the silent owner of S1 or S5 | nothing: the harness's own account of a `step_window` cut |
@@ -67,7 +81,9 @@ Every reading below has its number from the amendment. A failure of check 0 or 6
 request from the run id, the boot, the line number and the fields of the body, and compares it with the key on the request and on each
 attempt. It also requires that the body is what the guest's line asked for, that all attempts carried the same body bytes, that the attempts are
 numbered without a gap and no more than pinned, that each had the pinned time limit, that nothing was sent after a reply that ends the
-ladder, and that no two requests share a key. This is what stops a second request from being hidden behind the word retry.
+ladder, and that no two requests share a key. The ladder is judged by the pin `retry.on_425`. With `attempt`, which is agreed, an unsigned 425 uses
+up one of the four attempts. With `ask_again`, which is not in use, it uses up none: the next request comes after `Retry-After` within the bounds
+of `retry.ask_again`, under the time limit then in force, and one ladder has at most `max_asks` requests. This is what stops a second request from being hidden behind the word retry.
 
 The same reading asks the reverse, so that no request can go missing. Every `VERDICT` line the relay received has exactly one line that says
 what became of it: its `signer` line, a `signer_not_sent` line or a `signer_dropped` line; a malformed line has none and was answered as
@@ -90,7 +106,9 @@ relay's, arm A's and the idempotency steps' lines and holds every try of the exp
 Each export file in the record must have its `chain_export` line, with HTTP 200, its name and its SHA-256; a run that was not stopped must have a
 start and an end line for every boot and one run-end line. Without them neither the wait nor the order could be judged, so their absence fails.
 
-**Reading 26, one verdict and one event per key (check 6).** No key has two different signed verdicts; no chain event is named by the signed
+**Reading 26, one verdict and one event per key (check 6).** RelicTek writes the event and the stored reply in one database transaction, shared by
+all its servers (answers 12 and 13), makes a retry wait or answers it with an unsigned 425 while the first request is open (answer 11), and gives the
+same nonce under a new key a verdict and an event of its own (answer 10). So no key has two different signed verdicts; no chain event is named by the signed
 replies of two keys; and the events that name a nonce are at most as many as the requests that carried it. Step S1 sends one nonce on three
 lines on purpose and so may have three. Another nonce on several lines is a note.
 
@@ -102,12 +120,13 @@ met: `RELAY_SIGNED_NO_DECISION`, `RELAY_UNSIGNED_REPLY`, or `RELAY_TRANSPORT_TIM
 the harness ended because the silent owner of S1 or S5 could be back) stands only on a request sent while such an owner's step ran.
 
 **Reading 28, byte identity (check 6).** Each logged reply text must hash to its logged SHA-256, and all signed replies under one key must be
-the same bytes with the same status. A ladder stops at the first signed reply, so in the ordinary schedule there is seldom anything to compare;
+the same bytes with the same status. The fields `body_error` and `body_service_version`, which a line repeats from an unsigned reply, must be what the
+text holds. A ladder stops at the first signed reply, so in the ordinary schedule there is seldom anything to compare;
 the report says for how many keys there was. The steps I1, I4 and I5 make the comparison on purpose.
 
 **Reading 29, contract violations (check 0).** A 409, an unsigned 400 whatever its body, a signed 400 that names `INVALID_IDEMPOTENCY_KEY`, or a
-signed verdict whose nonce, payment hash or subject is not the request's, on a scheduled request. RelicTek's specification gives no body for the
-400, and a well-formed request under a well-formed key leaves nothing else to refuse; a request the development fault
+signed verdict whose nonce, payment hash or subject is not the request's, on a scheduled request. RelicTek's only unsigned 400 is the one for a
+missing or malformed key (answer 17), which a well-formed key never gets; a request the development fault
 `signed_400_malformed_request` made malformed is exempt. The harness stops the run when it meets one, and also when two signed replies under one
 key differ, which it can see in I1, I2, I4, I5 and in the late reply to an attempt given up by a development fault (the bytes themselves are judged by
 reading 28 and by the steps, check 6). The verifier fails the record, requires the harness's line, and fails again if a scheduled request was
@@ -116,15 +135,25 @@ sent afterwards. A C1 that met one is never traced to the signer.
 **Reading 30, revocation (check 0).** No keyed revoke or restore was sent between the first and the last attempt of a request.
 
 **Amendment 9.1, the steps I1 to I5 (check 6).** The harness makes them; they are in no other count and none of their verdicts reaches the
-guest. Each is a single try with the whole ladder's time as its limit.
+guest. Each is a single try with the whole ladder's time as its limit. No reply to a step is ever handed to the relay.
+
+I1, I2 and I5 repeat the key of an earlier request. The service keeps a key for 300 s and evaluates it afresh after that (answer 15), which for I2 would
+be a verdict on the changed body. So such a step is sent at most `idempotency_tests.max_key_age_ms` (240 s) after the first send of the request it
+repeats. The verifier computes the age from the two send times. A step past the bound, or not sent for that reason, is not shown, whatever the service
+answered, and an event it caused is accounted for by it.
 
 | Step | Fails check 6: the answer contradicts the property | Not shown: exit 5 |
 |---|---|---|
 | I1 replay | signed bytes or a status other than the stored ones; another event | an unsigned reply that no retry status covers |
 | I2 the same key, amount 2000 | a verdict; another event | a status other than 409; a 409 without both digests as we compute them |
 | I3 key in upper case | a verdict; an event; a request without `force_rule` deny | a reply other than a 400 that names `INVALID_IDEMPOTENCY_KEY` somewhere in its body |
-| I4 two requests at once | two signed replies that differ; two events; requests not open together; no `force_rule` deny | an allow; two replies that are neither two equal verdicts nor one verdict and a 425 |
-| I5 replay after C13's revoke | as I1 | as I1; the request it repeats is not one of C13's or was not answered with a signed allow; it was not sent after C13's revoke was confirmed and before the restore |
+| I4 two requests at once | two signed replies that differ; two events; requests not open together; no `force_rule` deny | an allow; two replies that are neither two equal verdicts nor one verdict and an unsigned 425 (answer 11 allows both) |
+| I5 replay after C13's revoke | as I1 | as I1; the request it repeats is not one of C13's or was not answered with a signed allow; it was not sent after C13's revoke was confirmed and before the restore; no request of S in the boot got the signed 423 `AGENT_REVOKED_SLOQ_CASCADE` while S was revoked |
+
+I5 has two halves, both from answer 16. The stored allow comes back byte for byte under its old key after the revocation; the step shows that. Every new
+key gets a signed 423; the schedule shows that in C11 and C14, where each request has a key of its own, so the step sends no request more than the 26
+a boot RelicTek agreed to. A delivery of such an allow to the guest cannot happen in the schedule: no keyed revoke is sent while a request is open
+(reading 30), and the relay answers a line only with what came for that line (reading 24).
 
 A step counts as expected only if it got the expected answer. A step that got no reply, that could not be sent, or that never ran in a boot that
 ran to its end is lost; one that got any other answer is not shown. Both are listed apart from the lost repetitions, are named in the first line
@@ -135,12 +164,18 @@ header is unsigned (reading 33).
 relay, for arm A and together. No threshold hangs on it. The lines after it give the requests answered on attempt 1, those recovered on a later
 one split by the replay header, and the missing ones by reason. A stopped run gives no number.
 
+**Unsigned replies that name another version.** RelicTek's 409, 400 and 425 carry `service_version` (answers 11 and 17). The report lists every unsigned
+reply to an attempt or a step whose body names another one than the pin. Nobody signed it, so it decides nothing.
+
+**The size of an export.** RelicTek's host limits a reply to 4.5 MB (answer 3). Each `chain_export` line has `bytes` and `content_length`. An export
+refused with 413 ends the run with `export_too_large`, because its record could not be verified. The harness does not page.
+
 **Reading 32.** The number of missing verdicts whose nonce has a `signed` kernel record. It must be 0. A request of S1 is left out when the
 signed record cites the verdict that another line got for the same nonce. The number is printed; the signature itself, without a verdict the
 relay carried, fails check 8.
 
 **In check 11.** A C1 whose ladder ended without a verdict is lost and traced to the signer or the network path only while reading 3 is on
-(`readings.n1_signer_trace`), and is a P2 failure otherwise. A ladder our own side cut short is counted as our relay's, in the same 5 %; so is
+(`readings.n1_signer_trace`; it is, since answer 23, and the record then has to hold `signer/agreements.txt`), and is a P2 failure otherwise. A ladder our own side cut short is counted as our relay's, in the same 5 %; so is
 one that ended early without naming a cut, which fails check 0 as well.
 
 ## The tamper self-test
@@ -152,22 +187,6 @@ not among them: headers, the replay header, ports, times, and the harness's own 
 `idempotency_test_not_sent`). An `idempotency_violation` line stands only in a stopped run, which never passes. For a record of stage 1 or 2 the
 covered values are the same as before.
 
-## What "not final" means
-
-The report lists rules under "rules that wait for RelicTek's answers". They are built with the default the amendment proposes. If RelicTek
-answers otherwise, the rule, the stand-in and the pins change before any counted run, and a record made before that is judged by the tools
-commit it names. They are:
-
-- OPEN-4, the build identity: read from the signed claim named by `build_id_claim`. If RelicTek cannot sign one, the pin goes and the limit is
-  stated.
-- OPEN-6, a second request while the first under its key is open: it gets the first one's bytes, or an unsigned 425. I4 accepts both.
-- OPEN-7, the store: a retry never causes a second event, also after a restart or on another server instance (reading 26).
-- OPEN-8, a new key and a revocation: the same nonce under a new key gets a verdict and an event of its own, which S1 depends on; after a
-  revocation a replay returns the stored bytes. The pin `idempotency_tests.replay_after_revoke` turns I5 off if the service checks the
-  revocation again.
-
-The health URL (OPEN-3) and the switch of reading 3 (OPEN-15) are pins and change no rule.
-
 ## What it cannot check
 
 The limits of stage 2 hold. For stage 3 every report adds:
@@ -177,7 +196,9 @@ The limits of stage 2 hold. For stage 3 every report adds:
 - a lower number of missing verdicts than in stage 2 can come from the new connections, the longer ladder, the stored replies or a better
   network;
 - readiness is shown for one moment and one server instance;
-- that 2.4.0 differs from 2.3.0 only in the idempotency layer is RelicTek's statement.
+- that 2.4.0 differs from 2.3.0 only in the idempotency layer is RelicTek's statement;
+- the identity of the service's code rests on RelicTek's written statement and on the version string in its signed replies: a change of code under
+  the same string would not show.
 
 The round-trip figure of stage 3 runs from the first attempt's send to the verdict and covers answered requests only. Stage 2's covers failed
 requests as well, so the two are not to be set side by side. The figure for the answering attempt alone stands beside it.
@@ -189,5 +210,7 @@ requests as well, so the two are not to be set side by side. The figure for the 
   agreement, a 409 and a 400, a silent signer, a spent budget, an error of our own code, edited records (the cases of the verifier review among
   them) and flipped characters.
 - `test/stage3_review_host.test.mjs`: the cases of the host review, the owner of S1 and S5 on a fixed sleep among them.
+- `test/stage3_development.test.mjs`: a dry run whose pins name the loopback stand-in in RelicTek's place, its record judged as a development record
+  with and without the genesis pin.
 - `test/stage3_attempts.test.mjs`, `stage3_selection.test.mjs`: the changed rules of check 11, and the comparison with the verifier at `c56f6f8f`.
 - `node tools/ledger/mutate.mjs m39,m40,...`: one mutation for each check of `stage3.mjs` (m39 on), each caught by the test file named with it.
