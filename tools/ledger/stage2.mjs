@@ -871,9 +871,10 @@ export function armALosses(dir, armA, stage = 2) {
 //   the boot's line, with source, signer requests and budget.
 // Returns the bracketed text for the aborted line; an abort with none of
 // these says so (its `error` text is printed beside it). Stage 3 adds two run
-// stops: signer_not_ready (reading 25) and idempotency_violation (reading 29).
+// stops: signer_not_ready (reading 25) and idempotency_violation (reading 29), and an
+// export the service refuses for its size (export_too_large).
 export function abortReasonOf(harness, stage = 2) {
-  const own3 = String(stage) === "3" ? ["signer_not_ready", "idempotency_violation"] : [];
+  const own3 = String(stage) === "3" ? ["signer_not_ready", "idempotency_violation", "export_too_large"] : [];
   const H = harness ?? [];
   const ai = H.findIndex((e) => e?.kind === "aborted");
   const before = ai >= 0 ? H.slice(0, ai) : H;
@@ -887,6 +888,8 @@ export function abortReasonOf(harness, stage = 2) {
       return `[signer_not_ready (the run was stopped, reading 25): the signer was not ready after ${before.filter((x) => x?.kind === "signer_start_attempt").length} start attempt(s)${e.why ? `: ${v(e.why)}` : ""}]`;
     case "idempotency_violation":
       return `[idempotency_violation (the run was stopped, reading 29)${e.what ? `: ${v(e.what)}` : ""}${e.status ? `, HTTP ${v(e.status)}` : ""}${e.idempotency_key ? `, key ${v(e.idempotency_key)}` : ""}${e.nonce ? `, nonce ${v(e.nonce)}` : ""}]`;
+    case "export_too_large":
+      return `[export_too_large (the run was stopped): the ${v(e.which)} export was refused with HTTP 413]`;
     case "operator_stop":
       return `[operator_stop (the run was stopped, reading 15): source ${v(e.source)}, ${v(e.signer_requests)} requests to the signer so far${e.budget !== undefined && e.budget !== null ? ` of a budget of ${e.budget}` : ""}]`;
     case "request_budget":

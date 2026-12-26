@@ -595,8 +595,9 @@ test("abortReasonOf names the two new stop reasons in stage 3; stage 2's text is
   const H = [{ kind: "signer_start_attempt" }, { kind: "signer_start_attempt" }, { kind: "signer_start_attempt" }, { kind: "signer_not_ready" }, { kind: "aborted" }];
   assert.match(abortReasonOf(H, "3"), /^\[signer_not_ready \(the run was stopped, reading 25\): the signer was not ready after 3 start attempt/);
   assert.match(abortReasonOf([{ kind: "idempotency_violation", status: 409, nonce: "ab" }, { kind: "aborted" }], 3), /^\[idempotency_violation \(the run was stopped, reading 29\), HTTP 409, nonce ab\]$/);
+  assert.match(abortReasonOf([{ kind: "export_too_large", which: "lookup", content_length: 4600000 }, { kind: "aborted" }], 3), /^\[export_too_large \(the run was stopped\): the lookup export was refused with HTTP 413/);
   assert.match(abortReasonOf(H), /operator_stop, request_budget is logged before the aborted line/);
-  assert.match(abortReasonOf([], 3), /request_budget, signer_not_ready, idempotency_violation is logged/);
+  assert.match(abortReasonOf([], 3), /request_budget, signer_not_ready, idempotency_violation, export_too_large is logged/);
 });
 test("arm A's losses name the attempts in stage 3", () => {
   const [[key, line]] = armALosses("boot-1", honest.boot(1).armA, 3);

@@ -166,6 +166,7 @@ export const IDEMPOTENCY_DEFAULTS = Object.freeze({
   cache_errors: false, // true: a 429, a 5xx and a signed 400 are stored too
   alter_replay: false, // true: a replay differs from the stored reply in one byte that no signature covers
   dedupe_by_nonce: false, // true: the store is keyed by the nonce, so S1's three keys get one verdict
+  export_limit_bytes: 4_500_000, // a chain export larger than this gets a 413 (RelicTek's host, its answer 3)
   // GET health_path.
   health_path: "/api/v2/sir/health",
   health_version: null, // null: the service version
@@ -681,7 +682,11 @@ export class StandinSigner {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/v1/ferrum/status") return send(200, this.status());
-    if (req.method === "GET" && url.pathname === `${this.api}/a2a/pass` && url.searchParams.get("format") === "raw") return send(200, this.exportChain());
+    if (req.method === "GET" && url.pathname === `${this.api}/a2a/pass` && url.searchParams.get("format") === "raw") {
+      const x = this.exportChain();
+      if (this.idempotency && Buffer.byteLength(JSON.stringify(x)) > this.idempotency.export_limit_bytes) return send(413, { error: "RESPONSE_TOO_LARGE" });
+      return send(200, x);
+    }
     if (req.method === "GET" && url.pathname === "/.well-known/did.json") return send(200, didDocument(this.keys.edRaw, this.keys.pqRaw));
     send(404, { error: "NOT_FOUND" });
   }

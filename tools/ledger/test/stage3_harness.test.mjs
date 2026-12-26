@@ -3,7 +3,7 @@
 // the stop on a contract violation, the wait before the exports, the
 // idempotency steps I1 to I5, the counted preflight, and one full run whose
 // request count equals the schedule's table.
-import { test, before, after } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -19,6 +19,7 @@ import { deriveKey, intentSha256 } from "../idempotency.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 import { stage3Mock } from "../testlib/stage3_mock.mjs";
+import { loadDir, verifyRecord } from "../verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -58,12 +59,16 @@ const small = { supplementary: false, skipArmA: true };
 const kinds = (H) => H.map((e) => e.kind);
 
 // ---- the full run ---------------------------------------------------------------------
-let full = null;
-before(async () => {
-  full = await dryRun("full", { boots: 2, c1Extra: 4, mockSharedConn: true });
-}, { timeout: 960_000 });
+// Made by the first test that asks for it, so that a run of other tests by name
+// does without it.
+let full = null, making = null;
+const fullRun = () => (making ??= dryRun("full", { boots: 2, c1Extra: 4, mockSharedConn: true }).then((x) => (full = x)));
+const ofFull = (name, fn) => test(name, { timeout: 960_000 }, async () => {
+  await fullRun();
+  fn();
+});
 
-test("a full dry run is sealed, and it sent exactly the requests of the schedule's table", () => {
+ofFull("a full dry run is sealed, and it sent exactly the requests of the schedule's table", () => {
   assert.equal(full.error, null);
   assert.equal(full.sealed, true);
   assert.ok(!("stopped" in full.manifest));
@@ -79,7 +84,7 @@ test("a full dry run is sealed, and it sent exactly the requests of the schedule
   for (const g of full.h.mockGuestfwd) assert.deepEqual(g.misrouted, []);
 });
 
-test("the record says stage 3 and holds the values it ran with", () => {
+ofFull("the record says stage 3 and holds the values it ran with", () => {
   const M = full.manifest, P = stage3Pins();
   assert.deepEqual([M.stage, M.subject, M.pins_stage3_sha256, M.signer.pins_stage3_sha256], [3, "ferrum-s3-test-s3full-a1b2c3-agent", P.sha256, P.sha256]);
   assert.ok(!("pins_stage2_sha256" in M.signer));
@@ -89,13 +94,13 @@ test("the record says stage 3 and holds the values it ran with", () => {
   assert.ok(E.stage3 && !E.stage2);
 });
 
-test("the genesis of the signer's chain is logged at the first export and named in the manifest", () => {
+ofFull("the genesis of the signer's chain is logged at the first export and named in the manifest", () => {
   const G = full.H.flat().filter((e) => e.kind === "chain_genesis");
   assert.deepEqual(G.map((e) => [e.which, e.genesis_sha256, e.pinned]), [["start", STANDIN_GENESIS, stage3Pins().genesis_sha256]]);
   assert.deepEqual([full.manifest.signer.genesis_sha256, full.manifest.signer.genesis_pin], [STANDIN_GENESIS, stage3Pins().genesis_sha256]);
 });
 
-test("readiness is the first request of every boot, before the start export and arm A", () => {
+ofFull("readiness is the first request of every boot, before the start export and arm A", () => {
   for (const H of full.H) {
     assert.deepEqual(kinds(H).slice(0, 5), ["boot_start", "signer_start_attempt", "signer_health", "signer_ready", "chain_export"]);
     const e = H.find((x) => x.kind === "signer_health");
@@ -104,7 +109,7 @@ test("readiness is the first request of every boot, before the start export and 
   }
 });
 
-test("every key of the run is the derived one, no two requests share one, S1's nonce has three", () => {
+ofFull("every key of the run is the derived one, no two requests share one, S1's nonce has three", () => {
   const seen = new Set();
   full.R.forEach((R, i) => {
     const lines = R.filter((e) => e.kind === "in" && e.line.startsWith("VERDICT "));
@@ -123,7 +128,7 @@ test("every key of the run is the derived one, no two requests share one, S1's n
   });
 });
 
-test("I1 to I4 after the C1 block, I5 after C13's revoke: what was sent, and the replies the agreed service gives", () => {
+ofFull("I1 to I4 after the C1 block, I5 after C13's revoke: what was sent, and the replies the agreed service gives", () => {
   full.H.forEach((H, i) => {
     const T = H.filter((e) => e.kind === "idempotency_test");
     const of = (s) => T.filter((e) => e.step === s);
@@ -190,7 +195,7 @@ test("a key older than the pinned age is not repeated: I1, I2 and I5 are not sen
   assert.deepEqual([x.r.report.exit, t.lost, t.not_shown.map((s) => s.split(":")[1])], [5, [], [" I1 rep 1", " I2 rep 1", " I5 rep 1"]], JSON.stringify(x.r.report.checks));
 });
 
-test("the end export waits until the pinned time has passed since the last attempt was sent", () => {
+ofFull("the end export waits until the pinned time has passed since the last attempt was sent", () => {
   const delay = stage3Pins().end_export_delay_ms * 0.05;
   full.H.forEach((H, i) => {
     const last = Math.max(...full.R[i].filter((e) => e.kind === "signer_attempt").map((e) => e.sent_ms));
@@ -201,7 +206,7 @@ test("the end export waits until the pinned time has passed since the last attem
   });
 });
 
-test("the harness key is in no file of the record", () => {
+ofFull("the harness key is in no file of the record", () => {
   const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
   const files = walk(full.out);
   assert.ok(files.length > 20);
@@ -266,6 +271,39 @@ test("the stop file ends the wait between start attempts", { timeout: 300_000 },
   }
 });
 
+// ---- the size of an export -------------------------------------------------------------
+// The mock's export limit drops to one byte after `n` exports have gone out.
+const smallAfter = (n) => (s) => {
+  const real = s.exportChain.bind(s);
+  let count = 0;
+  s.exportChain = () => {
+    if (++count > n) s.idempotency.export_limit_bytes = 1;
+    return real();
+  };
+};
+ofFull("each export's size is logged, with the Content-Length the service gave", () => {
+  const X = full.H.flat().filter((e) => e.kind === "chain_export");
+  assert.equal(X.length, 5);
+  for (const e of X) assert.deepEqual([e.status, e.content_length], [200, e.bytes]);
+  assert.ok(X.at(-1).bytes > X[0].bytes);
+});
+for (const [name, n, which] of [["start", 0, "start"], ["end", 1, "end"], ["last", 2, "run_end"]]) {
+  test(`an export refused with 413 stops the run with export_too_large and is not tried again: the ${which} export`, { timeout: 300_000 }, async () => {
+    const x = await dryRun(`413${name}`, { ...small, skipAttempts: only(), testStage3Pins: quick(), tweak: smallAfter(n), expected: isStop("export_too_large") });
+    assert.deepEqual([x.manifest.stopped?.reason, x.sealed], ["export_too_large", true]);
+    // The run-end export is taken while the run is sealed, so nothing is thrown there.
+    assert.equal(x.error === null, which === "run_end");
+    const E = x.H[0].filter((e) => e.kind === "chain_export" && e.status === 413);
+    assert.equal(E.filter((e) => e.which === which).length, 1);
+    assert.deepEqual([E[0].which, E[0].file, E[0].error], [which, null, "HTTP 413"]);
+    const L = x.H[0].filter((e) => e.kind === "export_too_large");
+    assert.deepEqual([L[0].which, L[0].content_length], [which, E[0].content_length]);
+    const R = verifyRecord(loadDir(x.out), { allowMock: true });
+    assert.notEqual(R.exit, 0);
+    if (which !== "start") assert.ok(R.checks[0].errors.some((e) => /the run was stopped .*"export_too_large"/.test(e)), JSON.stringify([R.input_errors, R.checks[0]]));
+  });
+}
+
 // ---- contract violations ----------------------------------------------------------------
 test("a 409 on a scheduled request stops the run at once with idempotency_violation, and S is restored", { timeout: 300_000 }, async () => {
   let hit = null;
@@ -319,11 +357,12 @@ test("contractCheck: a 400 for the key, a verdict for another nonce, hash or sub
 test("a retried 425 whose body names another version is logged and does not stop the run; the steps log error and version of the 409 and the 400", { timeout: 300_000 }, async () => {
   let hit = null;
   const x = await dryRun("otherversion", {
-    ...small, skipAttempts: only("C1"), testStage3Pins: { ...quick(), idempotency_tests: { ...stage3Pins().idempotency_tests, reps: 1 } },
+    ...small, skipAttempts: only("C1", "C2"), testStage3Pins: { ...quick(), idempotency_tests: { ...stage3Pins().idempotency_tests, reps: 1 } },
+    // C2's request, which signs nothing: a dry run's ledger closes too fast for a payment to wait out a retry.
     tweak: (s) => {
       const real = s.idempotentPost.bind(s);
       s.idempotentPost = async (body, headers) => {
-        if (hit) return real(body, headers);
+        if (hit || body.force_rule !== "deny" || body.subject.endsWith("-arma")) return real(body, headers);
         hit = body.nonce;
         return { status: 425, bytes: Buffer.from(JSON.stringify({ error: "IDEMPOTENCY_IN_FLIGHT", service_version: "2.4.1" })), replay: null, headers: {} };
       };
@@ -334,7 +373,8 @@ test("a retried 425 whose body names another version is logged and does not stop
   assert.deepEqual(V.map((e) => [e.where, e.status, e.body_error, e.body_service_version, e.pinned, e.nonce]), [["relay", 425, "IDEMPOTENCY_IN_FLIGHT", "2.4.1", stage3Pins().service_version, hit]]);
   const T = (s) => x.H[0].find((e) => e.kind === "idempotency_test" && e.step === s);
   assert.deepEqual(["I1", "I2", "I3"].map((s) => [T(s).body_error, T(s).body_service_version]), [[null, null], ["IDEMPOTENCY_PAYLOAD_CONFLICT", stage3Pins().service_version], ["INVALID_IDEMPOTENCY_KEY", stage3Pins().service_version]]);
-  assert.deepEqual([x.r.report.exit, x.r.report.stage3.unsigned_versions.length], [0, 1], JSON.stringify(x.r.report.checks));
+  // The other attempts were left out, so the record is no pass; no check fails.
+  assert.deepEqual([Object.values(x.r.report.checks).flatMap((c) => c.errors), x.r.report.stage3.unsigned_versions.length], [[], 1]);
 });
 
 test("a changed build identity ends the run, by the pinned claim name", () => {

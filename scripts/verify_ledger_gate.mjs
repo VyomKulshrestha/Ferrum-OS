@@ -804,13 +804,22 @@ export class Harness {
         // His clock against ours (HTTP Date has 1 s resolution; dry run 6:
         // about 3.1 s ahead): recorded per export, so per boot.
         const ahead = date ? Date.parse(date) - Date.now() : NaN;
-        Object.assign(e, { status: res.status, date, signer_clock_ahead_ms: Number.isFinite(ahead) ? Math.round(ahead) : null, bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
+        Object.assign(e, { status: res.status, date, signer_clock_ahead_ms: Number.isFinite(ahead) ? Math.round(ahead) : null, bytes: bytes.length, ...(this.stage3 ? { content_length: res.headers.get("content-length") === null ? null : Number(res.headers.get("content-length")) } : {}), sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
         if (res.status !== 200) {
           // Not saved: a failed try names no file.
           e.error = `HTTP ${res.status}`;
           // Review R2-4: a redirect names where it pointed (never followed).
           if (res.status >= 300 && res.status < 400) e.error = `HTTP ${res.status} redirect to ${res.headers.get("location") ?? "(no Location)"}, not followed`;
           e.file = null;
+          // Stage 3: the service's host limits a reply to 4.5 MB (RelicTek's
+          // answer 3). A chain past that cannot be exported whole, now or later
+          // in the run, and its record could not be verified: the run ends.
+          if (this.stage3 && res.status === 413) {
+            this.hlog(e);
+            this.exportTooLarge ??= { which, boot, at: new Date().toISOString() };
+            this.hlog({ kind: "export_too_large", which, boot, content_length: e.content_length, bytes: e.bytes, url });
+            throw new RunStop("export_too_large", `run ended: the signer refused the chain export (${which}${boot ? `, boot ${boot}` : ""}) with HTTP 413: the chain is larger than its host lets a reply be`);
+          }
           const retry = (res.status === 429 || res.status === 503) && performance.now() + delays[Math.min(k, 4)] < deadline;
           this.hlog(e);
           if (retry) {
@@ -820,6 +829,7 @@ export class Harness {
           return { ...e, events: null };
         }
       } catch (err) {
+        if (err instanceof RunStop) throw err; // the 413 above, already logged
         Object.assign(e, { status: 0, error: String(err.message ?? err), file: null });
         this.hlog(e);
         // A GET changes nothing at his side: a timeout or a network failure is retried too.
@@ -2063,9 +2073,16 @@ export class Harness {
     if (this.remote && aborted) await this.restoreIfRevoked("abort");
     // A remote signer has no signed status: its chain, exported once the
     // boot's last request is answered, ends the boot.
+    let tooLarge = null;
     if (this.remote) {
       await this.endExportWait("end");
-      await this.chainExport(path.join(bootDir, "signer_chain.json"), "end", n);
+      try {
+        await this.chainExport(path.join(bootDir, "signer_chain.json"), "end", n);
+      } catch (e) {
+        // Thrown once the boot's files are written.
+        if (!(e instanceof RunStop && e.reason === "export_too_large")) throw e;
+        tooLarge = e;
+      }
     }
     else await this.signerStatus(path.join(bootDir, "signer_status_end.json"));
     if (this.remote) {
@@ -2095,6 +2112,7 @@ export class Harness {
     // The run's journal of every boot started (review 2, N-B4), in the manifest.
     (this.journal ??= []).push({ boot: n, address: this.relay?.kernelAccount ?? null, aborted: aborted ? String(aborted.message).slice(0, 200) : null });
     if (aborted && !(aborted instanceof AbortBoot)) throw aborted;
+    if (tooLarge) throw tooLarge;
     return aborted;
   }
 
@@ -3069,6 +3087,8 @@ export class Harness {
       if (stopped) this.hlog({ kind: "final_fetch_failed", error: String(e.message ?? e), stopped: true });
     }
     await this.writeRunEnd();
+    // The run-end export is taken here; if it was too large, the record says so.
+    if (this.exportTooLarge) stopped ??= { reason: "export_too_large", at: this.exportTooLarge.at, boot: this.bootN ?? null };
     const git = (...a) => {
       try {
         return execFileSync("git", ["-C", REPO, ...a], { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -3583,7 +3603,7 @@ export async function restoreSubject(o) {
     }
     return say(exit, outcome, logDir);
   };
-  const x = await h.chainExport(null, "lookup", null, { save: false });
+  const x = await h.chainExport(null, "lookup", null, { save: false }).catch((e) => ({ error: e.message }));
   if (!x.eventsList) return done(3, `the chain could not be read (${x.error ?? "no events"}); nothing sent`);
   const last = h.lastRevocationEvent(x.eventsList);
   if (!last || last.event_type !== "SLOQ_CASCADE_REVOCATION_ISSUED") {

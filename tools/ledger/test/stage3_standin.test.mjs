@@ -395,6 +395,14 @@ test("the health path: ready, ready_after_ms, never_ready, another version", asy
   assert.equal((await (await up(t, { health_version: "other", health_path: "/v1/health" })).health("/v1/health")).body.service_version, "other");
 });
 
+test("a chain export over the host's reply limit of 4.5 MB gets a 413", async (t) => {
+  assert.equal(IDEMPOTENCY_DEFAULTS.export_limit_bytes, 4_500_000);
+  const get = async (s) => signerRequest({ url: `${new URL(s.url).origin}/api/v2/a2a/pass?format=raw&download=1`, timeoutMs: 5_000 });
+  assert.equal((await get(await up(t))).status, 200);
+  const r = await get(await up(t, { export_limit_bytes: 100 }));
+  assert.deepEqual([r.status, looksSigned(JSON.parse(r.bytes))], [413, false]);
+});
+
 test("the options are published in the signed status; an unknown one is refused", async (t) => {
   const s = await up(t, { process_late: () => 0, in_flight: "425" });
   const st = s.signer.status();
