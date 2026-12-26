@@ -202,8 +202,8 @@ const answeredBy = (r) => r.attempts.find((x) => outcomeOf(x.e) === "VERDICT") ?
 
 // What breaks the contract of section 5 (reading 29), as text; null for any
 // other reply: a 409; a 400 that names the key's code; an unsigned 400 whatever
-// its body, because the specification gives none and a well-formed request under
-// a key of the agreed form leaves nothing else to refuse (malformed: the request
+// its body, because RelicTek's only unsigned 400 is the one for a missing or
+// malformed key, which a key of the agreed form never gets (malformed: the request
 // was made malformed on purpose, the development fault). The harness asks the
 // same function. The code of a signed reply is read from its claims.
 export const BAD_KEY_CODE = "INVALID_IDEMPOTENCY_KEY";
@@ -813,7 +813,7 @@ export function byteErrors({ boots }) {
 
 // ---- reading 29: contract violations ----------------------------------------------------
 
-// stopOn: pins_stage3.json stop_on_contract_violation (OPEN-16). On: the run
+// stopOn: pins_stage3.json stop_on_contract_violation. On: the run
 // must have ended with the harness's idempotency_violation line.
 export function violationErrors({ boots, stopOn = true }) {
   const errors = [];

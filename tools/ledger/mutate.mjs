@@ -22,6 +22,10 @@ const SELECTION3 = ["tools/ledger/test/stage3_selection.test.mjs"];
 const RECORD3 = ["tools/ledger/test/stage3_record.test.mjs"];
 // The record tests those rows need, by name; the file's other dry runs are left out.
 const REVIEW3 = ["--test-name-pattern=^(an honest run|a step whose line|requests whose ladder|review )", ...RECORD3];
+const DEVELOPMENT3 = ["tools/ledger/test/stage3_development.test.mjs"];
+const LADDER3 = ["tools/ledger/test/stage3_ladder.test.mjs"];
+const H = "scripts/verify_ledger_gate.mjs", LADDER = "tools/ledger/signer_ladder.mjs";
+const harness3 = (names) => [`--test-name-pattern=^(${names})`, "tools/ledger/test/stage3_harness.test.mjs"];
 // [id, name, file, from, to, tests]; tests: what `node --test` is given, the
 // constructed bad records if absent.
 export const MUTATIONS = [
@@ -84,7 +88,7 @@ export const MUTATIONS = [
   ["m52", "reading 24: a request has attempt lines", S3, "if (!A.length) return fail(", "if (!A.length) return void (", CHECKS3],
   ["m53", "reading 24: attempts numbered without a gap", S3, "if (A.some((a, i) => a.n !== i + 1)) fail(", "if (false) fail(", CHECKS3],
   ["m54", "reading 24: the number of attempts", S3, "if (e.attempts !== A.length) fail(", "if (false) fail(", CHECKS3],
-  ["m55", "reading 24: at most the pinned attempts", S3, "if (A.length > limits.length) fail(", "if (false) fail(", CHECKS3],
+  ["m55", "reading 24: at most the pinned attempts", S3, "if (A.length > most) fail(", "if (false) fail(", CHECKS3],
   ["m56", "reading 24: one body on all attempts", S3, "if (shas.size > 1) fail(", "if (false) fail(", CHECKS3],
   ["m57", "reading 24: body_sha256 is that of the logged request", S3, "else if (!bodyShas(r.request).includes(A[0].body_sha256)) fail(", "else if (false) fail(", CHECKS3],
   ["m58", "reading 24: the request's send time is attempt 1's", S3, "if (first === null || sentAt(e) === null || Math.abs(sentAt(e) - first) > 1) fail(", "if (false) fail(", CHECKS3],
@@ -142,7 +146,7 @@ export const MUTATIONS = [
   ["m110", "9.1: I3 and I4 with a new nonce", S3, "if (usedNonces.has(q.nonce)) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m111", "9.1: I3 and I4 forced to deny", S3, "if (q.force_rule !== \"deny\") s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m112", "9.1: a step the table does not have", S3, "if (!Object.hasOwn(steps, String(x.e.step))) errors.push(", "if (false) errors.push(", CHECKS3],
-  ["m113", "9.1: a step that never ran is lost", S3, "s.gone.push(n ? `not sent", "void (n ? `not sent", CHECKS3],
+  ["m113", "9.1: a step that never ran is lost", S3, "(n?.too_old === true ? s.odd : s.gone).push(n ? `not sent", "void (n ? `not sent", CHECKS3],
   ["m114", "9.1: a repetition too many", S3, "if (rep > wanted && !(id === \"I5\" && !replayAfterRevoke && rep === 1)) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m115", "9.1: a request too many", S3, "if (list.length > spec.requests) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m116", "9.1: a request too few", S3, "else if (list.length < spec.requests) s.gone.push(", "else if (false) s.gone.push(", CHECKS3],
@@ -160,7 +164,7 @@ export const MUTATIONS = [
   ["m127", "9.1: I5's signed 423 names an event of its own", S3, "if (claimsOf(j)?.a2a_pass_seq === claimsOf(parse(o.a.reply_text))?.a2a_pass_seq) s.bad.push(", "if (false) s.bad.push(", CHECKS3],
   ["m128", "reading 32: a signature without a verdict is listed", S3, "if (!cited) signedWithout.push(", "if (false) signedWithout.push(", CHECKS3],
   ["m129", "7.1: a stopped run gives no comparison number", S3, "number: stopped ? null : {", "number: false ? null : {", CHECKS3],
-  ["m130", "stage 3: the build identity", "tools/ledger/stage2.mjs", "else if (b[sp.build_id_claim] !== sp.build_id) fail(0", "else if (false) fail(0", CHECKS3],
+  ["m130", "stage 3: the build identity", "tools/ledger/stage2.mjs", "else if (b[claim3] !== sp.build_id) fail(0", "else if (false) fail(0", CHECKS3],
   ["m131", "stage 3: one signed reply for two keys", "tools/ledger/stage2.mjs", "if (have.jcs === jcs && three && have.it.entry.idempotency_key !== it.entry.idempotency_key) {", "if (false) {", CHECKS3],
   ["m132", "stage 3: the readings' errors reach the report", V, "for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);", "void s3.errors;", SELECTION3],
   ["m133", "a lost idempotency step makes the record lost", V, "|| R.stage3?.idempotency_tests.lost.length ||", "||", REVIEW3],
@@ -186,6 +190,35 @@ export const MUTATIONS = [
   ["m152", "reading 13: a saved export has its line", S3, "if (!ok.length) fail(", "if (!ok.length) void (", REVIEW3],
   ["m153", "reading 13: the export's line names its SHA-256", S3, "else if (!ok.some((x) => x.e.sha256 === files.get(name))) fail(", "else if (false) fail(", REVIEW3],
   ["m154", "reading 13: a run that was not stopped has every export or its failed tries", S3, "if (!stopped && !mine.length) fail(", "if (false) fail(", CHECKS3],
+  // ---- the checks added with RelicTek's answers of 26 December 2026
+  ["m155", "stage 3: service_version in every signed reply", "tools/ledger/stage2.mjs", "else if (b.service_version !== sp.service_version) fail(0", "else if (false) fail(0", CHECKS3],
+  ["m156", "stage 3: the manifest's build_identity is the pinned one", "tools/ledger/stage2.mjs", "if ((ms?.build_identity ?? null) !== (SP?.build_identity ?? null)) errors.push(", "if (false) errors.push(", SELECTION3],
+  ["m157", "stage 3: a build claim beside the version-only marker is no pin", S3, "return BUILD_VALUES.some(has) ? [\"build_identity\"] : [];", "return [];", SELECTION3],
+  ["m158", "stage 3: only a development record may lack the genesis pin", "tools/ledger/stage2.mjs", "if (three && k === \"genesis_sha256\" && kind === \"development\") continue;", "if (three && k === \"genesis_sha256\") continue;", DEVELOPMENT3],
+  ["m159", "stage 3: the report says that the genesis is not pinned", V, "if (!genesis.pinned && R.kind !== \"mock\") R.stage3_genesis_not_pinned", "if (false) R.stage3_genesis_not_pinned", DEVELOPMENT3],
+  ["m160", "9.1: the age of a repeated key", S3, "if (age > maxKeyAgeMs) out.set(e, age);", "if (false) out.set(e, age);", CHECKS3],
+  ["m161", "9.1: a step not sent for its key's age is not shown", S3, "(n?.too_old === true ? s.odd : s.gone)", "(false ? s.odd : s.gone)", CHECKS3],
+  ["m162", "9.1: I5 and the signed 423 under a new key", S3, "if (!refusedUnderNewKey(b, requests, subject)) s.odd.push(", "if (false) s.odd.push(", CHECKS3],
+  ["m163", "9.1: that 423 was asked for while the revoke was in force", S3, "if (r.boot !== b.n || r.source !== \"relay\" || r.request.subject !== subject || !(sentAt(r.e) >= from && receivedAt(r.e) <= until)) return false;", "if (r.boot !== b.n || r.source !== \"relay\" || r.request.subject !== subject) return false;", CHECKS3],
+  ["m164", "9.1: a step past the age accounts for its event", "tools/ledger/stage2.mjs", "(e.step === \"I5\" && !replayAfterRevoke) || late.has(e);", "(e.step === \"I5\" && !replayAfterRevoke);", CHECKS3],
+  ["m165", "reading 26: a step past the age carries its nonce", S3, "if (late.has(x.e)) {", "if (false) {", CHECKS3],
+  ["m166", "reading 24: a 425 under the pinned mode", S3, "=> retry?.on_425 === \"ask_again\" && a.outcome === \"UNSIGNED\" && a.status === 425;", "=> false;", CHECKS3],
+  ["m167", "reading 24, ask again: the attempts used up", S3, "else if (used > limits.length) fail(", "else if (false) fail(", CHECKS3],
+  ["m168", "reading 24, ask again: the cap on requests", S3, "? retry.ask_again?.max_asks :", "? 99 :", CHECKS3],
+  ["m169", "reading 24, ask again: the bounds of the wait", S3, "if (isAsk(a, retry)) return Math.min(", "if (false) return Math.min(", CHECKS3],
+  ["m170", "reading 28: the body fields of an unsigned reply", S3, "if (e[k] !== undefined && e[k] !== v) fail(", "if (false) fail(", CHECKS3],
+  ["m171", "an unsigned reply that names another version is listed", S3, "if (m.body_service_version === null || m.body_service_version === serviceVersion) return [];", "return [];", CHECKS3],
+  ["m172", "the Node floor for verifying a stage 3 record", V, "if (stage === \"3\" && nodeVersionErrors(nodeVersion).length) throw", "if (false) throw", SELECTION3],
+  ["m173", "ladder, ask again: a 425 uses up no attempt", LADDER, "if (!busy) used++;", "used++;", LADDER3],
+  ["m174", "ladder, ask again: the cap on requests", LADDER, "(again && n >= again.max_asks)", "false", LADDER3],
+  ["m175", "ladder, ask again: the bounds of the wait", LADDER, "busy ? Math.min(Math.max(asked, again.min_wait_ms), again.max_wait_ms) :", "busy ? asked :", LADDER3],
+  ["m176", "harness: no step repeats a key past its age", H, "if (!of || age(of) <= maxAge) return false;", "return false;", harness3("a key older than")],
+  ["m177", "harness: a 413 ends the run", H, "if (this.stage3 && res.status === 413) {", "if (false) {", harness3("an export refused with 413")],
+  ["m178", "harness: a run-end export of 413 is in the manifest", H, "if (this.exportTooLarge) stopped ??=", "if (false) stopped ??=", harness3("an export refused with 413")],
+  ["m179", "harness: a counted run needs the genesis pin", H, ".filter((k) => k !== \"genesis_sha256\" || kind === \"counted\")", ".filter((k) => k !== \"genesis_sha256\")", harness3("a run that is no dry run|the counted preflight")],
+  ["m180", "harness: a counted run refuses a draft of the agreements", H, "else if (/\\bDRAFT\\b/i.test(text.split(\"\\n\")[0]))", "else if (false)", harness3("the counted preflight")],
+  ["m181", "harness: another version in an unsigned reply is logged", H, "if (!e.body_service_version || e.body_service_version === pinned) return;", "return;", harness3("a retried 425")],
+  ["m182", "harness: a signed reply without service_version stops the run", H, "(k === \"service_version\" || k === claim)", "(k === claim)", ["--test-name-pattern=^B3: with build_id", "tools/ledger/test/stage3_review_host.test.mjs"]],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {
