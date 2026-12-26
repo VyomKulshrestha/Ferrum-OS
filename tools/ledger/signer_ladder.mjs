@@ -61,6 +61,15 @@ function retryAfterMs(headers) {
   return Number.isFinite(v) && v > 0 ? v * 1000 : null;
 }
 
+// What an unsigned reply says of itself, for its log line: RelicTek's 409, 400
+// and 425 carry `error` and `service_version` (its answers 11 and 17). Null for
+// any other reply. Unsigned, so nothing is decided by it.
+export function unsignedBody(json) {
+  const text = (v) => (typeof v === "string" ? v.slice(0, 200) : null);
+  const b = json && typeof json === "object" && !looksSigned(json) ? json : {};
+  return { body_error: text(b.error), body_service_version: text(b.service_version) };
+}
+
 // - url, bodyBytes (a Buffer), key: the request. retry: the pinned block.
 // - pacer: a SignerPacer (relay.mjs) or null. Every attempt takes a slot. The
 //   first one is waited for up to pacerMaxWaitMs, before the deadline starts;
@@ -180,7 +189,7 @@ export async function runLadder({
       outcome, status: last.status, error: internalError ? (internalError.name ?? "Error") : r.error, error_code: r?.error_code ?? null,
       replay_header: h["x-idempotency-replay"] ?? null, version_header: h["x-service-version"] ?? null,
       date: h.date ?? null, retry_after: h["retry-after"] ?? null,
-      reply_text: text, reply_sha256: whole ? sha256hex(r.bytes) : null,
+      reply_text: text, reply_sha256: whole ? sha256hex(r.bytes) : null, ...unsignedBody(json),
       local_port: r?.local_port ?? null, connect_ms: r?.timing?.connect_ms ?? null, tls_ms: r?.timing?.tls_ms ?? null, first_byte_ms: r?.timing?.first_byte_ms ?? null,
       pacer_wait_ms: taken.wait_ms, pacer_window: taken.window,
     };

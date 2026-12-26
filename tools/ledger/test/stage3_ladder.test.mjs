@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
-import { runLadder, checkRetry } from "../signer_ladder.mjs";
+import { runLadder, checkRetry, unsignedBody } from "../signer_ladder.mjs";
 import { SignerPacer } from "../relay.mjs";
 
 const RETRY = { attempt_timeouts_ms: [1500, 3000, 5000, 5000], backoff_ms: [100, 250, 500], deadline_ms: 15_500, min_attempt_ms: 500, retry_statuses: [425, 429, 500, 502, 503, 504], new_connection: true };
@@ -328,4 +328,11 @@ test("the pins: a 425 counts as an attempt, and checkRetry refuses a mode or a b
   assert.deepEqual([P.on_425, P.ask_again], ["attempt", ASK.ask_again]);
   assert.equal(checkRetry(P), P);
   for (const [o, re] of [[{ on_425: "never" }, /on_425/], [{ on_425: "ask_again", ask_again: undefined }, /ask_again/], [{ on_425: "ask_again", ask_again: { min_wait_ms: 5, max_wait_ms: 1, max_asks: 12 } }, /ask_again/], [{ on_425: "ask_again", ask_again: { ...ASK.ask_again, max_asks: 0 } }, /ask_again/]]) assert.throws(() => checkRetry({ ...P, ...o }), re);
+});
+
+test("an unsigned reply's error and service_version are in its attempt line; a signed reply, no reply and a body without them give null", async () => {
+  const body = { error: "IDEMPOTENCY_IN_FLIGHT", service_version: "2.4.0-x", idempotency_key: KEY };
+  const { logged } = await ladder([timeout, reply(425, JSON.stringify(body)), reply(503, "<h1>x</h1>"), reply(200, ALLOW)]);
+  assert.deepEqual(logged.map((a) => [a.body_error, a.body_service_version]), [[null, null], ["IDEMPOTENCY_IN_FLIGHT", "2.4.0-x"], [null, null], [null, null]]);
+  assert.deepEqual(unsignedBody({ error: { code: 1 }, service_version: 2 }), { body_error: null, body_service_version: null });
 });

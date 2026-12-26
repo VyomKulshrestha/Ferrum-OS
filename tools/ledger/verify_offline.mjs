@@ -1606,14 +1606,14 @@ export function formatReport(R) {
 // signer_not_ready, idempotency_test_not_sent), and an idempotency_violation
 // line, which only a stopped run has.
 const STAGE3_COVERED = {
-  signer_attempt: ["source", "nonce", "idempotency_key", "body_sha256", "outcome", "reply_text", "reply_sha256"],
+  signer_attempt: ["source", "nonce", "idempotency_key", "body_sha256", "outcome", "reply_text", "reply_sha256", "body_error", "body_service_version"],
   signer: ["idempotency_key"],
   verdict: ["idempotency_key"],
   missing_verdict: ["evidence_class", "reason_code", "idempotency_key", "transport_error", "source", "subject", "payment_hash", "nonce", "outcome"],
   signer_start_attempt: ["url"],
   signer_health: ["url"],
   signer_ready: ["service_version"],
-  idempotency_test: ["step", "idempotency_key", "payment_hash", "nonce", "subject", "destination", "body_sha256", "intent_sha256", "outcome", "reply_text", "reply_sha256"],
+  idempotency_test: ["step", "idempotency_key", "payment_hash", "nonce", "subject", "destination", "body_sha256", "intent_sha256", "outcome", "reply_text", "reply_sha256", "body_error", "body_service_version"],
 };
 // Their ranges in one log. A record of stage 1 or 2 has none: no line of
 // theirs carries an idempotency key or is one of the new kinds.

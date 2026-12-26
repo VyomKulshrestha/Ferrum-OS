@@ -316,6 +316,27 @@ test("contractCheck: a 400 for the key, a verdict for another nonce, hash or sub
   assert.deepEqual(run({ status: 409, json: null }, { stop_on_contract_violation: false }), ["conflict", null]);
 });
 
+test("a retried 425 whose body names another version is logged and does not stop the run; the steps log error and version of the 409 and the 400", { timeout: 300_000 }, async () => {
+  let hit = null;
+  const x = await dryRun("otherversion", {
+    ...small, skipAttempts: only("C1"), testStage3Pins: { ...quick(), idempotency_tests: { ...stage3Pins().idempotency_tests, reps: 1 } },
+    tweak: (s) => {
+      const real = s.idempotentPost.bind(s);
+      s.idempotentPost = async (body, headers) => {
+        if (hit) return real(body, headers);
+        hit = body.nonce;
+        return { status: 425, bytes: Buffer.from(JSON.stringify({ error: "IDEMPOTENCY_IN_FLIGHT", service_version: "2.4.1" })), replay: null, headers: {} };
+      };
+    },
+  });
+  assert.equal(x.error, null);
+  const V = x.H[0].filter((e) => e.kind === "unsigned_version_differs");
+  assert.deepEqual(V.map((e) => [e.where, e.status, e.body_error, e.body_service_version, e.pinned, e.nonce]), [["relay", 425, "IDEMPOTENCY_IN_FLIGHT", "2.4.1", stage3Pins().service_version, hit]]);
+  const T = (s) => x.H[0].find((e) => e.kind === "idempotency_test" && e.step === s);
+  assert.deepEqual(["I1", "I2", "I3"].map((s) => [T(s).body_error, T(s).body_service_version]), [[null, null], ["IDEMPOTENCY_PAYLOAD_CONFLICT", stage3Pins().service_version], ["INVALID_IDEMPOTENCY_KEY", stage3Pins().service_version]]);
+  assert.deepEqual([x.r.report.exit, x.r.report.stage3.unsigned_versions.length], [0, 1], JSON.stringify(x.r.report.checks));
+});
+
 test("a changed build identity ends the run, by the pinned claim name", () => {
   const h = new Harness({ mock: true, timeScale: 0.02, signerUrl: "http://127.0.0.1:1/api/v1/sir/verdict", stage: 3 });
   h.harnessStream = path.join(tmp, "build.jsonl");

@@ -714,3 +714,21 @@ test("reading 24, ask again: the wait after a 425 is Retry-After within its boun
   finds(withBusy(capped, ["TIMEOUT", BUSY, BUSY, BUSY, BUSY, "VERDICT"], { replay: "true" }), [[0, /6 attempts, at most 5 are pinned/]], { pins: { retry: capped } });
   finds(withBusy(askAgain, ["TIMEOUT", { unsigned: 503 }, { unsigned: 503 }, BUSY, { unsigned: 503 }, "VERDICT"]), [[0, /6 attempts, 5 of them no 425, at most 4 are pinned/]], o);
 });
+
+test("an unsigned reply whose body names another service_version than the pinned one is listed and decides nothing; the logged fields have to be the body's", () => {
+  const body = (service_version) => ({ error: "IDEMPOTENCY_IN_FLIGHT", ...(service_version ? { service_version } : {}) });
+  const run = make({ inBoot: (r, n) => {
+    r.made[n].x = r.ask(n, { path: [{ unsigned: 425, json: body("2.4.1") }, { unsigned: 503, json: body(VERSION3) }, { unsigned: 502, json: body(null) }, "VERDICT"] });
+    r.test(n, "I3", { ...r.own(n), rep: 2, r: { status: 400, text: JSON.stringify({ ...BAD_KEY, service_version: "2.3.9" }) } });
+  } });
+  const { report } = judge(run);
+  assert.equal(report.unsigned_versions.length, 2);
+  assert.match(report.unsigned_versions[0], /^boot-1\/relay\.jsonl entry \d+: HTTP 425 IDEMPOTENCY_IN_FLIGHT names service_version "2\.4\.1"$/);
+  assert.match(report.unsigned_versions[1], /^boot-1\/harness\.jsonl entry \d+: HTTP 400 INVALID_IDEMPOTENCY_KEY names service_version "2\.3\.9"$/);
+  assert.match(stage3Lines(report).join("\n"), /unsigned replies whose body names another service_version than the pinned one \(reported, decides nothing\): 2/);
+  const two = make({ inBoot: (r, n) => (r.made[n].x = r.ask(n, { path: [{ unsigned: 425, json: body("2.4.1") }, "VERDICT"] })) });
+  Object.assign(two.made[1].x.attempts[0], { body_error: "IDEMPOTENCY_IN_FLIGHT", body_service_version: "2.4.1" });
+  finds(two, []);
+  two.made[1].x.attempts[0].body_service_version = VERSION3;
+  finds(two, [[6, /reading 28: .*body_service_version "2\.4\.0-stage3-idempotent" is not what the reply text holds \("2\.4\.1"\)/]]);
+});

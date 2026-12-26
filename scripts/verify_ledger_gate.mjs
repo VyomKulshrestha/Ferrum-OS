@@ -52,7 +52,7 @@ import { CHAIN_FORMAT, STANDIN_GENESIS } from "../tools/ledger/chain.mjs";
 import { BOOT_POLICY, PREFIX, SUBJECT_RE, expectConfirmation, parseBootLine, parseProbeLine, policyLine, probeTargets, splitLines } from "../tools/ledger/kernel_lines.mjs";
 import { ARM_B_ORDER, ARM_C_ORDER, ATTEMPTS, C11_MAX_STEPS, SIGNER_REQUESTS, STEP_WINDOWS, SUPP_ORDER, TIMING, b5Plan, c11MaxSteps, expectedJson, idempotencyRequests } from "../tools/ledger/schedule.mjs";
 import { deriveKey, intentSha256 } from "../tools/ledger/idempotency.mjs";
-import { checkRetry } from "../tools/ledger/signer_ladder.mjs";
+import { checkRetry, maxRequests, unsignedBody } from "../tools/ledger/signer_ladder.mjs";
 import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
 import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
 import { isRemoteStage } from "../tools/ledger/stage.mjs";
@@ -533,10 +533,22 @@ export class Harness {
     if (!this.lateLog(this.harnessStream, line)) this.writeLine(this.harnessStream, line + "\n");
   }
   rlog(e) {
-    if (e.kind === "signer_attempt") this.lastAttemptMs = e.sent_ms;
+    if (e.kind === "signer_attempt") {
+      this.lastAttemptMs = e.sent_ms;
+      this.noteUnsignedVersion(e, "relay");
+    }
     if (!this.relayStream) return;
     const line = this.redact(JSON.stringify(e, (k, v) => (typeof v === "bigint" ? v.toString() : v)));
     if (!this.lateLog(this.relayStream, line)) this.writeLine(this.relayStream, line + "\n");
+  }
+
+  // Stage 3: an unsigned reply (409, 400, 425 or another) whose body names
+  // another service_version than the pinned one is logged. No stop: nobody
+  // signed it. The signed replies are held to the version (noteSignerReply).
+  noteUnsignedVersion(e, where) {
+    const pinned = this.stage2Pins?.service_version;
+    if (!e.body_service_version || e.body_service_version === pinned) return;
+    this.hlog({ kind: "unsigned_version_differs", where, line: e.line ?? null, n: e.n ?? null, step: e.step ?? null, nonce: e.nonce ?? e.request?.nonce ?? null, status: e.status, body_error: e.body_error, body_service_version: e.body_service_version, pinned });
   }
 
   // ---- setup ------------------------------------------------------------------
@@ -1209,14 +1221,16 @@ export class Harness {
           json = JSON.parse(text);
         } catch {}
         const signed = looksSigned(json);
-        this.hlog({
+        const line = {
           kind: "idempotency_test", step, rep, copy: i + 1, copies, ...extra, idempotency_key: key, request, body_sha256: crypto.createHash("sha256").update(bytes).digest("hex"), intent_sha256: intentSha256(request),
           sent_ms: sent, received_ms: received, timeout_ms: timeoutMs,
           outcome: r.error === "TimeoutError" ? "TIMEOUT" : r.error ? "UNREACHABLE" : isVerdictReply(json) ? "VERDICT" : signed ? "SIGNED_NO_DECISION" : "UNSIGNED",
           status: r.status, error: r.error, error_code: r.error_code, replay_header: r.headers["x-idempotency-replay"] ?? null, version_header: r.headers["x-service-version"] ?? null, date: r.headers.date ?? null,
-          reply_text: text, reply_sha256: r.bytes ? crypto.createHash("sha256").update(r.bytes).digest("hex") : null, local_port: r.local_port, ...r.timing,
+          reply_text: text, reply_sha256: r.bytes ? crypto.createHash("sha256").update(r.bytes).digest("hex") : null, ...unsignedBody(json), retry_after: r.headers["retry-after"] ?? null, local_port: r.local_port, ...r.timing,
           pacer_wait_ms: info.wait_ms ?? null, pacer_window: info.window ?? null,
-        });
+        };
+        this.hlog(line);
+        this.noteUnsignedVersion(line, "idempotency_test");
         // Identity and live signature checks as for every signed reply.
         const x = { signed, json, status: r.status, replyText: text, sentMs: sent, receivedMs: received, request };
         this.noteSignerReply(x, "idempotency_test");
@@ -1923,7 +1937,10 @@ export class Harness {
       // attempt with stage 2's limit, still on its own connection and with a key.
       const P = this.stage2Pins, verdictTimeoutMs = this.remote ? 10_000 : null;
       const ladder = this.stage3 ? {
-        runId: this.runId, boot: n, clock: () => this.now(), onAttempt: (a) => (this.lastAttemptMs = a.sent_ms),
+        runId: this.runId, boot: n, clock: () => this.now(), onAttempt: (a) => {
+          this.lastAttemptMs = a.sent_ms;
+          this.noteUnsignedVersion(a, "arm_a");
+        },
         retry: P.arm_a_ladder ? P.retry : { ...P.retry, attempt_timeouts_ms: [verdictTimeoutMs], backoff_ms: [], deadline_ms: verdictTimeoutMs, on_425: "attempt" },
         cancelled: () => (this.pacer.budgetHit ? "request_budget" : this.stopRequested ? "stopped" : null),
       } : null;

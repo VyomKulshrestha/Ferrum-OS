@@ -749,7 +749,31 @@ export function missingErrors({ boots }) {
 
 // ---- reading 28: byte identity -------------------------------------------------------
 
+// The two members of an unsigned reply that its line repeats (signer_ladder.mjs
+// unsignedBody).
+function unsignedMembers(e) {
+  const j = parse(e.reply_text);
+  const b = j && typeof j === "object" && !looksSigned(j) ? j : {};
+  const text = (v) => (typeof v === "string" ? v.slice(0, 200) : null);
+  return { body_error: text(b.error), body_service_version: text(b.service_version) };
+}
+// The unsigned replies whose body names another service_version than the pinned
+// one: reported, never a failure, because nobody signed it.
+export function unsignedVersions({ boots, serviceVersion }) {
+  const all = [
+    ...requestsOf(boots).requests.flatMap((r) => r.attempts),
+    ...idempotencyRows(boots),
+  ];
+  return all.flatMap(({ e, where }) => {
+    const m = unsignedMembers(e);
+    if (m.body_service_version === null || m.body_service_version === serviceVersion) return [];
+    return [`${where}: HTTP ${e.status}${m.body_error ? ` ${m.body_error}` : ""} names service_version ${JSON.stringify(m.body_service_version)}`];
+  });
+}
+
 function textErrors(e, where, fail, notes) {
+  const members = unsignedMembers(e);
+  for (const [k, v] of Object.entries(members)) if (e[k] !== undefined && e[k] !== v) fail(`${where}: ${k} ${JSON.stringify(e[k])} is not what the reply text holds (${JSON.stringify(v)})`);
   if (typeof e.reply_text !== "string") {
     if (e.reply_sha256) fail(`${where}: a reply SHA-256 without the reply's text`);
     return;
@@ -1196,7 +1220,7 @@ export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, step
     const H = b.harness ?? [];
     return { boot: b.n, ready: H.some((e) => e.kind === "signer_ready"), start_attempts: H.filter((e) => e.kind === "signer_start_attempt").length, calls: H.filter((e) => e.kind === "signer_health").length };
   });
-  const report = { readiness, keys_compared: by.keys_compared, idempotency_tests: { requests: it.requests, by_step: it.by_step, lost: it.lost, not_shown: it.not_shown, deviations: it.deviations }, comparison: comparison({ boots, stopped }) };
+  const report = { readiness, unsigned_versions: unsignedVersions({ boots, serviceVersion: sp.service_version }), keys_compared: by.keys_compared, idempotency_tests: { requests: it.requests, by_step: it.by_step, lost: it.lost, not_shown: it.not_shown, deviations: it.deviations }, comparison: comparison({ boots, stopped }) };
   return { errors, notes: [...kv.notes, ...by.notes], report };
 }
 
@@ -1219,6 +1243,8 @@ export function stage3Lines(x) {
   for (const t of c.signed_without_verdict) out.push(`  - ${t}`);
   out.push(`stage 3 readiness (reading 25; the owner's log of unsigned replies): ${x.readiness.map((b) => `boot-${b.boot} ${b.ready ? "ready" : "NOT READY"} on start attempt ${b.start_attempts} after ${b.calls} call(s)`).join("; ")}`);
   out.push(`stage 3 byte identity (reading 28): ${x.keys_compared} scheduled key(s) had two signed replies to compare`);
+  out.push(`stage 3 unsigned replies whose body names another service_version than the pinned one (reported, decides nothing): ${x.unsigned_versions.length}`);
+  for (const t of x.unsigned_versions) out.push(`  - ${t}`);
   const it = x.idempotency_tests;
   out.push(`stage 3 idempotency steps (amendment 9.1; in no other count): ${it.requests} requests; ${Object.entries(it.by_step).map(([k, v]) => `${k} ${v.as_expected} as expected, ${v.failed} failed, ${v.lost} lost, ${v.not_shown} not shown`).join("; ")}`);
   for (const t of it.lost) out.push(`  - lost: ${t}`);
