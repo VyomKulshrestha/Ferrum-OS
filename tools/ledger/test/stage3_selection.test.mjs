@@ -204,7 +204,7 @@ test("the pins files: the two published ones are unchanged, stage 3's is the pin
   assert.ok(!("allow_retry_429" in P3));
   assert.equal(checkRetry(P3.retry), P3.retry);
   assert.deepEqual(P3.retry.attempt_timeouts_ms, [1500, 3000, 5000, 5000]);
-  assert.equal(P3.readings.n1_signer_trace, false);
+  assert.equal(P3.readings.n1_signer_trace, true);
 });
 
 test("a null pin makes the check of a stage-3 record that is no mock impossible; no build identity beyond the version is a pinned state", () => {
@@ -244,7 +244,7 @@ test("a stage-2 record that only says stage 3 gets the shared checks against pin
   assert.equal(R.stage, "3");
   assert.equal(R.stage3_pins_sha256, PINNED_PINS_STAGE3_SHA256);
   assert.ok(!("stage2_pins_sha256" in R));
-  assert.deepEqual(R.stage3_readings_switches, { N1: false, N2: true });
+  assert.deepEqual(R.stage3_readings_switches, { N1: true, N2: true });
   assert.deepEqual(R.cannot_run, []);
   // Everything but the subject and stage 3's own readings is as in the stage-2
   // record: no other check of the shared path is lost or added.

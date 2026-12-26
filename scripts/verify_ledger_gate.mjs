@@ -265,15 +265,18 @@ export const RELICTEK_DID_FILE = path.join(REPO, "tools", "ledger", "relictek", 
 // pins file's hash, the Node version) and paces a scaled window, so it must
 // never reach his host (stage 3 review, A1).
 export function remoteSignerUrlOk(url, mock, stage = 2) {
-  if (mock) return /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/sir\/verdict$/.test(url);
+  // The mock answers on the paths of the service it stands for: 2.3.0 under
+  // /api/v1, 2.4.0 under /api/v2.
+  if (mock) return (Number(stage) === 3 ? /^http:\/\/127\.0\.0\.1:\d+\/api\/v2\/sir\/verdict$/ : /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/sir\/verdict$/).test(url);
   return url === remotePins(stage).verdict_url;
 }
 // The chain and health addresses that go with a signer's URL: the pinned ones
-// for his, else the mock's own. `problem` names one a dry run may not use.
+// for his, else the same paths on the mock's own host. `problem` names one a dry run may not use.
 export function signerAddresses(signerUrl, P, mock) {
   const base = new URL(signerUrl).origin, hisSigner = signerUrl === P.verdict_url;
-  const chainUrl = hisSigner ? P.chain_url : `${base}/api/v1/a2a/pass?format=raw&download=1`;
-  const healthUrl = hisSigner ? P.health_url : `${base}/health`;
+  const own = (u) => base + new URL(u).pathname + new URL(u).search;
+  const chainUrl = hisSigner ? P.chain_url : P.health_url ? own(P.chain_url) : `${base}/api/v1/a2a/pass?format=raw&download=1`;
+  const healthUrl = hisSigner ? P.health_url : P.health_url ? own(P.health_url) : null;
   const other = mock ? [["chain", chainUrl], ["health", healthUrl]].find(([, u]) => u && !/^http:\/\/127\.0\.0\.1:\d+\//.test(u)) : null;
   return { base, hisSigner, chainUrl, healthUrl, problem: other ? `the ${other[0]} URL ${other[1]} is not on loopback, and a mock run (--mock) uses loopback only` : null };
 }
@@ -3288,11 +3291,18 @@ export function stage2CountedProblems(o, { stage = 2, enabled = STAGE2_COUNTED_E
 export const STAGE3_COUNTED_ENABLED = false;
 // The problems that refuse a stage-3 counted run: stage 2's, a null pin, any
 // number other than the pinned one (reading 18; the ladder and the health
-// values can only be changed through testStage3Pins), and an old Node.
+// values can only be changed through testStage3Pins), an old Node, and an
+// agreements file that is empty or a draft.
 // `enabled`, `pins` and `version` are for tests only.
 export function stage3CountedProblems(o, { enabled = STAGE3_COUNTED_ENABLED, pins = stage3Pins(), version = process.versions.node, ...rest } = {}) {
   const p = stage2CountedProblems(o, { stage: 3, enabled, pins, ...rest });
   p.push(...stage3StartProblems(pins, version, "counted").filter((x) => !/SHA-256|ledger_margin/.test(x)));
+  // A draft of RelicTek's agreements serves a development run only.
+  if (o.signerAgreements && fs.existsSync(o.signerAgreements)) {
+    const text = fs.readFileSync(o.signerAgreements, "utf8");
+    if (!text.trim()) p.push(`--signer-agreements ${o.signerAgreements} is empty`);
+    else if (/\bDRAFT\b/i.test(text.split("\n")[0])) p.push(`the first line of --signer-agreements ${o.signerAgreements} says DRAFT: a counted run needs the final file`);
+  }
   if (o.maxSignerRequests != null && Number(o.maxSignerRequests) !== pins.max_signer_requests) p.push(`--max-signer-requests must be the pinned ${pins.max_signer_requests} (got ${o.maxSignerRequests})`);
   return p;
 }
@@ -3789,7 +3799,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const { stage3Mock } = await import("../tools/ledger/testlib/stage3_mock.mjs");
       mockSigner = await stage3Mock();
       Object.assign(o, mockSigner.options);
-    } else o.signerUrl = mock ? "http://127.0.0.1:0/api/v1/sir/verdict" : stage3Pins().verdict_url; // --plan of a dry run: its signer's port is not known yet
+    } else o.signerUrl = mock ? "http://127.0.0.1:0/api/v2/sir/verdict" : stage3Pins().verdict_url; // --plan of a dry run: its signer's port is not known yet
   }
   // --plan (stage 2): print the start banner and what setup would refuse,
   // contact nothing, create or delete nothing, exit.

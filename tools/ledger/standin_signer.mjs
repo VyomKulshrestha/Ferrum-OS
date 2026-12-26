@@ -138,17 +138,21 @@ const isSubject = (s) => typeof s === "string" && s.length >= 1 && s.length <= 1
 // through the idempotency layer of RelicTek's specification of 24 December
 // 2026: X-Idempotency-Key is bound to the digest of the body, the first
 // arrival is evaluated and its signed verdict stored, a repeat gets the
-// stored status and bytes, another body under the key gets a 409. What the
-// specification leaves open is an option here; the defaults are those of the
-// stage 3 change list (3.9) and amendment section 9.
+// stored status and bytes, another body under the key gets a 409. The defaults
+// are RelicTek's answers of 26 December 2026, bodies and addresses (/api/v2)
+// included; the event and the stored reply are one step, as in its one database
+// transaction. The other values are faults, or what a service might do instead.
 //
 // The options marked "rule" take one value for every request, or a function
 // (body, { key, attempt }) that returns the value for this one (attempt is
 // the X-Attempt-Number as a number, or null).
 export const IDEMPOTENCY_DEFAULTS = Object.freeze({
-  // A second request while the first under its key is open: "wait" for the
-  // same bytes, "425" (unsigned), or "evaluate_twice" (a fault).
-  in_flight: "wait",
+  // A second request while the first under its key is open: "wait_then_425" (up
+  // to in_flight_wait_ms for the same bytes, then an unsigned 425 with
+  // Retry-After: 1; the two mails give 750 ms and 2.5 s), "wait" without a limit,
+  // "425" at once, or "evaluate_twice" (a fault).
+  in_flight: "wait_then_425",
+  in_flight_wait_ms: 750,
   ttl_ms: 300_000, // how long a stored reply is kept; after it, a new evaluation
   missing_key: "400", // a verdict request without the header: "400", or "evaluate" as in 2.3.0
   replay_checks_revocation: false, // true: a stored allow for a subject revoked since is evaluated again
@@ -157,17 +161,18 @@ export const IDEMPOTENCY_DEFAULTS = Object.freeze({
   forget_store: null, // n: the store is emptied once, after n keyed requests (a restart, another instance)
   process_late: null, // rule, ms: the key is claimed at once, the policy evaluated and the event written later
   event_without_reply: null, // rule, true: the event is written, then the process dies: nothing stored, the connection breaks
+  crash_before_commit: null, // rule, true: the process dies before the transaction commits: no event, nothing stored, the connection breaks
   lose_reply: null, // rule, true: processed and stored as usual, but no reply comes and the connection stays open
   cache_errors: false, // true: a 429, a 5xx and a signed 400 are stored too
   alter_replay: false, // true: a replay differs from the stored reply in one byte that no signature covers
   dedupe_by_nonce: false, // true: the store is keyed by the nonce, so S1's three keys get one verdict
   // GET health_path.
-  health_path: "/health",
+  health_path: "/api/v2/sir/health",
   health_version: null, // null: the service version
   ready_after_ms: 0, // not ready until this long after listen()
   never_ready: false,
 });
-const IN_FLIGHT = ["wait", "425", "evaluate_twice"];
+const IN_FLIGHT = ["wait_then_425", "wait", "425", "evaluate_twice"];
 
 function idempotencyOptions(given) {
   for (const k of Object.keys(given)) if (!(k in IDEMPOTENCY_DEFAULTS)) throw new Error(`stand-in: unknown idempotency option ${k}`);
@@ -201,6 +206,8 @@ export class StandinSigner {
     Object.assign(this, { keys, chainFile, rpc, rateLimit, rateWindowMs, now, normaliseAmounts, refuse });
     this.identity = { service_version: serviceVersion, ...(buildId === null ? {} : { build_id: buildId }) };
     this.idempotency = idempotency ? idempotencyOptions(idempotency) : null;
+    // Where the verdicts and the chain are served.
+    this.api = this.idempotency ? "/api/v2" : "/api/v1";
     this.testSwitches = { ...testSwitches };
     if (refuse) this.testSwitches.refuse_by_rule = true;
     if (normaliseAmounts) this.testSwitches.normalise_amounts = true;
@@ -432,16 +439,20 @@ export class StandinSigner {
       ],
       revocation_auth_required: "Authorization: Bearer <harness_key> or X-Harness-Key: <harness_key> required for revoke/restore (HTTP 401 if missing/invalid).",
       revoked_subjects_count: this.revoked.size,
-      chain_download_url: "/api/v1/a2a/pass?format=raw&download=1",
+      chain_download_url: `${this.api}/a2a/pass?format=raw&download=1`,
     }, 300_000, this.now());
   }
 
   // ---- stage 3: the idempotency layer ----
 
-  // The unsigned 409 and 400 of the specification; signed with `sign_errors`.
-  keyError(status, claims) {
+  // The unsigned 409, 400 and 425 of the answers; signed with `sign_errors`.
+  keyError(status, { error, ...more }, headers = {}) {
+    const claims = { error, service_version: this.identity.service_version, ...more };
     const body = this.idempotency.sign_errors ? this.sign({ ...claims, ...this.identity }, 60_000, this.now()) : claims;
-    return { status, bytes: Buffer.from(JSON.stringify(body)), replay: null };
+    return { status, bytes: Buffer.from(JSON.stringify(body)), replay: null, headers };
+  }
+  inFlight(key) {
+    return this.keyError(425, { error: "IDEMPOTENCY_IN_FLIGHT", idempotency_key: key }, { "retry-after": "1" });
   }
 
   // The policy for one request. mode: the `refuse` rule's answer for it (true,
@@ -485,7 +496,7 @@ export class StandinSigner {
     let late = 0;
     if (Number.isInteger(mode?.late)) [late, mode] = [mode.late, false];
     if (key === undefined && O.missing_key === "evaluate") return { ...(await this.evaluate(body, headers, mode)), replay: null };
-    if (!KEY_RE.test(key ?? "")) return this.keyError(400, { error: "INVALID_IDEMPOTENCY_KEY" });
+    if (!KEY_RE.test(key ?? "")) return this.keyError(400, { error: "INVALID_IDEMPOTENCY_KEY", message: "X-Idempotency-Key header is required on verdict requests and must be a lowercase canonical UUIDv4." });
     let intent = null;
     try {
       intent = body && typeof body === "object" && !Array.isArray(body) ? intentSha256(body) : null;
@@ -495,7 +506,7 @@ export class StandinSigner {
     this.keyedRequests += 1;
     if (O.forget_store !== null && this.keyedRequests === O.forget_store + 1) this.store.clear();
     const slot = O.dedupe_by_nonce ? `nonce ${body.nonce}` : key;
-    let twice = false;
+    let twice = false, waitedFrom = null;
     for (;;) {
       const have = this.store.get(slot);
       if (!have) break;
@@ -511,14 +522,23 @@ export class StandinSigner {
         }
         return rule(O.lose_reply) ? { none: "hang" } : { status: have.status, bytes: O.alter_replay ? alterOneByte(have.bytes) : have.bytes, replay: true };
       }
-      if (O.in_flight === "425") return { status: 425, bytes: Buffer.from(JSON.stringify({ error: "IDEMPOTENCY_REQUEST_IN_PROGRESS", idempotency_key: key })), replay: null };
+      if (O.in_flight === "425") return this.inFlight(key);
       if (O.in_flight === "evaluate_twice") {
         twice = true;
         break;
       }
       // Then look again: the reply is stored, or the claim was released and
       // this request takes it.
-      await have.open;
+      if (O.in_flight === "wait") {
+        await have.open;
+        continue;
+      }
+      waitedFrom ??= performance.now();
+      const left = O.in_flight_wait_ms - (performance.now() - waitedFrom);
+      if (left <= 0) return this.inFlight(key);
+      let timer;
+      await Promise.race([have.open, new Promise((r) => (timer = setTimeout(r, left)))]);
+      clearTimeout(timer);
     }
 
     let done;
@@ -535,6 +555,10 @@ export class StandinSigner {
     try {
       late ||= rule(O.process_late);
       if (late) await new Promise((r) => setTimeout(r, late));
+      if (rule(O.crash_before_commit)) {
+        settle(null);
+        return { none: "cut" };
+      }
       const r = await this.evaluate(body, headers, mode);
       if (rule(O.event_without_reply)) {
         settle(null);
@@ -583,7 +607,7 @@ export class StandinSigner {
   route(req, res) {
     const send = (status, obj) => {
       const text = JSON.stringify(obj);
-      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), date: new Date(this.now()).toUTCString() });
+      res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), date: new Date(this.now()).toUTCString(), ...(this.idempotency ? { "x-service-version": this.identity.service_version } : {}) });
       res.end(text);
     };
     const url = new URL(req.url, "http://127.0.0.1");
@@ -594,7 +618,7 @@ export class StandinSigner {
       const h = this.health();
       return send(h.status, h.body);
     }
-    if (url.pathname === "/api/v1/sir/verdict") {
+    if (url.pathname === `${this.api}/sir/verdict`) {
       if (this.rateLimited()) return send(429, { error: "RATE_LIMITED", code: "RATE_LIMIT_EXCEEDED", limit_per_minute: this.rateLimit });
       if (req.method === "GET") return send(200, this.describe());
       if (req.method !== "POST") return send(405, { error: "METHOD_NOT_ALLOWED" });
@@ -617,7 +641,7 @@ export class StandinSigner {
             if (r.none === "hang" || res.destroyed) return;
             res.writeHead(r.status, {
               "content-type": "application/json", "content-length": r.bytes.length, date: new Date(this.now()).toUTCString(),
-              ...(r.replay === null ? {} : { "x-idempotency-replay": String(r.replay) }), "x-service-version": this.identity.service_version,
+              ...(r.replay === null ? {} : { "x-idempotency-replay": String(r.replay) }), "x-service-version": this.identity.service_version, ...r.headers,
             });
             return res.end(r.bytes);
           }
@@ -657,7 +681,7 @@ export class StandinSigner {
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/v1/ferrum/status") return send(200, this.status());
-    if (req.method === "GET" && url.pathname === "/api/v1/a2a/pass" && url.searchParams.get("format") === "raw") return send(200, this.exportChain());
+    if (req.method === "GET" && url.pathname === `${this.api}/a2a/pass` && url.searchParams.get("format") === "raw") return send(200, this.exportChain());
     if (req.method === "GET" && url.pathname === "/.well-known/did.json") return send(200, didDocument(this.keys.edRaw, this.keys.pqRaw));
     send(404, { error: "NOT_FOUND" });
   }

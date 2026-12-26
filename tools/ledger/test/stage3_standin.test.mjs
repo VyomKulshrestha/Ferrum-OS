@@ -12,7 +12,7 @@ import { looksSigned, pinsFromDid, verifyEnvelope } from "../envelope.mjs";
 import { deriveKey, intentSha256 } from "../idempotency.mjs";
 import { runLadder } from "../signer_ladder.mjs";
 import { signerRequest } from "../signer_transport.mjs";
-import { SERVICE_VERSION, StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
+import { IDEMPOTENCY_DEFAULTS, SERVICE_VERSION, StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { addressFromAccountId } from "../xrpl.mjs";
 
 const VERSION = "2.4.0-stage3-idempotent";
@@ -30,6 +30,10 @@ before(() => {
 });
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
+// The bodies of RelicTek's answers of 26 December 2026 (11 and 17).
+const BAD_KEY = { error: "INVALID_IDEMPOTENCY_KEY", service_version: VERSION, message: "X-Idempotency-Key header is required on verdict requests and must be a lowercase canonical UUIDv4." };
+const IN_FLIGHT = (k) => ({ error: "IDEMPOTENCY_IN_FLIGHT", service_version: VERSION, idempotency_key: k });
+
 let line = 0;
 const requestBody = (extra = {}) => ({ mode: "testnet", payment_hash: `1${rnd(32).slice(1)}`, nonce: rnd(16), subject: "ferrum-s3-test-agent", destination: dest, amount_drops: "1000", ...extra });
 const keyFor = (b) => deriveKey({ runId: "test-0a1b2c", boot: 1, source: "relay", line: ++line, subject: b.subject, paymentHash: b.payment_hash, nonce: b.nonce, amountDrops: b.amount_drops, destination: b.destination });
@@ -43,13 +47,15 @@ async function up(t, idempotency = {}, more = {}) {
     return { index: 1000 };
   } };
   const signer = new StandinSigner({ keys, chainFile: path.join(tmp, `chain-${rnd(4)}.jsonl`), rpc, rateLimit: 100_000, serviceVersion: VERSION, buildId: "build-1", idempotency, ...more });
+  // Service 2.4.0 answers under /api/v2; the stand-in of stages 1 and 2 under /api/v1.
+  const api = idempotency ? "/api/v2" : "/api/v1";
   const base = `http://127.0.0.1:${await signer.listen(0)}`;
   t.after(() => {
     signer.server.closeAllConnections();
     return signer.close();
   });
   const post = async (body, key, { attempt = 1, timeoutMs = 5_000, headers = {} } = {}) => {
-    const r = await signerRequest({ url: `${base}/api/v1/sir/verdict`, method: "POST", body: Buffer.from(typeof body === "string" ? body : JSON.stringify(body)), timeoutMs, headers: { "content-type": "application/json", "x-attempt-number": String(attempt), ...(key ? { "x-idempotency-key": key } : {}), ...headers } });
+    const r = await signerRequest({ url: `${base}${api}/sir/verdict`, method: "POST", body: Buffer.from(typeof body === "string" ? body : JSON.stringify(body)), timeoutMs, headers: { "content-type": "application/json", "x-attempt-number": String(attempt), ...(key ? { "x-idempotency-key": key } : {}), ...headers } });
     let json = null;
     try {
       json = JSON.parse(r.bytes.toString("utf8"));
@@ -57,11 +63,11 @@ async function up(t, idempotency = {}, more = {}) {
     return { ...r, json, replay: r.headers["x-idempotency-replay"] ?? null };
   };
   const events = (nonce) => signer.events.filter((e) => e.trace_id === `VRD-${nonce.slice(0, 16)}`).length;
-  const health = async (p = "/health") => {
+  const health = async (p = "/api/v2/sir/health") => {
     const r = await signerRequest({ url: `${base}${p}`, timeoutMs: 5_000 });
     return { status: r.status, body: JSON.parse(r.bytes.toString("utf8")) };
   };
-  return { signer, rpc, post, events, health, url: `${base}/api/v1/sir/verdict` };
+  return { signer, rpc, post, events, health, url: `${base}${api}/sir/verdict` };
 }
 
 test("first arrival, replay, conflict and malformed key", async (t) => {
@@ -87,10 +93,11 @@ test("first arrival, replay, conflict and malformed key", async (t) => {
   const conflict = await s.post(other, k);
   assert.equal(conflict.status, 409);
   assert.equal(conflict.replay, null);
-  assert.deepEqual(conflict.json, { error: "IDEMPOTENCY_PAYLOAD_CONFLICT", idempotency_key: k, expected_intent_sha256: intentSha256(b), received_intent_sha256: intentSha256(other) });
+  assert.deepEqual(conflict.json, { error: "IDEMPOTENCY_PAYLOAD_CONFLICT", service_version: VERSION, idempotency_key: k, expected_intent_sha256: intentSha256(b), received_intent_sha256: intentSha256(other) });
   const bad = await s.post(requestBody(), k.toUpperCase());
   assert.equal(bad.status, 400);
-  assert.deepEqual(bad.json, { error: "INVALID_IDEMPOTENCY_KEY" });
+  assert.deepEqual(bad.json, BAD_KEY);
+  assert.equal(looksSigned(bad.json) || looksSigned(conflict.json), false);
   assert.equal(s.signer.events.length, 2, "the genesis and one verdict");
   assert.deepEqual(verifySignerChain(s.signer.exportChain(), pins), []);
 });
@@ -143,7 +150,7 @@ test("in_flight: a conflicting body is refused while the first is open; 425; eva
   await sleep(80);
   const busy = await s425.post(b, k, { attempt: 2 });
   assert.equal(busy.status, 425);
-  assert.equal(looksSigned(busy.json), false);
+  assert.deepEqual([busy.json, busy.headers["retry-after"], busy.replay], [IN_FLIGHT(k), "1", null]);
   const done = await p;
   const replay = await s425.post(b, k, { attempt: 3 });
   assert.deepEqual([replay.replay, replay.bytes.equals(done.bytes), s425.events(b.nonce)], ["true", true, 1]);
@@ -156,6 +163,46 @@ test("in_flight: a conflicting body is refused while the first is open; 425; eva
   assert.deepEqual([firstReply.status, second.status], [200, 200]);
   assert.ok(!firstReply.bytes.equals(second.bytes));
   assert.equal(twice.events(b.nonce), 2);
+});
+
+test("by default a retry waits a little for the open request and gets its bytes, or an unsigned 425 with Retry-After; never a second evaluation", async (t) => {
+  for (const [wait, status] of [[2_000, 200], [100, 425]]) {
+    const s = await up(t, { process_late: (_b, { attempt }) => (attempt === 1 ? 400 : 0), in_flight_wait_ms: wait });
+    const b = requestBody();
+    const k = keyFor(b);
+    const first = s.post(b, k);
+    await sleep(60);
+    const t0 = performance.now(), retry = await s.post(b, k, { attempt: 2 }), took = performance.now() - t0;
+    const stored = await first;
+    assert.deepEqual([stored.status, retry.status], [200, status]);
+    if (status === 200) assert.ok(retry.replay === "true" && retry.bytes.equals(stored.bytes));
+    else {
+      assert.deepEqual([retry.json, retry.headers["retry-after"]], [IN_FLIGHT(k), "1"]);
+      assert.ok(took >= 90 && took < 330, `${took} ms`);
+      const after = await s.post(b, k, { attempt: 3 });
+      assert.deepEqual([after.replay, after.bytes.equals(stored.bytes)], ["true", true]);
+    }
+    assert.equal(s.events(b.nonce), 1);
+  }
+  assert.deepEqual([IDEMPOTENCY_DEFAULTS.in_flight, IDEMPOTENCY_DEFAULTS.in_flight_wait_ms], ["wait_then_425", 750]);
+});
+
+test("one transaction: the reply is in the store when the event is in the chain; a crash before the commit leaves neither, and the retry is evaluated once", async (t) => {
+  const s = await up(t, { crash_before_commit: (_b, { attempt }) => attempt === 1 });
+  const b = requestBody();
+  const k = keyFor(b);
+  const seen = [];
+  const append = s.signer.append.bind(s.signer);
+  s.signer.append = (f) => {
+    const e = append(f);
+    setImmediate(() => seen.push(s.signer.store.get(k)?.status ?? null));
+    return e;
+  };
+  const cut = await s.post(b, k);
+  assert.deepEqual([cut.error_code, s.events(b.nonce), s.signer.store.has(k)], ["ECONNRESET", 0, false]);
+  const again = await s.post(b, k, { attempt: 2 });
+  await sleep(5);
+  assert.deepEqual([again.status, again.replay, s.events(b.nonce), seen], [200, "false", 1, [200]]);
 });
 
 test("ttl_ms: after it a key is evaluated again; a stored reply is kept until then", async (t) => {
@@ -318,7 +365,9 @@ test("a stored allow after a revocation: replayed by default, evaluated again wi
 
 test("a verdict request without the header: a 400 by default, evaluated with missing_key: evaluate", async (t) => {
   const b = requestBody();
-  assert.equal((await (await up(t)).post(b, null)).status, 400);
+  const none = await up(t);
+  const refused = await none.post(b, null);
+  assert.deepEqual([refused.status, refused.json, none.events(b.nonce)], [400, BAD_KEY, 0]);
   const s = await up(t, { missing_key: "evaluate" });
   const r = await s.post(b, null);
   assert.deepEqual([r.status, r.replay, s.events(b.nonce)], [200, null, 1]);
@@ -367,5 +416,5 @@ test("without the option the stand-in is the one of stages 1 and 2", async (t) =
   assert.equal(x.json.service_version, SERVICE_VERSION);
   assert.ok(!("build_id" in x.json));
   assert.equal(s.events(b.nonce), 2, "a key means nothing to it");
-  assert.equal((await s.health()).status, 404);
+  assert.equal((await s.health("/health")).status, 404);
 });

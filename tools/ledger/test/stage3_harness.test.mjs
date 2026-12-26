@@ -372,7 +372,8 @@ test("a run that is no dry run is refused while a pin is null, with another pins
 
 test("the counted preflight refuses every override and what is not settled", () => {
   const P = { ...stage3Pins(), genesis_sha256: "x", nulls: [] };
-  const ok = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x" };
+  const file = (name, text) => (fs.writeFileSync(path.join(tmp, name), text), path.join(tmp, name));
+  const ok = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x", signerAgreements: file("agreements.txt", "RelicTek's written confirmations for stage 3.\nThe word DRAFT below the first line is no mark.\n") };
   const t = { enabled: true, pins: P, version: "26.15.1" };
   assert.deepEqual(stage3CountedProblems(ok, t), []);
   assert.deepEqual(stage3CountedProblems({ ...ok, maxSignerRequests: "5000" }, t), []);
@@ -381,7 +382,14 @@ test("the counted preflight refuses every override and what is not settled", () 
   one({}, /does not pin genesis_sha256 yet/, { pins: { ...P, genesis_sha256: null, nulls: ["genesis_sha256"] } });
   one({}, /not the pinned/, { pins: { ...P, pinned: false } });
   one({}, /26\.15\.1 or a later/, { version: "26.13.0" });
-  one({}, /needs --signer-agreements/, { pins: { ...P, n1_signer_trace: true } });
+  // Reading 3 is on (RelicTek's answer 23), so the record needs its agreements;
+  // a draft of that file serves a development run only.
+  assert.equal(P.n1_signer_trace, true);
+  one({ signerAgreements: undefined }, /needs --signer-agreements/);
+  const draft = file("draft.txt", "DRAFT. RelicTek's written confirmations for stage 3. Not final.\nx\n");
+  one({ signerAgreements: draft }, /first line .* says DRAFT/);
+  one({ signerAgreements: file("empty.txt", "\n") }, /is empty/);
+  assert.ok(!planRun({ ...ok, signerAgreements: draft, kind: "development", runId: "dev-x-a1b2c3", out: path.join(tmp, "d"), boots: 1, reps: 1, c1Extra: 0, armAReps: 1 }).problems.some((p) => /DRAFT|agreements/.test(p)));
   one({ testStage3Pins: P }, /testStage3Pins is a test option/);
   one({ maxSignerRequests: 6000 }, /--max-signer-requests must be the pinned 5000/);
   one({ signerPerMinute: 110 }, /pacing rate/);

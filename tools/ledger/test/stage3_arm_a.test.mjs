@@ -38,7 +38,7 @@ before(async () => {
       return lose(nonces.indexOf(b.nonce) + 1, attempt);
     } },
   });
-  url = `http://127.0.0.1:${await signer.listen(0)}/api/v1/sir/verdict`;
+  url = `http://127.0.0.1:${await signer.listen(0)}/api/v2/sir/verdict`;
 });
 after(async () => {
   signer.server.closeAllConnections();

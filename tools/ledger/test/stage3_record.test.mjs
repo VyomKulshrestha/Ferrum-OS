@@ -120,8 +120,9 @@ async function dryRun(name, targets, { service = {}, expected = () => false, clo
 const errorsOf = (R) => Object.entries(R.checks).flatMap(([n, c]) => c.errors.map((e) => `check ${n}: ${e}`));
 const show = (R) => `exit ${R.exit}\n${[...R.input_errors, ...errorsOf(R), ...R.cannot_run, ...R.p1_failures, ...R.p2_failures, ...R.pass_failures, ...R.lost, ...R.aborted].join("\n")}`;
 const label = (at) => `boot-1: ${at.split("|")[0]} rep ${at.split("|")[1]}`;
-// The verifier with reading 3 (N1) on, as after RelicTek's agreement.
-const withN1 = (files) => verifyRecord(files, { allowMock: true, stage3Pins: { ...loadPinsStage3().pins, readings: { n1_signer_trace: true, n2_node_lag: true } } });
+// The verifier with reading 3 (N1) on, as pinned since RelicTek's agreement, and off.
+const n1 = (on) => (files) => verifyRecord(files, { allowMock: true, stage3Pins: { ...loadPinsStage3().pins, readings: { n1_signer_trace: on, n2_node_lag: true } } });
+const withN1 = n1(true), withoutN1 = n1(false);
 const isStop = (reason) => (e) => e instanceof RunStop && e.reason === reason;
 // Exactly these failures: each pattern met, none beside them.
 function finds(R, wanted) {
@@ -194,7 +195,7 @@ test("requests that fail on the first attempts and are answered later: nothing l
   assert.deepEqual(got, [
     ["C1", 2, "TIMEOUT VERDICT", "false"],
     ["C2", 2, "TIMEOUT VERDICT", "true"],
-    ["C4", 3, "TIMEOUT TIMEOUT VERDICT", "true"],
+    ["C4", 3, "TIMEOUT 425 VERDICT", "true"],
     ["C5", 2, "429 VERDICT", "false"],
     ["C6", 2, "503 VERDICT", "false"],
     ["C15", 3, "503 TIMEOUT VERDICT", "false"],
@@ -214,7 +215,7 @@ const LOST = [
   { at: "C15|1|0", nth: 3, path: ALL, reason: "RELAY_TRANSPORT_TIMEOUT" },
   { at: "S1|1|0", path: ALL, reason: "RELAY_TRANSPORT_TIMEOUT" },
   { at: "A1", path: ALL, reason: "RELAY_TRANSPORT_TIMEOUT" },
-  { at: "C7|1|0", path: [{ late: AFTER_LADDER }], reason: "RELAY_TRANSPORT_TIMEOUT", events: 1 }, // the event written after the ladder
+  { at: "C7|1|0", path: [{ late: AFTER_LADDER }], reason: "RELAY_UNSIGNED_REPLY", events: 1 }, // the event written after the ladder, which ended on a 425
   { at: "C1|2|0", path: [{ refuse: { unsigned: 503 } }, HANG, HANG, HANG], reason: "RELAY_TRANSPORT_TIMEOUT" },
   { at: "C4|1|0", path: [{ refuse: { signed: 429 } }], reason: "RELAY_SIGNED_NO_DECISION" },
   { at: "C5|1|0", path: [HANG, { refuse: { unsigned: 404 } }], reason: "RELAY_UNSIGNED_REPLY" },
@@ -223,9 +224,10 @@ let lost = null, lostOn = null;
 test("requests whose ladder ends without a verdict: each lost as amendment 7.1 says, one missing_verdict line each, none a pass", { timeout: 600_000 }, async () => {
   lost = await dryRun("lost", LOST, { closeMs: 500, c1Extra: 2, signerAgreements: agreements, devFaults: ["signed_400_malformed_request@C6:1", "cut_before_send@C8:1", "cut_after_send@C1:3"] });
   lostOn = withN1(lost.files);
+  const off = withoutN1(lost.files);
   assert.deepEqual(errorsOf(lost.R), [], show(lost.R));
   assert.deepEqual(errorsOf(lostOn), [], show(lostOn));
-  assert.deepEqual([lost.R.exit, lostOn.exit], [4, 5], show(lost.R));
+  assert.deepEqual([lost.R.exit, lostOn.exit, off.exit], [5, 5, 4], show(lost.R));
   for (const [i, t] of LOST.entries()) {
     const { line, missing, events } = lost.of(lost.hit[i]);
     assert.deepEqual([missing.length, line.answered_on_attempt, line.ladder_cut], [1, null, null], t.at);
@@ -243,7 +245,7 @@ test("requests whose ladder ends without a verdict: each lost as amendment 7.1 s
     // Reading 3: a C1 is traced when RelicTek has agreed, else a P2 failure.
     if (t.at.startsWith("C1|")) {
       assert.ok(lostOn.lost.some((l) => l.startsWith(label(t.at)) && /amendment reading 3, N1/.test(l)), show(lostOn));
-      assert.ok(lost.R.p2_failures.some((l) => l.startsWith(label(t.at)) && /not executed and not traced .*after 4 attempts .*reading N1 is off/.test(l)), show(lost.R));
+      assert.ok(off.p2_failures.some((l) => l.startsWith(label(t.at)) && /not executed and not traced .*after 4 attempts .*reading N1 is off/.test(l)), show(off));
     }
   }
   assert.equal(lostOn.stage3.comparison.signed_without_verdict.length, 0);
@@ -253,7 +255,7 @@ test("the event of a request processed after its ladder had ended is listed unde
   const i = LOST.findIndex((t) => t.events);
   const L = lost.relay();
   const at = L.findIndex((e) => e.kind === "signer" && e.request?.nonce === lost.hit[i]) + 1;
-  const hits = lost.R.stage2.gave_up_answered.filter((t) => t.includes(`boot-1/relay.jsonl entry ${at}, TIMEOUT)`));
+  const hits = lost.R.stage2.gave_up_answered.filter((t) => t.includes(`boot-1/relay.jsonl entry ${at}, unsigned HTTP 425)`));
   assert.equal(hits.length, 1, lost.R.stage2.gave_up_answered.join("\n"));
   assert.match(hits[0], /answered without a signed reply to us/);
   assert.equal(lost.of(lost.hit[i]).missing.length, 1);

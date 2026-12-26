@@ -32,7 +32,7 @@ after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 async function standin(t, idempotency = {}, more = {}) {
   const s = new StandinSigner({ keys, chainFile: path.join(tmp, `chain-${rnd(4)}.jsonl`), rpc: { validatedIndex: async () => ({ index: 1000 }) }, rateLimit: 100_000, serviceVersion: "2.4.0-test", idempotency, ...more });
-  const url = `http://127.0.0.1:${await s.listen(0)}/api/v1/sir/verdict`;
+  const url = `http://127.0.0.1:${await s.listen(0)}/api/v2/sir/verdict`;
   t.after(() => {
     s.server.closeAllConnections();
     return s.close();

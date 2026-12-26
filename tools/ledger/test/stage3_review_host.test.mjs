@@ -54,7 +54,9 @@ test("A1: a mock run refuses the pinned URL of either stage, in planRun, setup a
   const live = { 2: stage2Pins().verdict_url, 3: stage3Pins().verdict_url };
   for (const stage of [2, 3]) {
     assert.equal(remoteSignerUrlOk(live[stage], true, stage), false, `stage ${stage}`);
-    assert.equal(remoteSignerUrlOk("http://127.0.0.1:5/api/v1/sir/verdict", true, stage), true);
+    assert.equal(remoteSignerUrlOk(`http://127.0.0.1:5/api/v${stage - 1}/sir/verdict`, true, stage), true);
+    // Service 2.3.0 keeps /api/v1, 2.4.0 answers under /api/v2: no stage takes the other's path.
+    assert.equal(remoteSignerUrlOk(`http://127.0.0.1:5/api/v${4 - stage}/sir/verdict`, true, stage), false);
     const o = { mock: true, stage, runId: "dev-x-a1b2c3", out: path.join(tmp, "a1"), boots: 1, reps: 1, c1Extra: 0, armAReps: 1, signerUrl: live[stage] };
     assert.ok(planRun(o).problems.some((p) => /is refused: a mock run \(--mock\) may use only a signer on http:\/\/127\.0\.0\.1/.test(p)), JSON.stringify(planRun(o).problems));
     await assert.rejects(new Harness({ ...o, quiet: true }).setup(), /refusing signer URL .* a mock run \(--mock\) may use only/);
@@ -67,7 +69,7 @@ test("A1: a mock run refuses the pinned URL of either stage, in planRun, setup a
 test("A1: a mock run whose pins send the chain or health calls off loopback is refused, and not even a closing export goes out", async () => {
   const m = await stage3Mock();
   try {
-    const base = new URL(m.url).origin, chain = `${base}/api/v1/a2a/pass?format=raw&download=1`;
+    const base = new URL(m.url).origin, chain = `${base}/api/v2/a2a/pass?format=raw&download=1`;
     for (const [what, pins] of [["chain", { chain_url: "https://signer.invalid/api/v1/a2a/pass", health_url: `${base}/health` }], ["health", { chain_url: chain, health_url: "https://signer.invalid/health" }]]) {
       const o = { mock: true, stage: 3, runId: "test-s3a1-a1b2c3", out: path.join(tmp, `a1-${what}`), boots: 1, reps: 1, c1Extra: 0, timeScale: 0.02, armAReps: 1, quiet: true, ...m.options, testStage3Pins: { ...stage3Pins(), verdict_url: m.url, ...pins } };
       assert.ok(planRun(o).problems.some((p) => p.includes(`the ${what} URL`)));

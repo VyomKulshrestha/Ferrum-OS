@@ -24,15 +24,16 @@ export async function stage3Mock({ idempotency = {}, ...more } = {}) {
   keygen({ keysFile: file("keys.json"), didOut: file("did.json") });
   const keys = loadKeys(file("keys.json"));
   fs.writeFileSync(file("harness_key.txt"), `${keys.harnessKey}\n`);
+  fs.writeFileSync(file("agreements.txt"), "A dry run's stand-in for RelicTek's written agreement to reading 3; it says nothing about RelicTek.\n");
   let ledger = null;
   const signer = new StandinSigner({
     keys, chainFile: file("chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true,
     serviceVersion: JSON.parse(fs.readFileSync(path.join(LEDGER, "pins_stage3.json"), "utf8")).service_version, idempotency, ...more,
   });
-  const url = `http://127.0.0.1:${await signer.listen(0)}/api/v1/sir/verdict`;
+  const url = `http://127.0.0.1:${await signer.listen(0)}/api/v2/sir/verdict`;
   return {
     signer, url, keys,
-    options: { signerUrl: url, harnessKeyFile: file("harness_key.txt"), signerDid: file("did.json"), onMockLedger: (l) => (ledger = l) },
+    options: { signerUrl: url, harnessKeyFile: file("harness_key.txt"), signerDid: file("did.json"), signerAgreements: file("agreements.txt"), onMockLedger: (l) => (ledger = l) },
     redact: (t) => String(t).split(keys.harnessKey).join("[REDACTED]"),
     close: async () => {
       signer.server.closeAllConnections();
