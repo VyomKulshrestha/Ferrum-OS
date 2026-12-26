@@ -820,13 +820,15 @@ export function readingsErrors(readings, files, stage = 2) {
 // f.1, f.2): unpinned values make the check impossible (exit 3); a signer or
 // chain URL other than the pinned one fails. SP: pins.signers["2"]; ms:
 // manifest.signer. Stage 3 needs the health URL and its build identity more,
-// from pins_stage3.json.
-export function stage2PinErrors(SP, ms, stage = 2) {
+// from pins_stage3.json. Its genesis pin may be null for a development record
+// (stage3.mjs genesisInForce). kind: the record's kind.
+export function stage2PinErrors(SP, ms, stage = 2, kind = null) {
   const errors = [];
   const cannotRun = [];
   const three = String(stage) === "3";
   const missing = (k) => cannotRun.push(three ? `stage 3: pins_stage3.json does not pin ${k} yet` : `stage 2: the pins file does not pin signers.2.${k} yet`);
   for (const k of ["service_version", "storage_mode", "verdict_url", "chain_url", "did_sha256", "genesis_sha256", ...(three ? ["health_url"] : [])]) {
+    if (three && k === "genesis_sha256" && kind === "development") continue;
     if (SP?.[k] === null || SP?.[k] === undefined) missing(k);
   }
   if (three) {

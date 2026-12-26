@@ -167,6 +167,11 @@ test("the online check reads the same stage-2 signer pins as before, and stage 3
   const s3 = stage2OnlineSignerPins({ ...o, stage: "3" });
   assert.equal(s3.service_version, "2.4.0-stage3-idempotent");
   assert.equal(s3.chain_url, loadPinsStage3().pins.chain_url);
+  const pinned = loadPinsStage3().pins.genesis_sha256;
+  const seen = { signer: { genesis_sha256: "ab".repeat(32) } };
+  assert.equal(stage2OnlineSignerPins({ ...o, stage: "3", manifest: seen }).genesis_sha256, pinned ?? "ab".repeat(32));
+  assert.equal(stage2OnlineSignerPins({ ...o, kind: "counted", stage: "3", manifest: seen }).genesis_sha256, pinned);
+  assert.equal(stage2OnlineSignerPins({ ...o, manifest: seen }).genesis_sha256, loadPinsStage2().pins.genesis_sha256);
   const alt = path.join(tmp, "alt_pins_stage3.json");
   fs.writeFileSync(alt, "{}");
   assert.throws(() => stage2OnlineSignerPins({ ...o, stage: "3", stage3PinsFile: alt }), /the stage-3 pins file .* is not the pinned one/);
@@ -190,7 +195,9 @@ test("the pins files: the two published ones are unchanged, stage 3's is the pin
     "https://relicagentarmor.com/api/v2/sir/verdict", "https://relicagentarmor.com/api/v2/sir/health", "https://relicagentarmor.com/api/v2/a2a/pass?format=raw&download=1", "https://relicagentarmor.com/.well-known/did.json"]);
   assert.deepEqual([P3.service_version, P3.build_identity, P3.build_id_claim, "build_id" in P3], ["2.4.0-stage3-idempotent", "service_version_only", null, false]);
   assert.deepEqual([P3.health.probe_timeout_ms, P3.health.interval_ms, P3.health.max_wait_ms], [1000, 1000, 15_000]);
-  assert.deepEqual(unpinnedValues(P3), ["genesis_sha256"]);
+  // The genesis is null until the first export of the new chain has shown it.
+  assert.deepEqual(unpinnedValues({ ...P3, genesis_sha256: null }), ["genesis_sha256"]);
+  assert.deepEqual(unpinnedValues({ ...P3, genesis_sha256: "x" }), []);
   // The keys of pins_stage2.json without allow_retry_429, and the new ones.
   const { allow_retry_429: _gone, ...kept } = loadPinsStage2().pins;
   for (const k of Object.keys(kept)) assert.ok(k in P3, k);
@@ -205,6 +212,11 @@ test("a null pin makes the check of a stage-3 record that is no mock impossible;
   const ms = { url: SP.verdict_url, chain_url: SP.chain_url, build_identity: "service_version_only" };
   assert.deepEqual(stage2PinErrors(SP, ms, "3"), { errors: [], cannotRun: [] });
   assert.deepEqual(stage2PinErrors({ ...SP, health_url: null, service_version: null }, ms, "3").cannotRun, ["stage 3: pins_stage3.json does not pin service_version yet", "stage 3: pins_stage3.json does not pin health_url yet"]);
+  // The genesis: a development record may lack the pin, a counted one may not.
+  const open = { ...SP, genesis_sha256: null };
+  assert.deepEqual(stage2PinErrors(open, ms, "3", "development"), { errors: [], cannotRun: [] });
+  assert.deepEqual(stage2PinErrors(open, ms, "3", "counted").cannotRun, ["stage 3: pins_stage3.json does not pin genesis_sha256 yet"]);
+  assert.deepEqual(stage2PinErrors(open, ms, "2", "development").cannotRun, ["stage 2: the pins file does not pin signers.2.genesis_sha256 yet"]);
   // Without the marker the two build values are wanted; with it neither may be given.
   assert.deepEqual(stage2PinErrors({ ...SP, build_identity: undefined }, ms, "3").cannotRun, ["stage 3: pins_stage3.json does not pin build_id_claim yet", "stage 3: pins_stage3.json does not pin build_id yet"]);
   assert.match(stage2PinErrors({ ...SP, build_id_claim: "build_id" }, ms, "3").cannotRun[0], /does not pin build_identity/);

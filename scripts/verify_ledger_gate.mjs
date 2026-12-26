@@ -218,8 +218,9 @@ export function stage2Pins() {
   return (stage2PinsCache ??= loadStage2Pins());
 }
 // Stage 3's pinned inputs, tools/ledger/pins_stage3.json, in the same shape
-// with the stage's own values beside them. `nulls`: what waits for RelicTek's
-// answer; while one is null, only a mock run may start.
+// with the stage's own values beside them. `nulls`: what is not known yet;
+// while one is null, only a mock run may start (genesis_sha256: also a
+// development run, which records the genesis it sees).
 export const PINS_STAGE3_FILE = path.join(REPO, "tools", "ledger", "pins_stage3.json");
 export function loadStage3Pins(file = PINS_STAGE3_FILE) {
   const { pins_version: _v, note: _n, readings, ...p } = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -243,12 +244,14 @@ export function stage3NodeProblem(version = process.versions.node) {
   const [a, b, c] = version.split(".").map(Number);
   return a === 26 && (b > 15 || (b === 15 && c >= 1)) ? null : `stage 3 runs on Node 26.15.1 or a later 26.x, not ${version}`;
 }
-// What refuses any stage-3 run that is not a mock run.
-export function stage3StartProblems(P, version = process.versions.node) {
+// What refuses any stage-3 run that is not a mock run. The genesis of the new
+// chain is known from the first export of it, so its pin is asked of a counted
+// run only.
+export function stage3StartProblems(P, version = process.versions.node, kind = "development") {
   const name = path.relative(REPO, P.file ?? PINS_STAGE3_FILE);
   return [
     ...(P.pinned ? [] : [`${name} has SHA-256 ${P.sha256}, not the pinned ${PINNED_PINS_STAGE3_SHA256}`]),
-    ...(P.nulls ?? []).map((k) => `${name} does not pin ${k} yet`),
+    ...(P.nulls ?? []).filter((k) => k !== "genesis_sha256" || kind === "counted").map((k) => `${name} does not pin ${k} yet`),
     ...(P.ledger_margin === null ? [`${name} has no integer ledger_margin (amendment reading 15)`] : []),
     ...[stage3NodeProblem(version)].filter(Boolean),
   ];
@@ -544,7 +547,7 @@ export class Harness {
       const at = signerAddresses(this.signerUrl, this.stage2Pins, this.mock);
       if (at.problem) throw new Error(`refusing to start: ${at.problem}`);
       if (this.stage3 && !this.mock) {
-        const p = stage3StartProblems(this.stage2Pins);
+        const p = stage3StartProblems(this.stage2Pins, process.versions.node, this.kind);
         if (p.length) throw new Error(`refusing to start: ${p.join("; ")}`);
       }
       if (!this.mock && !this.stage2Pins.pinned) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file)} has SHA-256 ${this.stage2Pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
@@ -812,7 +815,7 @@ export class Harness {
         return { ...e, events: null };
       }
       if (save) fs.writeFileSync(file, bytes);
-      let events = null;
+      let events = null, firstSeen = false;
       try {
         events = JSON.parse(bytes.toString("utf8")).events;
       } catch {}
@@ -828,14 +831,20 @@ export class Harness {
           if (!e.extends_previous) e.problem = bad >= 0 ? `event ${prev[bad].seq} of the previous export differs or is missing` : `${events.length} events, fewer than the previous export's ${prev.length}`;
         }
         if (which !== "lookup") this.lastChain = events.map((x) => ({ seq: x.seq, event_sha256: x.event_sha256 }));
-        if (!this.chainMeta) {
+        // Stage 3's chain is new: an export without its genesis event leaves the
+        // place open for the next one.
+        if (!this.chainMeta || (this.stage3 && this.chainMeta.genesis_sha256 === null)) {
           try {
             const j = JSON.parse(bytes.toString("utf8"));
             this.chainMeta = { chain_format: j.format ?? null, genesis_sha256: events[0]?.event_sha256 ?? null };
+            firstSeen = this.chainMeta.genesis_sha256 !== null;
           } catch {}
         }
       }
       this.hlog(e);
+      // Stage 3: the genesis of the chain, once a run. A null pin is a
+      // development run's: the pin is filled from this line.
+      if (this.stage3 && firstSeen) this.hlog({ kind: "chain_genesis", which, genesis_sha256: this.chainMeta.genesis_sha256, pinned: this.stage2Pins.genesis_sha256 ?? null });
       if (e.extends_previous === false) throw new RunStop("export_not_extending", `run ended: the signer's chain export (${which}${boot ? `, boot ${boot}` : ""}) does not extend the previous one: ${e.problem}`);
       return { ...e, eventsList: Array.isArray(events) ? events : null };
     }
@@ -2949,7 +2958,7 @@ export class Harness {
       // The stage's pins file the run started with (its SHA-256).
       [`pins_stage${this.stage}_sha256`]: this.stage2Pins?.sha256 ?? null,
       ...(this.stage3 ? { build_identity: this.stage2Pins.build_identity ?? null, build_id_claim: this.stage2Pins.build_id_claim, ...(buildClaimOf(this.stage2Pins) ? { build_id: first?.build_id ?? (his ? this.stage2Pins.build_id : null) } : {}), health_url: this.healthUrl } : {}),
-      genesis_sha256: this.chainMeta?.genesis_sha256 ?? null, chain_format: this.chainMeta?.chain_format ?? null,
+      genesis_sha256: this.chainMeta?.genesis_sha256 ?? null, ...(this.stage3 ? { genesis_pin: this.stage2Pins.genesis_sha256 ?? null } : {}), chain_format: this.chainMeta?.chain_format ?? null,
       // Design b.4: the actor set A (the verifier derives it too).
       actor_set: [s, `${s}-arma`, `${s}-other`, s.slice(0, -1), s[0].toUpperCase() + s.slice(1)],
       export_files: exportFiles,
@@ -3283,7 +3292,7 @@ export const STAGE3_COUNTED_ENABLED = false;
 // `enabled`, `pins` and `version` are for tests only.
 export function stage3CountedProblems(o, { enabled = STAGE3_COUNTED_ENABLED, pins = stage3Pins(), version = process.versions.node, ...rest } = {}) {
   const p = stage2CountedProblems(o, { stage: 3, enabled, pins, ...rest });
-  p.push(...stage3StartProblems(pins, version).filter((x) => !/SHA-256|ledger_margin/.test(x)));
+  p.push(...stage3StartProblems(pins, version, "counted").filter((x) => !/SHA-256|ledger_margin/.test(x)));
   if (o.maxSignerRequests != null && Number(o.maxSignerRequests) !== pins.max_signer_requests) p.push(`--max-signer-requests must be the pinned ${pins.max_signer_requests} (got ${o.maxSignerRequests})`);
   return p;
 }
@@ -3353,6 +3362,7 @@ export function stage2BannerLines({ runId, kind, mock, boots, signerUrl, hisSign
     ...(stage === 3 ? [
       `  retry ladder: ${P.retry.attempt_timeouts_ms.join(", ")} ms, deadline ${P.retry.deadline_ms} ms; with every verdict request tried ${P.retry.attempt_timeouts_ms.length} times: ${x.all_attempts_typical} expected, ${x.all_attempts} at most`,
       `  health ${mock ? "(the mock's)" : P.health_url ?? "NOT PINNED"}, idempotency steps ${idempotencyRequests(P.idempotency_tests)} requests a boot`,
+      `  genesis ${P.genesis_sha256 ?? "NOT PINNED: a development run records the one it sees; a counted run is refused"}`,
     ] : []),
     `  request budget: ${budget === null ? "none (--max-signer-requests not given)" : `${budget} (--max-signer-requests; the run stops with request_budget when it is used up)`}`,
     `  stop file: ${stopFile} (create it to stop the run cleanly: S restored, QEMU quit, record sealed)`,
@@ -3377,7 +3387,7 @@ export function planRun(o) {
   const { hisSigner, chainUrl, problem } = signerAddresses(signerUrl, P, mock);
   if (problem) problems.push(problem);
   if (stage === 3) {
-    if (!mock) problems.push(...stage3StartProblems(P));
+    if (!mock) problems.push(...stage3StartProblems(P, process.versions.node, o.kind));
   } else {
     if (!mock && !P.pinned) problems.push(`${path.relative(REPO, P.file)} has SHA-256 ${P.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
     if (!mock && P.ledger_margin === null) problems.push("pins_stage2.json has no integer ledger_margin");

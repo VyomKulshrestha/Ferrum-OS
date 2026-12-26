@@ -87,6 +87,15 @@ export function unpinnedBuild(pins) {
 // Every value of pins_stage3.json that is not known yet.
 export const unpinnedValues = (pins) => [...Object.keys(pins).filter((k) => pins[k] === null && !BUILD_VALUES.includes(k)), ...unpinnedBuild(pins)];
 
+// The genesis a record's exports are held to. The stage 3 chain is new and its
+// genesis is not known before the first export of it, so while the pin is null a
+// development record is held to the genesis its harness recorded (every export
+// has to start with that one event), and the report says that it is not pinned.
+// A counted record without the pin cannot be verified (stage2.mjs stage2PinErrors).
+export function genesisInForce(pinned, recorded) {
+  return pinned === null || pinned === undefined ? { value: recorded ?? null, pinned: false } : { value: pinned, pinned: true };
+}
+
 // The blocks of pins_stage3.json a run is made with. A mock run may carry its
 // own (scaled) values in its manifest under the same names, and is judged by
 // those. Any other record is held to the pins (reading 18: no override): a

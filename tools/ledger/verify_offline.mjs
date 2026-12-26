@@ -44,7 +44,7 @@ import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
 import { isRemoteStage } from "./stage.mjs";
 import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
-import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NOT_FINAL, STAGE3_RUN_BLOCKS, checkStage3, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
+import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NOT_FINAL, STAGE3_RUN_BLOCKS, checkStage3, genesisInForce, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -271,7 +271,9 @@ export function stage2OnlineSignerPins({ kind, manifest, pins, stage = 2, stage2
   if (l.sha256 !== pinned && !unpinned) {
     throw new Error(`the stage-${stage} pins file ${l.file} (SHA-256 ${l.sha256}) is not the pinned one (${pinned})`);
   }
-  return overlaySigner(pins?.signers?.["2"] ?? {}, l.pins, three ? STAGE3_SIGNER_KEYS : STAGE2_SIGNER_KEYS);
+  const SP = overlaySigner(pins?.signers?.["2"] ?? {}, l.pins, three ? STAGE3_SIGNER_KEYS : STAGE2_SIGNER_KEYS);
+  if (three && kind === "development") SP.genesis_sha256 = genesisInForce(SP.genesis_sha256, manifest?.signer?.genesis_sha256).value;
+  return SP;
 }
 
 // reading3FirstRun: tests only; digests added to reading 3's first-run list
@@ -576,9 +578,11 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // A mock record is held to its own manifest (its throwaway signer); any
     // other record to the pins file.
     const ms = manifest.signer || {};
+    const genesis = stage === "3" ? genesisInForce(SP.genesis_sha256, ms.genesis_sha256) : { value: SP.genesis_sha256, pinned: true };
+    if (!genesis.pinned && R.kind !== "mock") R.stage3_genesis_not_pinned = genesis.value ?? "(none recorded)";
     const sp = R.kind === "mock"
       ? { ...ms }
-      : { did_sha256: SP.did_sha256, ed25519_hex: SP.ed25519_hex, kid: SP.kid, pqc_kid: SP.pqc_kid, genesis_sha256: SP.genesis_sha256, service_version: SP.service_version ?? ms.service_version, storage_mode: SP.storage_mode, chain_format: SP.chain_format, ...(stage === "3" ? { build_identity: SP.build_identity, build_id_claim: SP.build_id_claim, build_id: SP.build_id, health_url: SP.health_url } : {}) };
+      : { did_sha256: SP.did_sha256, ed25519_hex: SP.ed25519_hex, kid: SP.kid, pqc_kid: SP.pqc_kid, genesis_sha256: genesis.value, service_version: SP.service_version ?? ms.service_version, storage_mode: SP.storage_mode, chain_format: SP.chain_format, ...(stage === "3" ? { build_identity: SP.build_identity, build_id_claim: SP.build_id_claim, build_id: SP.build_id, health_url: SP.health_url } : {}) };
     if (sha256hex(didBytes) !== sp.did_sha256) fail(2, "signer/did.json does not hash to the pinned value");
     if (didPins.ed25519.toString("hex") !== sp.ed25519_hex) fail(2, "Ed25519 key in did.json differs from the pin");
     if (R.kind === "mock") {
@@ -628,7 +632,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // Every signer request to the pinned URL: the relay, the harness's
         // revoke and restore and arm A all post to manifest.signer.url (one
         // URL per run in the harness), held here to the pin.
-        const pe = stage2PinErrors(SP, ms, stage);
+        const pe = stage2PinErrors(SP, ms, stage, R.kind);
         for (const e of pe.errors) fail(0, e);
         cannotRun.push(...pe.cannotRun);
       } else if (typeof ms.url !== "string") fail(0, `stage ${stage}: the manifest names no signer URL`);
@@ -1544,6 +1548,7 @@ export function formatReport(R) {
     if (R.c1_traced_losses) lines.push(`stage ${R.stage} C1 losses traced (amendment readings 3, 4, 6): N1 ${R.c1_traced_losses.n1}, N2 ${R.c1_traced_losses.n2}, our relay ${R.c1_traced_losses.relay}, of ${R.c1_traced_losses.c1_repetitions} C1 repetitions`);
     if (R.p2_not_shown) lines.push(`P2 NOT SHOWN (amendment reading 6): ${R.p2_not_shown.traced} traced C1 losses are ${R.p2_not_shown.share} % of ${R.p2_not_shown.c1_repetitions} C1 repetitions, above 5 %: P2 is neither held nor failed`);
     for (const t of R.stage2_readings ?? []) lines.push(`stage ${R.stage} reading: ${t}`);
+    if (R.stage3_genesis_not_pinned) lines.push(`stage 3 genesis: NOT PINNED (pins_stage3.json names none yet); every export of this record is held to the one the harness recorded, ${R.stage3_genesis_not_pinned}, and nothing says that it is RelicTek's`);
     if (R.stage3) lines.push(...stage3Lines(R.stage3));
     if (three) {
       lines.push("stage 3 rules that wait for RelicTek's answers (amendment section 9; not final):");
