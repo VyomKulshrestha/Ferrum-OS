@@ -289,7 +289,7 @@ test("a record with the lines of stage 3: the stage-3 readings accept it, and th
   assert.match(text.split("\n")[0], new RegExp(`STAGE 3, a joint record.*retried on new connections, 0 of ${sent + 1} ended without a verdict, idempotency steps lost 0`));
   assert.match(text, /ATTESTATION: a mock record/);
   assert.match(text, /stage 3 comparison number \(amendment 7\.1\)/);
-  assert.match(text, /not final\):\n {2}- OPEN-4/);
+  assert.doesNotMatch(text, /not final|OPEN-\d/);
   assert.match(text, /stage 3 limits \(stated, not checked\):/);
   assert.match(text, /that 2\.4\.0 differs from 2\.3\.0 only in the idempotency layer is RelicTek's statement/);
   assert.match(text, /the identity of the service's code rests on RelicTek's written statement and on the version string service_version .*no signed claim names a build/);

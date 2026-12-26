@@ -143,7 +143,7 @@ export const IDEMPOTENCY_STEPS = Object.freeze({
   I2: Object.freeze({ per: "rep", requests: 1 }), // conflict: the same key with another amount
   I3: Object.freeze({ per: "rep", requests: 1 }), // malformed key: a new nonce, the key in upper case
   I4: Object.freeze({ per: "rep", requests: 2 }), // simultaneous duplicate: two identical requests under one new key
-  I5: Object.freeze({ per: "boot", requests: 1 }), // replay across a revocation: body and key of the last C13 request
+  I5: Object.freeze({ per: "boot", requests: 1 }), // replay across a revocation: body and key of the last C13 request; the 423 under a new key is C11's and C14's
 });
 // The requests of those steps in one boot. `tests`: the pins' idempotency_tests.
 export function idempotencyRequests(tests) {

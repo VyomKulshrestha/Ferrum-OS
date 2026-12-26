@@ -28,7 +28,7 @@ import { sha256hex } from "./lib/codec.mjs";
 import { looksSigned, verifyEnvelope } from "./envelope.mjs";
 import { parseVerdictSummary, verifySignerChain } from "./chain.mjs";
 import { describeNoVerdict } from "./attempts_eval.mjs";
-import { buildClaimOf, sentAfterViolation, unpinnedBuild } from "./stage3.mjs";
+import { buildClaimOf, lateSteps, sentAfterViolation, unpinnedBuild } from "./stage3.mjs";
 import { SILENCE_CAP_MS, SILENCE_LIMIT_MS, isVerdictReply, silenceDecision as sharedSilenceDecision, silenceEntries } from "./silence.mjs";
 
 export const VERDICT_TYPES = ["SWARM_EXECUTION_ALLOWED_HTTP_200", "POLICY_DENY_VERDICT_HTTP_403", "LINEAGE_REVOKED_CASCADE_HTTP_423"];
@@ -81,10 +81,11 @@ export function exportOrder(nBoots, get) {
 // Stage 3: `signer_attempt` and `missing_verdict` lines are not items; a
 // request stays one `signer` line however many attempts it took. The steps of
 // amendment 9.1 are listed apart (tests). Only I4, and I5 if a replay after a
-// revocation is evaluated again (replayAfterRevoke false), may have an event of
+// revocation is evaluated again (replayAfterRevoke false) or if a step repeated
+// its key later than maxKeyAgeMs (stage3.mjs lateSteps), may have an event of
 // their own (ownEvent): a replay never accounts for an event, and of the
 // unanswered ones only these are given-up requests, I4's two copies as one.
-export function loggedItems(boot, { stage3 = false, replayAfterRevoke = true } = {}) {
+export function loggedItems(boot, { stage3 = false, replayAfterRevoke = true, maxKeyAgeMs = null } = {}) {
   const verdicts = [];
   const receipts = [];
   const gaveUp = [];
@@ -135,6 +136,7 @@ export function loggedItems(boot, { stage3 = false, replayAfterRevoke = true } =
     if (e.kind === "verdict") take(`arm_a/${boot.dir}/messages.jsonl`, e, i);
   });
   const open = new Map();
+  const late = stage3 ? lateSteps(boot, maxKeyAgeMs) : null;
   boot.harness.forEach((e, i) => {
     if (!stage3 || e.kind !== "idempotency_test") return;
     let reply = null;
@@ -142,7 +144,7 @@ export function loggedItems(boot, { stage3 = false, replayAfterRevoke = true } =
       reply = JSON.parse(e.reply_text);
     } catch {}
     const it = { where: `${boot.dir}/harness.jsonl entry ${i + 1}`, entry: e, boot: boot.n, sent: Number.isFinite(e.sent_ms) ? e.sent_ms : Number.isFinite(e.t_ms_sent) ? e.t_ms_sent : null, idx: i, by: "idempotency_test", body: reply, status: e.status, request: e.request, verdict: true, used: false };
-    it.ownEvent = e.step === "I4" || (e.step === "I5" && !replayAfterRevoke);
+    it.ownEvent = e.step === "I4" || (e.step === "I5" && !replayAfterRevoke) || late.has(e);
     if (looksSigned(reply)) tests.push(it);
     if (!it.ownEvent) return;
     if (looksSigned(reply) && isVerdictBody(reply)) open.set(e.idempotency_key, null);
@@ -181,8 +183,8 @@ export function verdictEventAgrees(evn, v, status, verdictEventTypes) {
 // scale, at least 0.05; 1 otherwise).
 // ledgerMargin: the pinned margin (pins_stage2.json $.ledger_margin).
 // stage 3 only: stage "3", sp.build_identity (buildClaimOf), sp.build_id, and
-// replayAfterRevoke (loggedItems).
-export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null, devFaults = [], stage = 2, replayAfterRevoke = true }) {
+// replayAfterRevoke and maxKeyAgeMs (loggedItems).
+export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, sp, verdictEventTypes, silenceScale = 1, ledgerMargin = null, devFaults = [], stage = 2, replayAfterRevoke = true, maxKeyAgeMs = null }) {
   const three = String(stage) === "3";
   const errors = { 0: [], 6: [], 7: [], 8: [] };
   const fail = (n, t) => errors[n].push(t);
@@ -272,7 +274,7 @@ export function checkStage2({ nBoots, get, boots, subject, chainPins, envPins, s
   };
 
   // ---- logged items, all boots ----
-  const items = boots.map((b) => loggedItems(b, { stage3: three, replayAfterRevoke }));
+  const items = boots.map((b) => loggedItems(b, { stage3: three, replayAfterRevoke, maxKeyAgeMs }));
   const all = { verdicts: items.flatMap((x) => x.verdicts), receipts: items.flatMap((x) => x.receipts), gaveUp: items.flatMap((x) => x.gaveUp), signedOther: items.flatMap((x) => x.signedOther), tests: items.flatMap((x) => x.tests) };
 
   // ---- d.3 item 6 and f.1 check 6: every signed reply's envelope and pins ----

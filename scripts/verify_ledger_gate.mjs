@@ -1070,7 +1070,7 @@ export class Harness {
     if (this.stage3 && !r.notSent) {
       this.contractCheck(r, "relay");
       // The last answered requests with their steps, for I1, I2 and I5.
-      if (isVerdictReply(r.json)) this.answered = [...(this.answered ?? []).slice(-199), { boot: this.bootN, step: r.step, line: r.line, key: r.key, request: { ...r.request }, status: r.status, reply_sha256: crypto.createHash("sha256").update(r.replyText).digest("hex") }];
+      if (isVerdictReply(r.json)) this.answered = [...(this.answered ?? []).slice(-199), { boot: this.bootN, step: r.step, line: r.line, key: r.key, request: { ...r.request }, sent_ms: r.sentMs, status: r.status, reply_sha256: crypto.createHash("sha256").update(r.replyText).digest("hex") }];
     }
     this.noteSignerReply(r, "relay");
     // The relay forwards the reply right after this callback returns; the
@@ -1164,24 +1164,39 @@ export class Harness {
   // judged by the verifier only, are no part of the attempt table, and none of
   // their verdicts reaches the guest. I3 and I4 ask under arm A's subject with
   // force_rule "deny", so no allow is ever made for their made-up payments.
+  // I1, I2 and I5 repeat an earlier key. The service keeps one for 300 s and
+  // evaluates it afresh after that: I2's changed body would then get a real
+  // verdict. So none of them is sent once the key is older than the pinned
+  // max_key_age_ms, counted from the first send of the request it repeats.
   async idempotencySteps(steps) {
     const T = this.stage3 ? this.stage2Pins.idempotency_tests : null;
     if (!T) return;
     // One or more requests at the same moment. Single tries: a repeat would
     // blur what the step shows.
-    const send = async (step, rep, request, key, extra, copies = 1) => {
+    const maxAge = T.max_key_age_ms ?? Infinity;
+    const age = (x) => this.now() - x.sent_ms;
+    // of: the request whose key the step repeats, or null.
+    const send = async (step, rep, request, key, extra, copies = 1, of = null) => {
+      const tooOld = () => {
+        if (!of || age(of) <= maxAge) return false;
+        this.hlog({ kind: "idempotency_test_not_sent", step, rep, too_old: true, key_age_ms: Math.round(age(of)), why: `the key is ${Math.round(age(of))} ms old, at most ${maxAge} are pinned`, ...extra });
+        return true;
+      };
+      if (tooOld()) return;
       const bytes = Buffer.from(JSON.stringify(request));
       const slots = [];
       for (let i = 0; i < copies; i++) {
         const info = {};
         this.checkSigner();
-        if (!(await this.pacer.take({ maxWaitMs: 90_000, cancelled: () => !!this.stopRequested, what: "idempotency_test", info }))) {
+        if (!(await this.pacer.take({ maxWaitMs: Math.min(90_000, of ? Math.max(0, maxAge - age(of)) : Infinity), cancelled: () => !!this.stopRequested, what: "idempotency_test", info }))) {
           if (this.stopRequested || this.pacer.budgetHit || this.pacer.stopped) throw this.stopError();
+          if (tooOld()) return;
           this.hlog({ kind: "idempotency_test_not_sent", step, rep, why: "no pacing slot", ...extra });
           return;
         }
         slots.push(info);
       }
+      if (tooOld()) return;
       const timeoutMs = this.stage2Pins.retry.deadline_ms;
       await Promise.all(slots.map(async (info, i) => {
         const sent = this.now();
@@ -1216,12 +1231,12 @@ export class Harness {
     const spent = new Set(this.recs.filter((r) => r.local_decision === "signed").map((r) => r.nonce));
     const lastOf = (attempt) => (this.answered ?? []).filter((x) => x.boot === this.bootN && x.step?.attempt === attempt && spent.has(x.request.nonce)).reverse();
     // I1, I2 and I5 name the request whose key they repeat.
-    const from = (x) => ({ source: "relay", line: x.line, of_attempt: x.step.attempt, of_rep: x.step.rep, of_status: x.status, of_reply_sha256: x.reply_sha256 });
+    const from = (x) => ({ source: "relay", line: x.line, of_attempt: x.step.attempt, of_rep: x.step.rep, of_sent_ms: x.sent_ms, of_status: x.status, of_reply_sha256: x.reply_sha256 });
     const none = (step, rep) => this.hlog({ kind: "idempotency_test_not_sent", step, rep, why: "no answered request with a spent nonce to repeat" });
     if (steps === "I5") {
       if (!T.replay_after_revoke) return;
       const [x] = lastOf("C13");
-      return x ? send("I5", 1, x.request, x.key, from(x)) : none("I5", 1);
+      return x ? send("I5", 1, x.request, x.key, from(x), 1, x) : none("I5", 1);
     }
     const c1 = lastOf("C1");
     const own = () => {
@@ -1230,10 +1245,12 @@ export class Harness {
       return { line, request, key: deriveKey({ runId: this.runId, boot: this.bootN, source: "idempotency_test", line, subject: request.subject, paymentHash: request.payment_hash, nonce: request.nonce, amountDrops: request.amount_drops, destination: request.destination }) };
     };
     for (let rep = 1; rep <= T.reps; rep++) {
-      const x = c1.length ? c1[(rep - 1) % c1.length] : null;
+      // Of those young enough, if there are any; else the first, whose age is logged.
+      const young = c1.filter((y) => age(y) <= maxAge), list = young.length ? young : c1;
+      const x = list.length ? list[(rep - 1) % list.length] : null;
       if (x) {
-        await send("I1", rep, x.request, x.key, from(x));
-        await send("I2", rep, { ...x.request, amount_drops: "2000" }, x.key, { ...from(x), of_intent_sha256: intentSha256(x.request) });
+        await send("I1", rep, x.request, x.key, from(x), 1, x);
+        await send("I2", rep, { ...x.request, amount_drops: "2000" }, x.key, { ...from(x), of_intent_sha256: intentSha256(x.request) }, 1, x);
       } else for (const s of ["I1", "I2"]) none(s, rep);
       const a = own();
       await send("I3", rep, a.request, a.key.toUpperCase(), { source: "idempotency_test", line: a.line });

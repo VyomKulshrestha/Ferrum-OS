@@ -1,6 +1,6 @@
 {
   "pins_version": 1,
-  "note": "Stage-3 pinned inputs (stage 3 amendment draft, section 2 and reading 5), read by the verifier and the harness. The amendment is not dated. The verifier lays the signer values over signers.2 of pins.json, which stays byte-identical like pins_stage2.json, and holds this file's SHA-256 as PINNED_PINS_STAGE3_SHA256 in verify_offline.mjs. The four addresses, the version and the health body are those of RelicTek's answers of 26 December 2026; it confirmed there that keys, DID document, storage mode and ledger margin are stage 2's. build_identity service_version_only: the service signs no claim that names a build, so build_id_claim is null on purpose and the service_version of every signed reply is what is checked. genesis_sha256 null: stage 3 has a chain of its own and its genesis is not known yet; a counted run is refused until it is pinned. n1_signer_trace true: RelicTek agreed to reading 3 for stage 3 on 26 December 2026 (its answer 23), and the record then needs its written agreements (--signer-agreements).",
+  "note": "Stage-3 pinned inputs (stage 3 amendment draft, section 2 and reading 5), read by the verifier and the harness. The amendment is not dated. The verifier lays the signer values over signers.2 of pins.json, which stays byte-identical like pins_stage2.json, and holds this file's SHA-256 as PINNED_PINS_STAGE3_SHA256 in verify_offline.mjs. The four addresses, the version and the health body are those of RelicTek's answers of 26 December 2026; it confirmed there that keys, DID document, storage mode and ledger margin are stage 2's. build_identity service_version_only: the service signs no claim that names a build, so build_id_claim is null on purpose and the service_version of every signed reply is what is checked. idempotency_tests.max_key_age_ms: the service keeps a key for 300 s, so a step that repeats one is sent at most 240 s after the first send of the request it repeats. genesis_sha256 null: stage 3 has a chain of its own and its genesis is not known yet; a counted run is refused until it is pinned. n1_signer_trace true: RelicTek agreed to reading 3 for stage 3 on 26 December 2026 (its answer 23), and the record then needs its written agreements (--signer-agreements).",
   "name": "relictek",
   "verdict_url": "https://relicagentarmor.com/api/v2/sir/verdict",
   "chain_url": "https://relicagentarmor.com/api/v2/a2a/pass?format=raw&download=1",
@@ -36,7 +36,8 @@
   "arm_a_ladder": true,
   "idempotency_tests": {
     "reps": 5,
-    "replay_after_revoke": true
+    "replay_after_revoke": true,
+    "max_key_age_ms": 240000
   },
   "stop_on_contract_violation": true,
   "end_export_delay_ms": 30000,

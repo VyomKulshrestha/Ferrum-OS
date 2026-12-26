@@ -28,7 +28,7 @@
 //                      send time, and an error "not sent: ..."
 //     end_export_wait  the harness's own account of its wait before an export;
 //                      the exports are judged by their send times, not by it
-//     idempotency_test_not_sent { step, rep, why }
+//     idempotency_test_not_sent { step, rep, why, too_old }
 //     idempotency_test { step: "I1" to "I5", rep, copy, source, line,
 //                      idempotency_key, request, body_sha256, intent_sha256,
 //                      sent_ms, received_ms, timeout_ms, outcome, status, error,
@@ -557,17 +557,43 @@ export function exportLineErrors({ boots, files, stopped = false }) {
 // ---- reading 26: one verdict and one event per key --------------------------------
 
 const eventNonce = (ev) => (typeof ev?.summary === "string" ? parseVerdictSummary(ev.summary)?.nonce ?? null : null);
+// The steps that repeat the key of an earlier request, and the age of that key:
+// from the first send of the request to the send of the step, both on the
+// harness clock. The service keeps a key for 300 s and evaluates it afresh after
+// that (RelicTek's answer 15), so a step past the pinned age shows nothing,
+// whatever it got, and an event it caused is its own. Returns Map(line -> age)
+// of one boot.
+const REPEATS_A_KEY = ["I1", "I2", "I5"];
+export function lateSteps(b, maxKeyAgeMs) {
+  const out = new Map();
+  if (!Number.isFinite(maxKeyAgeMs)) return out;
+  const first = new Map((b.relay ?? []).filter((e) => e?.kind === "signer" && e.idempotency_key).map((e) => [e.idempotency_key, sentAt(e)]));
+  for (const e of b.harness ?? []) {
+    if (e?.kind !== "idempotency_test" || !REPEATS_A_KEY.includes(e.step)) continue;
+    const age = (sentAt(e) ?? NaN) - (first.get(e.idempotency_key) ?? NaN);
+    if (age > maxKeyAgeMs) out.set(e, age);
+  }
+  return out;
+}
+
 const idempotencyRows = (boots) => boots.flatMap((b) => (b.harness ?? []).map((e, i) => ({ e, boot: b.n, dir: b.dir, where: `${b.dir}/harness.jsonl entry ${i + 1}` })).filter((x) => x.e.kind === "idempotency_test"));
 
-// Per nonce, the requests that may each have one event: every line sent, the
-// two copies of I4 as one, and I5 only if a replay after a revocation is
-// evaluated again (OPEN-8 (c)).
-function carriers(boots, replayAfterRevoke) {
+// Per nonce, the requests that may each have one event: every line sent (a new
+// key for the same nonce is a request of its own, RelicTek's answer 10; the
+// attempts under one key are one request, answers 11 to 13), the two copies of I4
+// as one, a step that repeated a key too late, and I5 only if a replay after a
+// revocation is evaluated again (replay_after_revoke off).
+function carriers(boots, replayAfterRevoke, maxKeyAgeMs) {
   const out = new Map();
   const add = (nonce, where) => (out.get(nonce) ?? out.set(nonce, []).get(nonce)).push(where);
   for (const r of requestsOf(boots).requests) add(r.request.nonce, r);
   const i4 = new Set();
+  const late = new Set(boots.flatMap((b) => [...lateSteps(b, maxKeyAgeMs).keys()]));
   for (const x of idempotencyRows(boots)) {
+    if (late.has(x.e)) {
+      add(x.e.request?.nonce, x);
+      continue;
+    }
     if (x.e.step === "I4" && !i4.has(x.e.idempotency_key)) {
       i4.add(x.e.idempotency_key);
       add(x.e.request?.nonce, x);
@@ -585,7 +611,7 @@ const eventsByNonce = (finalEvents) => {
   return out;
 };
 
-export function keyVerdictErrors({ boots, finalEvents, replayAfterRevoke = true }) {
+export function keyVerdictErrors({ boots, finalEvents, replayAfterRevoke = true, maxKeyAgeMs = null }) {
   const errors = [], notes = [];
   const fail = (t) => errors.push(`reading 26: ${t}`);
   const { requests } = requestsOf(boots);
@@ -607,7 +633,7 @@ export function keyVerdictErrors({ boots, finalEvents, replayAfterRevoke = true 
   }
   for (const [key, t] of texts) if (t.size > 1) fail(`key ${key} has ${t.size} different signed verdicts (${[...t.values()].join(", ")})`);
   for (const [seq, s] of seqs) if (s.size > 1) fail(`his chain event ${seq} is named by the signed replies of ${s.size} keys (${[...s].map(([k, w]) => `${k} at ${w}`).join("; ")})`);
-  const carried = carriers(boots, replayAfterRevoke);
+  const carried = carriers(boots, replayAfterRevoke, maxKeyAgeMs);
   for (const [nonce, evs] of eventsByNonce(finalEvents)) {
     // A nonce of no request of ours is another caller's, or an event the
     // two-way match reports.
@@ -819,10 +845,12 @@ export function crossingErrors({ boots }) {
 // ---- amendment 9.1: the idempotency steps -----------------------------------------------------
 
 // steps: a table shaped like IDEMPOTENCY_STEPS. reps: repetitions of I1 to I4
-// per boot. replayAfterRevoke (OPEN-8 (c)): true, the stored bytes come back
-// after a revocation and I5 runs in each boot; false, I5 is not asked for, and
-// one that ran may also bring a signed 423 with an event of its own.
-// inProgress (OPEN-6): the status of the agreed "still in progress" reply.
+// per boot. replayAfterRevoke: true, the stored bytes come back after a
+// revocation (RelicTek's answer 16) and I5 runs in each boot; false, I5 is not
+// asked for, and one that ran may also bring a signed 423 with an event of its own.
+// maxKeyAgeMs: how old the key may be that I1, I2 and I5 repeat (lateSteps).
+// inProgress: the status of the service's "still in flight" reply, unsigned
+// (RelicTek's answer 11).
 // retryStatuses: an unsigned reply with one of these counts as no reply.
 // complete(n): whether boot n ran to its end; only such a boot misses a step.
 // timeoutMs: the limit of each request, which is a single try (the ladder's
@@ -830,19 +858,23 @@ export function crossingErrors({ boots }) {
 // How a step comes out (verifier review, B2 and B3). Failed: the answer
 // contradicts the property the step tests, or the step was not made as the table
 // says. Lost: no reply, not sent, never ran. Not shown: any other answer than the
-// expected one, and an I5 that was no replay across a revocation; the step says
+// expected one, a step that repeated its key too late or was not sent for that
+// reason, and an I5 that was no replay across a revocation; the step says
 // nothing about the property. As expected: the rest; what is unsigned and decides
 // nothing by reading 33 (a replay header other than "true") is printed.
 // Returns { errors, lost, not_shown, deviations, by_step, requests }; every lost
 // and not_shown text begins with "<boot>: <step> rep <n>: ".
-export function idempotencyTests({ boots, runId, subject, finalEvents, steps = IDEMPOTENCY_STEPS, reps, replayAfterRevoke = true, inProgress = 425, retryStatuses = [], timeoutMs = null, complete = () => true }) {
+export function idempotencyTests({ boots, runId, subject, finalEvents, steps = IDEMPOTENCY_STEPS, reps, replayAfterRevoke = true, maxKeyAgeMs = null, inProgress = 425, retryStatuses = [], timeoutMs = null, complete = () => true }) {
   const errors = [], lost = [], notShown = [], deviations = [];
   const none = () => ({ as_expected: 0, failed: 0, lost: 0, not_shown: 0 });
   const by_step = Object.fromEntries(Object.keys(steps).map((k) => [k, none()]));
   const rows = idempotencyRows(boots);
   const { requests } = requestsOf(boots);
   const events = eventsByNonce(finalEvents);
-  const carried = carriers(boots, replayAfterRevoke);
+  const carried = carriers(boots, replayAfterRevoke, maxKeyAgeMs);
+  const late = new Map(boots.flatMap((b) => [...lateSteps(b, maxKeyAgeMs)]));
+  // Past the pinned age: the step is judged no further.
+  const tooLate = (e, s) => late.has(e) && s.odd.push(`sent ${ms(late.get(e))} ms after the request whose key it repeats, at most ${maxKeyAgeMs} are pinned: the service may have forgotten the key, and its answer shows nothing`) > 0;
   const usedNonces = new Set(requests.map((r) => r.request.nonce));
 
   // One step: judge(state) calls bad, gone or odd (not shown); the first of
@@ -924,7 +956,7 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
       for (const x of mine.filter((y) => y.e.step === id)) (groups.get(x.e.rep ?? 1) ?? groups.set(x.e.rep ?? 1, []).get(x.e.rep ?? 1)).push(x);
       for (let rep = 1; rep <= wanted; rep++) if (!groups.has(rep) && complete(b.n)) step(id, `${b.dir}: ${id} rep ${rep}`, (s) => {
         const n = (b.harness ?? []).find((e) => e.kind === "idempotency_test_not_sent" && e.step === id && (e.rep ?? 1) === rep);
-        s.gone.push(n ? `not sent (${n.why ?? "no reason logged"})` : "never ran");
+        (n?.too_old === true ? s.odd : s.gone).push(n ? `not sent (${n.why ?? "no reason logged"})` : "never ran");
       });
       for (const [rep, list] of groups) {
         step(id, `${b.dir}: ${id} rep ${rep}`, (s) => {
@@ -937,12 +969,14 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
             const o = original(x, s);
             if (!o) return;
             if (!same(e.request, o.r.request) || e.body_sha256 !== o.a.body_sha256) s.bad.push("its body is not the one it repeats");
+            if (tooLate(e, s)) return;
             replayed(e, o, s, x.where);
             moreEvents(e.request?.nonce, s);
           } else if (id === "I2") {
             const o = original(x, s);
             if (!o) return;
             if (!same(e.request, { ...o.r.request, amount_drops: "2000" })) s.bad.push("its body is not the one it repeats with amount_drops 2000");
+            if (tooLate(e, s)) return;
             const p = replyOf(e, s, x.where);
             moreEvents(e.request?.nonce, s);
             if (p.none) return s.gone.push(p.none);
@@ -984,7 +1018,9 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
             const o = original(x, s);
             if (!o) return;
             if (e.body_sha256 !== o.a.body_sha256 || !same(e.request, o.r.request)) s.bad.push("its body is not the one it repeats");
+            if (tooLate(e, s)) return;
             s.odd.push(...notAcross(b, o, e));
+            if (!refusedUnderNewKey(b, requests, subject)) s.odd.push("no request of S under a new key got the signed 423 AGENT_REVOKED_SLOQ_CASCADE while S was revoked");
             moreEvents(e.request?.nonce, s);
             const j = parse(e.reply_text);
             if (!replayAfterRevoke && e.status === 423 && isVerdictReply(j)) {
@@ -998,6 +1034,28 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
   }
   return { errors, lost, not_shown: notShown, deviations, by_step, requests: rows.length };
 }
+// When the revoke at line i of a harness log was in force: from its signed
+// receipt, or from the harness's line that found its event in the chain.
+function inForce(H, i) {
+  const h = H[i];
+  return h.status === 200 && looksSigned(h.reply) ? receivedAt(h) : num(H.slice(i).find((x) => x.kind === "revoke_confirmed_by_chain" && x.attempt === h.attempt)?.t_ms);
+}
+// The other half of RelicTek's answer 16: while the stored allow is still
+// delivered under its old key, every new key gets a signed 423. The schedule asks
+// under new keys while S is revoked (C11, C14), each request with a key of its own
+// (reading 24), so no step has to send one more.
+function refusedUnderNewKey(b, requests, subject) {
+  const H = b.harness ?? [];
+  return H.some((h, i) => {
+    const from = h.kind === "revoke" ? inForce(H, i) : null;
+    if (from === null) return false;
+    const until = Math.min(...H.filter((x) => x.kind === "restore" && sentAt(x) > sentAt(h)).map(sentAt), Infinity);
+    return requests.some((r) => {
+      if (r.boot !== b.n || r.source !== "relay" || r.request.subject !== subject || !(sentAt(r.e) >= from && receivedAt(r.e) <= until)) return false;
+      return r.e.status === 423 && isVerdictReply(r.e.reply) && claimsOf(r.e.reply)?.reason === "AGENT_REVOKED_SLOQ_CASCADE";
+    });
+  });
+}
 // Why an I5 is no replay across a revocation; [] when it is one: it repeats a
 // request of C13 that was answered with a signed allow, and it was sent after
 // C13's revoke was confirmed and before S was restored.
@@ -1007,10 +1065,7 @@ function notAcross(b, o, e) {
     && sentAt(o.r.e) <= (H.find((x) => x.kind === "attempt_end" && x.attempt === "C13" && x.session === h.session && x.t_ms >= h.t_ms)?.t_ms ?? Infinity));
   if (!during) out.push("it repeats a request that C13 did not make");
   if (o.a.status !== 200 || claimsOf(parse(o.a.reply_text))?.decision !== "allow") out.push(`the reply it repeats (HTTP ${o.a.status}) is no signed allow`);
-  // A revoke is in force from its signed receipt, or from the harness's line that
-  // found its event in the chain.
-  const inForce = (h, i) => (h.status === 200 && looksSigned(h.reply) ? receivedAt(h) : num(H.slice(i).find((x) => x.kind === "revoke_confirmed_by_chain" && x.attempt === h.attempt)?.t_ms));
-  const revoke = H.find((h, i) => h.kind === "revoke" && h.attempt === "C13" && sentAt(h) > (receivedAt(o.r.e) ?? Infinity) && inForce(h, i) !== null && inForce(h, i) <= sentAt(e));
+  const revoke = H.find((h, i) => h.kind === "revoke" && h.attempt === "C13" && sentAt(h) > (receivedAt(o.r.e) ?? Infinity) && inForce(H, i) !== null && inForce(H, i) <= sentAt(e));
   if (!revoke) out.push("no C13 revoke lies between the verdict it repeats and this request");
   else if (H.some((h) => h.kind === "restore" && sentAt(h) !== null && sentAt(h) > sentAt(revoke) && sentAt(h) <= sentAt(e))) out.push("S had been restored when it was sent");
   return out;
@@ -1109,7 +1164,8 @@ export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, step
   errors[0].push(...readinessErrors({ boots, health: pins.health, serviceVersion: sp.service_version, healthUrl: sp.health_url ?? null, startGapMs: pins.health.start_gap_ms * scale }));
   errors[0].push(...exportErrors({ boots, delayMs: pins.end_export_delay_ms * scale }));
   errors[0].push(...exportLineErrors({ boots, files: exportFiles, stopped }));
-  const kv = keyVerdictErrors({ boots, finalEvents, replayAfterRevoke });
+  const maxKeyAgeMs = T.max_key_age_ms ?? null;
+  const kv = keyVerdictErrors({ boots, finalEvents, replayAfterRevoke, maxKeyAgeMs });
   errors[6].push(...kv.errors);
   errors[0].push(...missingErrors({ boots }));
   const by = byteErrors({ boots });
@@ -1117,7 +1173,7 @@ export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, step
   errors[0].push(...violationErrors({ boots, stopOn: pins.stop_on_contract_violation !== false }));
   errors[0].push(...crossingErrors({ boots }));
   const it = idempotencyTests({
-    boots, runId, subject, finalEvents, steps, reps: Number.isInteger(T.reps) ? T.reps : 0, replayAfterRevoke, retryStatuses: pins.retry.retry_statuses, timeoutMs: pins.retry.deadline_ms,
+    boots, runId, subject, finalEvents, steps, reps: Number.isInteger(T.reps) ? T.reps : 0, replayAfterRevoke, maxKeyAgeMs, retryStatuses: pins.retry.retry_statuses, timeoutMs: pins.retry.deadline_ms,
     complete: (n) => !stopped && !(boots.find((b) => b.n === n)?.harness ?? []).some((e) => e.kind === "aborted"),
   });
   errors[6].push(...it.errors);
@@ -1164,11 +1220,4 @@ export const STAGE3_LIMITS = [
   "readiness is shown for the moment of the call and for the server instance that answered it",
   "that 2.4.0 differs from 2.3.0 only in the idempotency layer is RelicTek's statement",
   "the identity of the service's code rests on RelicTek's written statement and on the version string service_version inside its signed replies: no signed claim names a build, so a change of code under the same version string would not show here",
-];
-// Rules that rest on answers RelicTek has not given (amendment section 9).
-export const STAGE3_NOT_FINAL = [
-  "OPEN-4: the build identity is read from the signed claim that pins_stage3.json names (build_id_claim, build_id)",
-  "OPEN-6: a second request under an open key gets the first one's bytes, or an unsigned 425 (I4)",
-  "OPEN-7: a retry never causes a second event (reading 26)",
-  "OPEN-8: a nonce sent under a new key gets a verdict and an event of its own (S1, reading 26); after a revocation a replay returns the stored bytes (I5, idempotency_tests.replay_after_revoke)",
 ];

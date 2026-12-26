@@ -239,12 +239,12 @@ export function idempotencySteps(run, n, c1, { I1, I2, I3, I4 } = {}) {
 
 export const stage3Input = (run, o = {}) => ({
   boots: run.input().boots, runId: run.runId, subject: run.subject, finalEvents: run.files.get("signer/run_end_chain.json")?.events ?? run.events,
-  pins: { ...PINS3, idempotency_tests: { reps: 1, replay_after_revoke: true }, ...o.pins }, sp: run.sp, armAReps: 2, exportFiles: new Map([...run.files.keys()].map((n) => [n, run.exportSha(n)])), ...o.input,
+  pins: { ...PINS3, idempotency_tests: { ...PINS3.idempotency_tests, reps: 1 }, ...o.pins }, sp: run.sp, armAReps: 2, exportFiles: new Map([...run.files.keys()].map((n) => [n, run.exportSha(n)])), ...o.input,
 });
 // Checks 0, 6, 7 and 8 of stages 2 and 3 together: "check N: text" lines.
 export function judge(run, o = {}) {
   const x = stage3Input(run, o);
-  const s2 = checkStage2({ ...run.input(), sp: run.sp, stage: "3", replayAfterRevoke: x.pins.idempotency_tests.replay_after_revoke });
+  const s2 = checkStage2({ ...run.input(), sp: run.sp, stage: "3", replayAfterRevoke: x.pins.idempotency_tests.replay_after_revoke, maxKeyAgeMs: x.pins.idempotency_tests.max_key_age_ms });
   const s3 = checkStage3(x);
   const errors = [s2, s3].flatMap((s) => Object.entries(s.errors).flatMap(([n, l]) => l.map((e) => `check ${n}: ${e}`)));
   return { errors, notes: [...s2.notes, ...s3.notes], cannotRun: s2.cannotRun, stage2: s2.report, report: s3.report };

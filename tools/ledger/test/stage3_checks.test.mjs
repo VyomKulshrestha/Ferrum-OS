@@ -475,7 +475,50 @@ test("amendment 9.1: a step the harness could not send is lost, with the reason 
   assert.deepEqual(t.lost, ["boot-1: I3 rep 1: not sent (no pacing slot)", "boot-1: I5 rep 1: not sent (no answered request with a spent nonce to repeat)"]);
   assert.deepEqual(t.not_shown, ['boot-1: I4 rep 1: a signed allow for a request with force_rule "deny"']);
 });
-test("amendment 9.1, I4 (OPEN-6): one verdict and an unsigned 425 is as agreed; a 500 beside it is a lost request", () => {
+test("amendment 9.1, the age of a repeated key: a step sent more than the pinned 240 s after the request it repeats is not shown, whatever the service answered; at 240 s it is judged", () => {
+  assert.equal(PINS3.idempotency_tests.max_key_age_ms, 240_000);
+  // After 300 s the service evaluates a used key afresh: another verdict and
+  // event for I1, and a verdict for the changed body of I2.
+  const late = make(steps({
+    I1: (r, n, k) => {
+      r.t = c1Of(r, n).entry.sent_ms + 300_001;
+      r.test(n, "I1", { ...k, request: c1Of(r, n).request, r: r.evaluate(c1Of(r, n).request), replay: "false" });
+    },
+    I2: (r, n, k, q) => r.test(n, "I2", { ...k, request: q, r: r.evaluate(q), replay: "false" }),
+  }));
+  const j = judge(late);
+  assert.deepEqual(j.errors, []);
+  const t = j.report.idempotency_tests;
+  assert.deepEqual([t.lost, t.not_shown.length], [[], 2]);
+  for (const x of t.not_shown) assert.match(x, /^boot-1: I[12] rep 1: sent 30\d{4} ms after the request whose key it repeats, at most 240000 are pinned/);
+  // Too late, and with the stored bytes or without a reply: not shown as well.
+  for (const r of [(x) => stored(x), () => undefined]) {
+    const run = make(steps({ I1: (s, n, k) => s.test(n, "I1", { ...k, request: c1Of(s, n).request, r: r(c1Of(s, n)), at: c1Of(s, n).entry.sent_ms + 240_001 }) }));
+    const x = idempotencyTests({ ...stage3Input(run), reps: 1, maxKeyAgeMs: 240_000 });
+    assert.deepEqual([x.errors, x.lost, x.not_shown.length], [[], [], 1]);
+  }
+  // Within the bound a second evaluation is one.
+  finds(make(steps({ I1: (r, n, k) => {
+    r.t = c1Of(r, n).entry.sent_ms + 240_000;
+    r.test(n, "I1", { ...k, request: c1Of(r, n).request, r: r.evaluate(c1Of(r, n).request), at: c1Of(r, n).entry.sent_ms + 240_000 });
+  }, I2: (r, n, k, q) => r.test(n, "I2", { ...k, request: q, r: { status: 409, text: JSON.stringify(CONFLICT(c1Of(r, n).request, q)) }, at: c1Of(r, n).entry.sent_ms + 239_999 }) })), [[6, /I1 rep 1: HTTP 200 with a signed reply that is not byte for byte/], [6, /I[12] rep 1: 2 events/], [6, /reading 26: 2 events/], [6, /matches no signed reply or receipt/]]);
+  // One the harness did not send for that reason is not shown either.
+  const not = judge(make(steps({ I2: (r, n) => r.boot(n).harness.push({ kind: "idempotency_test_not_sent", step: "I2", rep: 1, too_old: true, why: "the key is 250000 ms old, at most 240000 are pinned" }) })));
+  assert.deepEqual([not.errors, not.report.idempotency_tests.lost, not.report.idempotency_tests.not_shown], [[], [], ["boot-1: I2 rep 1: not sent (the key is 250000 ms old, at most 240000 are pinned)"]]);
+});
+test("amendment 9.1, I5: beside the stored allow, the boot has to hold a signed 423 for a request of S under a new key while S was revoked", () => {
+  const run = make();
+  const M = run.made[1];
+  const t = () => idempotencyTests({ ...stage3Input(run), reps: 1 });
+  assert.deepEqual([t().errors, t().not_shown], [[], []]);
+  const was = M.denied.entry.received_ms;
+  M.denied.entry.received_ms = 1e9; // open until after the restore
+  assert.match(t().not_shown.join("\n"), /^boot-1: I5 rep 1: no request of S under a new key got the signed 423 AGENT_REVOKED_SLOQ_CASCADE while S was revoked$/);
+  M.denied.entry.received_ms = was;
+  M.revoke.entry.t_ms_reply = M.denied.entry.sent_ms + 1; // the revoke confirmed only later
+  assert.match(t().not_shown.join("\n"), /no request of S under a new key/);
+});
+test("amendment 9.1, I4: one verdict and an unsigned 425 is as RelicTek states it; a 500 beside it is a lost request", () => {
   const with2 = (status) => judge(make(steps({ I4: (r, n, o) => {
     r.test(n, "I4", { ...o, copy: 1, r: r.evaluate(o.request, 403), at: r.t });
     r.test(n, "I4", { ...o, copy: 2, r: { status, text: "{}" }, at: r.t });
@@ -483,7 +526,7 @@ test("amendment 9.1, I4 (OPEN-6): one verdict and an unsigned 425 is as agreed; 
   assert.deepEqual([with2(425).errors, with2(425).report.idempotency_tests.by_step.I4.as_expected], [[], 1]);
   assert.deepEqual([with2(500).errors, with2(500).report.idempotency_tests.by_step.I4.lost], [[], 1]);
 });
-test("amendment 9.1, I5 (OPEN-8 (c)): with replay_after_revoke off the step is not asked for, and a signed 423 with its own event is accepted", () => {
+test("amendment 9.1, I5: with replay_after_revoke off the step is not asked for, and a signed 423 with its own event is accepted", () => {
   const off = { pins: { idempotency_tests: { reps: 1, replay_after_revoke: false } } };
   finds(make({ i5: (r, n, c13) => r.test(n, "I5", { source: "relay", line: c13.line, key: c13.key, request: c13.request, r: r.evaluate(c13.request, 423) }) }), [], off);
   assert.deepEqual(judge(make({ i5: () => {} }), off).report.idempotency_tests.lost, []);

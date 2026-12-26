@@ -44,7 +44,7 @@ import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
 import { isRemoteStage } from "./stage.mjs";
 import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
-import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NOT_FINAL, STAGE3_RUN_BLOCKS, checkStage3, genesisInForce, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
+import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_RUN_BLOCKS, checkStage3, genesisInForce, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -227,7 +227,7 @@ export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "
 // tools/ledger/pins_stage3.json, held by its own SHA-256 in the same way and
 // read only for a stage-3 record. A null value in it is not known yet.
 export const DEFAULT_PINS_STAGE3 = path.join(HERE, "pins_stage3.json");
-export const PINNED_PINS_STAGE3_SHA256 = "b61dac2a50a6c4aac98383b265514f82f1ce243be05d41e12d8c103247d67300";
+export const PINNED_PINS_STAGE3_SHA256 = "d861468b5c33d7c6ef47d0f3884592020b30703c6251592f34165853b6ececaa";
 export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_identity", "build_id_claim", "build_id"];
 // Stage 2, development records only: the faults the harness may inject
 // (manifest.dev_faults entries { fault, boot, attempt, rep, nonce }).
@@ -903,7 +903,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
         // Declared development faults (manifest.dev_faults, checked above):
         // the reading-13 account names the late reply to a given-up request.
         devFaults: Array.isArray(manifest.dev_faults) ? manifest.dev_faults : [],
-        stage, replayAfterRevoke: PINS3?.idempotency_tests?.replay_after_revoke !== false,
+        stage, replayAfterRevoke: PINS3?.idempotency_tests?.replay_after_revoke !== false, maxKeyAgeMs: PINS3?.idempotency_tests?.max_key_age_ms ?? null,
       });
       for (const [n, list] of Object.entries(s2.errors)) for (const e of list) fail(Number(n), e);
       for (const x of s2.notes) note(0, x);
@@ -1550,10 +1550,6 @@ export function formatReport(R) {
     for (const t of R.stage2_readings ?? []) lines.push(`stage ${R.stage} reading: ${t}`);
     if (R.stage3_genesis_not_pinned) lines.push(`stage 3 genesis: NOT PINNED (pins_stage3.json names none yet); every export of this record is held to the one the harness recorded, ${R.stage3_genesis_not_pinned}, and nothing says that it is RelicTek's`);
     if (R.stage3) lines.push(...stage3Lines(R.stage3));
-    if (three) {
-      lines.push("stage 3 rules that wait for RelicTek's answers (amendment section 9; not final):");
-      for (const t of STAGE3_NOT_FINAL) lines.push(`  - ${t}`);
-    }
     lines.push(`stage ${R.stage} limits (stated, not checked):`);
     for (const t of three ? [...STAGE2_LIMITS, ...STAGE3_LIMITS] : STAGE2_LIMITS) lines.push(`  - ${t}`);
   }

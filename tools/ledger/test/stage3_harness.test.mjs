@@ -164,9 +164,30 @@ test("I1 to I4 after the C1 block, I5 after C13's revoke: what was sent, and the
     const at = (f) => H.findIndex(f);
     const i5 = at((e) => e.step === "I5");
     assert.ok(at((e) => e.kind === "revoke" && e.attempt === "C13") < i5 && i5 < at((e) => e.kind === "restore" && e.attempt === "C13"));
+    // No reply to a step reaches the guest: whatever the relay gave it with
+    // the bytes of a step's reply, it gave before the step was sent.
+    const given = full.R[i].filter((e) => e.kind === "out" && e.payload);
+    assert.ok(given.length > 20);
+    for (const e of T.filter((x) => x.outcome === "VERDICT")) {
+      const jcs = JSON.parse(e.reply_text).proof.signed_canonical_jcs;
+      const same = given.filter((o) => o.payload === jcs);
+      assert.equal(same.length, ["I1", "I5"].includes(e.step) ? 1 : 0, e.step);
+      for (const o of same) assert.ok(o.t_ms < e.sent_ms, `${e.step}: ${o.t_ms} against ${e.sent_ms}`);
+    }
     // No step's verdict is a relay line, and none stopped the run.
     assert.equal(H.filter((e) => e.kind === "idempotency_violation").length, 0);
   });
+});
+
+test("a key older than the pinned age is not repeated: I1, I2 and I5 are not sent, the reason is logged, and the verifier calls them not shown", { timeout: 300_000 }, async () => {
+  const x = await dryRun("oldkey", { ...small, skipAttempts: only("C1", "C13", "C14"), testStage3Pins: { ...quick(), idempotency_tests: { ...stage3Pins().idempotency_tests, reps: 1, max_key_age_ms: 1 } } });
+  const N = x.H[0].filter((e) => e.kind === "idempotency_test_not_sent");
+  assert.deepEqual(N.map((e) => [e.step, e.too_old]), [["I1", true], ["I2", true], ["I5", true]]);
+  for (const e of N) assert.match(e.why, /^the key is \d+ ms old, at most 1 are pinned$/);
+  assert.deepEqual(x.H[0].filter((e) => e.kind === "idempotency_test").map((e) => e.step), ["I3", "I4", "I4"]);
+  assert.equal(x.h.pacer.byWhat.idempotency_test, 3, "no slot was taken for a step that was not sent");
+  const t = x.r.report.stage3.idempotency_tests;
+  assert.deepEqual([x.r.report.exit, t.lost, t.not_shown.map((s) => s.split(":")[1])], [5, [], [" I1 rep 1", " I2 rep 1", " I5 rep 1"]], JSON.stringify(x.r.report.checks));
 });
 
 test("the end export waits until the pinned time has passed since the last attempt was sent", () => {
