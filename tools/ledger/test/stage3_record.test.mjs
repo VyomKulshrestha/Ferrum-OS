@@ -44,7 +44,7 @@ const ALL = [HANG, HANG, HANG, HANG];
 // One dry run. targets: { at: "<attempt>|<rep>|<sub>" or "A1", nth, path }: what
 // the mock does with each attempt of the nth new nonce of that step. An action
 // is { refuse, late, cut, lose, before }, the stand-in's rules by those names.
-// Each fires once, so a step of amendment 9.1 that repeats the request is
+// Each fires once, in order, so a step of amendment 9.1 that repeats the request is
 // answered as usual. The nonces under arm A's subject once the relay runs are
 // those of the steps I3 and I4 in turn: at "I34".
 // closeMs: how often the mock ledger closes. A dry run's own 70 ms would let a
@@ -56,7 +56,6 @@ async function dryRun(name, targets, { service = {}, expected = () => false, clo
   const choose = (body, ctx) => {
     // A revoke or restore has no attempt number and is never a target.
     if (!h || !ctx || !body?.nonce) return null;
-    const { attempt } = ctx;
     let t = nonces.get(body.nonce);
     if (t === undefined) {
       const steps = h.stepNow().steps.map((s) => `${s.attempt}|${s.rep}|${s.sub}`);
@@ -65,13 +64,12 @@ async function dryRun(name, targets, { service = {}, expected = () => false, clo
       const n = at ? (counts.get(at.at) ?? 0) + 1 : 0;
       if (at) counts.set(at.at, n);
       t = targets.find((x) => x.at === at?.at && (x.nth ?? 1) === n) ?? null;
-      nonces.set(body.nonce, t && { t, fired: new Set() });
+      nonces.set(body.nonce, t && { t, requests: 0 });
       if (t) hit[targets.indexOf(t)] = body.nonce;
       t = nonces.get(body.nonce);
     }
-    if (!t || t.fired.has(attempt)) return null;
-    t.fired.add(attempt);
-    return t.t.path[attempt - 1] ?? null;
+    // By the number of requests: X-Attempt-Number does not advance on a 425.
+    return t ? t.t.path[t.requests++] ?? null : null;
   };
   const rule = (k) => (body) => actions.get(body)?.[k] ?? null;
   m = await stage3Mock({

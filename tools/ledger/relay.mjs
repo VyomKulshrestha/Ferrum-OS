@@ -752,7 +752,7 @@ export class Relay {
       step = this.stepOf(conn) ?? null;
     } catch {}
     const devFault = this.devFaultFor ? this.devFaultFor(conn, body) : null;
-    let faultKind = null, r;
+    let faultKind = null, r, requests = 0;
     const mark = () => (faultKind ? { dev_fault: faultKind } : {});
     const inFlightKey = Symbol("verdict");
     this.inFlight ??= new Map();
@@ -774,9 +774,9 @@ export class Relay {
           key = keyOf();
           return { bodyBytes: Buffer.from(JSON.stringify(body)), key };
         },
-        // A fault applies to attempt 1; the ladder then goes on as usual.
+        // A fault applies to the first request; the ladder then goes on as usual.
         transport: (q) => {
-          const first = q.headers["x-attempt-number"] === "1";
+          const first = ++requests === 1;
           if (first && faultKind === "give_up_before_reply") return this.giveUp(conn, body, q);
           return this.transport(first && /^cut_/.test(faultKind ?? "") ? { ...q, fault: faultKind } : q);
         },

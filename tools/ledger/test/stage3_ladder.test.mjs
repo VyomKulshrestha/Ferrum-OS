@@ -295,7 +295,8 @@ test("425, ask again: it uses up no attempt, so the same request is answered at 
   assert.deepEqual(calls.map((c) => c.at), [0, 1600, 5100, 8600, 12_100]);
   // The limit of attempt 2 stays in force: no attempt was used up since.
   assert.deepEqual(calls.map((c) => c.limit), [1500, 3000, 3000, 3000, 3000]);
-  assert.deepEqual(calls.map((c) => c.n), ["1", "2", "3", "4", "5"]);
+  // A 425 uses up no attempt, so the number sent stays 2 (host review 2, B3).
+  assert.deepEqual(calls.map((c) => c.n), ["1", "2", "2", "2", "2"]);
   assert.equal(new Set(calls.map((c) => c.key)).size, 1);
   assert.deepEqual([r.answered_on_attempt, r.cut, takes.length, logged.length, end], [5, null, 5, 5, 12_120]);
   assert.deepEqual(logged.map((a) => a.n), [1, 2, 3, 4, 5]);
@@ -306,6 +307,17 @@ test("425, ask again: a network that adds 600 ms makes attempt 2 time out before
   assert.deepEqual(lost.calls.map((c) => [c.at, c.limit]), [[0, 1500], [1600, 3000], [4850, 5000], [8950, 5000], [13_050, 2450]]);
   assert.deepEqual([lost.r.attempts.map((a) => a.status), lost.end, lost.r.cut], [[0, 0, 425, 425, 0], 15_500, null]);
   assert.equal((await slowFirst(13_000, { rtt: 600 })({ retry: ASK })).r.answered_on_attempt, 5);
+});
+
+test("425, ask again: X-Attempt-Number is the attempt's number and stays within 1 to 4, whatever the replies; the log line counts the requests", async () => {
+  for (let i = 0; i < 300; i++) {
+    const pick = () => [timeout, reset, reply(503), ...Array(5).fill(reply(425, "{}", { "retry-after": "0.5" }))][Math.floor(Math.random() * 8)];
+    const { calls, logged } = await ladder(Array.from({ length: 12 }, pick), { retry: ASK });
+    const want = logged.map((_, k) => 1 + logged.slice(0, k).filter((a) => a.status !== 425).length);
+    assert.deepEqual(calls.map((c) => Number(c.headers["x-attempt-number"])), want);
+    assert.ok(want.every((n) => n >= 1 && n <= 4), String(want));
+    assert.deepEqual(logged.map((a) => a.n), logged.map((_, k) => k + 1));
+  }
 });
 
 test("425, ask again: the deadline, the cap on asks and the bounds of the wait", async () => {

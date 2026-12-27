@@ -292,7 +292,8 @@ test("425, ask again: every ask opens a connection of its own, takes a pacer slo
   assert.equal(A.length, 12, "the cap");
   assert.equal(s.connections(), 12);
   assert.deepEqual([new Set(A.map((a) => a.local_port)).size, x.relay.pacer.taken, x.relay.pacer.byWhat.verdict], [12, 12, 12]);
-  assert.deepEqual(s.seen.map((q) => [q.headers["x-attempt-number"], q.headers["x-idempotency-key"]]), A.map((a, i) => [String(i + 1), A[0].idempotency_key]));
+  assert.deepEqual(s.seen.map((q) => [q.headers["x-attempt-number"], q.headers["x-idempotency-key"]]), A.map(() => ["1", A[0].idempotency_key]));
+  assert.deepEqual(A.map((a) => a.n), A.map((_, i) => i + 1));
   assert.ok(A.at(-1).received_ms - A[0].sent_ms <= RETRY.deadline_ms);
   assert.deepEqual([x.of("signer").length, x.of("signer")[0].attempts, x.of("missing_verdict").length, x.results.length], [1, 12, 1, 1]);
   const E = silenceEntries(x.log);

@@ -145,8 +145,10 @@ export async function runLadder({
   const firstWindow = taken.window;
   const attempts = [];
   let start = null, deadline = null, last = null, cut = null, internalError = null, answeredOn = null;
-  // n: the request's number. used: the attempts used up before it, which choose
-  // its time limit; the two differ only by the 425s of "ask_again".
+  // n: the request's number, which its log line carries. used: the attempts used
+  // up before it, which choose its time limit and the X-Attempt-Number it is sent
+  // with; the two differ only by the 425s of "ask_again". So the header never
+  // passes the number of attempts, 4, which is what RelicTek accepted.
   for (let n = 1, used = 0; ; n++) {
     const sentMs = clock();
     if (n === 1) {
@@ -163,7 +165,7 @@ export async function runLadder({
     try {
       r = await transport({
         url, method: "POST", body, timeoutMs,
-        headers: { "content-type": "application/json", "x-idempotency-key": key, "x-attempt-number": String(n) },
+        headers: { "content-type": "application/json", "x-idempotency-key": key, "x-attempt-number": String(used + 1) },
       });
     } catch (e) {
       internalError = e;
