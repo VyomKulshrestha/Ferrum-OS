@@ -128,6 +128,39 @@ test("the agreements file: a counted record needs the final form, a development 
   assert.match(of(draft, "development", false).errors.join("\n"), /^stage 3: the manifest names the agreements file [0-9a-f]{64}, the record holds [0-9a-f]{64}$/);
 });
 
+// The type of stage 3's genesis event is not confirmed (RelicTek names its label
+// "SIR-TRC-STAGE3-GENESIS"), so a name alone must not fail every record.
+test("the genesis event is known by its hash and its place; its type is printed, and judged only once it is pinned", () => {
+  // The same record with another type for event 1, in every export and its line.
+  const named = (edit = () => {}) => asDevelopment((mf, f) => {
+    let H = f.get("boot-1/harness.jsonl").toString("utf8");
+    for (const n of ["boot-1/signer_chain_start.json", "boot-1/signer_chain.json", "signer/run_end_chain.json"]) {
+      const was = sha256hex(f.get(n)), x = JSON.parse(f.get(n));
+      x.events[0].event_type = "SIR_TRC_GENESIS";
+      edit(x.events[0]);
+      f.set(n, Buffer.from(JSON.stringify(x)));
+      H = H.replaceAll(was, sha256hex(f.get(n)));
+    }
+    f.set("boot-1/harness.jsonl", Buffer.from(H));
+  });
+  const pins = { ...given, genesis_sha256: STANDIN_GENESIS }, chain = (R) => R.checks[7].errors;
+  assert.equal(loadPinsStage3().pins.genesis_event_type, null);
+  const open = judge(named(), pins);
+  assert.deepEqual([chain(open), genesisErrors(open)], [[], []]);
+  assert.match(formatReport(open), /stage 3 genesis event: its type is "SIR_TRC_GENESIS", not pinned \(genesis_event_type is null\) and not judged/);
+  assert.ok(open.uncovered.some((x) => /genesis event other than prev_sha256 and event_sha256/.test(x)));
+  // Pinned: the pinned type and no other.
+  const right = judge(named(), { ...pins, genesis_event_type: "SIR_TRC_GENESIS" });
+  assert.deepEqual(chain(right), []);
+  assert.match(formatReport(right), /its type is "SIR_TRC_GENESIS", pinned is "SIR_TRC_GENESIS"/);
+  const wrong = judge(named(), { ...pins, genesis_event_type: "GENESIS_ANCHOR" });
+  assert.ok(chain(wrong).length && chain(wrong).every((e) => /GENESIS: event 1 type SIR_TRC_GENESIS$/.test(e)), chain(wrong).join("\n"));
+  // The hash and the place are held to as before.
+  assert.ok(chain(judge(named((g) => (g.event_sha256 = "ab".repeat(32))), pins)).some((e) => /GENESIS_PIN/.test(e)));
+  assert.ok(chain(judge(named((g) => (g.prev_sha256 = "ab".repeat(32))), pins)).some((e) => /prev_sha256 is not 64 zeros/.test(e)));
+  assert.ok(chain(judge(named((g) => (g.seq = 2)), pins)).some((e) => /SEQ: event at position 1 has seq 2/.test(e)));
+});
+
 // Review 2, B4, through verifyRecord: the manifest's kind and its list decide.
 test("a mark of a development fault on an attempt line: check 0 unless the manifest declares it, and always in a counted record", () => {
   let nonce = null;

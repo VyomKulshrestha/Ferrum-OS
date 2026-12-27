@@ -88,7 +88,9 @@ export function genesisEvent({ actor, summary, utc_timestamp, genesis = STANDIN_
 // ---- verification (10.5 steps 1 to 6) --------------------------------------
 
 // Each failure is "CODE: text"; codes let tests tell failures apart.
-// pins: { format, genesis, ed25519, mldsa87, kid, pqcKid }.
+// pins: { format, genesis, ed25519, mldsa87, kid, pqcKid, genesisType }.
+// genesisType: the event_type event 1 has to have; GENESIS_ANCHOR if absent, null
+// for none (stage 3 while the type is not pinned: the hash and the place decide).
 // previousEvents: the previous boot's events, for step 6 (or null).
 export function verifySignerChain(exp, pins, previousEvents = null) {
   const errors = [];
@@ -113,7 +115,8 @@ export function verifySignerChain(exp, pins, previousEvents = null) {
   });
   // Step 3: genesis, pinned and not skipped.
   const g = events[0];
-  if (g.event_type !== "GENESIS_ANCHOR") err("GENESIS", `event 1 type ${g.event_type}`);
+  const type = pins.genesisType === undefined ? "GENESIS_ANCHOR" : pins.genesisType;
+  if (type !== null && g.event_type !== type) err("GENESIS", `event 1 type ${g.event_type}`);
   if (g.prev_sha256 !== ZERO64) err("GENESIS", "event 1 prev_sha256 is not 64 zeros");
   if (g.event_sha256 !== pins.genesis) err("GENESIS_PIN", `event 1 hash ${g.event_sha256} is not the pinned genesis ${pins.genesis}`);
   const head = exp.signed_head;

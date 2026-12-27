@@ -277,6 +277,9 @@ export const MUTATIONS = [
   ["m231", "check 6: a second event within the life of the key, whatever the step's label", S3, "if (soon.length) fail(", "if (false) fail(", VERIFIER2],
   ["m232", "check 0: a late step's age against RelicTek's own times", S3, "if (apart && !apart.some(", "if (false && !apart.some(", VERIFIER2],
   ["m233", "check 0: a line's own time against the end of its request", S3, "if (r !== null && !(t - r >= ", "if (false && !(t - r >= ", VERIFIER2],
+  ["m234", "check 7: stage 3's genesis type is not judged while it is not pinned", V, "SP.genesis_event_type ?? null) : undefined;", "SP.genesis_event_type ?? undefined) : undefined;", DEVELOPMENT3],
+  ["m235", "check 7: a pinned genesis type is held to", "tools/ledger/chain.mjs", "if (type !== null && g.event_type !== type) err(", "if (false) err(", DEVELOPMENT3],
+  ["m236", "a null genesis type refuses no run", S3, " && !OPTIONAL_VALUES.includes(k)", "", SELECTION3],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {

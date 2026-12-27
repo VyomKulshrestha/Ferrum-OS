@@ -199,6 +199,8 @@ test("the pins files: the two published ones are unchanged, stage 3's is the pin
   assert.equal(P3.genesis_sha256, "863d2e43cde037e7de841f9c0fd75d552d25b077f8fbde5d1854f767bde0bee1");
   assert.deepEqual(unpinnedValues(P3), []);
   assert.deepEqual(unpinnedValues({ ...P3, genesis_sha256: null }), ["genesis_sha256"]);
+  // The type of its genesis event is optional: null refuses no run and no record.
+  assert.equal(P3.genesis_event_type, null);
   assert.deepEqual(unpinnedValues({ ...P3, genesis_sha256: "x" }), []);
   // The keys of pins_stage2.json without allow_retry_429, and the new ones.
   const { allow_retry_429: _gone, ...kept } = loadPinsStage2().pins;

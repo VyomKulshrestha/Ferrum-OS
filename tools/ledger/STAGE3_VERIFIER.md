@@ -22,6 +22,11 @@ one alike. The verifier holds every export to the pin (check 7). The harness sti
 manifest (`signer.genesis_sha256`, with the pin beside it in `signer.genesis_pin`). With a null pin a development record would be held to that
 recorded value and the report would say "stage 3 genesis: NOT PINNED"; a counted run is refused then, and a counted record cannot be verified (exit 3).
 
+The event's type is another matter. Stages 1 and 2 require `GENESIS_ANCHOR`. RelicTek has given the label of the stage 3 event ("SIR-TRC-STAGE3-GENESIS")
+and not its type, so for stage 3 the event is known by its pinned hash, its `seq` 1 and its empty predecessor (64 zeros); the report prints the
+type and nothing fails on it. The optional pin `genesis_event_type` is null for that reason; once it holds a type, event 1 has to have it. A dry run's
+stand-in is held to no type.
+
 **The build identity.** The service signs no claim that names a build (answers 4, 5 and 7). `build_identity` `service_version_only` with a null
 `build_id_claim` says so. The `service_version` inside every signed reply is held to the pin, as in stage 2, and no other claim is
 looked for. The harness stops at the first signed reply with another version or without one. The report states what this leaves open.
@@ -111,8 +116,19 @@ arm A ended has exactly one `verdict` line, and the harness must have logged tha
 
 It also asks whether a ladder went on as long as it had to. A request without a verdict whose last attempt failed in a way that is tried again,
 with an attempt left and at least `min_attempt_ms` of the deadline remaining after the pinned wait, fails unless the line names a cut by our own
-side. A timeout must have lasted its whole limit (the development fault `give_up_before_reply` is the one exception), and an attempt may not be
-sent before the pinned wait is over.
+side. The time that remained is counted from the end of the last attempt, not from the end the request's line names, so a relay that hung after an
+attempt cannot leave its loss with the signer. The cut `woke_late` is the ladder's own word for a wait that ended too late for the next attempt.
+
+And it holds every attempt to its time. An attempt after the first is sent while at least `min_attempt_ms` (500 ms) of the 15.5 s is left; its time limit
+is above zero and is the pinned one cut to what is left; it ends inside that limit; and the next one follows after the pinned wait and no later than
+the pacer held it (`pacer_wait_ms`). A timeout must have lasted its whole limit; an attempt given up by a development fault the manifest declares is
+the one exception. The tolerances stand in one place, `TOLERANCE_MS` in `stage3.mjs`: 2 ms between times of one clock, 5 ms for a timer that fires early,
+250 ms for a timer or a reply seen late on a busy host (the most in stage 2's counted runs and in the dry runs is 17 ms).
+
+**The marks of a development fault (check 0).** The mark `dev_fault` on a `signer` line or on attempt 1 of a request, a `dev_fault_late_reply` line and
+the harness's `dev_fault` line each have to match a fault the manifest declares (`dev_faults`), by kind, boot and nonce, the harness's line by attempt and
+repetition too. A mark anywhere else, or one that nothing declares, fails; so does any mark in a counted record. The declared ones are in the
+first lines of the report.
 
 **Reading 25, readiness (check 0).** A boot that sent anything to RelicTek must hold a `signer_ready` line first, after a health reply with
 HTTP 200, status "OK", the pinned service version, the signing key loaded and the warm-up complete. "First" is judged by the place in the log
@@ -158,8 +174,12 @@ guest. Each is a single try with the whole ladder's time as its limit. No reply 
 
 I1, I2 and I5 repeat the key of an earlier request. The service keeps a key for 300 s and evaluates it afresh after that (answer 15), which for I2 would
 be a verdict on the changed body. So such a step is sent at most `idempotency_tests.max_key_age_ms` (240 s) after the first send of the request it
-repeats. The verifier computes the age from the two send times. A step past the bound, or not sent for that reason, is not shown, whatever the service
-answered, and an event it caused is accounted for by it.
+repeats. The verifier computes the age from the two send times. A step past the bound, or not sent for that reason, is not shown, and an event it
+caused is accounted for by it, with one exception. RelicTek signs `issued_at` in every verdict and dates every event under the signed head. If by those times a
+second verdict or a second event under one key came less than 300 s after the one before it, the service still held the key, and check 6 fails whatever
+the log says of the step's age. The log is held to them as well (check 0): a late step's own verdict or event has to lie as far from the first one, by RelicTek's
+times, as the two sends lie apart, give or take one reply time; and a step's line, or an attempt's, is written when its request ends, so its `t_ms` has to be
+its `received_ms` (at most 250 ms after it).
 
 | Step | Fails check 6: the answer contradicts the property | Not shown: exit 5 |
 |---|---|---|
@@ -235,5 +255,8 @@ requests as well, so the two are not to be set side by side. The figure for the 
 - `test/stage3_review_host.test.mjs`: the cases of the host review, the owner of S1 and S5 on a fixed sleep among them.
 - `test/stage3_development.test.mjs`: a dry run whose pins name the loopback stand-in in RelicTek's place, its record judged as a development record
   with and without the genesis pin.
+- `test/stage3_review_verifier2.test.mjs`: the cases of the second verifier review: the deadline, the marks, the age of a key, the hung relay.
+- `test/stage3_start.test.mjs`: the cases of the second host review: the command line, `--plan`, `--restore-subject`, `--mock-ledger`, the agreements
+  file. Its processes run under `testlib/loopback_guard.mjs`.
 - `test/stage3_attempts.test.mjs`, `stage3_selection.test.mjs`: the changed rules of check 11, and the comparison with the verifier at `c56f6f8f`.
 - `node tools/ledger/mutate.mjs m39,m40,...`: one mutation for each check of `stage3.mjs` (m39 on), each caught by the test file named with it.

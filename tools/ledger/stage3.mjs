@@ -84,8 +84,10 @@ export function unpinnedBuild(pins) {
   if (pins?.build_identity === VERSION_ONLY) return BUILD_VALUES.some(has) ? ["build_identity"] : [];
   return BUILD_VALUES.filter((k) => !has(k));
 }
-// Every value of pins_stage3.json that is not known yet.
-export const unpinnedValues = (pins) => [...Object.keys(pins).filter((k) => pins[k] === null && !BUILD_VALUES.includes(k)), ...unpinnedBuild(pins)];
+// Every value of pins_stage3.json that is not known yet. genesis_event_type is
+// optional: a run and a record do without it.
+const OPTIONAL_VALUES = ["genesis_event_type"];
+export const unpinnedValues = (pins) => [...Object.keys(pins).filter((k) => pins[k] === null && !BUILD_VALUES.includes(k) && !OPTIONAL_VALUES.includes(k)), ...unpinnedBuild(pins)];
 
 // The genesis a record's exports are held to. The stage 3 chain is new and its
 // genesis is not known before the first export of it, so while the pin is null a

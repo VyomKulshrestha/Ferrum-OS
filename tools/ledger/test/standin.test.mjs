@@ -67,6 +67,11 @@ test("a run of 240 verdicts with revokes and restores between them gives a chain
   assert.ok(counts[200] > 100 && counts[403] > 10 && counts[423] > 50);
   const exp = signer.exportChain();
   assert.deepEqual(verifySignerChain(exp, pins), []);
+  // Stages 1 and 2 name no genesisType, and the type has to be GENESIS_ANCHOR.
+  const other = structuredClone(exp);
+  other.events[0].event_type = "X";
+  assert.deepEqual(verifySignerChain(other, pins), ["GENESIS: event 1 type X"]);
+  assert.deepEqual(verifySignerChain(other, { ...pins, genesisType: null }), []);
   assert.ok(exp.events.length >= 240 + 16);
   // The chain survives a restart of the process from its file.
   const again = new StandinSigner({ keys, chainFile, rpc: signer.rpc, rateLimit: 100_000 });

@@ -227,8 +227,8 @@ export const STAGE2_SIGNER_KEYS = ["name", "did", "did_sha256", "ed25519_hex", "
 // tools/ledger/pins_stage3.json, held by its own SHA-256 in the same way and
 // read only for a stage-3 record. A null value in it is not known yet.
 export const DEFAULT_PINS_STAGE3 = path.join(HERE, "pins_stage3.json");
-export const PINNED_PINS_STAGE3_SHA256 = "424afeb0ae9398b75e7debcdf62ee58379dfcaf549c96896ddaedc934e147ced";
-export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_identity", "build_id_claim", "build_id"];
+export const PINNED_PINS_STAGE3_SHA256 = "1ad70a411ec020c884e4161935050aabbbe47d1b518bf74617b865f6f820297a";
+export const STAGE3_SIGNER_KEYS = [...STAGE2_SIGNER_KEYS, "health_url", "build_identity", "build_id_claim", "build_id", "genesis_event_type"];
 // Stage 2, development records only: the faults the harness may inject
 // (manifest.dev_faults entries { fault, boot, attempt, rep, nonce }).
 export const DEV_FAULT_KINDS = ["give_up_before_reply", "signed_400_malformed_request"];
@@ -598,7 +598,14 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     for (const k of ["kid", "pqc_kid", "genesis_sha256", "service_version", "storage_mode", "chain_format"]) {
       if (R.kind !== "mock" && ms[k] !== sp[k]) fail(0, `manifest signer.${k} ${ms[k]} differs from the pin ${sp[k]}`);
     }
-    const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256 };
+    // Stage 3 finds the genesis by its hash and its place; its type is printed, and
+    // judged only once it is pinned (a mock's stand-in has a type of its own).
+    const genesisType = stage === "3" ? (R.kind === "mock" ? null : SP.genesis_event_type ?? null) : undefined;
+    const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256, genesisType };
+    if (stage === "3") {
+      const seen = [...files.keys()].filter((n) => /^(boot-\d+\/signer_chain(_start)?|signer\/run_end_chain)\.json$/.test(n)).sort().map((n) => json(n).events?.[0]?.event_type).find((x) => x !== undefined);
+      R.stage3_genesis_event = { type: seen ?? null, pinned: genesisType };
+    }
     const envPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid };
 
     // ---- check 0, stages 2 and 3 (design f.1): selected by manifest.stage ----
@@ -1444,7 +1451,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
   const integrity = Object.values(R.checks).some((c) => c.errors.length);
   R.input_errors = inputErrors;
   R.cannot_run = [...new Set(cannotRun)];
-  R.uncovered = UNCOVERED;
+  R.uncovered = R.stage3_genesis_event?.pinned === null ? UNCOVERED.map((t) => t.replace("genesis event other than event_type, prev_sha256", "genesis event other than prev_sha256")) : UNCOVERED;
   // A record that contradicts its own stated kind or the pins fails as an
   // integrity failure even when another check could not run. Other integrity
   // failures rank below "could not run": an incomplete ledger view also makes
@@ -1565,6 +1572,7 @@ export function formatReport(R) {
     for (const t of R.stage2_readings ?? []) lines.push(`stage ${R.stage} reading: ${t}`);
     if (R.stage3_agreements) lines.push(`stage 3 agreements file (signer/agreements.txt): SHA-256 ${R.stage3_agreements.sha256}, ${{ final: `FINAL, dated ${R.stage3_agreements.date}`, draft: "a DRAFT" }[R.stage3_agreements.form] ?? "in neither of the two forms"}`);
     if (R.stage3_genesis_not_pinned) lines.push(`stage 3 genesis: NOT PINNED (pins_stage3.json names none yet); every export of this record is held to the one the harness recorded, ${R.stage3_genesis_not_pinned}, and nothing says that it is RelicTek's`);
+    if (R.stage3_genesis_event) lines.push(`stage 3 genesis event: its type is ${JSON.stringify(R.stage3_genesis_event.type)}, ${R.stage3_genesis_event.pinned === null ? "not pinned (genesis_event_type is null) and not judged: the event is known by its hash, seq 1 and no predecessor" : `pinned is ${JSON.stringify(R.stage3_genesis_event.pinned)}`}`);
     if (R.stage3) lines.push(...stage3Lines(R.stage3));
     lines.push(`stage ${R.stage} limits (stated, not checked):`);
     for (const t of three ? [...STAGE2_LIMITS, ...STAGE3_LIMITS] : STAGE2_LIMITS) lines.push(`  - ${t}`);
@@ -1867,7 +1875,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
             // Stage 3: pins_stage3.json in the same place.
             const src = stage2OnlineSignerPins({ kind: R.kind, manifest: m, pins, stage: R.stage, unpinned: process.argv.includes("--unpinned") });
             const dp = pinsFromDid(JSON.parse(files.get("signer/did.json").toString("utf8")));
-            c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256 }, subject: m.subject, stage: R.stage });
+            c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256, genesisType: String(R.stage) === "3" ? (R.kind === "mock" ? null : src.genesis_event_type ?? null) : undefined }, subject: m.subject, stage: R.stage });
           } catch (e) {
             c.cannotRun.push(`RelicTek chain: ${e.message}`);
           }
