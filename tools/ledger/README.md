@@ -66,7 +66,8 @@ node scripts/verify_ledger_gate.mjs --restore-subject <run id> --stage <2|3> --h
 # twice ends the command with exit 2 before anything is started or contacted
 # harness against a kernel image (needs Engineer B's image and XRPL Testnet)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
-# development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
+# development: the real image under QEMU against the mock ledger and the stand-in, no network (record kind "mock",
+# never counted). Stage 1 only: with --stage 2 or 3 the signer would be RelicTek's live service, so that is refused
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --mock-ledger --boots 1 --reps 1 --c1-extra 0
 #   --no-supplementary skips S1 to S8 (and B4's arm C form, which runs inside S1)
 #   --b9-hold-ms <n> shortens B9's host-timed hold for a development boot (the manifest records it; a counted

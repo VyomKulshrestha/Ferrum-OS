@@ -4,8 +4,9 @@
 //   node scripts/verify_ledger_gate.mjs --mock [--out <dir>] [--boots 3] [--reps 2] [--c1-extra 2] [--time-scale 0.02]
 //   node scripts/verify_ledger_gate.mjs --image <bootimage.bin> --kind development|counted [--out <dir>]
 //   node scripts/verify_ledger_gate.mjs --image <bootimage.bin> --mock-ledger [--reps 1] [--c1-extra 0]
-//        (development: the real image under QEMU against the mock ledger and
-//        the stand-in, no network; the record says kind "mock", never counted)
+//        (development, stage 1 only: the real image under QEMU against the
+//        mock ledger and the stand-in, no network; the record says kind
+//        "mock", never counted)
 //   node scripts/verify_ledger_gate.mjs --refetch <record dir>      (the fetch before publication)
 //   node scripts/verify_ledger_gate.mjs --mock --stage 3 [--boots 1] [--reps 1] [--c1-extra 4] [--out <dir>]
 //        (a stage-3 dry run: without --signer-url the harness serves the
@@ -293,7 +294,14 @@ export function signerAddresses(signerUrl, P, mock) {
   const other = mock ? [["chain", chainUrl], ["health", healthUrl]].find(([, u]) => u && !/^http:\/\/127\.0\.0\.1:\d+\//.test(u)) : null;
   return { base, hisSigner, chainUrl, healthUrl, problem: other ? `the ${other[0]} URL ${other[1]} is not on loopback, and a mock run (--mock) uses loopback only` : null };
 }
+// --mock-ledger (the real image, the mock ledger) is no network only with the
+// stand-in of stage 1. RelicTek's service would write a mock run's requests into
+// its chain, so the two never go together (host review 2, A3).
 const LOOPBACK_URL_RE = /^http:\/\/127\.0\.0\.1:\d+\//;
+export function mockLedgerProblem(o) {
+  if (!o.mockLedger || o.mock || !o.signerUrl || LOOPBACK_URL_RE.test(String(o.signerUrl).trim())) return null;
+  return `--mock-ledger with the signer ${o.signerUrl}: a run on the mock ledger never uses a signer that is not on loopback. It runs with the stand-in, as stage 1; a dry run of stage 2 or 3 is --mock`;
+}
 const urlRule = (mock, stage) => (mock ? `a mock run (--mock) may use only a signer on http://127.0.0.1, with stage ${stage}'s path /api/v${Number(stage) === 3 ? 2 : 1}/sir/verdict` : `a real boot may use only ${remotePins(stage).verdict_url}`);
 
 // Each stage has its own subjects, ferrum-s<stage>-<run id>-agent, so no run
@@ -579,6 +587,8 @@ export class Harness {
   // ---- setup ------------------------------------------------------------------
   async setup() {
     if (this.remote) {
+      const apart = mockLedgerProblem(this);
+      if (apart) throw new Error(`refusing to start: ${apart}`);
       if (!remoteSignerUrlOk(this.signerUrl, this.mock, this.stage)) throw new Error(`refusing signer URL ${this.signerUrl}: ${urlRule(this.mock, this.stage)}`);
       // The stage's pins file must be the pinned one for any non-mock run.
       // `stage2Pins` holds the pins of the remote stage in use, 2 or 3.
@@ -3495,6 +3505,8 @@ export function planRun(o) {
   if (!o.signerUrl) return { lines: [], problems: ["--plan is for stage 2 (--stage 2) and stage 3 (--stage 3)"] };
   const mock = !!o.mock;
   const stage = Number(o.stage) === 3 ? 3 : 2;
+  const apart = mockLedgerProblem(o);
+  if (apart) problems.push(apart);
   if (!remoteSignerUrlOk(o.signerUrl, mock, stage)) problems.push(`the signer URL ${o.signerUrl} is refused: ${urlRule(mock, stage)}`);
   const P = (stage === 3 ? o.testStage3Pins : o.testStage2Pins) ?? remotePins(stage);
   const signerUrl = String(o.signerUrl).trim();

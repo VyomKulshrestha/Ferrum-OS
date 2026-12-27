@@ -251,6 +251,8 @@ export const MUTATIONS = [
   ["m207", "restore: a loopback signer keeps the call on loopback", H, "const mock = !!o.mock || LOOPBACK_URL_RE.test(String(o.signerUrl ?? \"\").trim());", "const mock = !!o.mock;", start3("A2: ")],
   ["m208", "restore: --plan sends nothing", H, "if (o.plan) return say(0", "if (false) return say(0", start3("A2: --plan")],
   ["m209", "restore: the command line's --signer-url is used", H, "signerUrl: arg(\"--signer-url\"), signerDid", "signerDid", start3("A2: a loopback signer")],
+  ["m210", "start: no mock ledger with the live signer", H, "if (apart) throw new Error", "if (false) throw new Error", start3("A3: ")],
+  ["m211", "--plan: no mock ledger with the live signer", H, "if (apart) problems.push(apart);", "", start3("A3: ")],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {

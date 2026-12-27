@@ -154,3 +154,21 @@ test("A2: restoreSubject keeps to loopback for a loopback signer, whatever else 
   assert.deepEqual([r.exit, r.logDir], [0, null], r.outcome);
   assert.match(r.outcome, /chain at http:\/\/127\.0\.0\.1:1\/api\/v2\/a2a\/pass/);
 });
+
+// ---- A3: --mock-ledger ------------------------------------------------------------------------
+
+test("A3: --mock-ledger with stage 2 or 3 would use the live signer: refused by a start and by --plan", { timeout: 120_000 }, async () => {
+  for (const stage of ["3", "2"]) {
+    const { args, out } = start();
+    const a = [...args.map((x, i) => (args[i - 1] === "--stage" ? stage : x)), "--mock-ledger"];
+    await refused(a, out, /--mock-ledger with the signer https:\/\/relicagentarmor\.com.*never uses a signer that is not on loopback/);
+    const p = await cli(...a, "--plan");
+    assert.deepEqual([p.status, p.blocked], [2, []], p.err);
+    assert.match(p.out, /the run would be refused:\n- --mock-ledger with the signer/);
+  }
+  const P = stage3Pins(), o = { mock: false, mockLedger: true, stage: 3, kind: "development", runId: "dev-x-a1b2c3", out: path.join(tmp, "never"), signerUrl: P.verdict_url, signerAgreements: agreements, harnessKeyFile: key, image, boots: 1, reps: 1, c1Extra: 0, armAReps: 1 };
+  await assert.rejects(new Harness(o).setup(), /refusing to start: --mock-ledger with the signer/);
+  // A signer on loopback has no part in a real boot either, and a dry run is no such case.
+  await assert.rejects(new Harness({ ...o, signerUrl: "http://127.0.0.1:1/api/v2/sir/verdict" }).setup(), /refusing signer URL/);
+  assert.ok(!planRun({ ...o, mock: true, signerUrl: "http://127.0.0.1:1/api/v2/sir/verdict" }).problems.some((p) => /mock-ledger/.test(p)));
+});
