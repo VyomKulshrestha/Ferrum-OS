@@ -275,22 +275,35 @@ transactions.jsonl}`. `relay.jsonl` entry kinds: `connect`, `in`, `out`, `hello`
 
 Stage 3 repeats the stage 2 schedule with one change on each side. RelicTek's service takes an idempotency key and
 answers a repeated request with the stored verdict; the relay and arm A repeat a request that failed. RelicTek answered
-the open questions on 26 December 2026; its addresses, version and rules are in `pins_stage3.json`. The amendment is not
-dated, so counted runs are off (`STAGE3_COUNTED_ENABLED`). It needs Node 26.15.1 or a later 26.x.
+the open questions on 26 December 2026; its addresses, version, rules and the genesis of its chain are in `pins_stage3.json`. It
+needs Node 26.15.1 or a later 26.x.
 
 A development run goes to the pinned addresses (`--kind development --stage 3`, with `--image`, `--harness-key-file` and
-`--signer-agreements`; `--plan` first, which contacts nothing). `genesis_sha256` may still be null for it: the harness logs the
-genesis of the first export (`chain_genesis`) and names it in the manifest. Reading 3 is on, so a record without the agreements
-file fails check 0; a draft of the file is good enough for a development run. A counted run needs, besides the switch: the
-pinned pins file, every pin filled, no override of any value, Node 26.15.1 or later, and an agreements file whose first line
-does not say DRAFT.
+`--signer-agreements`; `--plan` first, which contacts nothing). Reading 3 is on, so a record without the agreements file would fail
+check 0: a start without the file, or with an empty one, is refused. A draft of it is good enough for a development run. The first
+readable export of any run has to begin with the pinned genesis, or the run ends with `genesis_differs` before anything is posted.
+
+Counted runs are switched on (`STAGE3_COUNTED_ENABLED`), so that the development boots and the counted run share one commit. A
+counted start (`--kind counted --stage 3`) is refused for each of these:
+
+- a null pin, or a `pins_stage3.json` or `pins.json` that is not the pinned one;
+- Node below 26.15.1 or of another major version;
+- no agreements file, an empty one, or one whose first line says DRAFT;
+- another signer URL or DID document, `--signer-did`, or no harness key file;
+- another ladder or other health values (a pins object of a test), another request budget, pacing rate or `--retry-429`;
+- `--mock`, `--mock-ledger`, `--ledger-faults`, `--dev-fault` or any test option;
+- other boots, repetitions or extra C1 runs than 3, 20 and 100, `--b9-hold-ms`, `--skip-arm-a`, `--no-supplementary`, `--skip-attempts`
+  or `--b5-full`;
+- a boot image that is not the pinned one, or record-making code that differs from the commit.
 
 - **Key.** One per `VERDICT` line of the guest and per A1 request of arm A, computed from the run id, boot, line number
   and the body's fields (`deriveKey`). A step that sends one nonce on three lines gets three keys.
 - **Ladder.** Up to four attempts with limits of 1.5, 3, 5 and 5 s inside 15.5 s, each on a new connection with the same
   bytes and key. A timeout, a broken connection and an unsigned 425, 429, 500, 502, 503 or 504 are tried again; any
-  signed reply ends the ladder. The guest gets one answer. The numbers are in `pins_stage3.json`. A 425 uses up an attempt
-  (`retry.on_425` `attempt`, as agreed); `ask_again` would ask the same request again without using one up, and is off.
+  signed reply ends the ladder. The guest gets one answer. The numbers are in `pins_stage3.json`. A 425 says that the first
+  request is still open; it uses up no attempt (`retry.on_425` `ask_again`, which RelicTek accepted): the same request is asked again
+  after `Retry-After`, 0.5 to 2 s, until the deadline, at most 12 requests in all. Each ask is a connection, a pacer slot and a line
+  of its own.
 - **Log.** One `signer_attempt` line per attempt, one `signer` line per request, and a `missing_verdict` line when no
   verdict came. That line carries no decision and is never counted as a refusal.
 - **Readiness.** Before each boot the harness asks the health URL until the service says it is ready: three start
@@ -300,7 +313,9 @@ does not say DRAFT.
 - **Stops.** A 409, an unsigned 400, a verdict for another request, or two signed replies under one key that differ end
   the run with `idempotency_violation`; a record line that cannot be written ends it with `log_write_failed` (the line is
   kept and written as soon as the file takes it); a signed reply without the pinned `service_version` with `signer_changed`;
-  a chain export refused with 413 (the host's limit is 4.5 MB) with `export_too_large`.
+  a chain export refused with 413 (the host's limit is 4.5 MB) with `export_too_large`; a first export with another genesis than
+  the pinned one with `genesis_differs`. An `X-Service-Version` header that names another version is logged and reported, and
+  stops nothing.
 - **S1 and S5.** Their owner is silent for 30,000 guest ticks and then takes over the relay's answers. A ladder of another
   process in that time gets no attempt that could run past it (`ladder_cut` `step_window`, a loss of our relay's). In a dry
   run the mock's owner waits for a signal instead, and each such hold is logged as `mock_owner_hold`.
@@ -308,7 +323,7 @@ does not say DRAFT.
   the first attempt, and the ladder goes on.
 
 The stand-in imitates 2.4.0 behind its test option `idempotency`, under `/api/v2` and with the behaviour and bodies of
-RelicTek's answers as the default (`IDEMPOTENCY_DEFAULTS` in `standin_signer.mjs` lists the switches and the faults). A dry run scales the wait before the exports and the gap between start attempts with
+RelicTek's answers as the default, the wait of 2.5 s with a poll every 100 ms before a 425 included (`IDEMPOTENCY_DEFAULTS` in `standin_signer.mjs` lists the switches and the faults). A dry run scales the wait before the exports and the gap between start attempts with
 `--time-scale` (at least 0.05); the ladder and the readiness call keep their real times.
 
 ## The verifier's checks and exit codes

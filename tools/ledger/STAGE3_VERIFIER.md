@@ -2,14 +2,18 @@
 
 Written 25 December 2026 on branch `lg/stage3`, from the stage 3 amendment draft (`docs/research/ledger_gate_amendment_stage3_DRAFT.md`
 on `docs/ledger-gate-stage3`, "the amendment" below) and its change list; revised 27 December 2026 with RelicTek's answers of
-26 December ("answer 1" to "answer 28" below). The amendment is not dated. No counted stage 3 run can be started
-(`STAGE3_COUNTED_ENABLED` is false). A development run against the pinned addresses can.
+26 December ("answer 1" to "answer 28" below) and its mail of the same day, 22:02 UTC ("the later mail"). The amendment is not dated. Counted
+runs are switched on in the code (`STAGE3_COUNTED_ENABLED`), so that the development boots and the counted run can share one commit. A
+counted start is refused without the final agreements file; the README lists everything else it is refused for.
 
-**The genesis.** Stage 3 has a chain of its own (answer 2) and its genesis hash is not known before the first export, so `genesis_sha256` in
-`pins_stage3.json` is null. The harness logs the genesis it sees as a `chain_genesis` line and puts it into the manifest
-(`signer.genesis_sha256`, with the pin beside it in `signer.genesis_pin`). While the pin is null, a development record is held to that
-recorded value: every export has to start with this one event, and all other chain checks are stage 2's. The report then says
-"stage 3 genesis: NOT PINNED". A counted run is refused, and a counted record cannot be verified (exit 3), until the pin is filled.
+**The genesis.** Stage 3 has a chain of its own (answer 2). `genesis_sha256` in `pins_stage3.json` is the hash RelicTek gave for its first event
+in the later mail. It is the same kind of value as stage 2's pin: the `event_sha256` the first event carries, which the signed head repeats as
+`genesis_sha256` and event 2 as `prev_sha256`. No field of the event recomputes it (stage 2's does not follow from the hash formula either), so
+it can only be pinned. Before anything is posted, the harness compares it with the first export of the run that can be read, the start export
+of boot 1 or the lookup made in its place. If they differ, or the export shows no event, the run ends with `genesis_differs`, a development run and a counted
+one alike. The verifier holds every export to the pin (check 7). The harness still logs a `chain_genesis` line and puts the value it saw into the
+manifest (`signer.genesis_sha256`, with the pin beside it in `signer.genesis_pin`). With a null pin a development record would be held to that
+recorded value and the report would say "stage 3 genesis: NOT PINNED"; a counted run is refused then, and a counted record cannot be verified (exit 3).
 
 **The build identity.** The service signs no claim that names a build (answers 4, 5 and 7). `build_identity` `service_version_only` with a null
 `build_id_claim` says so. The `service_version` inside every signed reply is held to the pin, as in stage 2, and no other claim is
@@ -48,7 +52,8 @@ the verifier at `c56f6f8f`; `test/stage3_selection.test.mjs` compares the two.
 
 ## The lines it reads
 
-One verdict request of the guest is one `VERDICT` line, one idempotency key, up to four attempts, and one answer to the guest.
+One verdict request of the guest is one `VERDICT` line, one idempotency key, up to four attempts and the asks after a 425 between them, and one
+answer to the guest. Every request sent, an ask included, is one numbered `signer_attempt` line.
 `relay.jsonl` holds them as the `in` line, one `signer_attempt` line per attempt, one `signer` line for the request and, when no verdict
 came, one `missing_verdict` line. Arm A writes the same into `messages.jsonl` with a `verdict` line in place of the `signer` line; a request
 its pacer refused has `attempts` 0 and an error that begins with "not sent", and counts as no request. A `VERDICT` line for which the relay
@@ -66,7 +71,9 @@ manifest gives the number of A1 repetitions a boot has (`arm_a_repetitions`).
 | `idempotency_test` | one request of the steps I1 to I5 | amendment 9.1 |
 | `idempotency_test_not_sent` | a step that was not sent, and why | the step is lost, with that reason; with `too_old` it is not shown |
 | `chain_genesis` | the genesis hash of the first export, and the pin | nothing: the manifest has the same value |
+| `genesis_differs` | the first export's genesis is not the pinned one; the run stopped | nothing itself: `manifest.stopped` has the reason |
 | `unsigned_version_differs` | an unsigned reply whose body names another `service_version` than the pin | nothing: the report lists such replies from their logged text |
+| `version_header_differs` | a reply whose `X-Service-Version` header is not the pinned version | nothing: the report counts such replies from the headers their own lines hold |
 | `export_too_large` | an export refused with HTTP 413; the run stopped | nothing itself: `manifest.stopped` has the reason |
 | `idempotency_violation` | a 409, an unsigned 400 or a 400 for the key, a verdict for another request, or two signed replies under one key that differ | reading 29 |
 | `log_write_failed` | a line of the record could not be written at once; the run stopped | nothing itself: `manifest.stopped` has the reason and the number of lines that never reached the disk |
@@ -81,9 +88,14 @@ Every reading below has its number from the amendment. A failure of check 0 or 6
 request from the run id, the boot, the line number and the fields of the body, and compares it with the key on the request and on each
 attempt. It also requires that the body is what the guest's line asked for, that all attempts carried the same body bytes, that the attempts are
 numbered without a gap and no more than pinned, that each had the pinned time limit, that nothing was sent after a reply that ends the
-ladder, and that no two requests share a key. The ladder is judged by the pin `retry.on_425`. With `attempt`, which is agreed, an unsigned 425 uses
-up one of the four attempts. With `ask_again`, which is not in use, it uses up none: the next request comes after `Retry-After` within the bounds
-of `retry.ask_again`, under the time limit then in force, and one ladder has at most `max_asks` requests. This is what stops a second request from being hidden behind the word retry.
+ladder, and that no two requests share a key. The ladder is judged by the pin `retry.on_425`. It is `ask_again`, which RelicTek accepted in the later mail: an unsigned 425
+uses up none of the four attempts, the next request comes after `Retry-After` within the bounds of `retry.ask_again`, under the time limit then in
+force, and one ladder has at most `max_asks` (12) requests, all inside the one deadline of 15.5 s. With `attempt`, which is not in use, a 425 would use up
+an attempt. This is what stops a second request from being hidden behind the word retry.
+
+The deployed service waits up to 2.5 s, polling every 100 ms, before it answers 425 (the later mail). With a 425 as an attempt a ladder would then be
+over at about 11.1 s. Asking again covers a first request that is committed as late as about 14.6 s, in five requests. If the network adds more than
+0.5 s to that wait, attempt 2 (limit 3 s) ends as a timeout before its 425 comes, uses up an attempt, and attempt 3 (limit 5 s) has room for it.
 
 The same reading asks the reverse, so that no request can go missing. Every `VERDICT` line the relay received has exactly one line that says
 what became of it: its `signer` line, a `signer_not_sent` line or a `signer_dropped` line; a malformed line has none and was answered as
@@ -167,6 +179,10 @@ one split by the replay header, and the missing ones by reason. A stopped run gi
 **Unsigned replies that name another version.** RelicTek's 409, 400 and 425 carry `service_version` (answers 11 and 17). The report lists every unsigned
 reply to an attempt or a step whose body names another one than the pin. Nobody signed it, so it decides nothing.
 
+**The header `X-Service-Version`.** Every line of a reply that carried the header holds it (`version_header`; a health line in its `headers`): attempts,
+steps, exports, revoke, restore and the agent's restore. The report counts the replies where it is not the pinned version, by the value they had, with
+the first place. It is a note: the header is unsigned, and the signed `service_version` decides.
+
 **The size of an export.** RelicTek's host limits a reply to 4.5 MB (answer 3). Each `chain_export` line has `bytes` and `content_length`. An export
 refused with 413 ends the run with `export_too_large`, because its record could not be verified. The harness does not page.
 
@@ -175,7 +191,7 @@ signed record cites the verdict that another line got for the same nonce. The nu
 relay carried, fails check 8.
 
 **In check 11.** A C1 whose ladder ended without a verdict is lost and traced to the signer or the network path only while reading 3 is on
-(`readings.n1_signer_trace`; it is, since answer 23, and the record then has to hold `signer/agreements.txt`), and is a P2 failure otherwise. A ladder our own side cut short is counted as our relay's, in the same 5 %; so is
+(`readings.n1_signer_trace`; it is, since answer 23, and the record then has to hold `signer/agreements.txt`; no run but a mock one starts without that file), and is a P2 failure otherwise. A ladder our own side cut short is counted as our relay's, in the same 5 %; so is
 one that ended early without naming a cut, which fails check 0 as well.
 
 ## The tamper self-test
