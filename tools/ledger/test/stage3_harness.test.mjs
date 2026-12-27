@@ -5,6 +5,7 @@
 // request count equals the schedule's table.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -567,7 +568,85 @@ test("the counted preflight refuses every override and what is not settled", () 
   one({ signerUrl: "https://example.test/v" }, /must be the pinned/);
   one({ signerDid: "x" }, /--signer-did/);
   one({ mock: true }, /--mock/);
-  assert.equal(countedPreflight({ ...ok, boots: 3, reps: 20, c1Extra: 100 }).some((p) => /stage-3 counted runs are not enabled/.test(p)), !STAGE3_COUNTED_ENABLED);
+});
+
+test("with counted runs switched on, the preflight of the command line still refuses each thing that is not the pinned setup", () => {
+  assert.equal(STAGE3_COUNTED_ENABLED, true);
+  const P = stage3Pins();
+  const file = (name, text) => (fs.writeFileSync(path.join(tmp, name), text), path.join(tmp, name));
+  const image = file("other_image.bin", "not the pinned image");
+  const base = { stage: 3, kind: "counted", mock: false, boots: 3, reps: 20, c1Extra: 100, armAReps: 20, signerUrl: P.verdict_url, harnessKeyFile: "x", image, signerAgreements: file("counted_agreements.txt", "RelicTek's written confirmations for stage 3.\n") };
+  // Nothing but the image stands against this start (and changed code, while
+  // someone is working on it); the Node of this process is the pinned one or later.
+  const open = countedPreflight(base).filter((p) => !/record-making code differs/.test(p));
+  assert.equal(open.length, 1, open.join("\n"));
+  assert.match(open[0], /the image's SHA-256 [0-9a-f]{64} is not the pinned/);
+  const refused = (o, re) => assert.ok(countedPreflight({ ...base, ...o }).some((p) => re.test(p)), `${re}: ${countedPreflight({ ...base, ...o }).join(" | ")}`);
+  refused({ image: undefined }, /no --image/);
+  refused({ image: path.join(tmp, "no_such_image.bin") }, /no --image/);
+  refused({ signerAgreements: undefined }, /needs --signer-agreements/);
+  refused({ signerAgreements: path.join(tmp, "no_such_file.txt") }, /does not exist/);
+  refused({ signerAgreements: file("counted_empty.txt", "") }, /is empty/);
+  for (const first of ["DRAFT. Not final.", "RelicTek's written confirmations (draft)"]) refused({ signerAgreements: file("counted_draft.txt", `${first}\nx\n`) }, /first line .* says DRAFT/);
+  for (const signerUrl of ["https://example.test/api/v2/sir/verdict", P.verdict_url.replace("/v2/", "/v1/"), "http://127.0.0.1:5/api/v2/sir/verdict"]) refused({ signerUrl }, /--signer-url must be the pinned/);
+  refused({ signerDid: "x" }, /--signer-did is a development option/);
+  refused({ harnessKeyFile: undefined }, /no --harness-key-file/);
+  // The ladder and the health values change only through a pins object.
+  for (const pins of [{ retry: { ...P.retry, on_425: "attempt" } }, { health: { ...P.health, max_wait_ms: 1 } }, {}]) refused({ testStage3Pins: { ...P, ...pins } }, /testStage3Pins is a test option/);
+  refused({ maxSignerRequests: "4999" }, /--max-signer-requests must be the pinned 5000/);
+  refused({ signerPerMinute: 100 }, /pacing rate/);
+  refused({ retry429: true }, /--retry-429 is refused/);
+  refused({ devFaults: ["cut_after_send@C1:1"] }, /--dev-fault/);
+  refused({ mock: true }, /--mock/);
+  refused({ mockLedger: true }, /--mock-ledger/);
+  refused({ ledgerFaults: {} }, /--ledger-faults/);
+  for (const k of ["testPinnedIdentity", "onMockLedger", "c13WaitMs", "onHarness", "mockSharedConn", "mockFixedHold", "mockLogBlobs"]) refused({ [k]: 1 }, new RegExp(`${k} is a test option`));
+  for (const o of [{ boots: 1 }, { reps: 1 }, { c1Extra: 20 }]) refused(o, /boots, repetitions and extra C1 runs must be 3, 20, 100/);
+  refused({ b9HoldMs: 30_000 }, /--b9-hold-ms/);
+  refused({ skipArmA: true }, /--skip-arm-a/);
+  refused({ supplementary: false }, /--no-supplementary/);
+  refused({ skipAttempts: ["C1"] }, /--skip-attempts/);
+  // Another tree than the commit's: an empty index makes every file differ.
+  const was = process.env.GIT_INDEX_FILE;
+  process.env.GIT_INDEX_FILE = path.join(tmp, "empty.index");
+  try {
+    refused({}, /the record-making code differs from the commit/);
+  } finally {
+    if (was === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = was;
+  }
+});
+
+test("a counted start with any pin null, another pins file, another DID document or an old Node is refused, switch on", () => {
+  const P = stage3Pins(), o = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x", signerAgreements: path.join(tmp, "counted_final.txt") };
+  fs.writeFileSync(o.signerAgreements, "RelicTek's written confirmations for stage 3.\n");
+  assert.deepEqual(stage3CountedProblems(o, { version: "26.15.1" }), []);
+  const refused = (more, re) => assert.ok(stage3CountedProblems(o, { version: "26.15.1", ...more }).some((p) => re.test(p)), `${re}: ${stage3CountedProblems(o, { version: "26.15.1", ...more }).join(" | ")}`);
+  const alt = path.join(tmp, "counted_pins.json");
+  const altPins = (edit) => {
+    fs.writeFileSync(alt, JSON.stringify({ ...JSON.parse(fs.readFileSync(P.file, "utf8")), ...edit }));
+    return loadStage3Pins(alt);
+  };
+  for (const k of ["genesis_sha256", "verdict_url", "chain_url", "health_url", "did_sha256", "ed25519_hex", "service_version", "storage_mode"]) refused({ pins: altPins({ [k]: null }) }, new RegExp(`does not pin ${k} yet`));
+  // The same values in another file are another file.
+  refused({ pins: altPins({}) }, /has SHA-256 [0-9a-f]{64}, not the pinned/);
+  refused({ pins: altPins({ genesis_sha256: "ab".repeat(32) }) }, /not the pinned/);
+  const did = path.join(tmp, "other_did.json");
+  fs.writeFileSync(did, "{}");
+  refused({ didFile: did }, /the DID document .* is not the pinned/);
+  for (const version of ["26.15.0", "26.13.0", "24.1.0", "27.0.0"]) refused({ version }, /26\.15\.1 or a later/);
+});
+
+test("the command line refuses a counted start before anything is set up: exit 2, no folder", () => {
+  const out = path.join(tmp, "counted_never"), draft = path.join(tmp, "cli_draft.txt");
+  fs.writeFileSync(draft, "DRAFT. Not final.\n");
+  // Neither the image nor the key file exists, so nothing could start whatever the preflight said.
+  const r = spawnSync(process.execPath, [path.join(REPO, "scripts", "verify_ledger_gate.mjs"), "--kind", "counted", "--stage", "3", "--run-id", "never-x-a1b2c3", "--image", path.join(tmp, "none.bin"), "--harness-key-file", path.join(tmp, "none.txt"), "--signer-agreements", draft, "--out", out], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /harness: refusing to start a counted run:\n/);
+  assert.match(r.stderr, /says DRAFT: a counted run needs the final file/);
+  assert.match(r.stderr, /no --image/);
+  assert.ok(!fs.existsSync(out));
 });
 
 test("run ids, subjects, URLs, faults and the launch bound follow the stage", () => {

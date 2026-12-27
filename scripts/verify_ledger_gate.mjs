@@ -3386,8 +3386,10 @@ export function stage2CountedProblems(o, { stage = 2, enabled = STAGE2_COUNTED_E
   return p;
 }
 
-// Off until the stage 3 amendment is dated.
-export const STAGE3_COUNTED_ENABLED = false;
+// On since 27 December 2026, so that the development boots and the counted run
+// share one commit. What holds a counted run back until the amendment is dated is
+// the final agreements file, and the owner's word.
+export const STAGE3_COUNTED_ENABLED = true;
 // The problems that refuse a stage-3 counted run: stage 2's, a null pin, any
 // number other than the pinned one (reading 18; the ladder and the health
 // values can only be changed through testStage3Pins), an old Node, and an
