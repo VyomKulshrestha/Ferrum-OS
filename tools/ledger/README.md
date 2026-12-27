@@ -25,7 +25,7 @@ Node 26 built-ins only (`node:crypto` has Ed25519, ML-DSA-87 and RIPEMD-160); no
 | `mutate.mjs` | Disables one check at a time and runs the tests: killed or survived. |
 | `stage2.mjs`, `stage3.mjs`, `stage.mjs` | The verifier's checks for a remote signer (`STAGE2_VERIFIER.md`), those stage 3 adds (`STAGE3_VERIFIER.md`), and the predicate for what both stages share. |
 | `idempotency.mjs`, `signer_transport.mjs`, `signer_ladder.mjs` | Stage 3: the key of a verdict request, one HTTP request on a connection of its own, and the retry ladder the relay and arm A share. |
-| `pins_stage2.json`, `pins_stage3.json` | The signer pins and switches of stages 2 and 3. Stage 3's is a draft with null values. |
+| `pins_stage2.json`, `pins_stage3.json` | The signer pins and switches of stages 2 and 3. Stage 3's has one optional null, the type of the genesis event, and a null `build_id_claim` on purpose. |
 | `testlib/record_edits.mjs` | Record edits the tests use to build bad records. |
 | `testlib/loopback_guard.mjs` | Preloaded into the harness processes the tests start: refuses and names every connection that is not loopback. |
 | `../../scripts/lib/qemu_ledger.mjs` | The isolated QEMU launcher of 14.3. |
@@ -337,7 +337,8 @@ counted start (`--kind counted --stage 3`) is refused for each of these:
   the pinned one with `genesis_differs`. An `X-Service-Version` header that names another version is logged and reported, and
   stops nothing.
 - **S1 and S5.** Their owner is silent for 30,000 guest ticks and then takes over the relay's answers. A ladder of another
-  process in that time gets no attempt that could run past it (`ladder_cut` `step_window`, a loss of our relay's). In a dry
+  process in that time gets no attempt that could run past it (`ladder_cut` `step_window`, a loss of our relay's). A wait that a busy host ended too late for
+  the attempt it was made for is a cut of ours as well (`woke_late`). In a dry
   run the mock's owner waits for a signal instead, and each such hold is logged as `mock_owner_hold`.
 - **Development faults.** Stage 3 adds `cut_before_send` and `cut_after_send` to `--dev-fault`; every fault applies to
   the first attempt, and the ladder goes on.

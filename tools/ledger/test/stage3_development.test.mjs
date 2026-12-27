@@ -127,3 +127,18 @@ test("the agreements file: a counted record needs the final form, a development 
   assert.match(formatReport(of(draft, "development").R), /agreements file .*, a DRAFT/);
   assert.match(of(draft, "development", false).errors.join("\n"), /^stage 3: the manifest names the agreements file [0-9a-f]{64}, the record holds [0-9a-f]{64}$/);
 });
+
+// Review 2, B4, through verifyRecord: the manifest's kind and its list decide.
+test("a mark of a development fault on an attempt line: check 0 unless the manifest declares it, and always in a counted record", () => {
+  let nonce = null;
+  const marked = (kind, declared) => judge(asDevelopment((mf, f) => {
+    const L = f.get("boot-1/relay.jsonl").toString("utf8").split("\n"), i = L.findIndex((l) => l.includes('"kind":"signer_attempt"')), e = JSON.parse(L[i]);
+    nonce = e.nonce;
+    L[i] = JSON.stringify({ ...e, dev_fault: "give_up_before_reply" });
+    f.set("boot-1/relay.jsonl", Buffer.from(L.join("\n")));
+    if (declared) mf.dev_faults = [{ fault: "give_up_before_reply", boot: 1, attempt: "C1", rep: 1, nonce }];
+  }, kind)).checks[0].errors.filter((e) => /development fault/.test(e));
+  assert.match(marked("development", false).join("\n"), /^stage 3: boot-1\/relay\.jsonl entry \d+: a signer_attempt line marked with .*, which the manifest does not declare for that place$/);
+  assert.deepEqual(marked("development", true), []);
+  assert.match(marked("counted", false).join("\n"), /^counted run: boot-1\/relay\.jsonl entry \d+: a signer_attempt line marked with/);
+});

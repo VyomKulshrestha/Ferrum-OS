@@ -289,7 +289,7 @@ test("edited records: the check the change list names fails", { timeout: 600_000
   const flip = (match, change) => (L) => (change(L.find(match)), L);
   const cases = [
     ["a key", relay, flip(one("signer_attempt"), (e) => (e.idempotency_key = "00000000-0000-4000-8000-000000000000")), [/^check 0: reading 24: .*is not the computed/]],
-    ["an attempt line removed", relay, (L) => L.filter((e) => !(one("signer_attempt")(e) && e.n === 2)), [/^check 0: reading 24: .*(a line is missing or doubled|the log holds 3|time limit)/, /^check 0: reading 27: .*attempts is 4, not 3/]],
+    ["an attempt line removed", relay, (L) => L.filter((e) => !(one("signer_attempt")(e) && e.n === 2)), [/^check 0: reading 24: .*(a line is missing or doubled|the log holds 3|time limit|attempt 2 was sent \d+ ms after attempt 1 ended, the pinned wait is)/, /^check 0: reading 27: .*attempts is 4, not 3/]],
     ["a missing_verdict line removed", relay, (L) => L.filter((e) => !one("missing_verdict")(e)), [/^check 0: reading 27: .*has 0 missing_verdict lines/]],
     ["a missing_verdict line with a decision", relay, flip(one("missing_verdict"), (e) => (e.decision = "deny")), [/^check 0: reading 27: .*decision is "deny", not null/]],
     ["the health line removed", harness, (L) => L.filter((e) => e.kind !== "signer_health"), [/^check 0: reading 25: boot-1: signer_ready without a signer_health line/]],
@@ -500,11 +500,12 @@ test("review A1: a request whose lines are gone, in the relay's log or arm A's, 
 });
 
 // The request of `at` cut down to its first n attempts, on every line.
-const shortened = (at, n, cut = null) => (L) => {
+// late: the request's line keeps the end of the whole ladder, as if the relay had hung.
+const shortened = (at, n, cut = null, late = false) => (L) => {
   const m = L.find((e) => e.kind === "missing_verdict" && `${e.attempt}|${e.rep}` === at);
   const W = L.filter((e) => !(e.kind === "signer_attempt" && e.line === m.line && e.n > n));
   const last = W.filter((e) => e.kind === "signer_attempt" && e.line === m.line).at(-1);
-  Object.assign(W.find((e) => e.kind === "signer" && e.line === m.line), { attempts: n, ladder_cut: cut, received_ms: last.received_ms + 1 });
+  Object.assign(W.find((e) => e.kind === "signer" && e.line === m.line), { attempts: n, ladder_cut: cut, ...(late ? {} : { received_ms: last.received_ms + 1 }) });
   Object.assign(m, { attempts: n, attempt_outcomes: m.attempt_outcomes.slice(0, n), transport_error: last.error, ...(cut ? { reason_code: "RELAY_LADDER_CUT" } : {}) });
   return W;
 };
@@ -517,13 +518,22 @@ test("review B1: a ladder that stopped early without naming a cut fails check 0 
     assert.ok(R.lost.some((l) => l.startsWith("boot-1: C1 rep 1") && /our relay/.test(l)) && !R.lost.some((l) => l.startsWith("boot-1: C1 rep 1") && /N1|the signer or the network path/.test(l)), show(R));
     assert.equal(R.c1_traced_losses.relay, 1);
   }
+  // Review 2, B5: the same with the end logged when the whole ladder would have ended.
+  for (const [at, n] of [["C1|1", 1], ["C1|1", 3]]) {
+    const R = withN1(edited(lost.files, RELAY, shortened(at, n, null, true)));
+    finds(R, [new RegExp(`^check 0: reading 24: .*the ladder ended after attempt ${n} \\(TIMEOUT\\) with \\d+ ms of its deadline left for attempt ${n + 1}, and names no cut by our side`)]);
+    assert.equal(R.exit, 1);
+    assert.ok(R.lost.some((l) => l.startsWith("boot-1: C1 rep 1") && /our relay/.test(l)) && !R.lost.some((l) => l.startsWith("boot-1: C1 rep 1") && /N1|the signer or the network path/.test(l)), show(R));
+  }
   // The same with the cut named is our relay's loss, and no failure.
   const cut = withN1(edited(lost.files, RELAY, shortened("C1|1", 1, "stopped")));
   assert.deepEqual([errorsOf(cut), cut.exit, cut.c1_traced_losses.relay], [[], 5, 1], show(cut));
   // An attempt that gave up before its limit, or was sent before its wait.
   const bend = (fn) => edited(lost.files, RELAY, (L) => (fn(L.filter((e) => e.kind === "signer_attempt" && e.nonce === lost.hit[0])), L));
-  finds(judged(bend((A) => (A[3].received_ms = A[3].sent_ms + 50))), [/attempt 4 is logged as timed out after 50 ms, its limit was/]);
-  finds(judged(bend((A) => (A[1].received_ms = A[2].sent_ms - 1))), [/attempt 3 was sent 1 ms after attempt 2 ended, the pinned wait is 40 ms/]);
+  // The line's own time says when its request ended.
+  const written = /^check 0: reading 24: .*the line was written at \d+ ms and says that its request ended at \d+ ms/;
+  finds(judged(bend((A) => (A[3].received_ms = A[3].sent_ms + 50))), [written, /attempt 4 is logged as timed out after 50 ms, its limit was/]);
+  finds(judged(bend((A) => (A[1].received_ms = A[2].sent_ms - 1))), [written, /attempt 3 was sent 1 ms after attempt 2 ended, the pinned wait is 40 ms/]);
   // "step_window" stands only beside S1's or S5's silent owner.
   finds(judged(edited(lost.files, RELAY, shortened("C2|1", 1, "step_window"))), [/^check 0: reading 27: .*ladder_cut "step_window" on a request that was not sent while S1's or S5's owner was silent/]);
 });

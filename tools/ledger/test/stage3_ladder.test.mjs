@@ -370,6 +370,20 @@ test("425, ask again beside a silent owner (S1, S5): an ask whose whole limit wo
   assert.equal((await slowFirst(1e9)({ retry: ASK, windowUntil: 15_100 })).r.cut, null);
 });
 
+test("a wait that ends too late for the attempt it was made for names a cut of ours; one that leaves no room from the start names none", async () => {
+  // Attempt 4 would have had 500 ms; the host wakes 30 ms late.
+  let now = 0;
+  const run = (deadline_ms, late) => {
+    now = 0;
+    return runLadder({
+      url: "x", bodyBytes: BODY, key: KEY, retry: { ...RETRY, deadline_ms }, clock: () => now, sleep: async (t) => (now += t + (now >= 10_300 ? late : 0)),
+      transport: async (q) => ((now += q.timeoutMs), { status: 0, headers: {}, bytes: null, error: "TimeoutError" }),
+    });
+  };
+  const x = await run(10_850, 0), y = await run(10_850, 30), z = await run(10_849, 0);
+  assert.deepEqual([x, y, z].map((r) => [r.attempts.length, r.cut]), [[4, null], [3, "woke_late"], [3, null]]);
+});
+
 test("the pins: a 425 is asked again, and checkRetry refuses a mode or a block it does not know", () => {
   const P = JSON.parse(fs.readFileSync(new URL("../pins_stage3.json", import.meta.url), "utf8")).retry;
   assert.deepEqual([P.on_425, P.ask_again], ["ask_again", ASK.ask_again]);

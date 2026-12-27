@@ -26,6 +26,7 @@ const DEVELOPMENT3 = ["tools/ledger/test/stage3_development.test.mjs"];
 const LADDER3 = ["tools/ledger/test/stage3_ladder.test.mjs"];
 const H = "scripts/verify_ledger_gate.mjs", LADDER = "tools/ledger/signer_ladder.mjs";
 const harness3 = (names) => [`--test-name-pattern=^(${names})`, "tools/ledger/test/stage3_harness.test.mjs"];
+const VERIFIER2 = ["tools/ledger/test/stage3_review_verifier2.test.mjs"];
 const start3 = (names) => [`--test-name-pattern=^(${names})`, "tools/ledger/test/stage3_start.test.mjs"];
 const COUNTED3 = harness3("with counted runs switched on|a counted start with any pin");
 // [id, name, file, from, to, tests]; tests: what `node --test` is given, the
@@ -262,6 +263,16 @@ export const MUTATIONS = [
   ["m218", "check 0: the record's agreements file has the form its kind needs", V, "if (x?.problem) fail(0", "if (false) fail(0", DEVELOPMENT3],
   ["m219", "check 0: the agreements file is the one the manifest names", V, "if ((x?.sha256 ?? null) !== (manifest.agreements_sha256 ?? null)) fail(0", "if (false) fail(0", DEVELOPMENT3],
   ["m220", "X-Attempt-Number is the attempt's number, not the request's", LADDER, "\"x-attempt-number\": String(used + 1)", "\"x-attempt-number\": String(n)", LADDER3],
+  ["m221", "reading 24: no attempt is sent after the deadline", S3, "if (i > 0 && !(first + deadline - ", "if (false && !(first + deadline - ", VERIFIER2],
+  ["m222", "reading 24: every time limit is above zero", S3, "if (!(a.timeout_ms > 0 && Math.abs(", "if (!(Math.abs(", VERIFIER2],
+  ["m223", "reading 24: nothing outlasts its limit", S3, "if (!(took >= 0 && took <= a.timeout_ms + TOLERANCE_MS.late)) fail(", "if (false) fail(", VERIFIER2],
+  ["m224", "reading 24: no wait longer than the pinned one and the pacer's", S3, " && gap <= wait + held + TOLERANCE_MS.late)) fail(", ")) fail(", VERIFIER2],
+  ["m225", "reading 24: the time left is counted from the last attempt", S3, "- (num(last.received_ms) ?? NaN) - wait;", "- (receivedAt(e) ?? NaN) - wait;", VERIFIER2],
+  ["m226", "ladder: a wait that ended too late names a cut", LADDER, "cut = CUT_LATE;", "", LADDER3],
+  ["m227", "check 0: a mark on an attempt line has to be declared", S3, "if (!place || !faultDeclared(devFaults, b.n, e)) errors.push(", "if (false) errors.push(", VERIFIER2],
+  ["m228", "check 0: a counted record has no mark on any line", S3, "if (counted) return errors.push(", "if (false) return errors.push(", VERIFIER2],
+  ["m237", "check 0: the kind and the declared faults of the manifest reach the marks' check", V, "counted: manifest.kind === \"counted\",", "counted: false,", DEVELOPMENT3],
+  ["m229", "reading 24: only a declared fault excuses a short timeout", S3, "a.dev_fault === \"give_up_before_reply\" && faultDeclared(devFaults, r.boot, a);", "a.dev_fault === \"give_up_before_reply\";", VERIFIER2],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {

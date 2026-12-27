@@ -112,6 +112,12 @@ export function runBlockErrors(manifest, pins, pinsSha) {
   return out;
 }
 
+// What a logged time may differ by, in ms. clock: two times that rest on the same
+// reading of the clock. early: a timer may fire that much before its time. late:
+// a timer or a reply is seen that much after it on a busy host (the most in stage
+// 2's counted runs and the dry runs is 17).
+export const TOLERANCE_MS = Object.freeze({ clock: 2, early: 5, late: 250 });
+
 const num = (x) => (Number.isFinite(x) ? x : null);
 const sentAt = (e) => num(e?.sent_ms) ?? num(e?.t_ms_sent);
 const receivedAt = (e) => num(e?.received_ms) ?? num(e?.t_ms_reply);
@@ -271,7 +277,8 @@ export function readAgreements(bytes, kind) {
 
 // retry: the ladder in force. armALadder false: arm A makes one attempt with a
 // limit of 10 s.
-export function keyErrors({ boots, runId, retry, armALadder = true }) {
+// devFaults: manifest.dev_faults, the injected faults it declares.
+export function keyErrors({ boots, runId, retry, armALadder = true, devFaults = [] }) {
   const errors = [];
   const fail = (t) => errors.push(`reading 24: ${t}`);
   const { requests, orphans } = requestsOf(boots);
@@ -310,7 +317,7 @@ export function keyErrors({ boots, runId, retry, armALadder = true }) {
       if (byKey.has(e.idempotency_key)) fail(`${what} and ${nameOf(byKey.get(e.idempotency_key))}: two requests with one key ${e.idempotency_key}`);
       else byKey.set(e.idempotency_key, r);
     }
-    attemptErrors(r, what, retry, armALadder, fail);
+    attemptErrors(r, what, retry, armALadder, devFaults, fail);
   }
   for (const o of orphans) {
     fail(`${o.list[0].where}: ${o.list.length} attempt line(s) for ${o.source} ${o.line ?? "(no number)"} of boot ${o.boot}, for which the record has no request`);
@@ -426,19 +433,23 @@ const triedAgain = (a, retry) => ["TIMEOUT", "UNREACHABLE"].includes(a.outcome) 
 // in a way that is tried again, attempts were left, no cut by our side is named,
 // and enough of the deadline remained for one. Such a loss is ours, never the
 // signer's. Returns a text, or null. e: the request's line; attempts: its attempt
-// lines in order. The ladder may end right after the last attempt, if the wait
-// would leave no room, or once that wait is over.
+// lines in order. The time left is counted from the last attempt's end and the
+// pinned wait, not from the end the request's line names: a relay that hung after
+// its last attempt names a late one (review 2, B5). The ladder counts the same
+// way, and names a cut when it wakes too late for an attempt that had room.
 export function endedEarly(attempts, e, retry) {
   const last = attempts.at(-1), n = attempts.length;
   if (!last || (e.ladder_cut ?? null) !== null || !triedAgain(last, retry) || n >= mostOf(retry) || slotOf(attempts, n, retry) >= (retry?.attempt_timeouts_ms ?? []).length) return null;
   const wait = waitAfter(last, slotOf(attempts, n - 1, retry) + 1, retry);
-  const end = receivedAt(e) ?? num(last.received_ms) ?? NaN;
-  const next = end - (num(last.received_ms) ?? NaN) < wait ? end + wait : end;
-  const left = (num(attempts[0].sent_ms) ?? NaN) + retry.deadline_ms - next;
-  return left < retry.min_attempt_ms ? null : `the ladder ended after attempt ${n} (${last.outcome}${last.status ? ` ${last.status}` : ""}) with ${ms(left)} ms of its deadline left for attempt ${n + 1}, and names no cut by our side`;
+  const left = (num(attempts[0].sent_ms) ?? NaN) + retry.deadline_ms - (num(last.received_ms) ?? NaN) - wait;
+  return left < retry.min_attempt_ms + TOLERANCE_MS.clock ? null : `the ladder ended after attempt ${n} (${last.outcome}${last.status ? ` ${last.status}` : ""}) with ${ms(left)} ms of its deadline left for attempt ${n + 1}, and names no cut by our side`;
 }
 
-function attemptErrors(r, what, retry, armALadder, fail) {
+// Every attempt of a ladder in its time (review 2, B1): sent while at least
+// min_attempt_ms of the one deadline was left, with the pinned limit cut to what
+// was left, ended inside that limit, and the next one sent once the pinned wait was
+// over and no later than the pacer held it.
+function attemptErrors(r, what, retry, armALadder, devFaults, fail) {
   const A = r.attempts.map((x) => x.e);
   const e = r.e;
   if (!A.length) return fail(`${what}: no attempt line`);
@@ -461,21 +472,54 @@ function attemptErrors(r, what, retry, armALadder, fail) {
     if (slot < limits.length && first !== null) {
       // The smaller of the attempt's own limit and what is left of the deadline.
       const want = Math.min(limits[slot], first + deadline - (num(a.sent_ms) ?? NaN));
-      if (!(Math.abs(a.timeout_ms - want) <= 2)) fail(`${what}: attempt ${i + 1} had a time limit of ${a.timeout_ms ?? "?"} ms, the pinned ladder gives ${ms(want)} ms`);
+      if (i > 0 && !(first + deadline - (num(a.sent_ms) ?? NaN) >= retry.min_attempt_ms - TOLERANCE_MS.clock)) fail(`${what}: attempt ${i + 1} was sent ${ms((num(a.sent_ms) ?? NaN) - first)} ms after the first, with less than ${retry.min_attempt_ms} ms left of the deadline of ${deadline} ms`);
+      if (!(a.timeout_ms > 0 && Math.abs(a.timeout_ms - want) <= TOLERANCE_MS.clock)) fail(`${what}: attempt ${i + 1} had a time limit of ${a.timeout_ms ?? "?"} ms, the pinned ladder gives ${ms(want)} ms`);
     }
-    // A timeout lasts its whole limit; only the development fault that gives an
-    // attempt up reports one at once.
-    if (a.outcome === "TIMEOUT" && a.dev_fault !== "give_up_before_reply" && !(num(a.received_ms) - num(a.sent_ms) >= a.timeout_ms - 5)) fail(`${what}: attempt ${i + 1} is logged as timed out after ${ms((num(a.received_ms) ?? NaN) - (num(a.sent_ms) ?? NaN))} ms, its limit was ${ms(a.timeout_ms)} ms`);
+    // Nothing outlasts its limit. A timeout lasts its whole limit; only the
+    // development fault that gives an attempt up, if the manifest declares it,
+    // reports one at once.
+    const took = (num(a.received_ms) ?? NaN) - (num(a.sent_ms) ?? NaN);
+    if (!(took >= 0 && took <= a.timeout_ms + TOLERANCE_MS.late)) fail(`${what}: attempt ${i + 1} ended ${ms(took)} ms after it was sent, its limit was ${ms(a.timeout_ms)} ms`);
+    const gaveUp = a.dev_fault === "give_up_before_reply" && faultDeclared(devFaults, r.boot, a);
+    if (a.outcome === "TIMEOUT" && !gaveUp && !(took >= a.timeout_ms - TOLERANCE_MS.early)) fail(`${what}: attempt ${i + 1} is logged as timed out after ${ms(took)} ms, its limit was ${ms(a.timeout_ms)} ms`);
     if (i === A.length - 1) return;
     // Only a failed path and the listed unsigned statuses are tried again.
     if (!triedAgain(a, retry)) return fail(`${what}: attempt ${i + 2} was sent after attempt ${i + 1} ended with ${a.outcome} ${a.status}, which ends the ladder (amendment 4.2)`);
     const gap = (num(A[i + 1].sent_ms) ?? NaN) - (num(a.received_ms) ?? NaN), wait = waitAfter(a, slot + 1, retry);
-    if (!(gap >= wait - 1)) fail(`${what}: attempt ${i + 2} was sent ${ms(gap)} ms after attempt ${i + 1} ended, the pinned wait is ${wait} ms`);
+    const held = num(A[i + 1].pacer_wait_ms) ?? 0;
+    if (!(gap >= wait - TOLERANCE_MS.clock && gap <= wait + held + TOLERANCE_MS.late)) fail(`${what}: attempt ${i + 2} was sent ${ms(gap)} ms after attempt ${i + 1} ended, the pinned wait is ${wait} ms${held ? ` and the pacer held it for ${ms(held)} ms` : ""}`);
   });
   const early = one ? null : endedEarly(A, e, retry);
   if (early) fail(`${what}: ${early}`);
   const by = answeredBy(r)?.e.n ?? null;
   if ((e.answered_on_attempt ?? null) !== by) fail(`${what}: it says answered on attempt ${e.answered_on_attempt ?? "none"}, its attempt lines show ${by ?? "none"}`);
+}
+
+// ---- development faults: the marks and the manifest --------------------------------
+
+// Whether the manifest declares the fault a line is marked with, for that boot
+// and nonce.
+const faultDeclared = (devFaults, boot, e) => (Array.isArray(devFaults) ? devFaults : []).some((f) => f && f.boot === boot && f.fault === (e.dev_fault ?? e.fault) && f.nonce === (e.nonce ?? e.request?.nonce ?? null));
+// Every mark of an injected fault, in every log (review 2, B4): on the relay's
+// request and on attempt 1 of it, the late reply to an attempt that was given up,
+// and the harness's own line. Each has to be one the manifest declares; a
+// counted record has none.
+export function faultMarkErrors({ boots, devFaults = [], counted = false }) {
+  const errors = [];
+  for (const b of boots) {
+    for (const [file, rows] of [[`${b.dir}/relay.jsonl`, b.relay], [`arm_a/${b.dir}/messages.jsonl`, b.armA], [`${b.dir}/harness.jsonl`, b.harness]]) {
+      (rows ?? []).forEach((e, i) => {
+        const own = e?.kind === "dev_fault" || e?.kind === "dev_fault_late_reply";
+        if (!e || (e.dev_fault === undefined && !own)) return;
+        const what = `${file} entry ${i + 1}: a ${e.kind} line ${own ? "of" : "marked with"} the development fault ${JSON.stringify(e.dev_fault ?? e.fault)} (nonce ${e.nonce ?? e.request?.nonce ?? "none"})`;
+        if (counted) return errors.push(`counted run: ${what}`);
+        const place = e.kind === "dev_fault" ? b.harness === rows && (Array.isArray(devFaults) ? devFaults : []).some((f) => f?.nonce === e.nonce && f.attempt === e.attempt && f.rep === e.rep)
+          : b.relay === rows && (e.kind === "signer" || (e.kind === "signer_attempt" && e.n === 1) || (e.kind === "dev_fault_late_reply" && e.fault === "give_up_before_reply"));
+        if (!place || !faultDeclared(devFaults, b.n, e)) errors.push(`stage 3: ${what}, which the manifest does not declare for that place`);
+      });
+    }
+  }
+  return errors;
 }
 
 // ---- reading 25: readiness ------------------------------------------------------
@@ -718,7 +762,7 @@ export function missingReason(attempts, cut) {
   return { SIGNED_NO_DECISION: "RELAY_SIGNED_NO_DECISION", UNSIGNED: "RELAY_UNSIGNED_REPLY" }[last] ?? "RELAY_TRANSPORT_TIMEOUT";
 }
 // What may end a ladder early on our side (signer_ladder.mjs ladderCut).
-export const LADDER_CUTS = Object.freeze(["no_slot", "request_budget", "stopped", "signer silent", "internal_error", "step_window"]);
+export const LADDER_CUTS = Object.freeze(["no_slot", "request_budget", "stopped", "signer silent", "internal_error", "step_window", "woke_late"]);
 
 // The owner's silence in S1 and S5 (host review, B2): the harness ends the
 // ladder of another process's request there rather than let an answer arrive
@@ -1249,12 +1293,14 @@ export function comparison({ boots, stopped = false }) {
 // time scale, at least 0.05; 1 otherwise). Returns { errors: { 0, 6 }, notes,
 // report }.
 // armAReps: the A1 repetitions of a boot, the manifest's number. exportFiles: the
-// saved exports and their SHA-256 (exportLineErrors).
-export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, steps = IDEMPOTENCY_STEPS, stopped = false, scale = 1, armAReps, exportFiles }) {
+// saved exports and their SHA-256 (exportLineErrors). devFaults:
+// manifest.dev_faults. counted: whether the manifest says so.
+export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, steps = IDEMPOTENCY_STEPS, stopped = false, scale = 1, armAReps, exportFiles, devFaults = [], counted = false }) {
   const errors = { 0: [], 6: [] };
   const T = pins.idempotency_tests ?? {};
   const replayAfterRevoke = T.replay_after_revoke !== false;
-  errors[0].push(...keyErrors({ boots, runId, retry: pins.retry, armALadder: pins.arm_a_ladder !== false }));
+  errors[0].push(...keyErrors({ boots, runId, retry: pins.retry, armALadder: pins.arm_a_ladder !== false, devFaults }));
+  errors[0].push(...faultMarkErrors({ boots, devFaults, counted }));
   if (!Number.isInteger(armAReps)) errors[0].push("stage 3: the manifest does not say how many A1 repetitions a boot has (arm_a_repetitions)");
   errors[0].push(...accountErrors({ boots, armAReps: Number.isInteger(armAReps) ? armAReps : null, stopped }));
   errors[0].push(...readinessErrors({ boots, health: pins.health, serviceVersion: sp.service_version, healthUrl: sp.health_url ?? null, startGapMs: pins.health.start_gap_ms * scale }));

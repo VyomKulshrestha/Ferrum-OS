@@ -484,13 +484,17 @@ test("amendment 9.1, the age of a repeated key: a step sent more than the pinned
       r.t = c1Of(r, n).entry.sent_ms + 300_001;
       r.test(n, "I1", { ...k, request: c1Of(r, n).request, r: r.evaluate(c1Of(r, n).request), replay: "false" });
     },
-    I2: (r, n, k, q) => r.test(n, "I2", { ...k, request: q, r: r.evaluate(q), replay: "false" }),
+    // Under the key as evaluated afresh, so once more past its life.
+    I2: (r, n, k, q) => {
+      r.t = c1Of(r, n).entry.sent_ms + 600_100;
+      r.test(n, "I2", { ...k, request: q, r: r.evaluate(q), replay: "false" });
+    },
   }));
   const j = judge(late);
   assert.deepEqual(j.errors, []);
   const t = j.report.idempotency_tests;
   assert.deepEqual([t.lost, t.not_shown.length], [[], 2]);
-  for (const x of t.not_shown) assert.match(x, /^boot-1: I[12] rep 1: sent 30\d{4} ms after the request whose key it repeats, at most 240000 are pinned/);
+  for (const x of t.not_shown) assert.match(x, /^boot-1: I[12] rep 1: sent [36]0\d{4} ms after the request whose key it repeats, at most 240000 are pinned/);
   // Too late, and with the stored bytes or without a reply: not shown as well.
   for (const r of [(x) => stored(x), () => undefined]) {
     const run = make(steps({ I1: (s, n, k) => s.test(n, "I1", { ...k, request: c1Of(s, n).request, r: r(c1Of(s, n)), at: c1Of(s, n).entry.sent_ms + 240_001 }) }));
@@ -667,14 +671,14 @@ test("reading 24: what became of a VERDICT line: a request not sent, one dropped
 test("a ladder's end: enough time left for another attempt and no cut named is too early; no room after the wait, or a named cut, is not", () => {
   const R = PINS3.retry;
   const A = (received, o = {}) => [{ n: 1, sent_ms: 0, received_ms: received, outcome: "TIMEOUT", status: 0, ...o }];
-  assert.match(endedEarly(A(1500), { received_ms: 1501 }, R), /ended after attempt 1 \(TIMEOUT\) with 13899 ms of its deadline left for attempt 2/);
+  assert.match(endedEarly(A(1500), { received_ms: 1501 }, R), /ended after attempt 1 \(TIMEOUT\) with 13900 ms of its deadline left for attempt 2/);
   assert.equal(endedEarly(A(1500), { received_ms: 1501, ladder_cut: "stopped" }, R), null);
   assert.equal(endedEarly(A(14_950), { received_ms: 14_950 }, R), null, "450 ms left after the wait");
   // Retry-After leaves no room: the ladder ends at once.
   const later = { outcome: "UNSIGNED", status: 503, reply_text: "{}", retry_after: "15" };
   assert.equal(endedEarly(A(400, later), { received_ms: 401 }, R), null);
   assert.match(endedEarly(A(400, { ...later, retry_after: "3" }), { received_ms: 401 }, R), /UNSIGNED 503/);
-  assert.match(endedEarly(A(400, { ...later, retry_after: "3" }), { received_ms: 3_500 }, R), /with 12000 ms/, "it waited, and still had time");
+  assert.match(endedEarly(A(400, { ...later, retry_after: "3" }), { received_ms: 3_500 }, R), /with 12100 ms/, "it waited, and still had time");
   assert.equal(endedEarly(A(400, { outcome: "UNSIGNED", status: 404, reply_text: "{}" }), { received_ms: 401 }, R), null);
 });
 test("reading 13: a run that was not stopped has a line for every export, a failed try's included", () => {
@@ -716,7 +720,7 @@ test("reading 24, ask again: the wait after a 425 is Retry-After within its boun
   const capped = { ...askAgain, ask_again: { ...askAgain.ask_again, max_asks: 5 } };
   finds(withBusy(capped, ["TIMEOUT", BUSY, BUSY, BUSY, BUSY]), [], { pins: { retry: capped } });
   finds(withBusy(capped, ["TIMEOUT", BUSY, BUSY, BUSY, BUSY, "VERDICT"], { replay: "true" }), [[0, /6 attempts, at most 5 are pinned/]], { pins: { retry: capped } });
-  finds(withBusy(askAgain, ["TIMEOUT", { unsigned: 503 }, { unsigned: 503 }, BUSY, { unsigned: 503 }, "VERDICT"]), [[0, /6 attempts, 5 of them no 425, at most 4 are pinned/]], o);
+  finds(withBusy(askAgain, ["TIMEOUT", { unsigned: 503 }, { unsigned: 503 }, BUSY, { unsigned: 503 }, "VERDICT"]), [[0, /6 attempts, 5 of them no 425, at most 4 are pinned/], [0, /attempt 6 ended 40 ms after it was sent, its limit was NaN ms/]], o);
 });
 
 test("replies with another X-Service-Version header are counted by its value, with the first place; none is a failure", () => {

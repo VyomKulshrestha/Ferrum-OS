@@ -524,7 +524,8 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           if (manifest.kind === "counted") cannotRun.push(`counted run: ${t}`);
           else R.notes.push(t);
         }
-        for (const e of rows) {
+        // Stage 3 reads every line's mark: stage3.mjs faultMarkErrors.
+        for (const e of stage === "3" ? [] : rows) {
           if (e.kind !== "signer" || e.dev_fault === undefined) continue;
           const nonce = e.request?.nonce ?? null;
           if (manifest.kind === "counted") {
@@ -934,6 +935,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
           runId: manifest.run_id, subject: manifest.subject, finalEvents: s2.finalEvents, pins: PINS3, sp,
           steps: ownExpected.stage3?.idempotency_steps ?? IDEMPOTENCY_STEPS,
           armAReps: manifest.arm_a_repetitions, exportFiles: new Map([...files].filter(([name]) => /^(boot-\d+\/signer_chain(_start)?|signer\/run_end_chain)\.json$/.test(name)).map(([name, bytes]) => [name, sha256hex(bytes)])),
+          devFaults: Array.isArray(manifest.dev_faults) ? manifest.dev_faults : [], counted: manifest.kind === "counted",
           stopped: manifest.stopped !== undefined, scale: R.kind === "mock" ? Math.max(Number(manifest.time_scale) || 1, 0.05) : 1,
         });
         for (const [n, list] of Object.entries(s3.errors)) for (const e of list) fail(Number(n), e);

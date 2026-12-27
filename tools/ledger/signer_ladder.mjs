@@ -19,6 +19,9 @@ export const CUT_STOPPED = "stopped";
 // Another attempt would have run past the owner's silence in S1 or S5
 // (`windowLeft` of runLadder).
 export const CUT_WINDOW = "step_window";
+// A wait that ended late (a busy host) left no time for the attempt it was
+// made for: our side's loss, not the signer's (verifier review 2, B5).
+export const CUT_LATE = "woke_late";
 
 // retry.on_425: an unsigned 425 says that the first request under the key is
 // still open. "ask_again" (pinned; RelicTek accepted it on 26 December 2026): it
@@ -208,7 +211,7 @@ export async function runLadder({
     if (!busy) used++;
     if (used === max || (again && n >= again.max_asks)) break;
     const asked = whole ? retryAfterMs(h) ?? (last.status === 429 ? DEFAULT_429_WAIT_MS : 0) : 0;
-    const until = clock() + (busy ? Math.min(Math.max(asked, again.min_wait_ms), again.max_wait_ms) : Math.max(retry.backoff_ms[used - 1], asked));
+    const until = receivedMs + (busy ? Math.min(Math.max(asked, again.min_wait_ms), again.max_wait_ms) : Math.max(retry.backoff_ms[used - 1], asked));
     // No useful attempt fits after the wait: the ladder ends now.
     if (deadline - until < retry.min_attempt_ms) break;
     // The next attempt, sent at `at`, would run past the step's window.
@@ -223,7 +226,10 @@ export async function runLadder({
     while ((cut = why()) === null && clock() < until) await sleep(Math.min(POLL_MS, until - clock()));
     if (cut) break;
     const room = deadline - clock() - retry.min_attempt_ms;
-    if (room < 0) break;
+    if (room < 0) {
+      cut = CUT_LATE;
+      break;
+    }
     taken = await slot(room);
     // A slot granted too late for a useful attempt counts as none.
     if (!taken.reason && deadline - clock() < retry.min_attempt_ms) taken.reason = CUT_NO_SLOT;

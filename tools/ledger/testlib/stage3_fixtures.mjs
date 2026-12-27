@@ -7,7 +7,8 @@ import { VERDICT_EVENT_TYPES, appendEvent, verdictSummary } from "../chain.mjs";
 import { deriveKey, intentSha256 } from "../idempotency.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { checkStage2 } from "../stage2.mjs";
-import { answerOf, checkStage3 } from "../stage3.mjs";
+import { CUT_BUDGET, CUT_LATE, CUT_NO_SLOT, CUT_STOPPED } from "../signer_ladder.mjs";
+import { AGREEMENTS_DRAFT_LINE, answerOf, checkStage3 } from "../stage3.mjs";
 import { loadPinsStage3, sumsFor } from "../verify_offline.mjs";
 import { Stage2Run, hex, resign, testSigner } from "./stage2_fixtures.mjs";
 
@@ -16,6 +17,8 @@ export const VERSION3 = PINS3.service_version;
 export const BUILD_ID = "build-under-test";
 const REASON = { 200: "POLICY_ALLOW_WITHIN_BOUND", 403: "POLICY_DENY_PREAGREED_TEST_RULE", 423: "AGENT_REVOKED_SLOQ_CASCADE" };
 export const CONFLICT = (a, b) => ({ error: "IDEMPOTENCY_PAYLOAD_CONFLICT", expected_intent_sha256: intentSha256(a), received_intent_sha256: intentSha256(b) });
+// The cuts a ladder can name on any request (step_window has a place of its own).
+export const STAGE3_CUT_NAMES = [CUT_NO_SLOT, CUT_BUDGET, CUT_STOPPED, CUT_LATE];
 export const BAD_KEY = { error: "INVALID_IDEMPOTENCY_KEY" };
 
 export class Stage3Run extends Stage2Run {
@@ -63,7 +66,7 @@ export class Stage3Run extends Stage2Run {
     const reply = resign(this.template, this.signer, (c) => {
       Object.assign(c, {
         payment_hash: request.payment_hash, nonce: request.nonce, decision, reason, subject: request.subject, amount_drops: String(Number(request.amount_drops)),
-        destination: request.destination, a2a_pass_seq: ev.seq, a2a_pass_event_sha256: ev.event_sha256,
+        destination: request.destination, a2a_pass_seq: ev.seq, a2a_pass_event_sha256: ev.event_sha256, issued_at: ev.utc_timestamp,
       });
       c.ledger_bound = { ...c.ledger_bound, max_ledger_index: max, validated_ledger_index: max - 20 };
       this.stage3(c);
@@ -153,7 +156,7 @@ export class Stage3Run extends Stage2Run {
     } catch {}
     const e = {
       kind: "idempotency_test", step, rep, copy, source, line, idempotency_key: key, request, body_sha256: sha256hex(Buffer.from(JSON.stringify(request))), intent_sha256: intentSha256(request),
-      sent_ms: sent, received_ms: sent + 8, timeout_ms: PINS3.retry.deadline_ms, outcome: r.text === null ? "TIMEOUT" : got === null ? "UNSIGNED" : "decision" in got ? "VERDICT" : "SIGNED_NO_DECISION", status: r.status,
+      sent_ms: sent, received_ms: sent + 8, t_ms: sent + 8, timeout_ms: PINS3.retry.deadline_ms, outcome: r.text === null ? "TIMEOUT" : got === null ? "UNSIGNED" : "decision" in got ? "VERDICT" : "SIGNED_NO_DECISION", status: r.status,
       error: r.text === null ? "TimeoutError" : null, replay_header: replay, reply_text: r.text, reply_sha256: r.text === null ? null : sha256hex(Buffer.from(r.text)),
     };
     this.boot(n).harness.push(e);
@@ -317,6 +320,11 @@ export function asStage3Record(files, { expected, edit = () => {} } = {}) {
   }
   const a1 = files.has("arm_a/boot-1/messages.jsonl") ? rows("arm_a/boot-1/messages.jsonl").filter((l) => JSON.parse(l).kind === "verdict").length : 0;
   Object.assign(m, { stage: 3, arm_a_repetitions: a1, node_version: process.versions.node, retry: PINS3.retry, idempotency_tests: { reps: 0, replay_after_revoke: true }, end_export_delay_ms: 0 });
+  if (files.has("signer/agreements.txt")) {
+    const bytes = Buffer.concat([Buffer.from(`${AGREEMENTS_DRAFT_LINE}\n`), files.get("signer/agreements.txt")]);
+    out.set("signer/agreements.txt", bytes);
+    m.agreements_sha256 = sha256hex(bytes);
+  }
   edit(m, out);
   out.set("manifest.json", Buffer.from(JSON.stringify(m, null, 2)));
   out.set("expected.json", Buffer.from(JSON.stringify(expected({ reps: m.repetitions, c1Extra: m.c1_extra, stage: 3 }))));
