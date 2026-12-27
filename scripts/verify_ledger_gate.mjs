@@ -256,6 +256,18 @@ export function stage3StartProblems(P, version = process.versions.node, kind = "
     ...[stage3NodeProblem(version)].filter(Boolean),
   ];
 }
+// With reading 3 on, a record without RelicTek's written agreements fails check
+// 0, so no stage-3 run but a mock one starts without the file. A draft of it is
+// good enough for a development run; stage3CountedProblems refuses it.
+export function stage3AgreementsProblems(file, P) {
+  if (!P.n1_signer_trace) return [];
+  if (!file) return ["stage 3 needs --signer-agreements <file> (RelicTek's written agreements; a draft is good enough for a development run): the record would fail check 0 without it"];
+  try {
+    return fs.readFileSync(file, "utf8").trim() ? [] : [`--signer-agreements ${file} is empty`];
+  } catch (e) {
+    return [`--signer-agreements ${file} cannot be read (${e.code ?? e.message})`];
+  }
+}
 // The DID document the remote signer's key comes from (the kernel holds the
 // same Ed25519 key). The only signer URL a real boot may use is the pins
 // file's verdict_url.
@@ -562,7 +574,7 @@ export class Harness {
       const at = signerAddresses(this.signerUrl, this.stage2Pins, this.mock);
       if (at.problem) throw new Error(`refusing to start: ${at.problem}`);
       if (this.stage3 && !this.mock) {
-        const p = stage3StartProblems(this.stage2Pins, process.versions.node, this.kind);
+        const p = [...stage3StartProblems(this.stage2Pins, process.versions.node, this.kind), ...stage3AgreementsProblems(this.signerAgreements, this.stage2Pins)];
         if (p.length) throw new Error(`refusing to start: ${p.join("; ")}`);
       }
       if (!this.mock && !this.stage2Pins.pinned) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file)} has SHA-256 ${this.stage2Pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
@@ -3469,7 +3481,8 @@ export function planRun(o) {
   const { hisSigner, chainUrl, problem } = signerAddresses(signerUrl, P, mock);
   if (problem) problems.push(problem);
   if (stage === 3) {
-    if (!mock) problems.push(...stage3StartProblems(P, process.versions.node, o.kind));
+    // A counted run's own preflight asks for the final file.
+    if (!mock) problems.push(...stage3StartProblems(P, process.versions.node, o.kind), ...(o.kind === "counted" ? [] : stage3AgreementsProblems(o.signerAgreements, P)));
   } else {
     if (!mock && !P.pinned) problems.push(`${path.relative(REPO, P.file)} has SHA-256 ${P.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
     if (!mock && P.ledger_margin === null) problems.push("pins_stage2.json has no integer ledger_margin");

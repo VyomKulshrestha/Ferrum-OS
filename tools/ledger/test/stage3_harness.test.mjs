@@ -481,9 +481,10 @@ test("a run that is no dry run is refused while a pin is null, with another pins
   const dev = { mock: false, stage: 3, runId: "dev-x-a1b2c3", out, signerUrl: P.verdict_url };
   await assert.rejects(new Harness({ ...dev, testStage3Pins: { ...P, nulls: ["health_url"] } }).setup(), /refusing to start: .*does not pin health_url yet/);
   assert.ok(!fs.existsSync(out));
-  // With the pins as they are, a development run gets as far as the key file it
-  // was not given; a counted one is stopped by the genesis before that.
-  dev.testStage3Pins = P;
+  // A development run gets as far as the key file it was not given; a counted
+  // one is stopped by the genesis before that.
+  Object.assign(dev, { testStage3Pins: P, signerAgreements: path.join(tmp, "dev_draft.txt") });
+  fs.writeFileSync(dev.signerAgreements, "DRAFT. Not final.\n");
   await assert.rejects(new Harness({ ...dev, kind: "development" }).setup(), /a remote signer needs --harness-key-file/);
   await assert.rejects(new Harness({ ...dev, kind: "counted" }).setup(), /refusing to start: .*does not pin genesis_sha256 yet/);
   assert.ok(!fs.existsSync(out));
@@ -495,6 +496,22 @@ test("a run that is no dry run is refused while a pin is null, with another pins
   assert.deepEqual([nulls({}), nulls({ genesis_sha256: null }), nulls({ health_url: null }), nulls({ build_identity: null })], [[], ["genesis_sha256"], ["health_url"], ["build_identity", "build_id_claim", "build_id"]]);
   fs.writeFileSync(alt, JSON.stringify({ ...JSON.parse(fs.readFileSync(P.file, "utf8")), ledger_margin: 21 }));
   assert.equal(loadStage3Pins(alt).pinned, false);
+});
+
+test("a development run is refused without an agreements file, with an empty one or one that cannot be read; a draft is enough; a mock run needs none", async () => {
+  const P = stage3Pins(), file = (name, text) => (fs.writeFileSync(path.join(tmp, name), text), path.join(tmp, name));
+  const draft = file("dev_agreements.txt", "DRAFT. Not final.\n");
+  const o = { mock: false, stage: 3, kind: "development", runId: "dev-x-a1b2c3", out: path.join(tmp, "never2"), signerUrl: P.verdict_url, boots: 1, reps: 1, c1Extra: 0, armAReps: 1 };
+  for (const [signerAgreements, re] of [[undefined, /needs --signer-agreements <file>/], [null, /needs --signer-agreements <file>/], [file("dev_empty.txt", " \n"), /is empty/], [path.join(tmp, "none.txt"), /cannot be read \(ENOENT\)/], [tmp, /cannot be read/]]) {
+    await assert.rejects(new Harness({ ...o, signerAgreements }).setup(), (e) => /^refusing to start: /.test(e.message) && re.test(e.message), String(re));
+    assert.ok(planRun({ ...o, signerAgreements }).problems.some((p) => re.test(p)), String(re));
+  }
+  assert.ok(!planRun({ ...o, signerAgreements: draft }).problems.some((p) => /agreements/.test(p)));
+  await assert.rejects(new Harness({ ...o, signerAgreements: draft }).setup(), /a remote signer needs --harness-key-file/);
+  assert.ok(!planRun({ ...o, mock: true, signerUrl: "http://127.0.0.1:0/api/v2/sir/verdict" }).problems.some((p) => /agreements/.test(p)));
+  // With reading 3 off the record needs no such file.
+  assert.ok(!planRun({ ...o, testStage3Pins: { ...P, n1_signer_trace: false } }).problems.some((p) => /agreements/.test(p)));
+  assert.ok(!fs.existsSync(o.out));
 });
 
 test("the counted preflight refuses every override and what is not settled", () => {
@@ -542,7 +559,8 @@ test("run ids, subjects, URLs, faults and the launch bound follow the stage", ()
 });
 
 test("--plan for stage 3: its own banner, and what is missing; nothing contacted", () => {
-  const o = { testStage3Pins: { ...stage3Pins(), genesis_sha256: null, nulls: ["genesis_sha256"] }, stage: 3, runId: "dev-plan-a1b2c3", out: path.join(tmp, "plan"), boots: 3, reps: 20, c1Extra: 100, armAReps: 20, kind: "development", signerUrl: stage3Pins().verdict_url, image: path.join(tmp, "none.bin") };
+  const o = { testStage3Pins: { ...stage3Pins(), genesis_sha256: null, nulls: ["genesis_sha256"] }, stage: 3, runId: "dev-plan-a1b2c3", out: path.join(tmp, "plan"), boots: 3, reps: 20, c1Extra: 100, armAReps: 20, kind: "development", signerUrl: stage3Pins().verdict_url, image: path.join(tmp, "none.bin"), signerAgreements: path.join(tmp, "plan_draft.txt") };
+  fs.writeFileSync(o.signerAgreements, "DRAFT. Not final.\n");
   const p = planRun(o);
   const text = p.lines.join("\n");
   assert.match(text, /^stage-3 run dev-plan-a1b2c3: .*stage 3/);
