@@ -56,6 +56,7 @@ import { checkRetry, maxRequests, unsignedBody } from "../tools/ledger/signer_la
 import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
 import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
 import { isRemoteStage } from "../tools/ledger/stage.mjs";
+import { optionProblems } from "../tools/ledger/harness_options.mjs";
 import { BAD_KEY_CODE, MALFORMED_FAULT, buildClaimOf, contractViolation, unpinnedValues, versionHeaderOf } from "../tools/ledger/stage3.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
@@ -292,6 +293,7 @@ export function signerAddresses(signerUrl, P, mock) {
   const other = mock ? [["chain", chainUrl], ["health", healthUrl]].find(([, u]) => u && !/^http:\/\/127\.0\.0\.1:\d+\//.test(u)) : null;
   return { base, hisSigner, chainUrl, healthUrl, problem: other ? `the ${other[0]} URL ${other[1]} is not on loopback, and a mock run (--mock) uses loopback only` : null };
 }
+const LOOPBACK_URL_RE = /^http:\/\/127\.0\.0\.1:\d+\//;
 const urlRule = (mock, stage) => (mock ? `a mock run (--mock) may use only a signer on http://127.0.0.1, with stage ${stage}'s path /api/v${Number(stage) === 3 ? 2 : 1}/sir/verdict` : `a real boot may use only ${remotePins(stage).verdict_url}`);
 
 // Each stage has its own subjects, ferrum-s<stage>-<run id>-agent, so no run
@@ -3595,6 +3597,9 @@ export function liveHarness(runId, now = Date.now()) {
 // The stage must be given: run ids of stages 2 and 3 look the same, and each
 // stage has its own subject (stage 3 review, A2). If the export shows the run's
 // subject of the other stage as revoked, the tool refuses and names it.
+//
+// signerUrl (host review 2, A2): a loopback signer, or `mock`, keeps the whole
+// call on loopback. plan: say what would be done, contact nothing, write nothing.
 export async function restoreSubject(o) {
   const say = (exit, outcome, logDir = null) => ({ exit, outcome, logDir });
   const runId = o.runId;
@@ -3604,7 +3609,7 @@ export async function restoreSubject(o) {
   const subject = subjectFor(runId, stage);
   const live = liveHarness(runId);
   if (live.alive) return say(2, `refused: the harness of run ${runId} is alive (pid ${live.pid}, started ${live.process_start}, its marker refreshed ${Math.round(live.age_ms / 1000)} s ago); stop it with its stop file first`);
-  const mock = !!o.mock;
+  const mock = !!o.mock || LOOPBACK_URL_RE.test(String(o.signerUrl ?? "").trim());
   const signerUrl = String(o.signerUrl ?? remotePins(stage).verdict_url).trim();
   if (!remoteSignerUrlOk(signerUrl, mock, stage)) return say(2, `refused: signer URL ${signerUrl}: ${urlRule(mock, stage)}`);
   const P = (stage === 3 ? o.testStage3Pins : o.testStage2Pins) ?? remotePins(stage);
@@ -3614,6 +3619,7 @@ export async function restoreSubject(o) {
   if (!o.harnessKeyFile) return say(2, "refused: no --harness-key-file");
   const secret = fs.readFileSync(o.harnessKeyFile, "utf8").trim();
   if (secret.length < 16) return say(2, "refused: the harness key file does not hold a key");
+  if (o.plan) return say(0, `plan only, nothing was contacted: it would read the chain at ${at.chainUrl} and, if the last revoke-or-restore event of ${subject} is a revoke, send one keyed restore of it to ${signerUrl}`);
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "z").toLowerCase();
   const logDir = path.resolve(o.logDir ?? path.join(REPO, "target", "ledger-restores", `${runId}-${stamp}`));
   fs.mkdirSync(logDir, { recursive: true });
@@ -3812,6 +3818,12 @@ export async function runHarness(o) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Before anything else: an argument the harness does not know is refused.
+  const wrong = optionProblems(process.argv.slice(2));
+  if (wrong.length) {
+    console.error(`harness: refused, nothing was started or contacted:\n- ${wrong.join("\n- ")}`);
+    process.exit(2);
+  }
   if (process.argv.includes("--refetch")) {
     try {
       await refetch(path.resolve(arg("--refetch")));
@@ -3830,7 +3842,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     } catch {}
     const redact = (t) => (secret ? String(t).split(secret).join("[REDACTED]") : String(t));
     try {
-      const r = await restoreSubject({ runId: arg("--restore-subject"), stage: arg("--stage"), harnessKeyFile: arg("--harness-key-file") ?? null, out: arg("--out") ?? null });
+      const r = await restoreSubject({ runId: arg("--restore-subject"), stage: arg("--stage"), harnessKeyFile: arg("--harness-key-file") ?? null, mock: process.argv.includes("--mock"), plan: process.argv.includes("--plan"), signerUrl: arg("--signer-url"), signerDid: arg("--signer-did") });
       console.log(redact(`restore-subject: ${r.outcome}${r.logDir ? `\nlog: ${r.logDir}` : ""}`));
       process.exit(r.exit);
     } catch (e) {
@@ -3840,10 +3852,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   }
   const mock = process.argv.includes("--mock");
   const cliStage = arg("--stage", arg("--signer-url") ? "2" : "1");
-  if (!["1", "2", "3"].includes(cliStage)) {
-    console.error(`harness: --stage must be 1, 2 or 3, not ${cliStage}`);
-    process.exit(2);
-  }
   const runId = arg("--run-id", defaultRunId(mock, new Date(), arg("--signer-url") && cliStage === "1" ? 2 : Number(cliStage)));
   const o = {
     mock, runId,
@@ -3930,9 +3938,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.error(`harness: refusing to start a counted run:\n- ${problems.join("\n- ")}`);
       process.exit(2);
     }
-  } else if (o.kind !== "development") {
-    console.error(`harness: --kind must be development or counted, not ${o.kind}`);
-    process.exit(2);
   }
   // Nothing the harness prints may carry the remote signer's harness key.
   let secret = null;

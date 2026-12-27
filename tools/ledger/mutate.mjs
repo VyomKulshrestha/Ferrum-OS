@@ -26,6 +26,7 @@ const DEVELOPMENT3 = ["tools/ledger/test/stage3_development.test.mjs"];
 const LADDER3 = ["tools/ledger/test/stage3_ladder.test.mjs"];
 const H = "scripts/verify_ledger_gate.mjs", LADDER = "tools/ledger/signer_ladder.mjs";
 const harness3 = (names) => [`--test-name-pattern=^(${names})`, "tools/ledger/test/stage3_harness.test.mjs"];
+const start3 = (names) => [`--test-name-pattern=^(${names})`, "tools/ledger/test/stage3_start.test.mjs"];
 const COUNTED3 = harness3("with counted runs switched on|a counted start with any pin");
 // [id, name, file, from, to, tests]; tests: what `node --test` is given, the
 // constructed bad records if absent.
@@ -243,6 +244,13 @@ export const MUTATIONS = [
   ["m202", "counted: no development fault", H, "if (o.devFaults?.length) p.push(", "if (false) p.push(", COUNTED3],
   ["m203", "counted: the pinned boot image", H, "if (C.boot_image_sha256 && img !== C.boot_image_sha256) problems.push(", "if (false) problems.push(", COUNTED3],
   ["m204", "counted: the commit's own code", H, "if (dirty) problems.push(", "if (false) problems.push(", COUNTED3],
+  // ---- the second reviews of host side and verifier, 27 December 2026. The
+  // tests of what refuses a start run under testlib/loopback_guard.mjs.
+  ["m205", "command line: an unknown option is refused", H, "if (wrong.length) {", "if (false) {", start3("A1: refused before anything else: --plann")],
+  ["m206", "command line: an option without its value is refused", "tools/ledger/harness_options.mjs", "if (v === undefined || v === \"\" || DASH.test(v)) {", "if (false) {", start3("A1: ")],
+  ["m207", "restore: a loopback signer keeps the call on loopback", H, "const mock = !!o.mock || LOOPBACK_URL_RE.test(String(o.signerUrl ?? \"\").trim());", "const mock = !!o.mock;", start3("A2: ")],
+  ["m208", "restore: --plan sends nothing", H, "if (o.plan) return say(0", "if (false) return say(0", start3("A2: --plan")],
+  ["m209", "restore: the command line's --signer-url is used", H, "signerUrl: arg(\"--signer-url\"), signerDid", "signerDid", start3("A2: a loopback signer")],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {

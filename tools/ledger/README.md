@@ -27,8 +27,10 @@ Node 26 built-ins only (`node:crypto` has Ed25519, ML-DSA-87 and RIPEMD-160); no
 | `idempotency.mjs`, `signer_transport.mjs`, `signer_ladder.mjs` | Stage 3: the key of a verdict request, one HTTP request on a connection of its own, and the retry ladder the relay and arm A share. |
 | `pins_stage2.json`, `pins_stage3.json` | The signer pins and switches of stages 2 and 3. Stage 3's is a draft with null values. |
 | `testlib/record_edits.mjs` | Record edits the tests use to build bad records. |
+| `testlib/loopback_guard.mjs` | Preloaded into the harness processes the tests start: refuses and names every connection that is not loopback. |
 | `../../scripts/lib/qemu_ledger.mjs` | The isolated QEMU launcher of 14.3. |
 | `../../scripts/verify_ledger_gate.mjs` | The harness: schedule, operator commands with confirmation, relay, stand-in, record, verifier, the fetch before publication. |
+| `harness_options.mjs` | The harness's command line as a table: what each option takes, and what is refused. |
 | `standin/did.json` | The stand-in's public keys (RelicTek's DID document shape). Pinned by hash in `pins.json`. |
 
 ## How to run
@@ -58,6 +60,10 @@ node scripts/verify_ledger_gate.mjs --mock --stage 3 [--boots 3] [--reps 2] [--c
 # after a run was killed with its subject revoked at the signer: restore it (the stage must be given, because
 # run ids of stages 2 and 3 look the same; exit 0 restored, 1 not revoked, 2 refused, 3 chain unreadable, 4 not confirmed)
 node scripts/verify_ledger_gate.mjs --restore-subject <run id> --stage <2|3> --harness-key-file <file>
+#   that line acts on the live service; with --plan it says what it would do and contacts nothing; with
+#   --signer-url http://127.0.0.1:<port>/... (and --signer-did, with or without --mock) it stays on loopback
+# every argument is checked first: an unknown option, a missing value, a number that is none or an option given
+# twice ends the command with exit 2 before anything is started or contacted
 # harness against a kernel image (needs Engineer B's image and XRPL Testnet)
 node scripts/verify_ledger_gate.mjs --image <bootimage-ferrumos.bin> --kind development
 # development: the real image under QEMU against the mock ledger, no network (record kind "mock", never counted)
