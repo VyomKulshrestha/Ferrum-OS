@@ -148,11 +148,14 @@ const isSubject = (s) => typeof s === "string" && s.length >= 1 && s.length <= 1
 // the X-Attempt-Number as a number, or null).
 export const IDEMPOTENCY_DEFAULTS = Object.freeze({
   // A second request while the first under its key is open: "wait_then_425" (up
-  // to in_flight_wait_ms for the same bytes, then an unsigned 425 with
-  // Retry-After: 1; the two mails give 750 ms and 2.5 s), "wait" without a limit,
-  // "425" at once, or "evaluate_twice" (a fault).
+  // to in_flight_wait_ms for the same bytes, looking for them every
+  // in_flight_poll_ms, then an unsigned 425 with Retry-After: 1; the deployed
+  // service waits 2.5 s and polls every 100 ms, RelicTek's mail of 26 December
+  // 2026, 22:02 UTC), "wait" without a limit, "425" at once, or
+  // "evaluate_twice" (a fault).
   in_flight: "wait_then_425",
-  in_flight_wait_ms: 750,
+  in_flight_wait_ms: 2_500,
+  in_flight_poll_ms: 100,
   ttl_ms: 300_000, // how long a stored reply is kept; after it, a new evaluation
   missing_key: "400", // a verdict request without the header: "400", or "evaluate" as in 2.3.0
   replay_checks_revocation: false, // true: a stored allow for a subject revoked since is evaluated again
@@ -537,9 +540,7 @@ export class StandinSigner {
       waitedFrom ??= performance.now();
       const left = O.in_flight_wait_ms - (performance.now() - waitedFrom);
       if (left <= 0) return this.inFlight(key);
-      let timer;
-      await Promise.race([have.open, new Promise((r) => (timer = setTimeout(r, left)))]);
-      clearTimeout(timer);
+      await new Promise((r) => setTimeout(r, Math.min(O.in_flight_poll_ms, left)));
     }
 
     let done;

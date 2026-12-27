@@ -184,7 +184,30 @@ test("by default a retry waits a little for the open request and gets its bytes,
     }
     assert.equal(s.events(b.nonce), 1);
   }
-  assert.deepEqual([IDEMPOTENCY_DEFAULTS.in_flight, IDEMPOTENCY_DEFAULTS.in_flight_wait_ms], ["wait_then_425", 750]);
+  const D = IDEMPOTENCY_DEFAULTS;
+  assert.deepEqual([D.in_flight, D.in_flight_wait_ms, D.in_flight_poll_ms], ["wait_then_425", 2500, 100]);
+});
+
+test("as deployed: the 425 comes after 2.5 s, and a reply stored in between is found at the next poll", async (t) => {
+  for (const [late, status, from, to] of [[4_000, 425, 2_490, 3_000], [1_000, 200, 900, 1_400]]) {
+    const s = await up(t, { process_late: (_b, { attempt }) => (attempt === 1 ? late : 0) });
+    const b = requestBody(), k = keyFor(b);
+    const first = s.post(b, k);
+    await sleep(60);
+    const t0 = performance.now(), r = await s.post(b, k, { attempt: 2 }), took = performance.now() - t0;
+    assert.equal(r.status, status);
+    assert.ok(took >= from && took < to, `${took} ms`);
+    assert.equal((await first).status, 200);
+    assert.equal(s.events(b.nonce), 1);
+  }
+  // A longer poll finds the same reply later: the wait is a poll and no signal.
+  const s = await up(t, { process_late: (_b, { attempt }) => (attempt === 1 ? 300 : 0), in_flight_poll_ms: 900 });
+  const b = requestBody(), k = keyFor(b), first = s.post(b, k);
+  await sleep(60);
+  const t0 = performance.now();
+  assert.equal((await s.post(b, k, { attempt: 2 })).status, 200);
+  assert.ok(performance.now() - t0 >= 890);
+  await first;
 });
 
 test("one transaction: the reply is in the store when the event is in the chain; a crash before the commit leaves neither, and the retry is evaluated once", async (t) => {
