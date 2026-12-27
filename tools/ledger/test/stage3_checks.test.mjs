@@ -89,7 +89,7 @@ test("reading 24, check 0: one line asked twice is two requests with one key", (
 test("reading 24, check 0: more attempts than pinned, and a ladder that went on after a signed reply or a 404", () => {
   const x = stage3Input(honest);
   const errors = keyErrors({ ...x, retry: { ...PINS3.retry, attempt_timeouts_ms: [1500, 3000, 5000] } });
-  assert.ok(errors.length && errors.every((e) => /4 attempts, at most 3 are pinned/.test(e)), errors.join("\n"));
+  assert.ok(errors.length && errors.every((e) => /4 attempts, 4 of them no 425, at most 3 are pinned/.test(e)), errors.join("\n"));
   finds(make({ inBoot: (r, n) => r.ask(n, { path: [{ unsigned: 404 }, "VERDICT"] }) }), [[0, /attempt 2 was sent after attempt 1 ended with UNSIGNED 404, which ends the ladder/]]);
   finds(make({ inBoot: (r, n) => r.ask(n, { path: ["SIGNED", "VERDICT"] }) }), [[0, /ended with SIGNED_NO_DECISION 429/], [6, /reading 28/]]);
 });
@@ -691,19 +691,21 @@ test("the steps named in the report's first line", () => {
 // ---- a 425 under the pinned mode -----------------------------------------------------------
 
 const BUSY = { unsigned: 425, json: { error: "IDEMPOTENCY_IN_FLIGHT" }, after: "1" };
-const askAgain = { ...PINS3.retry, on_425: "ask_again" };
+// The pinned mode, and the one not in use.
+const askAgain = PINS3.retry, asAttempt = { ...PINS3.retry, on_425: "attempt" };
 const withBusy = (retry, path, o = {}) => honestRun3({ signer, retry, hooks: { inBoot: (r, n) => (r.made[n].x = r.ask(n, { path, ...o })) } });
-test("reading 24: a 425 uses up an attempt under the agreed mode; the same lines fail under the other, and the other way round", () => {
+test("reading 24: a 425 uses up no attempt under the pinned mode; the same lines fail under the other, and the other way round", () => {
   const four = ["TIMEOUT", BUSY, BUSY, BUSY], seven = ["TIMEOUT", BUSY, BUSY, BUSY, BUSY, BUSY, "VERDICT"];
-  finds(withBusy(PINS3.retry, four, { evaluated: 1 }), []);
-  finds(withBusy(askAgain, seven, { replay: "true" }), [], { pins: { retry: askAgain } });
+  assert.equal(askAgain.on_425, "ask_again");
+  finds(withBusy(asAttempt, four, { evaluated: 1 }), [], { pins: { retry: asAttempt } });
+  finds(withBusy(askAgain, seven, { replay: "true" }), []);
   // Seven requests are three too many where a 425 is an attempt.
-  finds(withBusy(askAgain, seven, { replay: "true" }), [[0, /7 attempts, at most 4 are pinned/], [0, /attempt [34] had a time limit of 3000 ms, the pinned ladder gives 5000 ms/]]);
+  finds(withBusy(askAgain, seven, { replay: "true" }), [[0, /7 attempts, at most 4 are pinned/], [0, /attempt [34] had a time limit of 3000 ms, the pinned ladder gives 5000 ms/]], { pins: { retry: asAttempt } });
   // Four are too few where it is none: the ladder had time to ask again.
-  finds(withBusy(PINS3.retry, four), [[0, /attempt [34] had a time limit of 5000 ms, the pinned ladder gives 3000 ms/], [0, /the ladder ended after attempt 4 \(UNSIGNED 425\) with \d+ ms of its deadline left/]], { pins: { retry: askAgain } });
+  finds(withBusy(asAttempt, four), [[0, /attempt [34] had a time limit of 5000 ms, the pinned ladder gives 3000 ms/], [0, /the ladder ended after attempt 4 \(UNSIGNED 425\) with \d+ ms of its deadline left/]]);
 });
 test("reading 24, ask again: the wait after a 425 is Retry-After within its bounds, asks have a cap, other failures still use up the four attempts", () => {
-  const o = { pins: { retry: askAgain } };
+  const o = {};
   const soon = withBusy(askAgain, ["TIMEOUT", BUSY, "VERDICT"], { replay: "true" });
   finds(soon, [], o);
   soon.made[1].x.attempts[1].received_ms += 300;

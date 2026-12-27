@@ -12,6 +12,7 @@ import path from "node:path";
 import { RelayClient } from "../agent_mock.mjs";
 import { deriveKey } from "../idempotency.mjs";
 import { NOT_SENT_REASONS, Relay, SignerPacer, isNetworkError } from "../relay.mjs";
+import { silenceEntries } from "../silence.mjs";
 import { signerFetch } from "../signer_transport.mjs";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
 import { addressFromAccountId } from "../xrpl.mjs";
@@ -21,7 +22,7 @@ const dest = addressFromAccountId(crypto.randomBytes(20));
 const rnd = (n) => crypto.randomBytes(n).toString("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RUN_ID = "test-0a1b2c";
-// A 425 that uses up no attempt, for the test of that mode.
+// A 425 that uses up no attempt, as pinned, with shorter waits.
 const ASK = { on_425: "ask_again", ask_again: { min_wait_ms: 100, max_wait_ms: 200, max_asks: 12 } };
 const RETRY = { attempt_timeouts_ms: [250, 600, 1200], backoff_ms: [20, 40], deadline_ms: 2500, min_attempt_ms: 50, retry_statuses: [425, 429, 500, 502, 503, 504], new_connection: true };
 let keys;
@@ -54,12 +55,14 @@ async function server(t, answer) {
       answer(++n, req, res);
     });
   });
+  let connections = 0;
+  s.on("connection", () => connections++);
   await new Promise((r) => s.listen(0, "127.0.0.1", r));
   t.after(() => {
     s.closeAllConnections();
     return new Promise((r) => s.close(() => r()));
   });
-  return { url: `http://127.0.0.1:${s.address().port}/v`, seen };
+  return { url: `http://127.0.0.1:${s.address().port}/v`, seen, connections: () => connections };
 }
 async function relayUp(t, signerUrl, o = {}) {
   const log = [], results = [];
@@ -276,6 +279,44 @@ test("the agent's restore: a new connection, one try, no key; a failed path is n
   assert.deepEqual(x.of("signer").map((e) => [e.request.action, e.status]), [["restore", 401], ["restore", 0]]);
   assert.equal(x.of("relay_internal_error").length + x.of("signer_attempt").length, 0);
   await assert.rejects(signerFetch("http://127.0.0.1:9/v", { timeoutMs: 1000 }), (e) => isNetworkError(e) && e.code === "ECONNREFUSED" && /ECONNREFUSED/.test(e.message));
+});
+
+const busy = (_n, _q, res) => (res.writeHead(425, { "retry-after": "1" }), res.end('{"error":"IDEMPOTENCY_IN_FLIGHT"}'));
+
+test("425, ask again: every ask opens a connection of its own, takes a pacer slot and has a line; for the harness and the silence rule they are one request", async (t) => {
+  const s = await server(t, busy);
+  const x = await relayUp(t, s.url, { retry: { ...RETRY, ...ASK }, pacer: new SignerPacer() });
+  const c = await x.connect();
+  assert.equal((await ask(c, fresh())).line, "ERR UNSIGNED 425");
+  const A = x.of("signer_attempt");
+  assert.equal(A.length, 12, "the cap");
+  assert.equal(s.connections(), 12);
+  assert.deepEqual([new Set(A.map((a) => a.local_port)).size, x.relay.pacer.taken, x.relay.pacer.byWhat.verdict], [12, 12, 12]);
+  assert.deepEqual(s.seen.map((q) => [q.headers["x-attempt-number"], q.headers["x-idempotency-key"]]), A.map((a, i) => [String(i + 1), A[0].idempotency_key]));
+  assert.ok(A.at(-1).received_ms - A[0].sent_ms <= RETRY.deadline_ms);
+  assert.deepEqual([x.of("signer").length, x.of("signer")[0].attempts, x.of("missing_verdict").length, x.results.length], [1, 12, 1, 1]);
+  const E = silenceEntries(x.log);
+  assert.deepEqual(E.map((e) => [e.sent_ms, e.signed]), [[A[0].sent_ms, false]]);
+});
+
+test("425, ask again: a budget spent, a stop and a silent signer each end a run of asks at the next one", async (t) => {
+  const s = await server(t, busy);
+  const retry = { ...RETRY, ...ASK };
+  let hits = 0;
+  const x = await relayUp(t, s.url, { retry, pacer: new SignerPacer({ budget: 5, onBudget: () => hits++ }) });
+  assert.equal((await ask(await x.connect(), fresh())).line, "ERR UNSIGNED 425");
+  assert.deepEqual([s.seen.length, x.relay.pacer.taken, hits], [5, 5, 1]);
+  assert.deepEqual([x.of("signer")[0].attempts, x.of("signer")[0].ladder_cut, x.of("missing_verdict")[0].reason_code], [5, "request_budget", "RELAY_LADDER_CUT"]);
+  for (const [end, cut] of [[(r) => r.stop(), "stopped"], [(r) => (r.signerSilent = true), "signer silent"]]) {
+    const y = await relayUp(t, s.url, { retry, pacer: new SignerPacer() });
+    const p = ask(await y.connect(), fresh());
+    while (y.of("signer_attempt").length < 3) await sleep(5);
+    const n = y.of("signer_attempt").length;
+    await end(y.relay);
+    assert.equal((await p).line, "ERR UNSIGNED 425");
+    assert.equal(y.of("signer")[0].ladder_cut, cut);
+    assert.ok(y.of("signer_attempt").length <= n + 1);
+  }
 });
 
 test("a first request the service commits late: with a 425 as an attempt the guest gets none, asked again it gets the stored verdict; one event either way", async (t) => {

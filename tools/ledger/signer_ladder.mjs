@@ -21,11 +21,12 @@ export const CUT_STOPPED = "stopped";
 export const CUT_WINDOW = "step_window";
 
 // retry.on_425: an unsigned 425 says that the first request under the key is
-// still open. "attempt" (the default, and what is agreed with RelicTek): it uses
-// up an attempt like a 503. "ask_again": it uses up none; the ladder waits for
-// Retry-After within the bounds of retry.ask_again and asks again under the same
-// key, each request with its own number, line and pacer slot, until the deadline
-// or max_asks requests in all.
+// still open. "ask_again" (pinned; RelicTek accepted it on 26 December 2026): it
+// uses up no attempt; the ladder waits for Retry-After within the bounds of
+// retry.ask_again and asks again under the same key, each request with its own
+// connection, number, line and pacer slot, until the deadline or max_asks
+// requests in all. "attempt" (not in use, and what a block without on_425 means):
+// it uses up an attempt like a 503.
 const ASK_AGAIN = "ask_again";
 // The most requests one ladder can make.
 export const maxRequests = (retry) => (retry.on_425 === ASK_AGAIN ? retry.ask_again.max_asks : retry.attempt_timeouts_ms.length);

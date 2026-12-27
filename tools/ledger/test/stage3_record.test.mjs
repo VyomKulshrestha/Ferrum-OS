@@ -29,9 +29,11 @@ const rows = (files, name) => (files.get(name)?.toString("utf8") ?? "").split("\
 
 // A ladder short enough for a test: attempts at 0, 0.62, 1.66 and 2.92 s, all
 // over by 4.1 s. A slow host may time a first attempt out by itself; it is then
-// answered on the second, which no test here counts against anything.
-const RETRY = { attempt_timeouts_ms: [600, 1000, 1200, 1200], backoff_ms: [20, 40, 60], deadline_ms: 4100, min_attempt_ms: 100, retry_statuses: [425, 429, 500, 502, 503, 504], new_connection: true };
-const AFTER_THIRD = 1_900; // attempt 3 is open
+// answered on the second, which no test here counts against anything. As pinned, a
+// 425 uses up no attempt; the service's wait before one is as short as the ladder.
+const RETRY = { attempt_timeouts_ms: [600, 1000, 1200, 1200], backoff_ms: [20, 40, 60], deadline_ms: 4100, min_attempt_ms: 100, retry_statuses: [425, 429, 500, 502, 503, 504], new_connection: true, on_425: "ask_again", ask_again: { min_wait_ms: 100, max_wait_ms: 600, max_asks: 12 } };
+const IN_FLIGHT = { in_flight_wait_ms: 700, in_flight_poll_ms: 50 };
+const AFTER_THIRD = 2_100; // attempt 3 is open
 const AFTER_LADDER = 4_700;
 const quick = (o = {}) => ({ ...stage3Pins(), retry: RETRY, health: { ...stage3Pins().health, interval_ms: 20 }, idempotency_tests: { reps: 1, replay_after_revoke: true }, ...o });
 const small = (...ids) => ({ supplementary: false, skipArmA: true, skipAttempts: ATTEMPTS.map((a) => a.id).filter((id) => !ids.includes(id)) });
@@ -79,7 +81,7 @@ async function dryRun(name, targets, { service = {}, expected = () => false, clo
       a?.before?.({ h, signer: m.signer });
       return a?.refuse ?? false;
     },
-    idempotency: { process_late: rule("late"), event_without_reply: rule("cut"), lose_reply: rule("lose"), ...service },
+    idempotency: { ...IN_FLIGHT, process_late: rule("late"), event_without_reply: rule("cut"), lose_reply: rule("lose"), ...service },
   });
   const out = path.join(REPO, "target", "ledger-runs", `test-stage3-record-${name}`);
   let error = null, r = null;
@@ -179,6 +181,7 @@ test("requests that fail on the first attempts and are answered later: nothing l
     { at: "C5|1|0", path: [{ refuse: "429" }] },
     { at: "C6|1|0", path: [{ refuse: { unsigned: 503 } }] },
     { at: "C15|1|0", nth: 2, path: [{ refuse: { unsigned: 503 } }, HANG] },
+    { at: "C8|1|0", path: Array(5).fill({ refuse: { unsigned: 425 } }) }, // more asks than there are attempts
     { at: "S1|1|0", path: [LOSE] },
     { at: "A1", path: [LOSE] },
   ];
@@ -200,6 +203,7 @@ test("requests that fail on the first attempts and are answered later: nothing l
     ["C5", 2, "429 VERDICT", "false"],
     ["C6", 2, "503 VERDICT", "false"],
     ["C15", 3, "503 TIMEOUT VERDICT", "false"],
+    ["C8", 6, "425 425 425 425 425 VERDICT", "false"],
     ["S1", 2, "TIMEOUT VERDICT", "true"],
     ["A1", 2, "TIMEOUT VERDICT", "true"],
   ]);

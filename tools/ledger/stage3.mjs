@@ -367,9 +367,9 @@ export function answerOf(e) {
   return { line: `OK ${e.status} ${Buffer.byteLength(jcs)} ${sig.toString("hex")}`, payload: jcs };
 }
 
-// An unsigned 425 under the pins' other mode (retry.on_425 "ask_again"): the
-// request is asked again and no attempt is used up. Under the agreed mode it is
-// an attempt like any other. slotOf: the attempts used up before the i-th line,
+// An unsigned 425 under the pinned mode (retry.on_425 "ask_again"): the request
+// is asked again and no attempt is used up. Under the mode "attempt" it is an
+// attempt like any other. slotOf: the attempts used up before the i-th line,
 // which choose its time limit and the wait after it.
 const isAsk = (a, retry) => retry?.on_425 === "ask_again" && a.outcome === "UNSIGNED" && a.status === 425;
 const slotOf = (A, i, retry) => A.slice(0, i).filter((a) => !isAsk(a, retry)).length;

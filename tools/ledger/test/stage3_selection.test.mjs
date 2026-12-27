@@ -190,12 +190,14 @@ test("the pins files: the two published ones are unchanged, stage 3's is the pin
   assert.equal(sha256, PINNED_PINS_STAGE3_SHA256);
   assert.ok(!fs.readFileSync(DEFAULT_PINS_STAGE3).includes(0x0d), "LF line ends");
   // RelicTek's answers of 26 December 2026: the four addresses of service 2.4.0,
-  // no build identity beyond the version, and a new chain whose genesis is not known.
+  // no build identity beyond the version, and a new chain with a genesis of its own.
   assert.deepEqual([P3.verdict_url, P3.health_url, P3.chain_url, P3.did_url], [
     "https://relicagentarmor.com/api/v2/sir/verdict", "https://relicagentarmor.com/api/v2/sir/health", "https://relicagentarmor.com/api/v2/a2a/pass?format=raw&download=1", "https://relicagentarmor.com/.well-known/did.json"]);
   assert.deepEqual([P3.service_version, P3.build_identity, P3.build_id_claim, "build_id" in P3], ["2.4.0-stage3-idempotent", "service_version_only", null, false]);
   assert.deepEqual([P3.health.probe_timeout_ms, P3.health.interval_ms, P3.health.max_wait_ms], [1000, 1000, 15_000]);
-  // The genesis is null until the first export of the new chain has shown it.
+  // The genesis RelicTek gave on 26 December 2026; nothing is left open.
+  assert.equal(P3.genesis_sha256, "863d2e43cde037e7de841f9c0fd75d552d25b077f8fbde5d1854f767bde0bee1");
+  assert.deepEqual(unpinnedValues(P3), []);
   assert.deepEqual(unpinnedValues({ ...P3, genesis_sha256: null }), ["genesis_sha256"]);
   assert.deepEqual(unpinnedValues({ ...P3, genesis_sha256: "x" }), []);
   // The keys of pins_stage2.json without allow_retry_429, and the new ones.

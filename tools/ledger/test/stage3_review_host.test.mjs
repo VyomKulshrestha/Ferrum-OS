@@ -378,9 +378,10 @@ test("B2: with the mock's signal the same ladder runs to attempt 4, and the harn
   assert.ok(!x.H.some((e) => e.kind === "owner_window"));
 });
 
-// One ladder of nothing but timeouts, sent `after` ms after the owner's ISSUED
+// One ladder of nothing but timeouts, or with `busy` of 425s after the deployed
+// wait of 2.5 s once attempt 1 has timed out, sent `after` ms after the owner's ISSUED
 // record on a guest clock of `rate` ticks per ms, on a clock of its own.
-async function windowed(after, rate, hold = TIMING.s5HoldMs) {
+async function windowed(after, rate, { hold = TIMING.s5HoldMs, busy = false } = {}) {
   let now = 0;
   const h = harness("window");
   Object.assign(h, { scale: 1, clock: new GuestClock({ now: () => now }), readRecords: () => [], ownerWindow: { attempt: "S5", session: "s1", wake: 1_000 + hold } });
@@ -391,6 +392,10 @@ async function windowed(after, rate, hold = TIMING.s5HoldMs) {
   const r = await runLadder({
     url: "x", bodyBytes: Buffer.from("{}"), key: "03fdc006-b1c1-499f-9826-f0a2c1494f21", retry: stage3Pins().retry, clock: () => now, sleep: async (t) => (now += t), windowLeft: h.windowOf({ hello: { session: "s2" } }, { nonce: "n" }),
     transport: async (q) => {
+      if (busy && q.headers["x-attempt-number"] !== "1" && q.timeoutMs >= 2_500) {
+        now += 2_500;
+        return { status: 425, headers: { "retry-after": "1" }, bytes: Buffer.from("{}"), error: null };
+      }
       now += q.timeoutMs;
       return { status: 0, headers: {}, bytes: null, error: "TimeoutError" };
     },
@@ -406,7 +411,7 @@ test("B2: at the times and the guest clock of stage 2's boots, S5's filler gets 
 test("B2: whatever the guest clock's rate up to the fastest one assumed, only a first attempt can end after the owner is back", async () => {
   for (let i = 0; i < 400; i++) {
     const rate = 0.5 + Math.random() * 0.765, after = Math.random() * 40_000;
-    const x = await windowed(after, rate);
+    const x = await windowed(after, rate, { busy: i % 2 === 1 });
     assert.ok(x.attempts === 1 || x.end <= x.back, `${after} ms at ${rate}: ${JSON.stringify(x)}`);
   }
 });

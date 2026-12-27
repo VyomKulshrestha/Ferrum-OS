@@ -475,13 +475,16 @@ test("cut connections in C1 and a given-up attempt in C2: each recovered on atte
 // ---- settings, preflight, tools ------------------------------------------------------------
 test("the request table gives the amendment's numbers for the counted settings", () => {
   const o = { boots: 3, reps: 20, c1Extra: 100, armAReps: 20 };
-  const bare = { ...stage3Pins(), idempotency_tests: null };
+  const asAttempt = { ...stage3Pins().retry, on_425: "attempt" };
+  const bare = { ...stage3Pins(), retry: asAttempt, idempotency_tests: null };
   const x = expectedSignerRequests({ ...o, stage: 3, pins: bare });
   // Without the three health calls these are the amendment's section 6 numbers.
   assert.deepEqual([x.typical - 3, x.worst - 3], [2275, 5575]);
   assert.equal(x.all_attempts_typical - 3, 7981);
   assert.ok(Math.abs(x.all_attempts - 21_200) < 100, String(x.all_attempts));
-  assert.equal(expectedSignerRequests({ ...o, stage: 3 }).typical, 2275 + 3 + 78);
+  // As pinned: a request can be asked up to twelve times, so the last two numbers
+  // are far over the budget of 5,000, as they were with four attempts.
+  assert.deepEqual(expectedSignerRequests({ ...o, stage: 3 }), { typical: 2275 + 3 + 78, worst: 5656, per_boot: { typical: 785, worst: 1885 }, all_attempts_typical: 23_278, all_attempts: 62_878 });
   assert.deepEqual(expectedSignerRequests(o), { typical: 2275, worst: 5575, per_boot: { typical: 758, worst: 1858 } }, "stage 2 as before");
 });
 
@@ -590,6 +593,9 @@ test("--plan for stage 3: its own banner, and what is missing; nothing contacted
   assert.match(text, /about 2356 expected/);
   assert.match(text, /request budget: 5000/);
   assert.match(text, /health https:\/\/relicagentarmor\.com\/api\/v2\/sir\/health, idempotency steps 26 requests a boot/);
+  assert.match(text, /with every verdict request tried 12 times: 23278 expected, 62878 at most/);
+  assert.match(text, /an unsigned 425 uses up no attempt and is asked again \(retry\.on_425\); at most 12 requests for one verdict/);
+  assert.match(planRun({ ...o, testStage3Pins: undefined }).lines.join("\n"), /genesis 863d2e43cde037e7de841f9c0fd75d552d25b077f8fbde5d1854f767bde0bee1/);
   assert.match(text, /genesis NOT PINNED: a development run records the one it sees/);
   // Only what this call left out is missing: an image and the key file.
   assert.deepEqual(p.problems.map((x) => /--harness-key-file|no boot image/.test(x)), [true, true], p.problems.join("\n"));
