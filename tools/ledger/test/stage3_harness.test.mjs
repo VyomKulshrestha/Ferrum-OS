@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  Harness, RunStop, STAGE3_COUNTED_ENABLED, countedPreflight, defaultRunId, expectedSignerRequests, loadStage3Pins, parseDevFaults, planRun, remoteSignerUrlOk, restoreSubject, runHarness, stage3CountedProblems, stage3NodeProblem,
+  Harness, RunStop, STAGE3_COUNTED_ENABLED, countedPreflight, defaultRunId, expectedSignerRequests, loadStage3Pins, parseDevFaults, planRun, remoteSignerUrlOk, restoreSubject, runHarness, signerAddresses, stage3CountedProblems, stage3NodeProblem,
   stage3Pins, stage3StartProblems, subjectFor,
 } from "../../../scripts/verify_ledger_gate.mjs";
 import { STANDIN_GENESIS } from "../chain.mjs";
@@ -32,9 +32,11 @@ const rd = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").fil
 const quick = (health = {}) => ({ ...stage3Pins(), health: { probe_timeout_ms: 300, interval_ms: 20, max_wait_ms: 300, start_attempts: 3, start_gap_ms: 2_000, ...health } });
 const only = (...ids) => ATTEMPTS.map((a) => a.id).filter((id) => !ids.includes(id));
 
-async function dryRun(name, { mock = {}, tweak = null, expected = () => false, ...o } = {}) {
+// pinsOf(m): pins that need the mock's address or keys.
+async function dryRun(name, { mock = {}, tweak = null, expected = () => false, pinsOf = null, ...o } = {}) {
   const m = await stage3Mock(mock);
   tweak?.(m.signer);
+  if (pinsOf) o.testStage3Pins = pinsOf(m);
   const out = outOf(name);
   let h = null, error = null, r = null;
   try {
@@ -269,6 +271,49 @@ test("the stop file ends the wait between start attempts", { timeout: 300_000 },
   } finally {
     clearInterval(timer);
   }
+});
+
+// ---- the genesis against its pin --------------------------------------------------------
+// The mock in RelicTek's place, as the pinned signer: its genesis is compared like his.
+const asPinned = (genesis_sha256) => (m) => {
+  const P = quick(), at = signerAddresses(m.url, P, true);
+  return { ...P, verdict_url: m.url, chain_url: at.chainUrl, health_url: at.healthUrl, genesis_sha256, storage_mode: "FILE_APPEND_SERIALIZED" };
+};
+test("a first export whose genesis is not the pinned one stops the run with genesis_differs before any POST, in a development and a counted run alike", { timeout: 600_000 }, async () => {
+  const emptied = (s) => {
+    const real = s.exportChain.bind(s);
+    s.exportChain = () => ({ ...real(), events: [] });
+  };
+  // The last case: an export with no event at all shows no genesis.
+  for (const [name, kind, tweak, seen] of [["gendev", "development", null, STANDIN_GENESIS], ["gencount", "counted", null, STANDIN_GENESIS], ["genempty", "development", emptied, null]]) {
+    const pin = "cd".repeat(32);
+    const x = await dryRun(name, { supplementary: false, kind, tweak, skipAttempts: only("C1"), pinsOf: asPinned(pin), expected: isStop("genesis_differs") });
+    assert.ok(x.error, name);
+    assert.match(x.error.message, new RegExp(`genesis .*${pin}`));
+    assert.deepEqual([x.manifest.stopped?.reason, x.sealed], ["genesis_differs", true]);
+    const L = x.H[0].filter((e) => e.kind === "genesis_differs");
+    assert.deepEqual(L.map((e) => [e.which, e.boot, e.genesis_sha256, e.pinned]), [["start", 1, seen, pin]]);
+    assert.equal(x.m.signer.counts.posts, 0, "no verdict request, no revoke, no restore");
+    assert.equal(x.h.pacer.byWhat.verdict, undefined);
+    assert.notEqual(verifyRecord(loadDir(x.out), { allowMock: true }).exit, 0);
+  }
+});
+test("a first export that cannot be read leaves the comparison to the lookup export, still before any POST", { timeout: 300_000 }, async () => {
+  let n = 0;
+  const x = await dryRun("genlookup", {
+    ...small, skipAttempts: only(), pinsOf: asPinned("cd".repeat(32)), expected: isStop("genesis_differs"),
+    tweak: (s) => {
+      const real = s.exportChain.bind(s);
+      s.exportChain = () => (++n === 1 ? { format: "x" } : real());
+    },
+  });
+  assert.deepEqual(x.H[0].filter((e) => e.kind === "genesis_differs").map((e) => e.which), ["lookup"]);
+  assert.equal(x.m.signer.counts.posts, 0);
+});
+test("the pinned genesis seen in the first export: the run goes on", { timeout: 300_000 }, async () => {
+  const x = await dryRun("genok", { ...small, skipAttempts: only(), pinsOf: asPinned(STANDIN_GENESIS) });
+  assert.deepEqual([x.error, x.manifest.stopped, x.h.hisSigner], [null, undefined, true]);
+  assert.ok(!x.H[0].some((e) => e.kind === "genesis_differs"));
 });
 
 // ---- the size of an export -------------------------------------------------------------

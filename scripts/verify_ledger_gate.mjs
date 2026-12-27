@@ -1858,6 +1858,21 @@ export class Harness {
     if (prev) await this.startAgent(prev);
   }
 
+  // Stage 3: the first readable export of the run against the pinned genesis,
+  // before anything is posted. Another chain than the pinned one, or an export
+  // that shows no genesis, ends the run: its record could never verify. Later
+  // exports have to extend this one (chainExport). A dry run's own signer has a
+  // genesis of its own and is not compared.
+  checkGenesis(events, which, boot) {
+    const pinned = this.stage3 && this.hisSigner ? this.stage2Pins.genesis_sha256 ?? null : null;
+    if (pinned === null || this.genesisChecked) return;
+    this.genesisChecked = true;
+    const seen = events[0]?.event_sha256 ?? null;
+    if (seen === pinned) return;
+    this.hlog({ kind: "genesis_differs", which, boot, genesis_sha256: seen, pinned });
+    throw new RunStop("genesis_differs", `run ended before any request for a verdict: the genesis of the signer's chain is ${seen ?? "not in its export"} (${which} export, boot ${boot}), the pinned genesis is ${pinned}`);
+  }
+
   // Stage 2, at a boot's start: the start export, then S's state from it.
   async bootStartSigner(n, bootDir) {
     const x = await this.chainExport(path.join(bootDir, "signer_chain_start.json"), "start", n);
@@ -1877,7 +1892,9 @@ export class Harness {
       if (!l.eventsList) throw new RunStop("boot_start_state_unknown", `run stopped at boot ${n}'s start: neither the start export nor a lookup export could be read, and ${this.subject} is not known to be not revoked`);
       last = this.lastRevocationEvent(l.eventsList);
       this.sState = { seq: last?.seq ?? 0, revoked: last?.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED" };
+      this.checkGenesis(l.eventsList, "lookup", n);
     }
+    if (x.eventsList) this.checkGenesis(x.eventsList, "start", n);
     if (last?.event_type === "SLOQ_CASCADE_REVOCATION_ISSUED") {
       this.hlog({ kind: "boot_start_restore", boot: n, revoke_event_seq: last.seq });
       try {
