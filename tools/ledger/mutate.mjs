@@ -273,6 +273,10 @@ export const MUTATIONS = [
   ["m228", "check 0: a counted record has no mark on any line", S3, "if (counted) return errors.push(", "if (false) return errors.push(", VERIFIER2],
   ["m237", "check 0: the kind and the declared faults of the manifest reach the marks' check", V, "counted: manifest.kind === \"counted\",", "counted: false,", DEVELOPMENT3],
   ["m229", "reading 24: only a declared fault excuses a short timeout", S3, "a.dev_fault === \"give_up_before_reply\" && faultDeclared(devFaults, r.boot, a);", "a.dev_fault === \"give_up_before_reply\";", VERIFIER2],
+  ["m230", "check 6: a second verdict within the life of the key, whatever the step's label", S3, "!(apart >= KEY_LIFE_MS)) s.bad.push(", "false) s.bad.push(", VERIFIER2],
+  ["m231", "check 6: a second event within the life of the key, whatever the step's label", S3, "if (soon.length) fail(", "if (false) fail(", VERIFIER2],
+  ["m232", "check 0: a late step's age against RelicTek's own times", S3, "if (apart && !apart.some(", "if (false && !apart.some(", VERIFIER2],
+  ["m233", "check 0: a line's own time against the end of its request", S3, "if (r !== null && !(t - r >= ", "if (false && !(t - r >= ", VERIFIER2],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {

@@ -119,3 +119,55 @@ test("B4: a mark on any line of any log has to be declared, and stands only wher
   }
   for (const [log, e] of [["relay", { ...good[1][1], n: 2 }], ["armA", { ...good[1][1] }], ["armA", { kind: "verdict", request: { nonce }, dev_fault: kind }], ["harness", { kind: "idempotency_test", request: { nonce }, dev_fault: kind }], ["harness", { kind: "dev_fault", ...f, rep: 2 }], ["relay", { kind: "missing_verdict", nonce, dev_fault: kind }]]) assert.equal(of(log, e).length, 1, `${log} ${JSON.stringify(e)}`);
 });
+
+// ---- B3: the age of a repeated key --------------------------------------------------------------------
+
+const second = [[6, /I[12] rep 1: a second signed verdict under its key, issued \d+ ms after the first by RelicTek's own times/], [6, /reading 26: 2 events name nonce .* one written \d+ ms after the one before it: a second event under a key/], [0, /amendment 9\.1: boot-1: I[12] rep 1: its line says that it was sent 240001 ms after .* by RelicTek's own times its verdict came \d+ ms after the first/]];
+const written = [0, /amendment 9\.1: .*the line was written at \d+ ms and says that its request ended at \d+ ms/];
+// The step's two times moved to 240,001 ms after the first send, its t_ms left.
+// The steps of a boot, its end export 260 s after them, as in a real boot.
+const stepped = (o) => make({ tests: (r, n, c1) => {
+  idempotencySteps(r, n, c1, o(r, n, c1));
+  r.t += 260_000;
+} });
+const moved = (e, c1) => Object.assign(e, { sent_ms: c1.entry.sent_ms + 240_001, received_ms: c1.entry.sent_ms + 240_009 });
+test("B3: I1 or I2 answered with a second verdict and event stays a check 6 failure when its send time is moved past 240 s, and the time fails check 0", () => {
+  for (const step of ["I1", "I2"]) for (const all of [false, true]) {
+    const run = stepped((r, n, c1) => ({ [step]: (k, q) => {
+      const request = q ?? c1.request;
+      const e = moved(r.test(n, step, { ...k, request, r: r.evaluate(request), replay: "false" }), c1);
+      if (all) e.t_ms = e.received_ms;
+    } }));
+    const j = finds(run, all ? second : [...second, written]);
+    for (const c of [0, 6]) assert.ok(j.errors.some((e) => e.startsWith(`check ${c}`)));
+  }
+});
+test("B3: a second event beside an I1 line without a reply that is dated late", () => {
+  for (const all of [false, true]) {
+    const run = stepped((r, n, c1) => ({ I1: (k) => {
+      r.evaluate(c1.request);
+      const e = moved(r.test(n, "I1", { ...k, request: c1.request }), c1);
+      e.received_ms = e.sent_ms + e.timeout_ms;
+      if (all) e.t_ms = e.received_ms;
+    } }));
+    finds(run, [[6, /reading 26: 2 events name nonce/], [0, /its line says that it was sent 240001 ms after .* its event came \d+ ms after the first/], ...(all ? [] : [written])]);
+  }
+});
+test("B3: every step's line has its time, and an attempt's line that is written long after its request ended fails too", () => {
+  const run = make(), e = run.boot(1).harness.find((x) => x.step === "I3");
+  delete e.t_ms;
+  run.made[1].c1.attempts[0].t_ms = run.made[1].c1.attempts[0].received_ms + 5_000;
+  finds(run, [[0, /a step's line without its time t_ms/], [0, /reading 24: boot-1\/relay\.jsonl entry \d+: the line was written at/]]);
+});
+test("B3: a step that really was late is not shown, as before, with the stored bytes, a 409, or a second evaluation past the 300 s", () => {
+  const late = (ms, r) => make({ tests: (s, n, c1) => idempotencySteps(s, n, c1, { I1: (k) => {
+    s.t = c1.entry.sent_ms + ms;
+    s.test(n, "I1", { ...k, request: c1.request, r: r(s, c1), replay: "true" });
+  }, I2: (k, q) => s.test(n, "I2", { ...k, request: q, r: { status: 409, text: JSON.stringify(CONFLICT(c1.request, q)) } }) }) });
+  for (const [ms, r] of [[250_000, (s, c1) => stored(c1)], [300_100, (s, c1) => s.evaluate(c1.request)]]) {
+    const j = finds(late(ms, r), []);
+    assert.deepEqual(j.report.idempotency_tests.not_shown.map((t) => t.slice(0, 16)), ["boot-1: I1 rep 1", "boot-1: I2 rep 1"]);
+  }
+  // Between the two, 240 s and 300 s: the service still had the key.
+  finds(late(270_000, (s, c1) => s.evaluate(c1.request)), [second[0], second[1]]);
+});

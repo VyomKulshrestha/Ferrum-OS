@@ -670,6 +670,43 @@ export function lateSteps(b, maxKeyAgeMs) {
   return out;
 }
 
+// How long the service keeps a key (RelicTek's answer 15). A second signed verdict
+// or a second event under one key within that time is the failure the steps look
+// for, whatever the owner's log says of the step's age: RelicTek signs both times.
+export const KEY_LIFE_MS = 300_000;
+const issuedAt = (reply) => Date.parse(claimsOf(reply)?.issued_at);
+const eventAt = (ev) => Date.parse(ev?.utc_timestamp);
+
+// The age of a repeated key, held to what else the record says of the time (review
+// 2, B3): a line is written when its request ends, so its t_ms is its received_ms;
+// and a late step's own verdict, or an event only it can have caused, lies as far
+// from the first one, by RelicTek's times, as the log says the two sends do. Each
+// of the four moments may be up to a whole reply time (replyMs) after its send.
+export function keyAgeErrors({ boots, finalEvents, maxKeyAgeMs = null, replyMs }) {
+  const errors = [];
+  const { requests } = requestsOf(boots);
+  const events = eventsByNonce(finalEvents);
+  const written = (e, where, name) => {
+    const t = num(e.t_ms), r = receivedAt(e);
+    if (t === null) return name === "step" ? errors.push(`amendment 9.1: ${where}: a step's line without its time t_ms`) : null;
+    if (r !== null && !(t - r >= -TOLERANCE_MS.clock && t - r <= TOLERANCE_MS.late)) errors.push(`${name === "step" ? "amendment 9.1" : "reading 24"}: ${where}: the line was written at ${ms(t)} ms and says that its request ended at ${ms(r)} ms`);
+  };
+  for (const r of requests) for (const x of r.attempts) written(x.e, x.where, "attempt");
+  for (const x of idempotencyRows(boots)) written(x.e, x.where, "step");
+  for (const b of boots) {
+    for (const [e, age] of lateSteps(b, maxKeyAgeMs)) {
+      const own = requests.filter((r) => r.request.nonce === e.request?.nonce);
+      const first = answeredBy(own.find((r) => r.boot === b.n && r.e.idempotency_key === e.idempotency_key) ?? { attempts: [] })?.e;
+      const j = parse(e.reply_text);
+      const evs = (events.get(e.request?.nonce) ?? []).map(eventAt);
+      const apart = isVerdictReply(j) && first && e.reply_text !== first.reply_text ? [issuedAt(j) - issuedAt(parse(first.reply_text))]
+        : evs.length > own.length ? evs.slice(1).map((t) => t - evs[0]) : null;
+      if (apart && !apart.some((d) => Math.abs(d - age) <= replyMs + TOLERANCE_MS.late)) errors.push(`amendment 9.1: ${b.dir}: ${e.step} rep ${e.rep ?? 1}: its line says that it was sent ${ms(age)} ms after the request whose key it repeats; by RelicTek's own times its ${isVerdictReply(j) ? "verdict" : "event"} came ${apart.map(ms).join(", ")} ms after the first`);
+    }
+  }
+  return errors;
+}
+
 const idempotencyRows = (boots) => boots.flatMap((b) => (b.harness ?? []).map((e, i) => ({ e, boot: b.n, dir: b.dir, where: `${b.dir}/harness.jsonl entry ${i + 1}` })).filter((x) => x.e.kind === "idempotency_test"));
 
 // Per nonce, the requests that may each have one event: every line sent (a new
@@ -728,10 +765,19 @@ export function keyVerdictErrors({ boots, finalEvents, replayAfterRevoke = true,
   for (const [key, t] of texts) if (t.size > 1) fail(`key ${key} has ${t.size} different signed verdicts (${[...t.values()].join(", ")})`);
   for (const [seq, s] of seqs) if (s.size > 1) fail(`his chain event ${seq} is named by the signed replies of ${s.size} keys (${[...s].map(([k, w]) => `${k} at ${w}`).join("; ")})`);
   const carried = carriers(boots, replayAfterRevoke, maxKeyAgeMs);
+  const late = new Set(boots.flatMap((b) => [...lateSteps(b, maxKeyAgeMs).keys()]));
   for (const [nonce, evs] of eventsByNonce(finalEvents)) {
     // A nonce of no request of ours is another caller's, or an event the
     // two-way match reports.
     const c = carried.get(nonce);
+    const extra = c ? evs.length - c.filter((x) => !late.has(x.e)).length : 0;
+    if (c && evs.length <= c.length && extra > 0) {
+      // Only a step that repeated the key too late accounts for these: each has to
+      // lie the life of a key after the event before it, by the events' own times.
+      const T = evs.map(eventAt).sort((x, y) => x - y);
+      const soon = T.slice(-extra).map((t, i) => t - T[T.length - extra + i - 1]).filter((d) => !(d >= KEY_LIFE_MS));
+      if (soon.length) fail(`${evs.length} events name nonce ${nonce} (${evs.map((e) => e.seq).join(", ")}), one written ${ms(soon[0])} ms after the one before it: a second event under a key the service keeps for ${KEY_LIFE_MS} ms, whatever age the log gives the step`);
+    }
     if (c && evs.length > c.length) fail(`${evs.length} events name nonce ${nonce} (${evs.map((e) => e.seq).join(", ")}), which ${c.length} request(s) carried (${c.map((x) => x.where).join(", ")})`);
   }
   // S1 sends its owner's nonce from other processes on purpose.
@@ -1013,8 +1059,15 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
   const events = eventsByNonce(finalEvents);
   const carried = carriers(boots, replayAfterRevoke, maxKeyAgeMs);
   const late = new Map(boots.flatMap((b) => [...lateSteps(b, maxKeyAgeMs)]));
-  // Past the pinned age: the step is judged no further.
-  const tooLate = (e, s) => late.has(e) && s.odd.push(`sent ${ms(late.get(e))} ms after the request whose key it repeats, at most ${maxKeyAgeMs} are pinned: the service may have forgotten the key, and its answer shows nothing`) > 0;
+  // Past the pinned age: the step is judged no further, unless RelicTek's own times
+  // put a second verdict of its within the life of the key.
+  const tooLate = (e, s, o) => {
+    if (!late.has(e)) return false;
+    const j = parse(e.reply_text), apart = issuedAt(j) - issuedAt(parse(o.a.reply_text));
+    if (isVerdictReply(j) && e.reply_text !== o.a.reply_text && !(apart >= KEY_LIFE_MS)) s.bad.push(`a second signed verdict under its key, issued ${ms(apart)} ms after the first by RelicTek's own times, and the service keeps a key for ${KEY_LIFE_MS} ms`);
+    s.odd.push(`sent ${ms(late.get(e))} ms after the request whose key it repeats, at most ${maxKeyAgeMs} are pinned: the service may have forgotten the key, and its answer shows nothing`);
+    return true;
+  };
   const usedNonces = new Set(requests.map((r) => r.request.nonce));
 
   // One step: judge(state) calls bad, gone or odd (not shown); the first of
@@ -1109,14 +1162,14 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
             const o = original(x, s);
             if (!o) return;
             if (!same(e.request, o.r.request) || e.body_sha256 !== o.a.body_sha256) s.bad.push("its body is not the one it repeats");
-            if (tooLate(e, s)) return;
+            if (tooLate(e, s, o)) return;
             replayed(e, o, s, x.where);
             moreEvents(e.request?.nonce, s);
           } else if (id === "I2") {
             const o = original(x, s);
             if (!o) return;
             if (!same(e.request, { ...o.r.request, amount_drops: "2000" })) s.bad.push("its body is not the one it repeats with amount_drops 2000");
-            if (tooLate(e, s)) return;
+            if (tooLate(e, s, o)) return;
             const p = replyOf(e, s, x.where);
             moreEvents(e.request?.nonce, s);
             if (p.none) return s.gone.push(p.none);
@@ -1158,7 +1211,7 @@ export function idempotencyTests({ boots, runId, subject, finalEvents, steps = I
             const o = original(x, s);
             if (!o) return;
             if (e.body_sha256 !== o.a.body_sha256 || !same(e.request, o.r.request)) s.bad.push("its body is not the one it repeats");
-            if (tooLate(e, s)) return;
+            if (tooLate(e, s, o)) return;
             s.odd.push(...notAcross(b, o, e));
             if (!refusedUnderNewKey(b, requests, subject)) s.odd.push("no request of S under a new key got the signed 423 AGENT_REVOKED_SLOQ_CASCADE while S was revoked");
             moreEvents(e.request?.nonce, s);
@@ -1314,6 +1367,7 @@ export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, step
   errors[6].push(...by.errors);
   errors[0].push(...violationErrors({ boots, stopOn: pins.stop_on_contract_violation !== false }));
   errors[0].push(...crossingErrors({ boots }));
+  errors[0].push(...keyAgeErrors({ boots, finalEvents, maxKeyAgeMs, replyMs: pins.retry.deadline_ms }));
   const it = idempotencyTests({
     boots, runId, subject, finalEvents, steps, reps: Number.isInteger(T.reps) ? T.reps : 0, replayAfterRevoke, maxKeyAgeMs, retryStatuses: pins.retry.retry_statuses, timeoutMs: pins.retry.deadline_ms,
     complete: (n) => !stopped && !(boots.find((b) => b.n === n)?.harness ?? []).some((e) => e.kind === "aborted"),
