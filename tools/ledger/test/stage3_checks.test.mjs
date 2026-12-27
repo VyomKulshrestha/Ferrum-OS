@@ -717,6 +717,16 @@ test("reading 24, ask again: the wait after a 425 is Retry-After within its boun
   finds(withBusy(askAgain, ["TIMEOUT", { unsigned: 503 }, { unsigned: 503 }, BUSY, { unsigned: 503 }, "VERDICT"]), [[0, /6 attempts, 5 of them no 425, at most 4 are pinned/]], o);
 });
 
+test("replies with another X-Service-Version header are counted by its value, with the first place; none is a failure", () => {
+  const run = make({ inBoot: (r, n) => (r.made[n].x = r.ask(n, { path: ["TIMEOUT", "VERDICT"] })) });
+  assert.deepEqual(judge(run).report.version_headers, []);
+  run.made[1].x.attempts[0].version_header = null;
+  run.made[1].x.attempts[1].version_header = "2.4.1";
+  finds(run, []);
+  const { report } = judge(run);
+  assert.deepEqual(report.version_headers.map((v) => [v.value, v.replies, /^boot-1\/relay\.jsonl entry \d+ \(signer_attempt\)$/.test(v.first)]), [["2.4.1", 1, true]]);
+  assert.match(stage3Lines(report).join("\n"), /not the pinned version \(a note: the header is unsigned and decides nothing\): 1\n {2}- "2\.4\.1" on 1, first boot-1/);
+});
 test("an unsigned reply whose body names another service_version than the pinned one is listed and decides nothing; the logged fields have to be the body's", () => {
   const body = (service_version) => ({ error: "IDEMPOTENCY_IN_FLIGHT", ...(service_version ? { service_version } : {}) });
   const run = make({ inBoot: (r, n) => {

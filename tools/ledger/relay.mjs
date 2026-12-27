@@ -837,7 +837,7 @@ export class Relay {
           } catch {}
           this.callBack(conn, body, true, () => this.onLateReply?.({ signed: looksSigned(json), status: r.status, replyText, request: body, key: q.headers["x-idempotency-key"] }));
         }
-        return late(r.error === null ? { settled: true, status: r.status } : { settled: false, status: null, reason: r.error === "TimeoutError" ? "TIMEOUT: no reply within the attempt's own limit" : `UNREACHABLE: ${r.error_code ?? r.error}` });
+        return late(r.error === null ? { settled: true, status: r.status, version_header: r.headers["x-service-version"] ?? null } : { settled: false, status: null, reason: r.error === "TimeoutError" ? "TIMEOUT: no reply within the attempt's own limit" : `UNREACHABLE: ${r.error_code ?? r.error}` });
       },
       (e) => late({ settled: false, status: null, reason: `UNREACHABLE: ${String(e?.message ?? e).slice(0, 200)}` }),
     ).catch(() => {}).finally(() => this.background.delete(job));
@@ -929,7 +929,7 @@ export class Relay {
       try {
         json = JSON.parse(text);
       } catch {}
-      this.record({ kind: "signer", conn: conn.id, request, status, date, reply: json ?? text.slice(0, 4000), ...(this.pacer ? { pacer_wait_ms: Math.round(waited), pacer_window: info.window ?? null } : {}) });
+      this.record({ kind: "signer", conn: conn.id, request, status, date, ...(this.stage3 ? { version_header: res.headers.get("x-service-version") } : {}), reply: json ?? text.slice(0, 4000), ...(this.pacer ? { pacer_wait_ms: Math.round(waited), pacer_window: info.window ?? null } : {}) });
       logged = true;
       const out = this.send(conn, `OK ${status}`);
       answered = true;

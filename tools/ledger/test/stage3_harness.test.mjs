@@ -19,7 +19,7 @@ import { deriveKey, intentSha256 } from "../idempotency.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 import { stage3Mock } from "../testlib/stage3_mock.mjs";
-import { loadDir, verifyRecord } from "../verify_offline.mjs";
+import { formatReport, loadDir, verifyRecord } from "../verify_offline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..", "..", "..");
@@ -420,6 +420,28 @@ test("a retried 425 whose body names another version is logged and does not stop
   assert.deepEqual(["I1", "I2", "I3"].map((s) => [T(s).body_error, T(s).body_service_version]), [[null, null], ["IDEMPOTENCY_PAYLOAD_CONFLICT", stage3Pins().service_version], ["INVALID_IDEMPOTENCY_KEY", stage3Pins().service_version]]);
   // The other attempts were left out, so the record is no pass; no check fails.
   assert.deepEqual([Object.values(x.r.report.checks).flatMap((c) => c.errors), x.r.report.stage3.unsigned_versions.length], [[], 1]);
+});
+
+test("another X-Service-Version header on any reply is logged and in the report, and stops and fails nothing", { timeout: 300_000 }, async () => {
+  const pinned = stage3Pins().service_version;
+  const x = await dryRun("otherheader", {
+    ...small, skipArmA: false, skipAttempts: only("C1", "C2", "C13", "C14"), testStage3Pins: { ...quick(), idempotency_tests: { ...stage3Pins().idempotency_tests, reps: 1 } },
+    tweak: (s) => s.server.prependListener("request", (_q, res) => {
+      const real = res.writeHead.bind(res);
+      res.writeHead = (status, headers) => real(status, { ...headers, "x-service-version": "2.4.1" });
+    }),
+  });
+  assert.deepEqual([x.error, x.manifest.stopped], [null, undefined]);
+  const V = x.H[0].filter((e) => e.kind === "version_header_differs");
+  assert.ok(V.every((e) => e.service_version_header === "2.4.1" && e.pinned === pinned));
+  assert.deepEqual([...new Set(V.map((e) => `${e.where} ${e.of}`))].sort(), [
+    "arm_a signer_attempt", "chain_export chain_export", "health signer_health", "idempotency_test idempotency_test", "relay signer", "relay signer_attempt", "restore restore", "revoke revoke"]);
+  // One line for every request that reached the signer.
+  assert.equal(V.length, x.h.pacer.taken);
+  const R = x.r.report;
+  assert.deepEqual(Object.values(R.checks).flatMap((c) => c.errors), []);
+  assert.deepEqual(R.stage3.version_headers.map((v) => [v.value, v.replies]), [["2.4.1", V.length]]);
+  assert.match(formatReport(R), /X-Service-Version header is not the pinned version \(a note: .*\): \d+\n {2}- "2\.4\.1" on \d+, first boot-1\/harness\.jsonl entry \d+ \(signer_health\)/);
 });
 
 test("a changed build identity ends the run, by the pinned claim name", () => {

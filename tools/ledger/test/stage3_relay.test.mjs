@@ -243,7 +243,7 @@ test("development faults apply to attempt 1 only: a cut after the send is replay
     if (kind === "give_up_before_reply") {
       await x.relay.stop();
       const [late] = x.of("dev_fault_late_reply");
-      assert.deepEqual([late.settled, late.status, late.nonce, late.fault], [true, 200, q.nonce, kind]);
+      assert.deepEqual([late.settled, late.status, late.nonce, late.fault, late.version_header], [true, 200, q.nonce, kind, "2.4.0-test"]);
     } else assert.equal(A[0].error_code, "ECONNRESET", kind);
   }
   const x = await relayUp(t, s.url, { devFaultFor: () => ({ kind: "signed_400_malformed_request", apply: () => true }) });

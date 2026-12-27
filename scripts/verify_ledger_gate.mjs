@@ -56,7 +56,7 @@ import { checkRetry, maxRequests, unsignedBody } from "../tools/ledger/signer_la
 import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
 import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
 import { isRemoteStage } from "../tools/ledger/stage.mjs";
-import { BAD_KEY_CODE, MALFORMED_FAULT, buildClaimOf, contractViolation, unpinnedValues } from "../tools/ledger/stage3.mjs";
+import { BAD_KEY_CODE, MALFORMED_FAULT, buildClaimOf, contractViolation, unpinnedValues, versionHeaderOf } from "../tools/ledger/stage3.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
@@ -549,6 +549,8 @@ export class Harness {
       this.lastAttemptMs = e.sent_ms;
       this.noteUnsignedVersion(e, "relay");
     }
+    // An attempt, an agent's restore, or the late reply to a given-up attempt.
+    if (/^(signer|signer_attempt|dev_fault_late_reply)$/.test(e.kind)) this.noteVersionHeader(e, "relay");
     if (!this.relayStream) return;
     const line = this.redact(JSON.stringify(e, (k, v) => (typeof v === "bigint" ? v.toString() : v)));
     if (!this.lateLog(this.relayStream, line)) this.writeLine(this.relayStream, line + "\n");
@@ -561,6 +563,15 @@ export class Harness {
     const pinned = this.stage2Pins?.service_version;
     if (!e.body_service_version || e.body_service_version === pinned) return;
     this.hlog({ kind: "unsigned_version_differs", where, line: e.line ?? null, n: e.n ?? null, step: e.step ?? null, nonce: e.nonce ?? e.request?.nonce ?? null, status: e.status, body_error: e.body_error, body_service_version: e.body_service_version, pinned });
+  }
+
+  // Stage 3: the same for the header X-Service-Version, on every reply that has
+  // one (attempts, steps, health, exports, revoke, restore). A header is unsigned
+  // as well, so a difference is logged and stops nothing.
+  noteVersionHeader(e, where) {
+    const pinned = this.stage2Pins?.service_version, seen = versionHeaderOf(e);
+    if (!this.stage3 || seen === null || seen === pinned) return;
+    this.hlog({ kind: "version_header_differs", where, of: e.kind ?? "signer_attempt", line: e.line ?? null, n: e.n ?? null, step: e.step ?? null, status: e.status ?? null, service_version_header: seen, pinned });
   }
 
   // ---- setup ------------------------------------------------------------------
@@ -816,7 +827,8 @@ export class Harness {
         // His clock against ours (HTTP Date has 1 s resolution; dry run 6:
         // about 3.1 s ahead): recorded per export, so per boot.
         const ahead = date ? Date.parse(date) - Date.now() : NaN;
-        Object.assign(e, { status: res.status, date, signer_clock_ahead_ms: Number.isFinite(ahead) ? Math.round(ahead) : null, bytes: bytes.length, ...(this.stage3 ? { content_length: res.headers.get("content-length") === null ? null : Number(res.headers.get("content-length")) } : {}), sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
+        Object.assign(e, { status: res.status, date, signer_clock_ahead_ms: Number.isFinite(ahead) ? Math.round(ahead) : null, bytes: bytes.length, ...(this.stage3 ? { content_length: res.headers.get("content-length") === null ? null : Number(res.headers.get("content-length")), version_header: res.headers.get("x-service-version") } : {}), sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
+        this.noteVersionHeader(e, "chain_export");
         if (res.status !== 200) {
           // Not saved: a failed try names no file.
           e.error = `HTTP ${res.status}`;
@@ -1177,6 +1189,7 @@ export class Harness {
         } catch {}
         const ready = r.error === null && r.status === 200 && body?.status === "OK" && body.service_version === version && body.signing_key_loaded === true && body.warmup_complete === true;
         calls += 1;
+        this.noteVersionHeader({ kind: "signer_health", headers: r.headers, status: r.status }, "health");
         this.hlog({ kind: "signer_health", boot: n, start_attempt: k, call: calls, url: this.healthUrl, t_ms_sent: sent, t_ms_reply: this.now(), timeout_ms: timeoutMs, status: r.status, error: r.error, error_code: r.error_code, headers: r.headers, body: body ?? text?.slice(0, 4000) ?? null, ready, pacer_wait_ms: slot.wait_ms ?? null, pacer_window: slot.window ?? null });
         if (ready) {
           this.hlog({ kind: "signer_ready", boot: n, start_attempt: k, calls, service_version: body.service_version });
@@ -1253,6 +1266,7 @@ export class Harness {
         };
         this.hlog(line);
         this.noteUnsignedVersion(line, "idempotency_test");
+        this.noteVersionHeader(line, "idempotency_test");
         // Identity and live signature checks as for every signed reply.
         const x = { signed, json, status: r.status, replyText: text, sentMs: sent, receivedMs: received, request };
         this.noteSignerReply(x, "idempotency_test");
@@ -1469,7 +1483,8 @@ export class Harness {
         try {
           reply = replyText === null ? null : JSON.parse(replyText);
         } catch {}
-        Object.assign(e, { t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), reply });
+        Object.assign(e, { t_ms_reply: this.now(), status: res.status, date: res.headers.get("date"), ...(this.stage3 ? { version_header: res.headers.get("x-service-version") } : {}), reply });
+        this.noteVersionHeader(e, action);
         retryable = res.status === 429 || res.status === 503;
         if (res.status === 401) {
           this.hlog(e);
@@ -1979,6 +1994,7 @@ export class Harness {
         runId: this.runId, boot: n, clock: () => this.now(), onAttempt: (a) => {
           this.lastAttemptMs = a.sent_ms;
           this.noteUnsignedVersion(a, "arm_a");
+          this.noteVersionHeader(a, "arm_a");
         },
         retry: P.arm_a_ladder ? P.retry : { ...P.retry, attempt_timeouts_ms: [verdictTimeoutMs], backoff_ms: [], deadline_ms: verdictTimeoutMs, on_425: "attempt" },
         cancelled: () => (this.pacer.budgetHit ? "request_budget" : this.stopRequested ? "stopped" : null),

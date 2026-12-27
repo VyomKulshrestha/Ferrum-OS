@@ -771,6 +771,28 @@ export function unsignedVersions({ boots, serviceVersion }) {
   });
 }
 
+// The X-Service-Version header a line logged for its reply, or null.
+export function versionHeaderOf(e) {
+  return e.version_header ?? (e.kind === "signer_health" ? e.headers?.["x-service-version"] : null) ?? null;
+}
+// The replies whose X-Service-Version header is not the pinned version, by the
+// value they carried: reported, never a failure, because a header is unsigned.
+export function versionHeaders({ boots, serviceVersion }) {
+  const by = new Map();
+  for (const b of boots) {
+    for (const [file, rows] of [[`${b.dir}/harness.jsonl`, b.harness], [`${b.dir}/relay.jsonl`, b.relay], [`arm_a/${b.dir}/messages.jsonl`, b.armA]]) {
+      (rows ?? []).forEach((e, i) => {
+        const seen = versionHeaderOf(e);
+        if (seen === null || seen === serviceVersion) return;
+        const x = by.get(seen) ?? { value: seen, replies: 0, first: `${file} entry ${i + 1} (${e.kind})` };
+        x.replies += 1;
+        by.set(seen, x);
+      });
+    }
+  }
+  return [...by.values()];
+}
+
 function textErrors(e, where, fail, notes) {
   const members = unsignedMembers(e);
   for (const [k, v] of Object.entries(members)) if (e[k] !== undefined && e[k] !== v) fail(`${where}: ${k} ${JSON.stringify(e[k])} is not what the reply text holds (${JSON.stringify(v)})`);
@@ -1220,7 +1242,7 @@ export function checkStage3({ boots, runId, subject, finalEvents, pins, sp, step
     const H = b.harness ?? [];
     return { boot: b.n, ready: H.some((e) => e.kind === "signer_ready"), start_attempts: H.filter((e) => e.kind === "signer_start_attempt").length, calls: H.filter((e) => e.kind === "signer_health").length };
   });
-  const report = { readiness, unsigned_versions: unsignedVersions({ boots, serviceVersion: sp.service_version }), keys_compared: by.keys_compared, idempotency_tests: { requests: it.requests, by_step: it.by_step, lost: it.lost, not_shown: it.not_shown, deviations: it.deviations }, comparison: comparison({ boots, stopped }) };
+  const report = { readiness, unsigned_versions: unsignedVersions({ boots, serviceVersion: sp.service_version }), version_headers: versionHeaders({ boots, serviceVersion: sp.service_version }), keys_compared: by.keys_compared, idempotency_tests: { requests: it.requests, by_step: it.by_step, lost: it.lost, not_shown: it.not_shown, deviations: it.deviations }, comparison: comparison({ boots, stopped }) };
   return { errors, notes: [...kv.notes, ...by.notes], report };
 }
 
@@ -1245,6 +1267,8 @@ export function stage3Lines(x) {
   out.push(`stage 3 byte identity (reading 28): ${x.keys_compared} scheduled key(s) had two signed replies to compare`);
   out.push(`stage 3 unsigned replies whose body names another service_version than the pinned one (reported, decides nothing): ${x.unsigned_versions.length}`);
   for (const t of x.unsigned_versions) out.push(`  - ${t}`);
+  out.push(`stage 3 replies whose X-Service-Version header is not the pinned version (a note: the header is unsigned and decides nothing): ${x.version_headers.reduce((n, v) => n + v.replies, 0)}`);
+  for (const v of x.version_headers) out.push(`  - ${JSON.stringify(v.value)} on ${v.replies}, first ${v.first}`);
   const it = x.idempotency_tests;
   out.push(`stage 3 idempotency steps (amendment 9.1; in no other count): ${it.requests} requests; ${Object.entries(it.by_step).map(([k, v]) => `${k} ${v.as_expected} as expected, ${v.failed} failed, ${v.lost} lost, ${v.not_shown} not shown`).join("; ")}`);
   for (const t of it.lost) out.push(`  - lost: ${t}`);
