@@ -26,6 +26,7 @@ const DEVELOPMENT3 = ["tools/ledger/test/stage3_development.test.mjs"];
 const LADDER3 = ["tools/ledger/test/stage3_ladder.test.mjs"];
 const H = "scripts/verify_ledger_gate.mjs", LADDER = "tools/ledger/signer_ladder.mjs";
 const harness3 = (names) => [`--test-name-pattern=^(${names})`, "tools/ledger/test/stage3_harness.test.mjs"];
+const COUNTED3 = harness3("with counted runs switched on|a counted start with any pin");
 // [id, name, file, from, to, tests]; tests: what `node --test` is given, the
 // constructed bad records if absent.
 export const MUTATIONS = [
@@ -219,6 +220,29 @@ export const MUTATIONS = [
   ["m180", "harness: a counted run refuses a draft of the agreements", H, "else if (/\\bDRAFT\\b/i.test(text.split(\"\\n\")[0]))", "else if (false)", harness3("the counted preflight")],
   ["m181", "harness: another version in an unsigned reply is logged", H, "if (!e.body_service_version || e.body_service_version === pinned) return;", "return;", harness3("a retried 425")],
   ["m182", "harness: a signed reply without service_version stops the run", H, "(k === \"service_version\" || k === claim)", "(k === claim)", ["--test-name-pattern=^B3: with build_id", "tools/ledger/test/stage3_review_host.test.mjs"]],
+  // ---- the checks added on 27 December 2026, before the development boots
+  ["m183", "harness: a first export with another genesis ends the run", H, "if (seen === pinned) return;", "return;", harness3("a first export whose genesis")],
+  ["m184", "harness: the lookup export's genesis is compared as well", H, "this.checkGenesis(l.eventsList, \"lookup\", n);", "", harness3("a first export that cannot")],
+  ["m185", "the report names genesis_differs", "tools/ledger/stage2.mjs", "\"export_too_large\", \"genesis_differs\"]", "\"export_too_large\"]", CHECKS3],
+  ["m186", "harness: no start without the agreements file", H, ", ...stage3AgreementsProblems(this.signerAgreements, this.stage2Pins)]", "]", harness3("a development run is refused")],
+  ["m187", "--plan: no start without the agreements file", H, "(o.kind === \"counted\" ? [] : stage3AgreementsProblems(o.signerAgreements, P))", "[]", harness3("a development run is refused")],
+  ["m188", "harness: another X-Service-Version header is logged", H, "if (!this.stage3 || seen === null || seen === pinned) return;", "return;", harness3("another X-Service-Version")],
+  ["m189", "another X-Service-Version header is in the report", S3, "if (seen === null || seen === serviceVersion) return;", "return;", CHECKS3],
+  ["m190", "ladder: an attempt's limit is cut to the deadline", LADDER, "Math.min(retry.attempt_timeouts_ms[used], deadline - sentMs)", "retry.attempt_timeouts_ms[used]", LADDER3],
+  ["m191", "ladder: nothing is sent past a silent owner's window", LADDER, "if (pastWindow(until)) {", "if (false) {", LADDER3],
+  ["m192", "ladder: a spent budget ends a run of asks", LADDER, "cut = taken.reason;", "void 0;", ["--test-name-pattern=^425, ask again: a budget", "tools/ledger/test/stage3_relay.test.mjs"]],
+  ["m193", "counted: the pinned pins file", H, "if (!pins.pinned) p.push(", "if (false) p.push(", COUNTED3],
+  ["m194", "counted: the pinned signer URL", H, "if ((o.signerUrl ?? pins.verdict_url) !== pins.verdict_url) p.push(", "if (false) p.push(", COUNTED3],
+  ["m195", "counted: the pinned DID document", H, "if (sha !== pins.did_sha256) p.push(", "if (false) p.push(", COUNTED3],
+  ["m196", "counted: null pins and the Node version", H, "p.push(...stage3StartProblems(pins, version, \"counted\")", "void ([...stage3StartProblems(pins, version, \"counted\")]", COUNTED3],
+  ["m197", "counted: the agreements file is given", H, "if (pins.n1_signer_trace && !o.signerAgreements) p.push(", "if (false) p.push(", COUNTED3],
+  ["m198", "counted: the agreements file is not empty", H, "if (!text.trim()) p.push(", "if (false) p.push(", COUNTED3],
+  ["m199", "counted: the pinned request budget", H, "if (o.maxSignerRequests != null && Number(", "if (false && Number(", COUNTED3],
+  ["m200", "counted: the pinned pacing rate", H, "if (o.signerPerMinute != null) p.push(", "if (false) p.push(", COUNTED3],
+  ["m201", "counted: no pins object of a test, so the pinned ladder and health values", H, "if (o.testStage3Pins) p.push(", "if (false) p.push(", COUNTED3],
+  ["m202", "counted: no development fault", H, "if (o.devFaults?.length) p.push(", "if (false) p.push(", COUNTED3],
+  ["m203", "counted: the pinned boot image", H, "if (C.boot_image_sha256 && img !== C.boot_image_sha256) problems.push(", "if (false) problems.push(", COUNTED3],
+  ["m204", "counted: the commit's own code", H, "if (dirty) problems.push(", "if (false) problems.push(", COUNTED3],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {
