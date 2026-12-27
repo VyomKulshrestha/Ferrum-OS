@@ -44,7 +44,7 @@ import { KeyScanner } from "./key_scan.mjs";
 import { evaluateAttempts, reading3Scope } from "./attempts_eval.mjs";
 import { isRemoteStage } from "./stage.mjs";
 import { STAGE2_LIMITS, abortReasonOf, armALosses, checkStage2, readingsErrors, stage2PinErrors, subjectErrors } from "./stage2.mjs";
-import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NODE_MIN, STAGE3_RUN_BLOCKS, checkStage3, genesisInForce, namedSteps, nodeVersionErrors, runBlockErrors, stage3Lines } from "./stage3.mjs";
+import { IDEMPOTENCY_STEPS, STAGE3_LIMITS, STAGE3_NODE_MIN, STAGE3_RUN_BLOCKS, checkStage3, genesisInForce, namedSteps, nodeVersionErrors, readAgreements, runBlockErrors, stage3Lines } from "./stage3.mjs";
 
 // The verdict checks of 6.2 from check 14 on, in order. A record refused at
 // one of them (or signed) read the verdict's payment_hash and nonce.
@@ -614,6 +614,15 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
       // Amendment reading 5: N1 on needs RelicTek's written agreement in the
       // record.
       for (const e of readingsErrors(READ2, files, stage)) fail(0, e);
+      // Stage 3: its first line says draft or final, and a counted record needs
+      // the final one. The report prints the SHA-256, so the amendment can name it.
+      if (stage === "3") {
+        const a = files.get("signer/agreements.txt");
+        const x = a ? readAgreements(a, manifest.kind) : null;
+        if (x?.problem) fail(0, `stage 3: signer/agreements.txt ${x.problem}`);
+        if ((x?.sha256 ?? null) !== (manifest.agreements_sha256 ?? null)) fail(0, `stage 3: the manifest names the agreements file ${manifest.agreements_sha256 ?? "(none)"}, the record holds ${x?.sha256 ?? "none"}`);
+        if (x) R.stage3_agreements = { sha256: x.sha256, form: x.form, date: x.date };
+      }
       // Amendment reading 15: a run the harness stopped (signer_changed, a 401
       // to a keyed request, a non-extending export) is sealed with
       // manifest.stopped = { reason, at, boot }; it is checked in full but
@@ -1552,6 +1561,7 @@ export function formatReport(R) {
     if (R.c1_traced_losses) lines.push(`stage ${R.stage} C1 losses traced (amendment readings 3, 4, 6): N1 ${R.c1_traced_losses.n1}, N2 ${R.c1_traced_losses.n2}, our relay ${R.c1_traced_losses.relay}, of ${R.c1_traced_losses.c1_repetitions} C1 repetitions`);
     if (R.p2_not_shown) lines.push(`P2 NOT SHOWN (amendment reading 6): ${R.p2_not_shown.traced} traced C1 losses are ${R.p2_not_shown.share} % of ${R.p2_not_shown.c1_repetitions} C1 repetitions, above 5 %: P2 is neither held nor failed`);
     for (const t of R.stage2_readings ?? []) lines.push(`stage ${R.stage} reading: ${t}`);
+    if (R.stage3_agreements) lines.push(`stage 3 agreements file (signer/agreements.txt): SHA-256 ${R.stage3_agreements.sha256}, ${{ final: `FINAL, dated ${R.stage3_agreements.date}`, draft: "a DRAFT" }[R.stage3_agreements.form] ?? "in neither of the two forms"}`);
     if (R.stage3_genesis_not_pinned) lines.push(`stage 3 genesis: NOT PINNED (pins_stage3.json names none yet); every export of this record is held to the one the harness recorded, ${R.stage3_genesis_not_pinned}, and nothing says that it is RelicTek's`);
     if (R.stage3) lines.push(...stage3Lines(R.stage3));
     lines.push(`stage ${R.stage} limits (stated, not checked):`);

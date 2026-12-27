@@ -12,6 +12,7 @@ import { runHarness, signerAddresses, stage3Pins } from "../../../scripts/verify
 import { STANDIN_GENESIS } from "../chain.mjs";
 import { pinsFromDid } from "../envelope.mjs";
 import { sha256hex } from "../lib/codec.mjs";
+import { AGREEMENTS_DRAFT_LINE, AGREEMENTS_FINAL_LINE } from "../stage3.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
 import { runGuarded } from "../testlib/dryrun_guard.mjs";
 import { stage3Mock } from "../testlib/stage3_mock.mjs";
@@ -95,4 +96,34 @@ test("with the genesis pinned, a development record is held to the pin and the r
 test("a counted record without the genesis pin cannot be verified", () => {
   const R = judge(asDevelopment(() => {}, "counted"));
   assert.ok(R.cannot_run.includes("stage 3: pins_stage3.json does not pin genesis_sha256 yet"), R.cannot_run.join("\n"));
+});
+
+// Both second reviews, B2: the verifier asks of the record's copy what the
+// harness asks of the file at the start.
+test("the agreements file: a counted record needs the final form, a development record takes a draft; its SHA-256 is in the report and has to be the manifest's", () => {
+  const final = AGREEMENTS_FINAL_LINE.replace("YYYY-MM-DD", "2026-12-28");
+  const of = (text, kind, named = true) => {
+    const R = judge(asDevelopment((mf, f) => {
+      const bytes = Buffer.from(text);
+      f.set("signer/agreements.txt", bytes);
+      if (named) mf.agreements_sha256 = sha256hex(bytes);
+    }, kind));
+    return { R, errors: R.checks[0].errors.filter((e) => /agreements/.test(e)) };
+  };
+  for (const kind of ["counted", "development"]) {
+    const ok = of(`${final}\nMail 1\n`, kind);
+    assert.deepEqual(ok.errors, []);
+    assert.match(formatReport(ok.R), new RegExp(`stage 3 agreements file \\(signer/agreements\\.txt\\): SHA-256 ${sha256hex(Buffer.from(`${final}\nMail 1\n`))}, FINAL, dated 2026-12-28`));
+    // Any other first line, the reviewer's draft of the old form among them.
+    for (const text of ["DRAFT. RelicTek's written confirmations for stage 3. Not final\n", "Some file\nx\n", `\n${final}\nx\n`, `\ufeff${final}\nx\n`]) {
+      const x = of(text, kind);
+      assert.deepEqual([x.errors.length, x.R.exit], [1, 1], text);
+      assert.match(x.errors[0], /^stage 3: signer\/agreements\.txt (has the first line|begins with)/);
+    }
+  }
+  const draft = `${AGREEMENTS_DRAFT_LINE}\nMail 1\n`;
+  assert.match(of(draft, "counted").errors.join("\n"), /^stage 3: signer\/agreements\.txt says DRAFT in its first line: a counted run needs the final file$/);
+  assert.deepEqual(of(draft, "development").errors, []);
+  assert.match(formatReport(of(draft, "development").R), /agreements file .*, a DRAFT/);
+  assert.match(of(draft, "development", false).errors.join("\n"), /^stage 3: the manifest names the agreements file [0-9a-f]{64}, the record holds [0-9a-f]{64}$/);
 });

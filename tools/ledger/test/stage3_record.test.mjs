@@ -24,7 +24,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage3-record-"));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const agreements = path.join(tmp, "agreements.txt");
-fs.writeFileSync(agreements, "A test's stand-in for RelicTek's written agreement to reading 3.\n");
+fs.writeFileSync(agreements, "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nA test's stand-in for RelicTek's written agreement to reading 3.\n");
 const rows = (files, name) => (files.get(name)?.toString("utf8") ?? "").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 // A ladder short enough for a test: attempts at 0, 0.62, 1.66 and 2.92 s, all

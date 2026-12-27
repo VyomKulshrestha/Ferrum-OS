@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StandinSigner, keygen, loadKeys } from "../standin_signer.mjs";
+import { AGREEMENTS_DRAFT_LINE } from "../stage3.mjs";
 
 const LEDGER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // Under the repository's target/, which git ignores, as keygen requires.
@@ -25,7 +26,7 @@ export async function stage3Mock({ idempotency = {}, ...more } = {}) {
   keygen({ keysFile: file("keys.json"), didOut: file("did.json") });
   const keys = loadKeys(file("keys.json"));
   fs.writeFileSync(file("harness_key.txt"), `${keys.harnessKey}\n`);
-  fs.writeFileSync(file("agreements.txt"), "A dry run's stand-in for RelicTek's written agreement to reading 3; it says nothing about RelicTek.\n");
+  fs.writeFileSync(file("agreements.txt"), `${AGREEMENTS_DRAFT_LINE}\nA dry run's stand-in for RelicTek's written agreement to reading 3; it says nothing about RelicTek.\n`);
   let ledger = null;
   const signer = new StandinSigner({
     keys, chainFile: file("chain.jsonl"), rpc: { validatedIndex: async () => ({ index: ledger ? ledger.validated : 1_000_000 }) }, rateLimit: 120, rateWindowMs: 3000, normaliseAmounts: true,

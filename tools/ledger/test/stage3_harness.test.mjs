@@ -510,7 +510,7 @@ test("a run that is no dry run is refused while a pin is null, with another pins
   // A development run gets as far as the key file it was not given; a counted
   // one is stopped by the genesis before that.
   Object.assign(dev, { testStage3Pins: P, signerAgreements: path.join(tmp, "dev_draft.txt") });
-  fs.writeFileSync(dev.signerAgreements, "DRAFT. Not final.\n");
+  fs.writeFileSync(dev.signerAgreements, "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nx\n");
   await assert.rejects(new Harness({ ...dev, kind: "development" }).setup(), /a remote signer needs --harness-key-file/);
   await assert.rejects(new Harness({ ...dev, kind: "counted" }).setup(), /refusing to start: .*does not pin genesis_sha256 yet/);
   assert.ok(!fs.existsSync(out));
@@ -526,9 +526,9 @@ test("a run that is no dry run is refused while a pin is null, with another pins
 
 test("a development run is refused without an agreements file, with an empty one or one that cannot be read; a draft is enough; a mock run needs none", async () => {
   const P = stage3Pins(), file = (name, text) => (fs.writeFileSync(path.join(tmp, name), text), path.join(tmp, name));
-  const draft = file("dev_agreements.txt", "DRAFT. Not final.\n");
+  const draft = file("dev_agreements.txt", "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nx\n");
   const o = { mock: false, stage: 3, kind: "development", runId: "dev-x-a1b2c3", out: path.join(tmp, "never2"), signerUrl: P.verdict_url, boots: 1, reps: 1, c1Extra: 0, armAReps: 1 };
-  for (const [signerAgreements, re] of [[undefined, /needs --signer-agreements <file>/], [null, /needs --signer-agreements <file>/], [file("dev_empty.txt", " \n"), /is empty/], [path.join(tmp, "none.txt"), /cannot be read \(ENOENT\)/], [tmp, /cannot be read/]]) {
+  for (const [signerAgreements, re] of [[undefined, /needs --signer-agreements <file>/], [null, /needs --signer-agreements <file>/], [file("dev_empty.txt", " \n"), /is empty/], [path.join(tmp, "none.txt"), /cannot be read \(ENOENT\)/], [tmp, /cannot be read/], [file("dev_any.txt", "Some file\nx\n"), /has the first line "Some file", which is neither/]]) {
     await assert.rejects(new Harness({ ...o, signerAgreements }).setup(), (e) => /^refusing to start: /.test(e.message) && re.test(e.message), String(re));
     assert.ok(planRun({ ...o, signerAgreements }).problems.some((p) => re.test(p)), String(re));
   }
@@ -543,7 +543,7 @@ test("a development run is refused without an agreements file, with an empty one
 test("the counted preflight refuses every override and what is not settled", () => {
   const P = { ...stage3Pins(), genesis_sha256: "x", nulls: [] };
   const file = (name, text) => (fs.writeFileSync(path.join(tmp, name), text), path.join(tmp, name));
-  const ok = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x", signerAgreements: file("agreements.txt", "RelicTek's written confirmations for stage 3.\nThe word DRAFT below the first line is no mark.\n") };
+  const ok = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x", signerAgreements: file("agreements.txt", "RelicTek agreements, ledger gate stage 3: FINAL, dated 2026-12-28\nThe word DRAFT below the first line is no mark.\n") };
   const t = { enabled: true, pins: P, version: "26.15.1" };
   assert.deepEqual(stage3CountedProblems(ok, t), []);
   assert.deepEqual(stage3CountedProblems({ ...ok, maxSignerRequests: "5000" }, t), []);
@@ -556,8 +556,8 @@ test("the counted preflight refuses every override and what is not settled", () 
   // a draft of that file serves a development run only.
   assert.equal(P.n1_signer_trace, true);
   one({ signerAgreements: undefined }, /needs --signer-agreements/);
-  const draft = file("draft.txt", "DRAFT. RelicTek's written confirmations for stage 3. Not final.\nx\n");
-  one({ signerAgreements: draft }, /first line .* says DRAFT/);
+  const draft = file("draft.txt", "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nx\n");
+  one({ signerAgreements: draft }, /says DRAFT in its first line/);
   one({ signerAgreements: file("empty.txt", "\n") }, /is empty/);
   assert.ok(!planRun({ ...ok, signerAgreements: draft, kind: "development", runId: "dev-x-a1b2c3", out: path.join(tmp, "d"), boots: 1, reps: 1, c1Extra: 0, armAReps: 1 }).problems.some((p) => /DRAFT|agreements/.test(p)));
   one({ testStage3Pins: P }, /testStage3Pins is a test option/);
@@ -575,7 +575,7 @@ test("with counted runs switched on, the preflight of the command line still ref
   const P = stage3Pins();
   const file = (name, text) => (fs.writeFileSync(path.join(tmp, name), text), path.join(tmp, name));
   const image = file("other_image.bin", "not the pinned image");
-  const base = { stage: 3, kind: "counted", mock: false, boots: 3, reps: 20, c1Extra: 100, armAReps: 20, signerUrl: P.verdict_url, harnessKeyFile: "x", image, signerAgreements: file("counted_agreements.txt", "RelicTek's written confirmations for stage 3.\n") };
+  const base = { stage: 3, kind: "counted", mock: false, boots: 3, reps: 20, c1Extra: 100, armAReps: 20, signerUrl: P.verdict_url, harnessKeyFile: "x", image, signerAgreements: file("counted_agreements.txt", "RelicTek agreements, ledger gate stage 3: FINAL, dated 2026-12-28\nx\n") };
   // Nothing but the image stands against this start (and changed code, while
   // someone is working on it); the Node of this process is the pinned one or later.
   const open = countedPreflight(base).filter((p) => !/record-making code differs/.test(p));
@@ -587,7 +587,10 @@ test("with counted runs switched on, the preflight of the command line still ref
   refused({ signerAgreements: undefined }, /needs --signer-agreements/);
   refused({ signerAgreements: path.join(tmp, "no_such_file.txt") }, /does not exist/);
   refused({ signerAgreements: file("counted_empty.txt", "") }, /is empty/);
-  for (const first of ["DRAFT. Not final.", "RelicTek's written confirmations (draft)"]) refused({ signerAgreements: file("counted_draft.txt", `${first}\nx\n`) }, /first line .* says DRAFT/);
+  refused({ signerAgreements: file("counted_draft.txt", "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nx\n") }, /says DRAFT in its first line/);
+  refused({ signerAgreements: file("counted_other.txt", "RelicTek's written confirmations for stage 3.\nx\n") }, /which is neither/);
+  // Arm A's repetitions: the number is known before the first request (host review 2, B1).
+  for (const armAReps of [1, 0, 19, undefined]) refused({ armAReps }, /--arm-a-reps must be the pinned 20 \(got /);
   for (const signerUrl of ["https://example.test/api/v2/sir/verdict", P.verdict_url.replace("/v2/", "/v1/"), "http://127.0.0.1:5/api/v2/sir/verdict"]) refused({ signerUrl }, /--signer-url must be the pinned/);
   refused({ signerDid: "x" }, /--signer-did is a development option/);
   refused({ harnessKeyFile: undefined }, /no --harness-key-file/);
@@ -619,7 +622,7 @@ test("with counted runs switched on, the preflight of the command line still ref
 
 test("a counted start with any pin null, another pins file, another DID document or an old Node is refused, switch on", () => {
   const P = stage3Pins(), o = { stage: 3, signerUrl: P.verdict_url, harnessKeyFile: "x", signerAgreements: path.join(tmp, "counted_final.txt") };
-  fs.writeFileSync(o.signerAgreements, "RelicTek's written confirmations for stage 3.\n");
+  fs.writeFileSync(o.signerAgreements, "RelicTek agreements, ledger gate stage 3: FINAL, dated 2026-12-28\nx\n");
   assert.deepEqual(stage3CountedProblems(o, { version: "26.15.1" }), []);
   const refused = (more, re) => assert.ok(stage3CountedProblems(o, { version: "26.15.1", ...more }).some((p) => re.test(p)), `${re}: ${stage3CountedProblems(o, { version: "26.15.1", ...more }).join(" | ")}`);
   const alt = path.join(tmp, "counted_pins.json");
@@ -639,12 +642,12 @@ test("a counted start with any pin null, another pins file, another DID document
 
 test("the command line refuses a counted start before anything is set up: exit 2, no folder", () => {
   const out = path.join(tmp, "counted_never"), draft = path.join(tmp, "cli_draft.txt");
-  fs.writeFileSync(draft, "DRAFT. Not final.\n");
+  fs.writeFileSync(draft, "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nx\n");
   // Neither the image nor the key file exists, so nothing could start whatever the preflight said.
   const r = spawnSync(process.execPath, [path.join(REPO, "scripts", "verify_ledger_gate.mjs"), "--kind", "counted", "--stage", "3", "--run-id", "never-x-a1b2c3", "--image", path.join(tmp, "none.bin"), "--harness-key-file", path.join(tmp, "none.txt"), "--signer-agreements", draft, "--out", out], { encoding: "utf8", timeout: 60_000 });
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /harness: refusing to start a counted run:\n/);
-  assert.match(r.stderr, /says DRAFT: a counted run needs the final file/);
+  assert.match(r.stderr, /says DRAFT in its first line: a counted run needs the final file/);
   assert.match(r.stderr, /no --image/);
   assert.ok(!fs.existsSync(out));
 });
@@ -664,7 +667,7 @@ test("run ids, subjects, URLs, faults and the launch bound follow the stage", ()
 
 test("--plan for stage 3: its own banner, and what is missing; nothing contacted", () => {
   const o = { testStage3Pins: { ...stage3Pins(), genesis_sha256: null, nulls: ["genesis_sha256"] }, stage: 3, runId: "dev-plan-a1b2c3", out: path.join(tmp, "plan"), boots: 3, reps: 20, c1Extra: 100, armAReps: 20, kind: "development", signerUrl: stage3Pins().verdict_url, image: path.join(tmp, "none.bin"), signerAgreements: path.join(tmp, "plan_draft.txt") };
-  fs.writeFileSync(o.signerAgreements, "DRAFT. Not final.\n");
+  fs.writeFileSync(o.signerAgreements, "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nx\n");
   const p = planRun(o);
   const text = p.lines.join("\n");
   assert.match(text, /^stage-3 run dev-plan-a1b2c3: .*stage 3/);

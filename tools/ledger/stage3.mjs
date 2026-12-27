@@ -232,6 +232,41 @@ export function verdictLines(relay) {
   return out;
 }
 
+// ---- the agreements file (reading 3) --------------------------------------------
+
+// RelicTek's written agreements, signer/agreements.txt of the record. Its first
+// line has one of two fixed forms, so that a wrong file, or a draft in whatever
+// encoding, cannot pass for the final one (both reviews of 27 December 2026,
+// B2). The file is UTF-8 without a byte-order mark; its lines end in LF or CRLF.
+// A development or mock run may use either form, a counted run the final one.
+export const AGREEMENTS_DRAFT_LINE = "RelicTek agreements, ledger gate stage 3: DRAFT, not final";
+export const AGREEMENTS_FINAL_LINE = "RelicTek agreements, ledger gate stage 3: FINAL, dated YYYY-MM-DD";
+const AGREEMENTS_FINAL_RE = new RegExp(`^${AGREEMENTS_FINAL_LINE.replace("YYYY-MM-DD", "")}(\\d{4}-\\d{2}-\\d{2})$`);
+// Returns { sha256, form: "draft" | "final" | null, date, problem }. Harness and
+// verifier ask this one function. kind: the run's.
+export function readAgreements(bytes, kind) {
+  const out = { sha256: sha256hex(bytes), form: null, date: null, problem: null };
+  const no = (problem) => ({ ...out, problem });
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return no("is not UTF-8 text");
+  }
+  if (!text.trim()) return no("is empty");
+  if (text.startsWith("\ufeff")) return no("begins with a byte-order mark");
+  const [line, ...rest] = text.split("\n");
+  const first = line.replace(/\r$/, "");
+  const date = AGREEMENTS_FINAL_RE.exec(first)?.[1] ?? null;
+  if (first === AGREEMENTS_DRAFT_LINE) out.form = "draft";
+  else if (date !== null) Object.assign(out, { form: "final", date });
+  else return no(`has the first line ${JSON.stringify(first.slice(0, 80))}, which is neither ${JSON.stringify(AGREEMENTS_DRAFT_LINE)} nor ${JSON.stringify(AGREEMENTS_FINAL_LINE)}`);
+  if (date !== null && !(new Date(`${date}T00:00:00Z`).toJSON()?.startsWith(date))) return no(`names ${date}, which is no date`);
+  if (!rest.join("\n").trim()) return no("holds nothing below its first line");
+  if (kind === "counted" && out.form !== "final") return no("says DRAFT in its first line: a counted run needs the final file");
+  return out;
+}
+
 // ---- reading 24: the key ------------------------------------------------------
 
 // retry: the ladder in force. armALadder false: arm A makes one attempt with a

@@ -287,19 +287,31 @@ needs Node 26.15.1 or a later 26.x.
 
 A development run goes to the pinned addresses (`--kind development --stage 3`, with `--image`, `--harness-key-file` and
 `--signer-agreements`; `--plan` first, which contacts nothing). Reading 3 is on, so a record without the agreements file would fail
-check 0: a start without the file, or with an empty one, is refused. A draft of it is good enough for a development run. The first
+check 0: a start without the file, or with one that has not the agreed form, is refused. The first
 readable export of any run has to begin with the pinned genesis, or the run ends with `genesis_differs` before anything is posted.
+
+The agreements file is UTF-8 without a byte-order mark, and its first line is exactly one of these two, with a real date in the second
+and the agreements below it:
+
+```
+RelicTek agreements, ledger gate stage 3: DRAFT, not final
+RelicTek agreements, ledger gate stage 3: FINAL, dated YYYY-MM-DD
+```
+
+A development run takes either, a counted run only the final one. The harness reads the file once, at the start; the record gets those bytes
+as `signer/agreements.txt` and the manifest their SHA-256 (`agreements_sha256`). The verifier asks the same of the record's copy and prints
+its SHA-256.
 
 Counted runs are switched on (`STAGE3_COUNTED_ENABLED`), so that the development boots and the counted run share one commit. A
 counted start (`--kind counted --stage 3`) is refused for each of these:
 
 - a null pin, or a `pins_stage3.json` or `pins.json` that is not the pinned one;
 - Node below 26.15.1 or of another major version;
-- no agreements file, an empty one, or one whose first line says DRAFT;
+- no agreements file, or one whose first line is not the final form;
 - another signer URL or DID document, `--signer-did`, or no harness key file;
 - another ladder or other health values (a pins object of a test), another request budget, pacing rate or `--retry-429`;
 - `--mock`, `--mock-ledger`, `--ledger-faults`, `--dev-fault` or any test option;
-- other boots, repetitions or extra C1 runs than 3, 20 and 100, `--b9-hold-ms`, `--skip-arm-a`, `--no-supplementary`, `--skip-attempts`
+- other boots, repetitions, extra C1 runs or `--arm-a-reps` than 3, 20, 100 and 20, `--b9-hold-ms`, `--skip-arm-a`, `--no-supplementary`, `--skip-attempts`
   or `--b5-full`;
 - a boot image that is not the pinned one, or record-making code that differs from the commit.
 
@@ -309,7 +321,8 @@ counted start (`--kind counted --stage 3`) is refused for each of these:
   bytes and key. A timeout, a broken connection and an unsigned 425, 429, 500, 502, 503 or 504 are tried again; any
   signed reply ends the ladder. The guest gets one answer. The numbers are in `pins_stage3.json`. A 425 says that the first
   request is still open; it uses up no attempt (`retry.on_425` `ask_again`, which RelicTek accepted): the same request is asked again
-  after `Retry-After`, 0.5 to 2 s, until the deadline, at most 12 requests in all. Each ask is a connection, a pacer slot and a line
+  after `Retry-After`, 0.5 to 2 s, until the deadline, at most 12 requests in all. `X-Attempt-Number` is the number of the attempt, so it
+  does not advance on a 425 and stays within 1 to 4; the log line's `n` counts the requests. Each ask is a connection, a pacer slot and a line
   of its own.
 - **Log.** One `signer_attempt` line per attempt, one `signer` line per request, and a `missing_verdict` line when no
   verdict came. That line carries no decision and is never counted as a refusal.

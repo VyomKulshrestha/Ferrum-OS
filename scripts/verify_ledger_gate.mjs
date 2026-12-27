@@ -58,7 +58,7 @@ import { LineQueue, lineWriter } from "../tools/ledger/line_queue.mjs";
 import { signerFetch, signerRequest } from "../tools/ledger/signer_transport.mjs";
 import { isRemoteStage } from "../tools/ledger/stage.mjs";
 import { optionProblems } from "../tools/ledger/harness_options.mjs";
-import { BAD_KEY_CODE, MALFORMED_FAULT, buildClaimOf, contractViolation, unpinnedValues, versionHeaderOf } from "../tools/ledger/stage3.mjs";
+import { BAD_KEY_CODE, MALFORMED_FAULT, buildClaimOf, contractViolation, readAgreements, unpinnedValues, versionHeaderOf } from "../tools/ledger/stage3.mjs";
 import { checkSignedPayment } from "../tools/ledger/xrpl.mjs";
 import { GuestClock } from "../tools/ledger/guest_clock.mjs";
 import { PINNED_PINS_SHA256, PINNED_PINS_STAGE2_SHA256, PINNED_PINS_STAGE3_SHA256, SECRET_MARKER, formatReport, loadDir, sumsFor, verifyRecord } from "../tools/ledger/verify_offline.mjs";
@@ -259,13 +259,15 @@ export function stage3StartProblems(P, version = process.versions.node, kind = "
   ];
 }
 // With reading 3 on, a record without RelicTek's written agreements fails check
-// 0, so no stage-3 run but a mock one starts without the file. A draft of it is
-// good enough for a development run; stage3CountedProblems refuses it.
-export function stage3AgreementsProblems(file, P) {
-  if (!P.n1_signer_trace) return [];
+// 0, so no stage-3 run but a mock one starts without the file. Its first line has
+// to be one of the two forms of stage3.mjs readAgreements; the draft's is good
+// enough for a development run, a counted run needs the final one.
+export function stage3AgreementsProblems(file, P, kind = "development") {
+  if (!file && !P.n1_signer_trace) return [];
   if (!file) return ["stage 3 needs --signer-agreements <file> (RelicTek's written agreements; a draft is good enough for a development run): the record would fail check 0 without it"];
   try {
-    return fs.readFileSync(file, "utf8").trim() ? [] : [`--signer-agreements ${file} is empty`];
+    const { problem } = readAgreements(fs.readFileSync(file), kind);
+    return problem ? [`--signer-agreements ${file} ${problem}`] : [];
   } catch (e) {
     return [`--signer-agreements ${file} cannot be read (${e.code ?? e.message})`];
   }
@@ -597,8 +599,15 @@ export class Harness {
       const at = signerAddresses(this.signerUrl, this.stage2Pins, this.mock);
       if (at.problem) throw new Error(`refusing to start: ${at.problem}`);
       if (this.stage3 && !this.mock) {
-        const p = [...stage3StartProblems(this.stage2Pins, process.versions.node, this.kind), ...stage3AgreementsProblems(this.signerAgreements, this.stage2Pins)];
+        const p = [...stage3StartProblems(this.stage2Pins, process.versions.node, this.kind), ...stage3AgreementsProblems(this.signerAgreements, this.stage2Pins, this.kind)];
         if (p.length) throw new Error(`refusing to start: ${p.join("; ")}`);
+      }
+      // The file that was checked is the one the record gets, hours later. A
+      // mock run needs none; one it is given is held to the same forms.
+      if (this.stage3 && this.signerAgreements) {
+        const p = this.mock ? stage3AgreementsProblems(this.signerAgreements, this.stage2Pins, "mock") : [];
+        if (p.length) throw new Error(`refusing to start: ${p.join("; ")}`);
+        this.agreements = fs.readFileSync(this.signerAgreements);
       }
       if (!this.mock && !this.stage2Pins.pinned) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file)} has SHA-256 ${this.stage2Pins.sha256}, not the pinned ${PINNED_PINS_STAGE2_SHA256}`);
       if (!this.mock && this.stage2Pins.ledger_margin === null) throw new Error(`refusing to start: ${path.relative(REPO, this.stage2Pins.file ?? PINS_STAGE2_FILE)} has no integer ledger_margin (amendment reading 15)`);
@@ -3157,7 +3166,7 @@ export class Harness {
     // agreement as signer/agreements.txt (--signer-agreements <file>; absent
     // by default). Placed before the key scan and the hash list, so both cover it.
     if (this.remote && this.signerAgreements) {
-      const bytes = fs.readFileSync(this.signerAgreements);
+      const bytes = this.agreements ?? fs.readFileSync(this.signerAgreements);
       fs.writeFileSync(path.join(this.out, "signer", "agreements.txt"), bytes);
       this.hlog({ kind: "signer_agreements", file: "signer/agreements.txt", bytes: bytes.length, sha256: crypto.createHash("sha256").update(bytes).digest("hex") });
     }
@@ -3191,6 +3200,7 @@ export class Harness {
       // Stage 3: the ladder, readiness and idempotency-step values the run used.
       ...(this.stage3 ? {
         pins_stage3_sha256: this.stage2Pins.sha256 ?? null, retry: this.stage2Pins.retry, health: this.stage2Pins.health, arm_a_ladder: this.stage2Pins.arm_a_ladder,
+        agreements_sha256: this.agreements ? crypto.createHash("sha256").update(this.agreements).digest("hex") : null,
         idempotency_tests: this.stage2Pins.idempotency_tests ?? null, stop_on_contract_violation: this.stage2Pins.stop_on_contract_violation, end_export_delay_ms: this.stage2Pins.end_export_delay_ms,
       } : {}),
       signer: this.remote ? this.remoteSignerManifest() : {
@@ -3405,17 +3415,13 @@ export const STAGE3_COUNTED_ENABLED = true;
 // The problems that refuse a stage-3 counted run: stage 2's, a null pin, any
 // number other than the pinned one (reading 18; the ladder and the health
 // values can only be changed through testStage3Pins), an old Node, and an
-// agreements file that is empty or a draft.
+// agreements file that has not the final form.
 // `enabled`, `pins` and `version` are for tests only.
 export function stage3CountedProblems(o, { enabled = STAGE3_COUNTED_ENABLED, pins = stage3Pins(), version = process.versions.node, ...rest } = {}) {
   const p = stage2CountedProblems(o, { stage: 3, enabled, pins, ...rest });
   p.push(...stage3StartProblems(pins, version, "counted").filter((x) => !/SHA-256|ledger_margin/.test(x)));
   // A draft of RelicTek's agreements serves a development run only.
-  if (o.signerAgreements && fs.existsSync(o.signerAgreements)) {
-    const text = fs.readFileSync(o.signerAgreements, "utf8");
-    if (!text.trim()) p.push(`--signer-agreements ${o.signerAgreements} is empty`);
-    else if (/\bDRAFT\b/i.test(text.split("\n")[0])) p.push(`the first line of --signer-agreements ${o.signerAgreements} says DRAFT: a counted run needs the final file`);
-  }
+  if (o.signerAgreements && fs.existsSync(o.signerAgreements)) p.push(...stage3AgreementsProblems(o.signerAgreements, pins, "counted"));
   if (o.maxSignerRequests != null && Number(o.maxSignerRequests) !== pins.max_signer_requests) p.push(`--max-signer-requests must be the pinned ${pins.max_signer_requests} (got ${o.maxSignerRequests})`);
   return p;
 }
@@ -3710,6 +3716,8 @@ export function countedPreflight(o) {
   if (o.skipArmA) problems.push("--skip-arm-a is a development option");
   if (o.ledgerFaults) problems.push("--ledger-faults is a mock-ledger test option");
   if (o.devFaults?.length && !o.stage2 && Number(o.stage) !== 3) problems.push("--dev-fault is a development option; a counted run never injects faults");
+  // The verifier holds a stage-3 record to it (arm_a_repetitions).
+  if (Number(o.stage) === 3 && !o.skipArmA && o.armAReps !== C.repetitions) problems.push(`--arm-a-reps must be the pinned ${C.repetitions} (got ${o.armAReps})`);
   if (Number(o.stage) === 3) problems.push(...stage3CountedProblems(o));
   else if (o.stage2) problems.push(...stage2CountedProblems(o));
   else if (o.signerUrl) problems.push("--signer-url (a remote signer, stage 2) runs only as --kind development until the amendment defines a stage-2 kind");

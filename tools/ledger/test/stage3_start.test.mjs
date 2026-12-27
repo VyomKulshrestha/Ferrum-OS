@@ -11,7 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import "../testlib/loopback_guard.mjs";
-import { Harness, planRun, restoreSubject, stage2Pins, stage3Pins, subjectFor } from "../../../scripts/verify_ledger_gate.mjs";
+import { Harness, countedPreflight, planRun, restoreSubject, stage2Pins, stage3AgreementsProblems, stage3Pins, subjectFor } from "../../../scripts/verify_ledger_gate.mjs";
+import { AGREEMENTS_DRAFT_LINE, AGREEMENTS_FINAL_LINE, readAgreements } from "../stage3.mjs";
 import { stage3Mock } from "../testlib/stage3_mock.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -21,7 +22,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "stage3-start-"));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 const file = (name, text) => (fs.writeFileSync(path.join(tmp, name), text), path.join(tmp, name));
 const image = file("image.bin", "no boot image"), key = file("key.txt", "a key of a test, not the real one\n");
-const agreements = file("agreements.txt", "DRAFT. Not final.\nx\n");
+const agreements = file("agreements.txt", "RelicTek agreements, ledger gate stage 3: DRAFT, not final\nx\n");
 
 // The harness as a process of its own. Its children get the guard as well.
 let runs = 0;
@@ -171,4 +172,48 @@ test("A3: --mock-ledger with stage 2 or 3 would use the live signer: refused by 
   // A signer on loopback has no part in a real boot either, and a dry run is no such case.
   await assert.rejects(new Harness({ ...o, signerUrl: "http://127.0.0.1:1/api/v2/sir/verdict" }).setup(), /refusing signer URL/);
   assert.ok(!planRun({ ...o, mock: true, signerUrl: "http://127.0.0.1:1/api/v2/sir/verdict" }).problems.some((p) => /mock-ledger/.test(p)));
+});
+
+// ---- B2: the agreements file -------------------------------------------------------------------
+
+const FINAL = AGREEMENTS_FINAL_LINE.replace("YYYY-MM-DD", "2026-12-28"), body = "\nMail 1 ...\n";
+test("B2: what the second host review got past the counted preflight is refused, each by name", () => {
+  const P = stage3Pins();
+  const bad = [
+    ["stage2.txt", "RelicTek's written confirmations for stage 2, 7 December 2026" + body, /which is neither "RelicTek agreements/],
+    ["any.txt", "Some file" + body, /has the first line "Some file"/],
+    ["utf16.txt", Buffer.from("DRAFT. Not final." + body, "utf16le"), /which is neither/],
+    ["utf16_bom.txt", Buffer.from("\ufeff" + FINAL + body, "utf16le"), /is not UTF-8 text/],
+    ["blank_line.txt", "\n" + AGREEMENTS_DRAFT_LINE + body, /has the first line "", which is neither/],
+    ["blank_line_final.txt", "\n" + FINAL + body, /has the first line "", which is neither/],
+    ["name.txt", "ledger_gate_stage3_agreements_DRAFT_v2" + body, /which is neither/],
+    ["bom.txt", "\ufeff" + FINAL + body, /begins with a byte-order mark/],
+    ["space.txt", FINAL + " " + body, /which is neither/],
+    ["case.txt", FINAL.toLowerCase() + body, /which is neither/],
+    ["other_stage.txt", FINAL.replace("stage 3", "stage 2") + body, /which is neither/],
+    ["pattern.txt", AGREEMENTS_FINAL_LINE + body, /which is neither/],
+    ["date.txt", FINAL.replace("12-28", "02-30") + body, /names 2026-02-30, which is no date/],
+    ["one_line.txt", FINAL + "\n", /holds nothing below its first line/],
+    ["empty.txt", " \n\n", /is empty/],
+  ];
+  const of = (signerAgreements, kind) => (kind === "counted" ? countedPreflight({ stage: 3, kind, signerUrl: P.verdict_url, harnessKeyFile: "x", signerAgreements }) : planRun({ stage: 3, kind, runId: "dev-x-a1b2c3", out: tmp, signerUrl: P.verdict_url, signerAgreements, boots: 1, reps: 1, c1Extra: 0, armAReps: 1 }).problems).filter((p) => /--signer-agreements/.test(p));
+  for (const [name, text, re] of bad) for (const kind of ["counted", "development"]) {
+    const p = of(file(name, text), kind);
+    assert.deepEqual([p.length, re.test(p[0] ?? "")], [1, true], `${name} ${kind}: ${p.join(" | ")}`);
+  }
+  // The two forms: a counted run takes the final one only; line ends may be CRLF.
+  const draft = file("a_draft.txt", AGREEMENTS_DRAFT_LINE + body), final = file("a_final.txt", FINAL + body), crlf = file("a_crlf.txt", (FINAL + body).replaceAll("\n", "\r\n"));
+  for (const f of [draft, final, crlf]) assert.deepEqual(of(f, "development"), []);
+  for (const f of [final, crlf]) assert.deepEqual(of(f, "counted"), []);
+  assert.match(of(draft, "counted")[0], /says DRAFT in its first line: a counted run needs the final file/);
+  assert.deepEqual(stage3AgreementsProblems(undefined, { ...P, n1_signer_trace: false }), []);
+  const x = readAgreements(fs.readFileSync(final), "counted");
+  assert.deepEqual([x.form, x.date, x.problem, x.sha256.length], ["final", "2026-12-28", null, 64]);
+});
+test("B2: setup asks by the kind of the run, whoever starts it", async () => {
+  const P = stage3Pins(), o = { mock: false, stage: 3, runId: "dev-x-a1b2c3", out: path.join(tmp, "never3"), signerUrl: P.verdict_url, signerAgreements: file("a_draft2.txt", AGREEMENTS_DRAFT_LINE + body) };
+  await assert.rejects(new Harness({ ...o, kind: "counted" }).setup(), /refusing to start: .*says DRAFT in its first line/);
+  await assert.rejects(new Harness({ ...o, kind: "development" }).setup(), /a remote signer needs --harness-key-file/);
+  await assert.rejects(new Harness({ ...o, mock: true, kind: "development", signerUrl: "http://127.0.0.1:1/api/v2/sir/verdict", signerAgreements: file("a_any.txt", "x\ny\n") }).setup(), /refusing to start: .*which is neither/);
+  assert.ok(!fs.existsSync(o.out));
 });

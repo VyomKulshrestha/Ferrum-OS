@@ -6,6 +6,13 @@ on `docs/ledger-gate-stage3`, "the amendment" below) and its change list; revise
 runs are switched on in the code (`STAGE3_COUNTED_ENABLED`), so that the development boots and the counted run can share one commit. A
 counted start is refused without the final agreements file; the README lists everything else it is refused for.
 
+**The agreements file (check 0).** `signer/agreements.txt` holds RelicTek's written agreements. It has to be UTF-8 without a byte-order mark, and its
+first line one of two fixed forms: `RelicTek agreements, ledger gate stage 3: DRAFT, not final` or `RelicTek agreements, ledger gate stage 3: FINAL,
+dated YYYY-MM-DD`, with a real date. A record of kind counted needs the final form; any other takes either. Another first line, an empty
+file, nothing below the first line, or a file whose SHA-256 is not the manifest's `agreements_sha256` fails. The harness asks the same function
+(`readAgreements`) before it starts. No pin names the file, because it does not exist until the amendment is dated; the report prints its
+SHA-256, form and date, so that the amendment can name it.
+
 **The genesis.** Stage 3 has a chain of its own (answer 2). `genesis_sha256` in `pins_stage3.json` is the hash RelicTek gave for its first event
 in the later mail. It is the same kind of value as stage 2's pin: the `event_sha256` the first event carries, which the signed head repeats as
 `genesis_sha256` and event 2 as `prev_sha256`. No field of the event recomputes it (stage 2's does not follow from the hash formula either), so
