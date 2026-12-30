@@ -601,7 +601,7 @@ export function verifyRecord(files, { selftestData = DEFAULT_SELFTEST_DATA, pins
     // Stage 3 finds the genesis by its hash and its place; its type is printed, and
     // judged only once it is pinned (a mock's stand-in has a type of its own).
     const genesisType = stage === "3" ? (R.kind === "mock" ? null : SP.genesis_event_type ?? null) : undefined;
-    const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256, genesisType };
+    const chainPins = { ...didPins, kid: sp.kid, pqcKid: sp.pqc_kid, format: sp.chain_format, genesis: sp.genesis_sha256, genesisType, serviceVersion: sp.service_version };
     if (stage === "3") {
       const seen = [...files.keys()].filter((n) => /^(boot-\d+\/signer_chain(_start)?|signer\/run_end_chain)\.json$/.test(n)).sort().map((n) => json(n).events?.[0]?.event_type).find((x) => x !== undefined);
       R.stage3_genesis_event = { type: seen ?? null, pinned: genesisType };
@@ -1875,7 +1875,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
             // Stage 3: pins_stage3.json in the same place.
             const src = stage2OnlineSignerPins({ kind: R.kind, manifest: m, pins, stage: R.stage, unpinned: process.argv.includes("--unpinned") });
             const dp = pinsFromDid(JSON.parse(files.get("signer/did.json").toString("utf8")));
-            c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256, genesisType: String(R.stage) === "3" ? (R.kind === "mock" ? null : src.genesis_event_type ?? null) : undefined }, subject: m.subject, stage: R.stage });
+            c = await onlineSignerChain(files, { chainUrl: src.chain_url, chainPins: { ...dp, kid: src.kid, pqcKid: src.pqc_kid, format: src.chain_format, genesis: src.genesis_sha256, genesisType: String(R.stage) === "3" ? (R.kind === "mock" ? null : src.genesis_event_type ?? null) : undefined, serviceVersion: src.service_version }, subject: m.subject, stage: R.stage });
           } catch (e) {
             c.cannotRun.push(`RelicTek chain: ${e.message}`);
           }

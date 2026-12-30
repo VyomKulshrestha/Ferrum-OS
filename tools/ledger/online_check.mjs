@@ -201,7 +201,7 @@ export async function onlineSignerChain(files, { chainUrl, chainPins, subject, s
 // The 10.5 step of each error code of chain.mjs verifySignerChain.
 const STEP_OF = {
   FORMAT: 1, HASH_FORMULA: 1, MEMBERS: 2, SEQ: 2, GENESIS: 3, GENESIS_PIN: 3, HEAD_GENESIS: 3, EVENT_HASH: 4, PREV_LINK: 4,
-  HEAD_MEMBERS: 5, HEAD_SIGNATURE: 5, HEAD_SEQ: 5, HEAD_COUNT: 5, HEAD_HASH: 5, HEAD_DID: 5, PREFIX: 6,
+  HEAD_MEMBERS: 5, HEAD_VERSION: 5, HEAD_SIGNATURE: 5, HEAD_SEQ: 5, HEAD_COUNT: 5, HEAD_HASH: 5, HEAD_DID: 5, PREFIX: 6,
 };
 export function liveChainFailure(e) {
   const code = /^([A-Z_0-9]+):/.exec(e)?.[1] ?? null;

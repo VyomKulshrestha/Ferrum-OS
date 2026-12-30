@@ -30,6 +30,8 @@ stand-in is held to no type.
 **The build identity.** The service signs no claim that names a build (answers 4, 5 and 7). `build_identity` `service_version_only` with a null
 `build_id_claim` says so. The `service_version` inside every signed reply is held to the pin, as in stage 2, and no other claim is
 looked for. The harness stops at the first signed reply with another version or without one. The report states what this leaves open.
+A chain export's `signed_head` may also include the optional member `service_version`; when present, both signatures cover it and the
+verifier checks that it is a string matching `exp.service_version` (when present) and the pinned `service_version` (`HEAD_VERSION`).
 
 ## What a reader runs
 

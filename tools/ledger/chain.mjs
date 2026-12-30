@@ -20,6 +20,7 @@ export const HEAD_MEMBERS = [
   "did", "controller_did", "head_seq", "head_sha256", "genesis_sha256", "total_events",
   "kid", "issued_at", "expires_at", "signature", "proof",
 ];
+export const HEAD_OPTIONAL_MEMBERS = ["service_version"];
 
 // event_sha256 = SHA-256(UTF-8(join("|", [seq, event_type, severity, trace_id,
 // tenant_id, actor, submitter_id, attempted_countersigner_id, summary,
@@ -130,8 +131,21 @@ export function verifySignerChain(exp, pins, previousEvents = null) {
   }
   // Step 5: the signed head.
   const headKeys = Object.keys(head);
-  if (headKeys.length !== HEAD_MEMBERS.length || HEAD_MEMBERS.some((k) => !headKeys.includes(k))) {
+  const allowedHeadKeys = new Set([...HEAD_MEMBERS, ...HEAD_OPTIONAL_MEMBERS]);
+  if (HEAD_MEMBERS.some((k) => !headKeys.includes(k)) || headKeys.some((k) => !allowedHeadKeys.has(k))) {
     err("HEAD_MEMBERS", `signed_head members ${headKeys.join(",")}`);
+  }
+  if (head.service_version !== undefined) {
+    if (typeof head.service_version !== "string") {
+      err("HEAD_VERSION", "signed_head.service_version is not a string");
+    } else {
+      if (exp.service_version !== undefined && head.service_version !== exp.service_version) {
+        err("HEAD_VERSION", `signed_head.service_version ${head.service_version} differs from export ${exp.service_version}`);
+      }
+      if (pins.serviceVersion && head.service_version !== pins.serviceVersion) {
+        err("HEAD_VERSION", `signed_head.service_version ${head.service_version} is not the pinned ${pins.serviceVersion}`);
+      }
+    }
   }
   for (const e of verifyEnvelope(head, pins)) err("HEAD_SIGNATURE", e);
   const last = events[events.length - 1];

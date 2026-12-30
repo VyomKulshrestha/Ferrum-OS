@@ -280,6 +280,9 @@ export const MUTATIONS = [
   ["m234", "check 7: stage 3's genesis type is not judged while it is not pinned", V, "SP.genesis_event_type ?? null) : undefined;", "SP.genesis_event_type ?? undefined) : undefined;", DEVELOPMENT3],
   ["m235", "check 7: a pinned genesis type is held to", "tools/ledger/chain.mjs", "if (type !== null && g.event_type !== type) err(", "if (false) err(", DEVELOPMENT3],
   ["m236", "a null genesis type refuses no run", S3, " && !OPTIONAL_VALUES.includes(k)", "", SELECTION3],
+  ["m238", "check 7: unknown extra member in signed_head", "tools/ledger/chain.mjs", " || headKeys.some((k) => !allowedHeadKeys.has(k))", " || false", DEVELOPMENT3],
+  ["m239", "check 7: signed_head.service_version held to the pin", "tools/ledger/chain.mjs", "if (pins.serviceVersion && head.service_version !== pins.serviceVersion)", "if (false)", DEVELOPMENT3],
+  ["m240", "check 7: serviceVersion pin reaches verifySignerChain", V, ", serviceVersion: sp.service_version", "", DEVELOPMENT3],
 ];
 
 if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("tools/ledger/mutate.mjs")) {

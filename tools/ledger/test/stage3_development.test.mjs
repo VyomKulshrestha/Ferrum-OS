@@ -9,8 +9,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runHarness, signerAddresses, stage3Pins } from "../../../scripts/verify_ledger_gate.mjs";
-import { STANDIN_GENESIS } from "../chain.mjs";
-import { pinsFromDid } from "../envelope.mjs";
+import { STANDIN_GENESIS, verifySignerChain } from "../chain.mjs";
+import { pinsFromDid, signEnvelope } from "../envelope.mjs";
 import { sha256hex } from "../lib/codec.mjs";
 import { AGREEMENTS_DRAFT_LINE, AGREEMENTS_FINAL_LINE } from "../stage3.mjs";
 import { ATTEMPTS } from "../schedule.mjs";
@@ -20,11 +20,13 @@ import { formatReport, loadDir, loadPins, loadPinsStage3, sumsFor, verifyRecord 
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const out = path.join(REPO, "target", "ledger-runs", "test-stage3-development");
-let files = null, given = null, h = null, m = null;
+let files = null, given = null, h = null, m = null, keys = null, didPins = null;
 
 before(async () => {
   m = await stage3Mock();
+  keys = m.keys;
   const didBytes = fs.readFileSync(m.options.signerDid), did = pinsFromDid(JSON.parse(didBytes));
+  didPins = did;
   const at = signerAddresses(m.url, stage3Pins(), true);
   // The pins file with the stand-in in RelicTek's place. The wait before the
   // exports is 1 ms, because the record is judged at time scale 1.
@@ -174,4 +176,58 @@ test("a mark of a development fault on an attempt line: check 0 unless the manif
   assert.match(marked("development", false).join("\n"), /^stage 3: boot-1\/relay\.jsonl entry \d+: a signer_attempt line marked with .*, which the manifest does not declare for that place$/);
   assert.deepEqual(marked("development", true), []);
   assert.match(marked("counted", false).join("\n"), /^counted run: boot-1\/relay\.jsonl entry \d+: a signer_attempt line marked with/);
+});
+
+test("signed_head accepts optional service_version checked against export and pin, and still rejects extra or missing members", () => {
+  const baseExp = JSON.parse(files.get("boot-1/signer_chain_start.json").toString("utf8"));
+  const chainPins = { ...didPins, format: given.chain_format, genesis: STANDIN_GENESIS, genesisType: null, serviceVersion: given.service_version };
+  const signHead = (exp, editClaims, expVersion = undefined) => {
+    const copy = structuredClone(exp);
+    if (expVersion === undefined) delete copy.service_version;
+    else copy.service_version = expVersion;
+    const { signature: _s, proof: _p, ...claims } = copy.signed_head;
+    editClaims(claims);
+    copy.signed_head = signEnvelope(claims, keys, { kid: didPins.kid, pqcKid: didPins.pqcKid, issuedAt: claims.issued_at, expiresAt: claims.expires_at });
+    return copy;
+  };
+  const withVersion = (headVersion, expVersion = headVersion) =>
+    signHead(baseExp, (c) => { c.service_version = headVersion; }, expVersion);
+  const codes = (errs) => errs.map((e) => /^([A-Z_0-9]+):/.exec(e)?.[1]);
+
+  // (a) 12-member signed_head matching export and pin passes.
+  assert.deepEqual(verifySignerChain(withVersion(given.service_version), chainPins), []);
+
+  // (b) 12-member signed_head differing from pin fails with HEAD_VERSION (direct and via verifyRecord check 7).
+  const wrongPin = verifySignerChain(withVersion("9.9.9-other"), chainPins);
+  assert.ok(codes(wrongPin).includes("HEAD_VERSION"), wrongPin.join("\n"));
+  assert.ok(wrongPin.some((e) => /not the pinned/.test(e)), wrongPin.join("\n"));
+  const recWrongPin = judge(asDevelopment((mf, f) => {
+    let H = f.get("boot-1/harness.jsonl").toString("utf8");
+    for (const n of ["boot-1/signer_chain_start.json", "boot-1/signer_chain.json", "signer/run_end_chain.json"]) {
+      const was = sha256hex(f.get(n));
+      const updated = signHead(JSON.parse(f.get(n).toString("utf8")), (c) => { c.service_version = "9.9.9-other"; }, "9.9.9-other");
+      f.set(n, Buffer.from(JSON.stringify(updated)));
+      H = H.replaceAll(was, sha256hex(f.get(n)));
+    }
+    f.set("boot-1/harness.jsonl", Buffer.from(H));
+  }), { ...given, genesis_sha256: STANDIN_GENESIS });
+  assert.ok(recWrongPin.checks[7].errors.some((e) => /HEAD_VERSION:.*not the pinned/.test(e)), recWrongPin.checks[7].errors.join("\n"));
+
+  // (c) 12-member signed_head differing from export service_version fails with HEAD_VERSION.
+  const wrongExp = verifySignerChain(withVersion(given.service_version, "9.9.9-other"), chainPins);
+  assert.ok(codes(wrongExp).includes("HEAD_VERSION"), wrongExp.join("\n"));
+  assert.ok(wrongExp.some((e) => /differs from export/.test(e)), wrongExp.join("\n"));
+
+  // (d) non-string service_version fails with HEAD_VERSION.
+  const nonStr = verifySignerChain(withVersion(240), chainPins);
+  assert.ok(codes(nonStr).includes("HEAD_VERSION"), nonStr.join("\n"));
+  assert.ok(nonStr.some((e) => /not a string/.test(e)), nonStr.join("\n"));
+
+  // (e) unknown extra member still fails with HEAD_MEMBERS.
+  const extra = verifySignerChain(signHead(baseExp, (c) => { c.unexpected_field = "x"; }), chainPins);
+  assert.ok(codes(extra).includes("HEAD_MEMBERS"), extra.join("\n"));
+
+  // (f) missing required member still fails with HEAD_MEMBERS.
+  const missing = verifySignerChain(signHead(baseExp, (c) => { delete c.expires_at; }), chainPins);
+  assert.ok(codes(missing).includes("HEAD_MEMBERS"), missing.join("\n"));
 });
